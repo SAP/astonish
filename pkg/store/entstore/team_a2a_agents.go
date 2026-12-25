@@ -24,9 +24,6 @@ func (s *teamA2AAgentStore) List(ctx context.Context) ([]store.A2AAgent, error) 
 	// Mandate catalog reads must see the current Bot transaction without
 	// reentering its single-connection pool. Never route another team's client.
 	client := s.client
-	if tx, ok := ctx.Value(botPolicyTransactionKey{}).(botPolicyTransaction); ok && tx.outer == client {
-		client = tx.current
-	}
 	agents, err := client.A2aAgent.Query().
 		Order(a2aagent.ByName()).
 		All(ctx)

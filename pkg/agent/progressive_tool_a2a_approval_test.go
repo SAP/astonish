@@ -2,10 +2,11 @@ package agent
 
 import (
 	"context"
+	"testing"
+
 	"github.com/SAP/astonish/pkg/store"
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
-	"testing"
 )
 
 func TestProgressiveToolBridgeExactQualifiedA2AIndex(t *testing.T) {

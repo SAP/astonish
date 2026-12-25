@@ -89,12 +89,16 @@ func (s *testSchedulerStore) toStoreJob(j *scheduler.Job) *store.ScheduledJob {
 			Flow:         j.Payload.Flow,
 			Params:       j.Payload.Params,
 			Instructions: j.Payload.Instructions,
+			BotID:        j.Payload.BotID,
+			BotScope:     j.Payload.BotScope,
+			BotRoutineID: j.Payload.BotRoutineID,
 		},
 		Delivery: store.JobDelivery{
-			Channel:   j.Delivery.Channel,
-			Target:    j.Delivery.Target,
-			Mode:      string(j.Delivery.Mode),
-			MemberIDs: j.Delivery.MemberIDs,
+			Channel:       j.Delivery.Channel,
+			Target:        j.Delivery.Target,
+			Mode:          string(j.Delivery.Mode),
+			MemberIDs:     j.Delivery.MemberIDs,
+			ChannelFilter: j.Delivery.ChannelFilter,
 		},
 		Enabled:   j.Enabled,
 		CreatedAt: j.CreatedAt,
@@ -490,8 +494,8 @@ func (s *stubCredStore) Count(context.Context) int                            { 
 func (s *stubCredStore) Resolve(context.Context, string) (string, string, error) {
 	return "", "", nil
 }
-func (s *stubCredStore) InvalidateToken(context.Context, string)              {}
-func (s *stubCredStore) SetSecret(context.Context, string, string) error      { return nil }
+func (s *stubCredStore) InvalidateToken(context.Context, string)         {}
+func (s *stubCredStore) SetSecret(context.Context, string, string) error { return nil }
 func (s *stubCredStore) SetSecretBatch(context.Context, map[string]string) error {
 	return nil
 }
@@ -499,8 +503,8 @@ func (s *stubCredStore) GetSecret(context.Context, string) string { return "" }
 func (s *stubCredStore) RemoveSecret(context.Context, string) error {
 	return nil
 }
-func (s *stubCredStore) HasSecrets(context.Context) bool  { return false }
-func (s *stubCredStore) SecretCount(context.Context) int  { return 0 }
+func (s *stubCredStore) HasSecrets(context.Context) bool { return false }
+func (s *stubCredStore) SecretCount(context.Context) int { return 0 }
 func (s *stubCredStore) ListSecrets(context.Context) []string {
 	return nil
 }

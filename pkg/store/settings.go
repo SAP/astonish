@@ -128,10 +128,6 @@ type OrgSettings struct {
 // that can be independently configured per-team in platform mode.
 // These settings are stored in the teams.settings JSONB column.
 type TeamSettings struct {
-	// BotEmail is a team-scoped mailbox, separate from the platform channel.
-	// Secrets remain named credentials in the owner's run credential scope.
-	BotEmail *BotEmailSettings `json:"bot_email,omitempty"`
-
 	// Providers maps provider instance names to their configuration.
 	Providers map[string]ProviderConfig `json:"providers,omitempty"`
 
@@ -207,9 +203,6 @@ type SettingsStore interface {
 // is often NULL, uuid.Nil (all-zeros) is used as a sentinel for the single
 // local user (see DECISION-1 in .omo/plans/per-chat-app-model-pin.md).
 type PersonalSettings struct {
-	// BotEmail never inherits a team or platform mailbox when absent.
-	BotEmail *BotEmailSettings `json:"bot_email,omitempty"`
-
 	// DefaultProvider is the user-preferred provider instance name.
 	// Empty string means "inherit from the enclosing scope" (team/org/platform).
 	DefaultProvider string `json:"default_provider,omitempty"`

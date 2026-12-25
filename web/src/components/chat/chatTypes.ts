@@ -36,9 +36,6 @@ export interface AgentMessage extends InvocationScopedMessage {
   // Authoritative server delivery time (RFC3339), never a browser receipt time.
   timestamp?: string
   _streaming?: boolean
-  // Durable Bot publication identity; never merged into incremental text.
-  operationId?: string
-  operationReplay?: boolean
 }
 
 export interface ToolCallMessage {
@@ -188,7 +185,6 @@ export interface FileAccessAdapter {
   readPreview(signal: AbortSignal): Promise<{ content: string; truncated: boolean }>
   download(signal: AbortSignal): Promise<void>
 }
-export interface BotFilePublicationMessage extends InvocationScopedMessage { timestamp?: string; type: 'bot_file_publication'; publication: import('@/api/botFiles').BotFilePublication }
 
 export interface ArtifactMessage {
   type: 'artifact'
@@ -489,14 +485,8 @@ export interface NetworkDenialMessage {
   sandbox_name: string
 }
 
-export interface BotOperationMessage { type: 'bot_operation'; operationId: string; eventId: string }
-export interface BotReviewMessage { type: 'bot_review'; kind: 'proposal' | 'approval'; reviewId: string; eventId: string; question?: import('@/api/questions').Question }
 
 export type ChatMsg = InvocationScopedMessage & (
-  | { type: 'bot_artifact_ready'; ready: import('@/api/botFiles').BotArtifactReady }
-  | BotFilePublicationMessage
-  | BotOperationMessage
-  | BotReviewMessage
   | FleetMessageItem
   | UserMessage
   | AgentMessage

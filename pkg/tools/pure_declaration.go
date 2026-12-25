@@ -11,10 +11,6 @@ func PureDeclarationSource(t tool.Tool) (tool.Tool, bool) {
 		if t != nil {
 			return t.Tool, true
 		}
-	case *scopedBotControlTool:
-		if t != nil {
-			return t.Tool, true
-		}
 	case *unconfiguredEmailTool:
 		if t != nil {
 			return t.Tool, true

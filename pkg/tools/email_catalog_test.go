@@ -2,9 +2,10 @@ package tools
 
 import (
 	"context"
+	"testing"
+
 	"github.com/SAP/astonish/pkg/email"
 	"google.golang.org/adk/tool"
-	"testing"
 )
 
 func TestEmailDeclarationOnlyFailsClosed(t *testing.T) {

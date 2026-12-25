@@ -833,6 +833,13 @@ func CodeSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	serveSessionWorkspaceFiles(w, r, m.ID, mux.Vars(r)["action"] == "content")
+}
+
+// serveSessionWorkspaceFiles lists a directory of (or previews a file in)
+// the workspace of an already authorized session's container.
+func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionID string, content bool) {
+	m := &codeSessionMeta{ID: sessionID}
 	rel, valid := codeWorkspacePath(r.URL.Query().Get("path"))
 	if !valid {
 		respondError(w, http.StatusBadRequest, "invalid path")
@@ -854,7 +861,7 @@ func CodeSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), codeExecTimeout)
 	defer cancel()
-	if mux.Vars(r)["action"] == "content" {
+	if content {
 		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", codeConfinedPathScript(codeWorkspace(pool), target, fmt.Sprintf(`test -f "$P" && head -c %d "$P"`, codeFilePreviewMax))}})
 		if err != nil || res == nil || res.ExitCode != 0 {
 			respondError(w, http.StatusNotFound, "file not found")

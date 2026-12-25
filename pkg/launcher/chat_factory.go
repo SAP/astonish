@@ -86,6 +86,15 @@ type ChatFactoryConfig struct {
 	// container is the boundary. Only newStudioChatRuntimeFactory sets it.
 	SandboxedCode bool
 
+	// RetainedSession marks a Bot session: ordinary (non-Code) Chat that runs
+	// in the session's own retained container (app astonish_bot), whose
+	// browser is bound to this runtime like a Code Cloud session's.
+	RetainedSession bool
+
+	// ToolGroups restricts a team role turn's tools to these groups
+	// (process.ToolGroup names); nil means no restriction.
+	ToolGroups []string
+
 	// PlatformToolVectorStore is the vector store for tool discovery.
 	// When set, it's used for semantic tool matching via vector search.
 	// Callers should create this via backend.NewToolVectorStore().

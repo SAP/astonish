@@ -3,13 +3,16 @@ import { AlertCircle, ChevronDown, ChevronRight, ExternalLink, Loader2, Pause, P
 
 import {
   cancelCodeProcess, continueCodeProcess, getCodeProcess, pauseCodeProcess, pendingGates, startCodeProcess,
-  type CodeProcessGate, type CodeProcessHandoff, type CodeProcessItem, type CodeProcessItemStatus, type CodeProcessRun, type CodeProcessTrack, type CodeProcessView,
+  type CodeProcessGate, type CodeProcessTrack, type CodeProcessView,
 } from '@/api/code'
+import ActivityBoard, { AGENT_RECOVERED_SHOW_MS } from '@/agents/ActivityBoard'
+import RunStatusBar from '@/agents/RunStatusBar'
+import TeamStrip from '@/agents/TeamStrip'
+import { fmtElapsed, fmtTokens } from '@/agents/format'
 import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
 import { TrackSelect } from './CodeComposer'
+import { CODE_LEAD_LABEL, fromCodeRun } from './agentView'
 import ProcessGateCard from './ProcessGateCard'
-import ProcessItemRow from './ProcessItemRow'
 import { safeHttpUrl } from './safeUrl'
 
 export const PROCESS_POLL_ACTIVE_MS = 3000
@@ -31,107 +34,10 @@ export interface ProcessPaneProps {
   onOpenRole?: (roleId: string) => void
 }
 
-/** Board groups, in display order. */
-const GROUPS: { label: string; statuses: CodeProcessItemStatus[] }[] = [
-  { label: 'In progress', statuses: ['active', 'assigned'] },
-  { label: 'Blocked', statuses: ['blocked'] },
-  { label: 'Open', statuses: ['open'] },
-  { label: 'Done', statuses: ['done'] },
-]
-
 /** How long after a recovery the "recovered" row stays. */
-export const PROCESS_RECOVERED_SHOW_MS = 10 * 60 * 1000
+export const PROCESS_RECOVERED_SHOW_MS = AGENT_RECOVERED_SHOW_MS
 
-/** Items whose open handoff a server restart cut off → the attempt it is on. */
-function restartedAttempts(run: CodeProcessRun): Record<string, number> {
-  const out: Record<string, number> = {}
-  for (const h of run.handoffs) {
-    if ((h.status !== 'pending' && h.status !== 'running') || !h.recoveries) continue
-    const attempt = h.status === 'pending' ? h.attempt + 1 : h.attempt
-    for (const id of h.items) out[id] = attempt
-  }
-  return out
-}
-
-/** Items whose open handoff the Orchestrator redirected or is stopping. */
-function interruptStates(run: CodeProcessRun): Record<string, { kind: 'redirected' | 'stopping'; reason?: string }> {
-  const out: Record<string, { kind: 'redirected' | 'stopping'; reason?: string }> = {}
-  for (const h of run.handoffs) {
-    if (h.status === 'running' && h.stopRequested) {
-      for (const id of h.items) out[id] = { kind: 'stopping', reason: h.stopReason }
-    } else if (h.status === 'pending' && h.redirect) {
-      for (const id of h.items) out[id] = { kind: 'redirected', reason: h.redirect }
-    }
-  }
-  return out
-}
-
-/** Elapsed time of a running turn: "<1 min", "N min", "Hh Mm". */
-export function fmtElapsed(seconds: number): string {
-  if (seconds < 60) return '<1 min'
-  const min = Math.floor(seconds / 60)
-  if (min < 60) return `${min} min`
-  return `${Math.floor(min / 60)}h ${min % 60}m`
-}
-
-/** The "N files changed" count of a `git diff --stat` summary, if any. */
-function filesChanged(changes?: string): number | undefined {
-  const m = changes?.trim().split('\n').pop()?.match(/(\d+) files? changed/)
-  return m ? Number(m[1]) : undefined
-}
-
-/** The status line of a working role: elapsed time, last action, files changed. */
-function workingLine(h?: CodeProcessHandoff): { text: string; title?: string } {
-  const parts = ['working']
-  if (h?.elapsedSeconds !== undefined) parts.push(fmtElapsed(h.elapsedSeconds))
-  const actions = h?.progress?.actions ?? []
-  if (actions.length > 0) parts.push(actions[actions.length - 1])
-  const n = filesChanged(h?.progress?.changes)
-  if (n !== undefined) parts.push(`${n} file${n === 1 ? '' : 's'} changed`)
-  if (h?.stopRequested) parts.push('stopping…')
-  const title = h?.progress ? [...actions, h.progress.changes ?? ''].filter(Boolean).join('\n') : undefined
-  return { text: parts.join(' · '), title }
-}
-
-function CancelledGroup({ items, run }: { items: CodeProcessItem[]; run: CodeProcessRun }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <section aria-label="Cancelled" data-testid="process-cancelled">
-      <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open} className="mb-0.5 inline-flex items-center gap-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase hover:text-foreground">
-        {open ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
-        Cancelled ({items.length})
-      </button>
-      {open && (
-        <ol className="divide-y divide-border rounded-lg border border-border px-3">
-          {items.map(it => <ProcessItemRow key={it.id} item={it} pack={run.pack} />)}
-        </ol>
-      )}
-    </section>
-  )
-}
-
-function RolesStrip({ run, onOpenRole }: { run: CodeProcessRun; onOpenRole?: (roleId: string) => void }) {
-  return (
-    <ul className="divide-y divide-border rounded-lg border border-border px-3" aria-label="Agents" data-testid="process-roles">
-      {run.pack.roles.map(r => {
-        const st = run.roles[r.id]
-        const working = st?.status === 'running' ? workingLine(run.handoffs.find(h => h.role === r.id && h.status === 'running')) : null
-        return (
-          <li key={r.id} className="flex items-center gap-2 py-1.5" data-testid={`process-role-${r.id}`}>
-            <span className={cn('size-1.5 rounded-full', st?.status === 'running' ? 'animate-pulse bg-primary' : st?.status === 'failed' ? 'bg-destructive' : st?.sessionId ? 'bg-[color:var(--success)]' : 'bg-muted-foreground/30')} aria-hidden />
-            <span className="min-w-0 flex-1 truncate text-foreground">{r.name}</span>
-            <span className="min-w-0 truncate text-[11px] text-muted-foreground" title={working?.title} data-testid={`process-role-status-${r.id}`}>
-              {working ? working.text : st?.sessionId ? `${st.turns} turn${st.turns === 1 ? '' : 's'} · ${fmtTokens(st.usage.inputTokens + st.usage.outputTokens)} tok` : 'not involved yet'}
-            </span>
-            {onOpenRole && st?.sessionId && (
-              <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => onOpenRole(r.id)} aria-label={`Open ${r.name}`}>Open</Button>
-            )}
-          </li>
-        )
-      })}
-    </ul>
-  )
-}
+export { fmtElapsed }
 
 /** Decided gates, newest last: "G-1 Requirements · approved". */
 function GateHistory({ gates }: { gates: CodeProcessGate[] }) {
@@ -161,37 +67,6 @@ function GateHistory({ gates }: { gates: CodeProcessGate[] }) {
   )
 }
 
-function Board({ run, onOpenFile }: { run: CodeProcessRun; onOpenFile?: (path: string) => void }) {
-  const restarted = restartedAttempts(run)
-  const awaiting: Record<string, string> = {}
-  for (const g of pendingGates(run)) if (g.item) awaiting[g.item] = g.id
-  const interrupts = interruptStates(run)
-  const cancelled = run.items.filter(it => it.status === 'cancelled')
-  if (run.items.length === 0) {
-    return <p className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-muted-foreground" data-testid="process-board-empty">The Orchestrator has not created work items yet.</p>
-  }
-  return (
-    <div className="space-y-2" data-testid="process-board">
-      {GROUPS.map(g => {
-        const items: CodeProcessItem[] = run.items.filter(it => g.statuses.includes(it.status))
-        if (items.length === 0) return null
-        return (
-          <section key={g.label} aria-label={g.label}>
-            <h3 className="mb-0.5 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">{g.label} · {items.length}</h3>
-            <ol className="divide-y divide-border rounded-lg border border-border px-3">
-              {items.map(it => <ProcessItemRow key={it.id} item={it} pack={run.pack} restartedAttempt={restarted[it.id]} interrupt={interrupts[it.id]} awaitingApproval={awaiting[it.id]} onOpenFile={onOpenFile} />)}
-            </ol>
-          </section>
-        )
-      })}
-      {cancelled.length > 0 && <CancelledGroup items={cancelled} run={run} />}
-    </div>
-  )
-}
-
-function fmtTokens(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n)
-}
 
 function StartForm({ sessionId, running, streaming, initial = '', onStarted }: { sessionId: string; running: boolean; streaming?: boolean; initial?: string; onStarted: () => void }) {
   const [request, setRequest] = useState(initial)
@@ -245,8 +120,6 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
   const [restart, setRestart] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
-  // When the view was last loaded (the recovered row's 10-minute window).
-  const [loadedAt, setLoadedAt] = useState(0)
   const onViewRef = useRef(onView)
   useEffect(() => { onViewRef.current = onView }, [onView])
 
@@ -254,7 +127,6 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
     try {
       const next = await getCodeProcess(sessionId)
       setView(next)
-      setLoadedAt(Date.now())
       setError(null)
       onViewRef.current?.(next)
     } catch (err) {
@@ -304,8 +176,11 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
     )
   }
   const run = view.run
+  const agentRun = run ? fromCodeRun(run) : null
   const gatesPending = pendingGates(run)
   const gatesDecided = (run?.gates ?? []).filter(g => g.status !== 'pending')
+  const awaiting: Record<string, string> = {}
+  for (const g of gatesPending) if (g.item) awaiting[g.item] = g.id
   const onGateDecided = (next: CodeProcessView) => {
     setView(next)
     onViewRef.current?.(next)
@@ -344,30 +219,30 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
             </p>
           </div>
 
-          {run.recoveredAt && loadedAt - new Date(run.recoveredAt).getTime() < PROCESS_RECOVERED_SHOW_MS && (() => {
-            const n = run.handoffs.filter(h => (h.status === 'pending' || h.status === 'running') && h.recoveries).length
-            return (
-              <p className="rounded-lg bg-muted px-3 py-2 text-muted-foreground" role="status" data-testid="process-recovered">
-                Recovered after a server restart{n > 0 ? ` · ${n} handoff${n === 1 ? '' : 's'} restarted` : ''}
-              </p>
-            )
-          })()}
-          {gatesPending.length > 0 && (run.status === 'running' || run.status === 'waiting_user') && (
-            <section aria-label="Needs your approval" className="space-y-2" data-testid="process-gates">
-              {gatesPending.map(g => (
-                <ProcessGateCard key={g.id} sessionId={sessionId} gate={g} onDecided={onGateDecided} onOpenFile={running ? onOpenFile : undefined} />
-              ))}
-            </section>
-          )}
-          {run.waitingUser && gatesPending.length === 0 && (
-            <p className="rounded-lg bg-primary/10 px-3 py-2 text-primary" role="status" data-testid="process-waiting-user">Waiting for your reply to the Orchestrator</p>
-          )}
-          {run.lastRefusal && (
-            <p className="text-[11px] text-muted-foreground" data-testid="process-last-refusal" title={run.lastRefusal.rule}>Last refused: {run.lastRefusal.reason}</p>
-          )}
-
-          <RolesStrip run={run} onOpenRole={onOpenRole} />
-          <Board run={run} onOpenFile={running ? onOpenFile : undefined} />
+          <ActivityBoard
+            run={agentRun}
+            leadLabel={CODE_LEAD_LABEL}
+            onOpenFile={running ? onOpenFile : undefined}
+            hideInterrupted
+            awaitingApproval={awaiting}
+            header={agentRun && (
+              <>
+                <RunStatusBar
+                  run={agentRun}
+                  leadLabel={CODE_LEAD_LABEL}
+                  waitingSlot={gatesPending.length > 0 && (run.status === 'running' || run.status === 'waiting_user') ? (
+                    <section aria-label="Needs your approval" className="space-y-2" data-testid="process-gates">
+                      {gatesPending.map(g => (
+                        <ProcessGateCard key={g.id} sessionId={sessionId} gate={g} onDecided={onGateDecided} onOpenFile={running ? onOpenFile : undefined} />
+                      ))}
+                    </section>
+                  ) : undefined}
+                />
+                <TeamStrip run={agentRun} onOpenRole={onOpenRole} />
+              </>
+            )}
+            emptyState={<p className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-muted-foreground" data-testid="process-board-empty">The Orchestrator has not created work items yet.</p>}
+          />
           {gatesDecided.length > 0 && <GateHistory gates={gatesDecided} />}
 
           <div className="space-y-2" data-testid="process-footer">

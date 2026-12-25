@@ -624,13 +624,6 @@ func decodeExitError(err error) (int, error) {
 // homeExecCommand resolves the immutable retained binding, never inferring it
 // from chat mode or HOME supplied by a caller.
 func (b *K8sBackend) homeExecCommand(ctx context.Context, id string, command []string, workDir string) ([]string, string, error) {
-	home, err := b.sessionBotHome(ctx, id, nil, true)
-	if err != nil {
-		return nil, "", err
-	}
-	if home != nil {
-		return sandbox.RetainedBotHomeCommand(command, workDir), "", nil
-	}
 	return overlayExecCommand(command, workDir)
 }
 
@@ -737,13 +730,6 @@ func sortStrings(s []string) {
 func (b *K8sBackend) runExecCommand(ctx context.Context, id string, managed *k8sComputeRun, command []string, dir string) ([]string, string, error) {
 	if managed == nil {
 		return b.homeExecCommand(ctx, id, command, dir)
-	}
-	home, err := b.sessionBotHome(ctx, id, nil, true)
-	if err != nil {
-		return nil, "", err
-	}
-	if home != nil && dir == "" {
-		dir = sandbox.DefaultSessionWorkspaceMount
 	}
 	command = sandbox.ManagedOverlayCommand(command)
 	return command, dir, nil

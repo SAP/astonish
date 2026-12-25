@@ -16,12 +16,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"google.golang.org/adk/model"
 	"google.golang.org/genai"
 
+	"github.com/SAP/astonish/pkg/agentteam"
 	"github.com/SAP/astonish/pkg/process"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -166,7 +166,8 @@ func defaultCodePackSource() process.PackSource {
 			src = append(src, codeDirPackSource{dir: dir})
 		}
 	}
-	return append(src, process.BuiltinSource{})
+	// Code Cloud delivers by pull request only.
+	return process.DeliverySource{Inner: append(src, process.BuiltinSource{}), Allow: []process.Delivery{process.DeliveryPR}}
 }
 
 var codePackIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
@@ -307,6 +308,64 @@ type codeProcessEnv struct {
 	// interrupt); progress samples a running role turn.
 	stopRole func(sessionID string)
 	progress func(ctx context.Context, run *process.Run, h *process.Handoff, sessionID string) process.HandoffProgress
+	// Agent-team adapters other than Code (Bots) set rs, prompts, appName
+	// and log; Code leaves them empty (the run lives on the binding).
+	rs      agentteam.RunStore
+	prompts agentteam.Prompts
+	appName string
+	log     string
+	// propose records a role proposal (scripted propose_role; Bots only).
+	propose func(ctx context.Context, spec process.RoleSpec) error
+	// orchWhileWorking lets the Orchestrator answer queued input while
+	// roles work (Bots).
+	orchWhileWorking bool
+	// activity is called when a turn starts (Bots: keeps the idle sweep
+	// from pausing a working Bot's container).
+	activity func()
+	// handoff and codeRequest run the scripted bot_handoff / code_request
+	// steps (Bots only).
+	handoff     func(ctx context.Context, bot, request string) error
+	codeRequest func(ctx context.Context, project, request string) error
+}
+
+func (e *codeProcessEnv) touch() {
+	if e.activity != nil {
+		e.activity()
+	}
+}
+
+// store is the env's run store.
+func (e *codeProcessEnv) store() agentteam.RunStore {
+	if e.rs != nil {
+		return e.rs
+	}
+	return codeRunStore{ps: e.ps}
+}
+
+// app is the session app namespace of the env's turns.
+func (e *codeProcessEnv) app() string {
+	if e.appName != "" {
+		return e.appName
+	}
+	return codeTurnAppName
+}
+
+// loadRun reads the current run (nil when none).
+func (e *codeProcessEnv) loadRun(ctx context.Context) (*process.Run, error) {
+	run, _, err := e.store().Load(ctx, e.sessionID)
+	return run, err
+}
+
+// loadRunRec reads the current run (the record is unused by callers that
+// only need the run).
+func (e *codeProcessEnv) loadRunRec(ctx context.Context) (*process.Run, struct{}, error) {
+	run, err := e.loadRun(ctx)
+	return run, struct{}{}, err
+}
+
+// updateRun applies fn with a compare-and-set write.
+func (e *codeProcessEnv) updateRun(ctx context.Context, fn func(*process.Run) (bool, error)) (*process.Run, error) {
+	return agentteam.Update(ctx, e.store(), e.sessionID, fn)
 }
 
 func codeExecScript(ctx context.Context, backend sandbox.Backend, sessionID, script string) (string, int, error) {
@@ -357,14 +416,8 @@ func codeProcessEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, e
 	backend := pool.GetBackend()
 	ws := codeWorkspace(pool)
 	env := &codeProcessEnv{ps: ps, sessionID: sessionID, project: codeBoundProject(r, sessionID)}
+	agentWorkspaceIO(env, backend, ws, sessionID)
 	abs := func(rel string) string { return strings.TrimRight(ws, "/") + "/" + strings.TrimLeft(rel, "/") }
-	env.read = func(ctx context.Context, rel string) (string, bool) {
-		out, code, err := codeExecScript(ctx, backend, sessionID, "f="+shellQuote(abs(rel))+`; [ -f "$f" ] || exit 3; head -c 65536 "$f"`)
-		if err != nil || code != 0 {
-			return "", false
-		}
-		return out, true
-	}
 	env.readDoc = func(ctx context.Context, rel string) (process.DocState, error) {
 		// Line 1: "<size> <sha256>" of the whole file, then its head.
 		script := "exec 2>/dev/null; f=" + shellQuote(abs(rel)) + `; [ -f "$f" ] || exit 3; s=$(wc -c < "$f") || exit 4; ` +
@@ -379,22 +432,6 @@ func codeProcessEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, e
 			return process.DocState{}, fmt.Errorf("read %s: exit %d", rel, code)
 		}
 		return codeParseDocRead(out)
-	}
-	env.write = func(ctx context.Context, rel, content string) error {
-		f := abs(rel)
-		dir := f[:strings.LastIndex(f, "/")]
-		out, code, err := codeExecScript(ctx, backend, sessionID, "mkdir -p "+shellQuote(dir)+" && printf '%s' "+shellQuote(content)+" > "+shellQuote(f))
-		if err == nil && code != 0 {
-			err = fmt.Errorf("write %s: %s", rel, strings.TrimSpace(out))
-		}
-		return err
-	}
-	env.appendLine = func(ctx context.Context, rel, line string) error {
-		out, code, err := codeExecScript(ctx, backend, sessionID, "printf '%s\\n' "+shellQuote(line)+" >> "+shellQuote(abs(rel)))
-		if err == nil && code != 0 {
-			err = fmt.Errorf("append %s: %s", rel, strings.TrimSpace(out))
-		}
-		return err
 	}
 	env.turn = func(spec codeTurnSpec) codeTurnResult { return codeRunTurn(tc, spec) }
 	env.roleSession = func(role *process.RoleSpec, existing string) (string, error) {
@@ -430,9 +467,14 @@ func codeProcessEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, e
 	}
 	env.deliver = func(ctx context.Context, run *process.Run) (string, error) {
 		if env.project == nil {
+			codeNotifyRequesters(ctx, sessionID, run, "")
 			return "", nil // standalone: delivered in the sandbox
 		}
-		return codeDeliverPR(ctx, r, backend, ws, sessionID, env.project, run)
+		url, err := codeDeliverPR(ctx, r, backend, ws, sessionID, env.project, run)
+		if err == nil {
+			codeNotifyRequesters(ctx, sessionID, run, url)
+		}
+		return url, err
 	}
 	return env, nil
 }
@@ -567,14 +609,31 @@ var (
 type codeDriverSlot struct {
 	again bool
 	tc    codeTurnContext
+	build codeEnvBuilder
+}
+
+// codeEnvBuilder builds the driver env of a main session.
+type codeEnvBuilder func(codeTurnContext, string) (*codeProcessEnv, error)
+
+// codeDriverActive reports whether this process drives sessionID's run.
+func codeDriverActive(sessionID string) bool {
+	codeDriversMu.Lock()
+	defer codeDriversMu.Unlock()
+	_, ok := codeDrivers[sessionID]
+	return ok
 }
 
 // codeDriveProcess drives the session's run until it rests, stops or is
 // delivered. It must only be started with a live user request's context.
 func codeDriveProcess(tc codeTurnContext, sessionID string) {
+	agentDriveWith(tc, sessionID, codeProcessEnvFor)
+}
+
+// agentDriveWith is codeDriveProcess for any adapter's env builder.
+func agentDriveWith(tc codeTurnContext, sessionID string, build codeEnvBuilder) {
 	codeDriversMu.Lock()
 	if slot, ok := codeDrivers[sessionID]; ok {
-		slot.again, slot.tc = true, tc
+		slot.again, slot.tc, slot.build = true, tc, build
 		codeDriversMu.Unlock()
 		return
 	}
@@ -582,14 +641,14 @@ func codeDriveProcess(tc codeTurnContext, sessionID string) {
 	codeDrivers[sessionID] = slot
 	codeDriversMu.Unlock()
 	for {
-		if env, err := codeProcessEnvFor(tc, sessionID); err != nil {
-			slog.Warn("code process: driver env", "session", sessionID, "error", err)
+		if env, err := build(tc, sessionID); err != nil {
+			slog.Warn("agent team: driver env", "session", sessionID, "error", err)
 		} else {
 			env.drive(tc.ctx)
 		}
 		codeDriversMu.Lock()
 		if slot.again {
-			slot.again, tc = false, slot.tc
+			slot.again, tc, build = false, slot.tc, slot.build
 			codeDriversMu.Unlock()
 			continue
 		}
@@ -614,423 +673,6 @@ func codeStartDriver(r *http.Request, sessionID string) bool {
 	}
 	go codeDriveProcess(newCodeTurnContext(r), sessionID)
 	return true
-}
-
-func (e *codeProcessEnv) drive(parent context.Context) {
-	if codeShuttingDown() {
-		// A lease taken for this pass (recovery, a user request) is
-		// released so another pod continues at its next sweep, not after
-		// the TTL.
-		_ = e.ps.ReleaseProcessLease(context.WithoutCancel(parent), e.sessionID, codeProcessOwner)
-		return
-	}
-	if err := e.ps.AcquireProcessLease(parent, e.sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)); err != nil {
-		return // another driver holds the run
-	}
-	// The pass stops as soon as the lease is lost (another pod took it) or
-	// cannot be renewed before it would expire, so two drivers never start
-	// turns for one run. Server shutdown stops it too.
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	stopOnShutdown := context.AfterFunc(codeShutdownCtx, cancel)
-	defer stopOnShutdown()
-	stop := make(chan struct{})
-	go func() {
-		t := time.NewTicker(codeProcessLeaseRenew)
-		defer t.Stop()
-		held := time.Now()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-t.C:
-				err := e.ps.AcquireProcessLease(ctx, e.sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL))
-				switch {
-				case err == nil:
-					held = time.Now()
-				case errors.Is(err, store.ErrCodeProcessLeased):
-					slog.Warn("code process: lease taken over; stopping", "session", e.sessionID)
-					cancel()
-					return
-				case time.Since(held)+codeProcessLeaseRenew >= codeProcessLeaseTTL:
-					slog.Warn("code process: lease renewal failing; stopping", "session", e.sessionID, "error", err)
-					cancel()
-					return
-				}
-			}
-		}
-	}()
-	results := make(chan string, 64)
-	inFlight := 0
-	defer func() {
-		// On shutdown the lease is released at once (role turns still in
-		// flight write only to the buffered channel); otherwise every
-		// started turn is waited for first.
-		for ; inFlight > 0 && !codeShuttingDown(); inFlight-- {
-			<-results
-		}
-		close(stop)
-		_ = e.ps.ReleaseProcessLease(context.WithoutCancel(parent), e.sessionID, codeProcessOwner)
-	}()
-	defer func() {
-		if p := recover(); p != nil {
-			slog.Error("code process: driver panic", "session", e.sessionID, "panic", fmt.Sprint(p))
-			_, _, _ = codeUpdateRun(context.WithoutCancel(ctx), e.ps, e.sessionID, func(run *process.Run) (bool, error) {
-				return run.Interrupt("the process driver crashed") == nil, nil
-			})
-		}
-	}()
-	// Work left in flight by a driver that died is recovered: saved reports
-	// are applied, cut-off turns re-run, an Orchestrator turn is repeated.
-	_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(run *process.Run) (bool, error) {
-		return run.Status == process.RunRunning && run.Recover(time.Now()).Any(), nil
-	})
-	orchTurns, stuck := 0, 0
-	for {
-		if ctx.Err() != nil {
-			return // lease lost or shutting down: leave the run as it is
-		}
-		run, _, err := codeLoadRun(ctx, e.ps, e.sessionID)
-		if err != nil || run == nil || run.Status != process.RunRunning {
-			return
-		}
-		if run.GateSyncNeeded() {
-			e.syncGatesIfNeeded(ctx, run)
-			if run, _, err = codeLoadRun(ctx, e.ps, e.sessionID); err != nil || run == nil || run.Status != process.RunRunning {
-				return
-			}
-		}
-		// Start every pending handoff the rules allow now.
-		for _, h := range run.PendingHandoffs() {
-			if e.startHandoff(ctx, h.ID, results) {
-				inFlight++
-				stuck = 0
-			}
-		}
-		if inFlight > 0 {
-			select {
-			case <-results:
-				inFlight--
-			case <-ctx.Done():
-				return
-			}
-			continue
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		run, _, err = codeLoadRun(ctx, e.ps, e.sessionID)
-		if err != nil || run == nil || run.Status != process.RunRunning {
-			return
-		}
-		if run.DeliverRequested {
-			e.doDeliver(ctx)
-			continue
-		}
-		if len(run.PendingGates()) > 0 && !codeOrchestratorDue(run) {
-			// Work waits for the user's approval: rest quietly (the gate
-			// card asks the user; no "cannot start" notices).
-			_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-				if cur.Status != process.RunRunning || len(cur.PendingGates()) == 0 || codeOrchestratorDue(cur) {
-					return false, nil
-				}
-				cur.Rest(time.Now())
-				return true, nil
-			})
-			if cur, _, _ := codeLoadRun(ctx, e.ps, e.sessionID); cur != nil && cur.Status == process.RunRunning {
-				continue
-			}
-			return
-		}
-		if len(run.PendingHandoffs()) > 0 && !codeOrchestratorDue(run) {
-			// Pending but not startable with nothing running: tell the
-			// Orchestrator rather than spin, and after a few tries wait for
-			// the user instead of spending more turns.
-			stuck++
-			if stuck > codeProcessStuckNotices {
-				_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-					cur.Notices = append(cur.Notices, "Handoffs still cannot start; waiting for the user.")
-					return cur.WaitUser() == nil, nil
-				})
-				return
-			}
-			_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-				cur.Notices = append(cur.Notices, "Some handoffs could not start; check the board.")
-				return true, nil
-			})
-			continue
-		}
-		if !codeOrchestratorDue(run) {
-			_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-				if cur.Status != process.RunRunning || codeOrchestratorDue(cur) || len(cur.PendingHandoffs()) > 0 {
-					return false, nil
-				}
-				cur.Rest(time.Now())
-				return true, nil
-			})
-			if cur, _, _ := codeLoadRun(ctx, e.ps, e.sessionID); cur != nil && cur.Status == process.RunRunning {
-				continue
-			}
-			return
-		}
-		if orchTurns >= codeProcessOrchTurnMax || run.OrchTurns >= codeProcessRunOrchTurnMax {
-			_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-				return cur.Fail("the Orchestrator took too many turns without finishing", time.Now()) == nil, nil
-			})
-			return
-		}
-		orchTurns++
-		if !e.orchestratorTurn(ctx, run) {
-			return
-		}
-	}
-}
-
-// codeOrchestratorDue reports whether the Orchestrator has something new.
-func codeOrchestratorDue(run *process.Run) bool {
-	return run.OrchPending || len(run.UnseenResults()) > 0 || len(run.Inbox) > 0 || len(run.Notices) > 0
-}
-
-// startHandoff marks a pending handoff running and starts its role turn.
-func (e *codeProcessEnv) startHandoff(ctx context.Context, id string, results chan<- string) bool {
-	attempt, epoch := 0, 0
-	msg := ""
-	run, _, err := codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-		attempt = 0
-		if cur.Status != process.RunRunning || cur.StartHandoff(id, time.Now()) != nil {
-			return false, nil
-		}
-		h := cur.Handoff(id)
-		attempt, epoch = h.Attempt, cur.Epoch
-		// The message carries an Orchestrator correction once: build it,
-		// then clear the correction in the same write.
-		msg = codeHandoffMessage(cur, h)
-		h.Redirect, h.GateFeedback = "", ""
-		return true, nil
-	})
-	if err != nil || run == nil || attempt == 0 {
-		return false
-	}
-	go func() {
-		defer func() {
-			if p := recover(); p != nil && !codeShuttingDown() {
-				slog.Error("code process: role turn panic", "session", e.sessionID, "handoff", id, "panic", fmt.Sprint(p))
-				// Never leave the handoff running: fail it so the
-				// Orchestrator hears about it.
-				e.finishHandoff(context.WithoutCancel(ctx), id, run.Handoff(id).Role, attempt, epoch, "the role turn crashed", process.Usage{}, nil)
-			}
-			results <- id
-		}()
-		e.runRole(ctx, run, id, attempt, epoch, msg)
-	}()
-	return true
-}
-
-// runRole runs one role turn for a handoff and finishes the handoff.
-func (e *codeProcessEnv) runRole(ctx context.Context, run *process.Run, id string, attempt, epoch int, msg string) {
-	h := run.Handoff(id)
-	role := run.Pack.Role(h.Role)
-	turnCtx, cancelTurn := context.WithCancel(ctx)
-	defer cancelTurn()
-	var stopped atomic.Bool
-	finish := func(reason string, usage process.Usage, rep *process.Report) {
-		cancelTurn()
-		if codeShuttingDown() {
-			// Cut off by shutdown: neither finished nor failed. The handoff
-			// stays running (with any report the role already submitted)
-			// for Recover on the pod that picks the run up.
-			return
-		}
-		if stopped.Load() || e.stopRequested(ctx, id, attempt) {
-			// The Orchestrator interrupted this turn: apply its request (a
-			// report the role already submitted still wins).
-			e.applyInterrupt(ctx, id, h.Role, attempt, epoch, usage, rep)
-			return
-		}
-		e.finishHandoff(ctx, id, h.Role, attempt, epoch, reason, usage, rep)
-	}
-	if role == nil {
-		finish("unknown role "+string(h.Role), process.Usage{}, nil)
-		return
-	}
-	existing := ""
-	if rs := run.Roles[h.Role]; rs != nil {
-		existing = rs.SessionID
-	}
-	sid, err := e.roleSession(role, existing)
-	if err != nil {
-		finish("could not open the "+role.Name+" session: "+err.Error(), process.Usage{}, nil)
-		return
-	}
-	if sid != existing {
-		_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-			rs := cur.Role(h.Role)
-			if rs == nil || rs.SessionID == sid {
-				return false, nil
-			}
-			rs.SessionID = sid
-			return true, nil
-		})
-	}
-	if msg == "" {
-		msg = codeHandoffMessage(run, h)
-	}
-	go e.watchRole(turnCtx, run, id, attempt, sid, cancelTurn, &stopped)
-	if run.Scripted {
-		rep, err := e.scriptedRole(turnCtx, run, h, sid, msg)
-		reason := ""
-		if err != nil {
-			reason = err.Error()
-		}
-		if err != nil && stopped.Load() {
-			rep = nil // cut off by the Orchestrator: no scripted report
-		}
-		if err == nil && rep != nil && codeCrashAfterReportRole != "" && codeCrashAfterReportRole == h.Role {
-			// Test knob: save the report like role_report does, then die
-			// before it is applied.
-			_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-				return cur.SubmitReport(id, attempt, *rep) == nil, nil
-			})
-			slog.Warn("code process: test crash after report", "session", e.sessionID, "handoff", id)
-			codeCrashExit()
-			return
-		}
-		finish(reason, process.Usage{}, rep)
-		return
-	}
-	spec := codeTurnSpec{
-		SessionID: sid, MainSessionID: e.sessionID, Role: h.Role, Handoff: id, Attempt: attempt,
-		Message: msg, Kind: codeTurnNormal, SystemContext: codeRoleSystemContext(run, role), Model: role.Model,
-	}
-	turn := e.turn(spec)
-	reason := ""
-	if turn.Err != nil {
-		reason = "the " + role.Name + " turn failed: " + turn.Err.Error()
-	}
-	finish(reason, turn.Usage, nil)
-}
-
-// watchRole runs alongside a role turn: it stops the turn as soon as the
-// Orchestrator asks for it (a stop request on the handoff, set by any pod),
-// and samples the turn's progress for process_status.
-func (e *codeProcessEnv) watchRole(ctx context.Context, run *process.Run, id string, attempt int, sid string, cancelTurn func(), stopped *atomic.Bool) {
-	poll := time.NewTicker(codeProcessInterruptPoll)
-	defer poll.Stop()
-	lastProgress := time.Time{}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-poll.C:
-		}
-		cur, _, err := codeLoadRun(ctx, e.ps, e.sessionID)
-		if err != nil || cur == nil {
-			continue
-		}
-		h := cur.Handoff(id)
-		if h == nil || h.Status != process.HandoffRunning || h.Attempt != attempt {
-			return
-		}
-		if h.StopRequest != nil {
-			stopped.Store(true)
-			cancelTurn()
-			if e.stopRole != nil {
-				e.stopRole(sid)
-			}
-			return
-		}
-		if e.progress != nil && time.Since(lastProgress) >= codeProcessProgressEvery {
-			lastProgress = time.Now()
-			p := e.progress(ctx, cur, h, sid)
-			_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(r *process.Run) (bool, error) {
-				return r.SetProgress(id, attempt, p), nil
-			})
-		}
-	}
-}
-
-// stopRequested reports whether the Orchestrator asked to interrupt this
-// attempt.
-func (e *codeProcessEnv) stopRequested(ctx context.Context, id string, attempt int) bool {
-	run, _, err := codeLoadRun(context.WithoutCancel(ctx), e.ps, e.sessionID)
-	if err != nil || run == nil {
-		return false
-	}
-	h := run.Handoff(id)
-	return h != nil && h.Status == process.HandoffRunning && h.Attempt == attempt && h.StopRequest != nil
-}
-
-// applyInterrupt resolves the Orchestrator's stop request for a turn that
-// ended. A report given by a scripted turn is submitted first, so it wins.
-func (e *codeProcessEnv) applyInterrupt(ctx context.Context, id string, roleID process.RoleID, attempt, epoch int, usage process.Usage, rep *process.Report) {
-	docs := e.gateDocsNow(ctx)
-	_, _, err := codeUpdateRun(context.WithoutCancel(ctx), e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-		if cur.Epoch != epoch {
-			return false, nil
-		}
-		ch := cur.Handoff(id)
-		if ch == nil || ch.Status != process.HandoffRunning || ch.Attempt != attempt {
-			return false, nil
-		}
-		if rep != nil && ch.Pending == nil {
-			_ = cur.SubmitReport(id, attempt, *rep)
-		}
-		if _, err := cur.ApplyInterrupt(id, attempt, time.Now()); err != nil {
-			if ferr := cur.FailHandoff(id, "the report could not be applied: "+err.Error(), time.Now()); ferr != nil {
-				return false, nil
-			}
-		}
-		codeSyncGates(cur, docs)
-		cur.AddUsage(roleID, usage)
-		return true, nil
-	})
-	if err != nil {
-		slog.Error("code process: apply interrupt", "session", e.sessionID, "handoff", id, "error", err)
-	}
-}
-
-// finishHandoff ends a running handoff attempt: the submitted (or given)
-// report is applied, or the handoff fails with reason. A report that cannot
-// be applied fails the handoff instead of leaving it running.
-func (e *codeProcessEnv) finishHandoff(ctx context.Context, id string, roleID process.RoleID, attempt, epoch int, reason string, usage process.Usage, rep *process.Report) {
-	docs := e.gateDocsNow(ctx)
-	_, _, err := codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-		if cur.Epoch != epoch {
-			return false, nil
-		}
-		ch := cur.Handoff(id)
-		if ch == nil || ch.Status != process.HandoffRunning || ch.Attempt != attempt {
-			return false, nil
-		}
-		why := reason
-		if rep != nil && why == "" {
-			if err := cur.SubmitReport(id, attempt, *rep); err != nil {
-				why = "invalid report: " + err.Error()
-			}
-		}
-		before, _ := json.Marshal(cur)
-		if _, err := cur.FinishHandoff(id, attempt, why, time.Now()); err != nil {
-			// The report could not be applied (e.g. a finding the pack
-			// cannot turn into an item): drop any partial change and fail
-			// the attempt instead.
-			if restored, derr := process.DecodeRun(before); derr == nil {
-				*cur = *restored
-			}
-			ch = cur.Handoff(id)
-			if ch == nil || ch.Status != process.HandoffRunning {
-				return false, nil
-			}
-			if ferr := cur.FailHandoff(id, "the report could not be applied: "+err.Error(), time.Now()); ferr != nil {
-				return false, nil
-			}
-		}
-		codeSyncGates(cur, docs)
-		cur.AddUsage(roleID, usage)
-		return true, nil
-	})
-	if err != nil {
-		slog.Error("code process: finish handoff", "session", e.sessionID, "handoff", id, "error", err)
-	}
 }
 
 // codeGateDocs is the result of reading a run's gated documents: none
@@ -1098,7 +740,7 @@ func (e *codeProcessEnv) readGateDocs(ctx context.Context, run *process.Run) cod
 // gateDocsNow loads the run and reads its gated documents (outside the
 // compare-and-set: the role's turn is over, so they are final).
 func (e *codeProcessEnv) gateDocsNow(ctx context.Context) codeGateDocs {
-	run, _, err := codeLoadRun(context.WithoutCancel(ctx), e.ps, e.sessionID)
+	run, err := e.loadRun(context.WithoutCancel(ctx))
 	if err != nil {
 		return codeGateDocs{needed: true, err: err}
 	}
@@ -1116,93 +758,13 @@ func (e *codeProcessEnv) syncGatesIfNeeded(ctx context.Context, run *process.Run
 	if d.err != nil {
 		return
 	}
-	_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
+	_, _ = e.updateRun(ctx, func(cur *process.Run) (bool, error) {
 		if !cur.Status.Open() || !cur.GateSyncNeeded() {
 			return false, nil
 		}
 		codeSyncGates(cur, d)
 		return true, nil
 	})
-}
-
-func (e *codeProcessEnv) doDeliver(ctx context.Context) {
-	run, _, err := codeLoadRun(ctx, e.ps, e.sessionID)
-	if err != nil || run == nil {
-		return
-	}
-	url, derr := e.deliver(ctx, run)
-	if codeShuttingDown() {
-		return // delivery is re-run after recovery (the PR is reused)
-	}
-	_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-		if cur.Status != process.RunRunning || !cur.DeliverRequested {
-			return false, nil
-		}
-		if derr != nil {
-			cur.DeliverRequested = false
-			cur.Notices = append(cur.Notices, "Delivery failed: "+derr.Error())
-			return true, nil
-		}
-		return cur.MarkDelivered(url, time.Now()) == nil, nil
-	})
-}
-
-// orchestratorTurn runs one Orchestrator turn about everything new. It
-// returns false when the driver should stop.
-func (e *codeProcessEnv) orchestratorTurn(ctx context.Context, run *process.Run) bool {
-	var seen []string
-	for _, h := range run.UnseenResults() {
-		seen = append(seen, h.ID)
-	}
-	inbox, notices, first := len(run.Inbox), len(run.Notices), run.OrchPending
-	msg := codeOrchestratorMessage(run)
-	epoch := run.Epoch
-	// The turn's inputs are recorded, not consumed: they are consumed when
-	// the turn ends (EndOrchTurn), so a turn cut off by a restart is
-	// repeated with the same inputs.
-	_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-		if cur.Epoch != epoch {
-			return false, nil
-		}
-		cur.BeginOrchTurn(seen, inbox, notices)
-		if first {
-			cur.OrchPending = false
-		}
-		cur.OrchTurns++
-		return true, nil
-	})
-	var turn codeTurnResult
-	if run.Scripted {
-		turn = e.scriptedOrchestrator(ctx, msg)
-	} else {
-		spec := codeTurnSpec{SessionID: e.sessionID, MainSessionID: e.sessionID, Message: msg, Kind: codeTurnNormal}
-		for try := 0; ; try++ {
-			turn = e.turn(spec)
-			if !errors.Is(turn.Err, errCodeTurnBusy) || try >= codeProcessBusyTries {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return false
-			case <-time.After(codeProcessBusyWait):
-			}
-		}
-	}
-	if codeShuttingDown() {
-		return false // the turn is repeated after recovery
-	}
-	cur, _, err := codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
-		if cur.Epoch == epoch {
-			cur.EndOrchTurn()
-		}
-		cur.AddUsage("", turn.Usage)
-		if turn.Err != nil && cur.Status == process.RunRunning && cur.Epoch == epoch {
-			cur.Error = "Orchestrator turn failed: " + turn.Err.Error()
-			cur.Rest(time.Now())
-		}
-		return true, nil
-	})
-	return err == nil && cur != nil && cur.Status == process.RunRunning
 }
 
 // --- prompts -----------------------------------------------------------------
@@ -1382,14 +944,20 @@ const codeInterruptedNote = "**Note:** your previous attempt at this handoff was
 
 // codeHandoffMessage is the user-role message of a role turn.
 func codeHandoffMessage(run *process.Run, h *process.Handoff) string {
+	return teamHandoffMessage(run, h, codeRedirectNote, codeInterruptedNote)
+}
+
+// teamHandoffMessage renders a handoff message with an adapter's notes for
+// a redirected or restarted handoff.
+func teamHandoffMessage(run *process.Run, h *process.Handoff, redirectNote func(string) string, interruptedNote string) string {
 	var b strings.Builder
 	switch {
 	case h.GateFeedback != "":
 		b.WriteString(codeGateFeedbackNote(run, h) + "\n\n")
 	case h.Redirect != "":
-		b.WriteString(codeRedirectNote(h.Redirect) + "\n\n")
+		b.WriteString(redirectNote(h.Redirect) + "\n\n")
 	case h.Interrupted:
-		b.WriteString(codeInterruptedNote + "\n\n")
+		b.WriteString(interruptedNote + "\n\n")
 	}
 	fmt.Fprintf(&b, "**Orchestrator → %s** · %s\n\n", run.Pack.RoleName(h.Role), strings.Join(h.Items, ", "))
 	if h.Text != "" {

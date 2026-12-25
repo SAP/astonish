@@ -48,6 +48,9 @@ type Item struct {
 	// Interrupts counts how often the Orchestrator interrupted this item's
 	// handoffs (interrupt_limit).
 	Interrupts int `json:"interrupts,omitempty"`
+	// External is set on items whose work happens outside the team (another
+	// Bot, a Code Cloud run); they have no owner role and are never assigned.
+	External *ExternalRef `json:"external,omitempty"`
 	// DoneSeq orders completions within the run (0 while not done).
 	DoneSeq   int       `json:"doneSeq,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -122,9 +125,19 @@ type Report struct {
 	Questions []Question   `json:"questions,omitempty"`
 	Findings  []Finding    `json:"findings,omitempty"`
 	Verdict   Verdict      `json:"verdict,omitempty"`
-	Docs      []string     `json:"docs,omitempty"`
+	// Docs names the documents the role wrote (bare file names in the
+	// pack's artifacts folder). The JSON key stays "docs" for compatibility.
+	Docs []string `json:"docs,omitempty"`
 	// Risk is the risk the role assessed (risk-based gates read it).
 	Risk RiskLevel `json:"risk,omitempty"`
+	// Artifacts are named outputs of the turn (optional, additive to Docs).
+	Artifacts []ArtifactRef `json:"artifacts,omitempty"`
+}
+
+// ArtifactRef is one named output of a role turn.
+type ArtifactRef struct {
+	Name string `json:"name"`
+	Path string `json:"path,omitempty"`
 }
 
 // Handoff is one assignment of items to a role, and its result.
@@ -210,7 +223,7 @@ func (r *Run) CreateItem(kind KindID, title, detail string, owner RoleID, parent
 		return nil, errors.New("an item needs a title")
 	}
 	switch {
-	case k.Clarification:
+	case k.Clarification || k.AnyOwner:
 		if owner == "" {
 			return nil, fmt.Errorf("%s items need an owner role", k.ID)
 		}
@@ -410,6 +423,11 @@ func (r *Run) ValidateReport(h *Handoff, rep Report) error {
 			return fmt.Errorf("docs[%d]: %q is not a bare file name in the feature folder", i, d)
 		}
 	}
+	for i, a := range rep.Artifacts {
+		if !fileNameRe.MatchString(a.Name) {
+			return fmt.Errorf("artifacts[%d].name: %q is not a bare file name in %s", i, a.Name, r.Pack.ArtifactsDir())
+		}
+	}
 	for i, q := range rep.Questions {
 		if r.Pack.Role(q.Topic) == nil {
 			return fmt.Errorf("questions[%d].topic: unknown role %q", i, q.Topic)
@@ -524,6 +542,11 @@ func (r *Run) ApplyReport(handoffID string, rep Report, now time.Time) ([]Item, 
 		}
 		k := r.Pack.Kind(it.Kind)
 		docs := append([]string(nil), rep.Docs...)
+		for _, a := range rep.Artifacts {
+			if !containsString(docs, a.Name) {
+				docs = append(docs, a.Name)
+			}
+		}
 		if len(docs) == 0 && k != nil && k.Produces != "" && rep.Status != ReportBlocked {
 			docs = []string{k.Produces}
 		}
@@ -639,7 +662,9 @@ func (r *Run) CancelItems(ids []string, reason string, now time.Time) error {
 		switch it.Status {
 		case ItemOpen, ItemBlocked, ItemAssigned:
 		case ItemActive:
-			return &RuleError{Rule: "board", Reason: fmt.Sprintf("%s is being worked on; wait for its handoff or pause the run", id)}
+			if it.External == nil {
+				return &RuleError{Rule: "board", Reason: fmt.Sprintf("%s is being worked on; wait for its handoff or pause the run", id)}
+			}
 		default:
 			return &RuleError{Rule: "board", Reason: fmt.Sprintf("%s is already %s", id, it.Status)}
 		}
@@ -647,7 +672,7 @@ func (r *Run) CancelItems(ids []string, reason string, now time.Time) error {
 	cancelled := map[string]bool{}
 	var cancel func(it *Item)
 	cancel = func(it *Item) {
-		if cancelled[it.ID] || it.Status.Closed() || it.Status == ItemActive {
+		if cancelled[it.ID] || it.Status.Closed() || (it.Status == ItemActive && it.External == nil) {
 			return
 		}
 		it.Status, it.Answer, it.UpdatedAt = ItemCancelled, "cancelled: "+reason, now
@@ -813,4 +838,13 @@ func (r *Run) refused(e *RuleError) {
 	if len(r.Refusals) > maxRefusals {
 		r.Refusals = r.Refusals[len(r.Refusals)-maxRefusals:]
 	}
+}
+
+func containsString(xs []string, x string) bool {
+	for _, y := range xs {
+		if y == x {
+			return true
+		}
+	}
+	return false
 }

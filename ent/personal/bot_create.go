@@ -12,11 +12,6 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/SAP/astonish/ent/personal/bot"
-	"github.com/SAP/astonish/ent/personal/botapproval"
-	"github.com/SAP/astonish/ent/personal/botgoal"
-	"github.com/SAP/astonish/ent/personal/botoutbox"
-	"github.com/SAP/astonish/ent/personal/botrun"
-	"github.com/SAP/astonish/ent/personal/botversion"
 	"github.com/google/uuid"
 )
 
@@ -28,7 +23,7 @@ type BotCreate struct {
 }
 
 // SetOwnerID sets the "owner_id" field.
-func (_c *BotCreate) SetOwnerID(v uuid.UUID) *BotCreate {
+func (_c *BotCreate) SetOwnerID(v string) *BotCreate {
 	_c.mutation.SetOwnerID(v)
 	return _c
 }
@@ -36,6 +31,48 @@ func (_c *BotCreate) SetOwnerID(v uuid.UUID) *BotCreate {
 // SetName sets the "name" field.
 func (_c *BotCreate) SetName(v string) *BotCreate {
 	_c.mutation.SetName(v)
+	return _c
+}
+
+// SetDescription sets the "description" field.
+func (_c *BotCreate) SetDescription(v string) *BotCreate {
+	_c.mutation.SetDescription(v)
+	return _c
+}
+
+// SetNillableDescription sets the "description" field if the given value is not nil.
+func (_c *BotCreate) SetNillableDescription(v *string) *BotCreate {
+	if v != nil {
+		_c.SetDescription(*v)
+	}
+	return _c
+}
+
+// SetSessionID sets the "session_id" field.
+func (_c *BotCreate) SetSessionID(v string) *BotCreate {
+	_c.mutation.SetSessionID(v)
+	return _c
+}
+
+// SetNillableSessionID sets the "session_id" field if the given value is not nil.
+func (_c *BotCreate) SetNillableSessionID(v *string) *BotCreate {
+	if v != nil {
+		_c.SetSessionID(*v)
+	}
+	return _c
+}
+
+// SetPackID sets the "pack_id" field.
+func (_c *BotCreate) SetPackID(v string) *BotCreate {
+	_c.mutation.SetPackID(v)
+	return _c
+}
+
+// SetNillablePackID sets the "pack_id" field if the given value is not nil.
+func (_c *BotCreate) SetNillablePackID(v *string) *BotCreate {
+	if v != nil {
+		_c.SetPackID(*v)
+	}
 	return _c
 }
 
@@ -53,166 +90,30 @@ func (_c *BotCreate) SetNillableStatus(v *bot.Status) *BotCreate {
 	return _c
 }
 
-// SetRevision sets the "revision" field.
-func (_c *BotCreate) SetRevision(v int64) *BotCreate {
-	_c.mutation.SetRevision(v)
+// SetAvatar sets the "avatar" field.
+func (_c *BotCreate) SetAvatar(v string) *BotCreate {
+	_c.mutation.SetAvatar(v)
 	return _c
 }
 
-// SetNillableRevision sets the "revision" field if the given value is not nil.
-func (_c *BotCreate) SetNillableRevision(v *int64) *BotCreate {
+// SetNillableAvatar sets the "avatar" field if the given value is not nil.
+func (_c *BotCreate) SetNillableAvatar(v *string) *BotCreate {
 	if v != nil {
-		_c.SetRevision(*v)
+		_c.SetAvatar(*v)
 	}
 	return _c
 }
 
-// SetVersion sets the "version" field.
-func (_c *BotCreate) SetVersion(v int64) *BotCreate {
-	_c.mutation.SetVersion(v)
+// SetPinned sets the "pinned" field.
+func (_c *BotCreate) SetPinned(v bool) *BotCreate {
+	_c.mutation.SetPinned(v)
 	return _c
 }
 
-// SetNillableVersion sets the "version" field if the given value is not nil.
-func (_c *BotCreate) SetNillableVersion(v *int64) *BotCreate {
+// SetNillablePinned sets the "pinned" field if the given value is not nil.
+func (_c *BotCreate) SetNillablePinned(v *bool) *BotCreate {
 	if v != nil {
-		_c.SetVersion(*v)
-	}
-	return _c
-}
-
-// SetSchemaVersion sets the "schema_version" field.
-func (_c *BotCreate) SetSchemaVersion(v int) *BotCreate {
-	_c.mutation.SetSchemaVersion(v)
-	return _c
-}
-
-// SetNillableSchemaVersion sets the "schema_version" field if the given value is not nil.
-func (_c *BotCreate) SetNillableSchemaVersion(v *int) *BotCreate {
-	if v != nil {
-		_c.SetSchemaVersion(*v)
-	}
-	return _c
-}
-
-// SetHomeSessionID sets the "home_session_id" field.
-func (_c *BotCreate) SetHomeSessionID(v string) *BotCreate {
-	_c.mutation.SetHomeSessionID(v)
-	return _c
-}
-
-// SetHomeBinding sets the "home_binding" field.
-func (_c *BotCreate) SetHomeBinding(v map[string]interface{}) *BotCreate {
-	_c.mutation.SetHomeBinding(v)
-	return _c
-}
-
-// SetCreateKey sets the "create_key" field.
-func (_c *BotCreate) SetCreateKey(v string) *BotCreate {
-	_c.mutation.SetCreateKey(v)
-	return _c
-}
-
-// SetLastSeq sets the "last_seq" field.
-func (_c *BotCreate) SetLastSeq(v int64) *BotCreate {
-	_c.mutation.SetLastSeq(v)
-	return _c
-}
-
-// SetNillableLastSeq sets the "last_seq" field if the given value is not nil.
-func (_c *BotCreate) SetNillableLastSeq(v *int64) *BotCreate {
-	if v != nil {
-		_c.SetLastSeq(*v)
-	}
-	return _c
-}
-
-// SetFence sets the "fence" field.
-func (_c *BotCreate) SetFence(v int64) *BotCreate {
-	_c.mutation.SetFence(v)
-	return _c
-}
-
-// SetNillableFence sets the "fence" field if the given value is not nil.
-func (_c *BotCreate) SetNillableFence(v *int64) *BotCreate {
-	if v != nil {
-		_c.SetFence(*v)
-	}
-	return _c
-}
-
-// SetActiveRunID sets the "active_run_id" field.
-func (_c *BotCreate) SetActiveRunID(v uuid.UUID) *BotCreate {
-	_c.mutation.SetActiveRunID(v)
-	return _c
-}
-
-// SetNillableActiveRunID sets the "active_run_id" field if the given value is not nil.
-func (_c *BotCreate) SetNillableActiveRunID(v *uuid.UUID) *BotCreate {
-	if v != nil {
-		_c.SetActiveRunID(*v)
-	}
-	return _c
-}
-
-// SetLeaseExpiresAt sets the "lease_expires_at" field.
-func (_c *BotCreate) SetLeaseExpiresAt(v time.Time) *BotCreate {
-	_c.mutation.SetLeaseExpiresAt(v)
-	return _c
-}
-
-// SetNillableLeaseExpiresAt sets the "lease_expires_at" field if the given value is not nil.
-func (_c *BotCreate) SetNillableLeaseExpiresAt(v *time.Time) *BotCreate {
-	if v != nil {
-		_c.SetLeaseExpiresAt(*v)
-	}
-	return _c
-}
-
-// SetData sets the "data" field.
-func (_c *BotCreate) SetData(v map[string]interface{}) *BotCreate {
-	_c.mutation.SetData(v)
-	return _c
-}
-
-// SetDeletedAt sets the "deleted_at" field.
-func (_c *BotCreate) SetDeletedAt(v time.Time) *BotCreate {
-	_c.mutation.SetDeletedAt(v)
-	return _c
-}
-
-// SetNillableDeletedAt sets the "deleted_at" field if the given value is not nil.
-func (_c *BotCreate) SetNillableDeletedAt(v *time.Time) *BotCreate {
-	if v != nil {
-		_c.SetDeletedAt(*v)
-	}
-	return _c
-}
-
-// SetPurgeAfter sets the "purge_after" field.
-func (_c *BotCreate) SetPurgeAfter(v time.Time) *BotCreate {
-	_c.mutation.SetPurgeAfter(v)
-	return _c
-}
-
-// SetNillablePurgeAfter sets the "purge_after" field if the given value is not nil.
-func (_c *BotCreate) SetNillablePurgeAfter(v *time.Time) *BotCreate {
-	if v != nil {
-		_c.SetPurgeAfter(*v)
-	}
-	return _c
-}
-
-// SetCleanupComplete sets the "cleanup_complete" field.
-func (_c *BotCreate) SetCleanupComplete(v bool) *BotCreate {
-	_c.mutation.SetCleanupComplete(v)
-	return _c
-}
-
-// SetNillableCleanupComplete sets the "cleanup_complete" field if the given value is not nil.
-func (_c *BotCreate) SetNillableCleanupComplete(v *bool) *BotCreate {
-	if v != nil {
-		_c.SetCleanupComplete(*v)
+		_c.SetPinned(*v)
 	}
 	return _c
 }
@@ -259,81 +160,6 @@ func (_c *BotCreate) SetNillableID(v *uuid.UUID) *BotCreate {
 	return _c
 }
 
-// AddVersionIDs adds the "versions" edge to the BotVersion entity by IDs.
-func (_c *BotCreate) AddVersionIDs(ids ...uuid.UUID) *BotCreate {
-	_c.mutation.AddVersionIDs(ids...)
-	return _c
-}
-
-// AddVersions adds the "versions" edges to the BotVersion entity.
-func (_c *BotCreate) AddVersions(v ...*BotVersion) *BotCreate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _c.AddVersionIDs(ids...)
-}
-
-// AddGoalIDs adds the "goals" edge to the BotGoal entity by IDs.
-func (_c *BotCreate) AddGoalIDs(ids ...uuid.UUID) *BotCreate {
-	_c.mutation.AddGoalIDs(ids...)
-	return _c
-}
-
-// AddGoals adds the "goals" edges to the BotGoal entity.
-func (_c *BotCreate) AddGoals(v ...*BotGoal) *BotCreate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _c.AddGoalIDs(ids...)
-}
-
-// AddRunIDs adds the "runs" edge to the BotRun entity by IDs.
-func (_c *BotCreate) AddRunIDs(ids ...uuid.UUID) *BotCreate {
-	_c.mutation.AddRunIDs(ids...)
-	return _c
-}
-
-// AddRuns adds the "runs" edges to the BotRun entity.
-func (_c *BotCreate) AddRuns(v ...*BotRun) *BotCreate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _c.AddRunIDs(ids...)
-}
-
-// AddApprovalIDs adds the "approvals" edge to the BotApproval entity by IDs.
-func (_c *BotCreate) AddApprovalIDs(ids ...uuid.UUID) *BotCreate {
-	_c.mutation.AddApprovalIDs(ids...)
-	return _c
-}
-
-// AddApprovals adds the "approvals" edges to the BotApproval entity.
-func (_c *BotCreate) AddApprovals(v ...*BotApproval) *BotCreate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _c.AddApprovalIDs(ids...)
-}
-
-// AddOutboxIDs adds the "outbox" edge to the BotOutbox entity by IDs.
-func (_c *BotCreate) AddOutboxIDs(ids ...uuid.UUID) *BotCreate {
-	_c.mutation.AddOutboxIDs(ids...)
-	return _c
-}
-
-// AddOutbox adds the "outbox" edges to the BotOutbox entity.
-func (_c *BotCreate) AddOutbox(v ...*BotOutbox) *BotCreate {
-	ids := make([]uuid.UUID, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _c.AddOutboxIDs(ids...)
-}
-
 // Mutation returns the BotMutation object of the builder.
 func (_c *BotCreate) Mutation() *BotMutation {
 	return _c.mutation
@@ -369,37 +195,29 @@ func (_c *BotCreate) ExecX(ctx context.Context) {
 
 // defaults sets the default values of the builder before save.
 func (_c *BotCreate) defaults() {
+	if _, ok := _c.mutation.Description(); !ok {
+		v := bot.DefaultDescription
+		_c.mutation.SetDescription(v)
+	}
+	if _, ok := _c.mutation.SessionID(); !ok {
+		v := bot.DefaultSessionID
+		_c.mutation.SetSessionID(v)
+	}
+	if _, ok := _c.mutation.PackID(); !ok {
+		v := bot.DefaultPackID
+		_c.mutation.SetPackID(v)
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := bot.DefaultStatus
 		_c.mutation.SetStatus(v)
 	}
-	if _, ok := _c.mutation.Revision(); !ok {
-		v := bot.DefaultRevision
-		_c.mutation.SetRevision(v)
+	if _, ok := _c.mutation.Avatar(); !ok {
+		v := bot.DefaultAvatar
+		_c.mutation.SetAvatar(v)
 	}
-	if _, ok := _c.mutation.Version(); !ok {
-		v := bot.DefaultVersion
-		_c.mutation.SetVersion(v)
-	}
-	if _, ok := _c.mutation.SchemaVersion(); !ok {
-		v := bot.DefaultSchemaVersion
-		_c.mutation.SetSchemaVersion(v)
-	}
-	if _, ok := _c.mutation.LastSeq(); !ok {
-		v := bot.DefaultLastSeq
-		_c.mutation.SetLastSeq(v)
-	}
-	if _, ok := _c.mutation.Fence(); !ok {
-		v := bot.DefaultFence
-		_c.mutation.SetFence(v)
-	}
-	if _, ok := _c.mutation.Data(); !ok {
-		v := bot.DefaultData
-		_c.mutation.SetData(v)
-	}
-	if _, ok := _c.mutation.CleanupComplete(); !ok {
-		v := bot.DefaultCleanupComplete
-		_c.mutation.SetCleanupComplete(v)
+	if _, ok := _c.mutation.Pinned(); !ok {
+		v := bot.DefaultPinned
+		_c.mutation.SetPinned(v)
 	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		v := bot.DefaultCreatedAt()
@@ -420,6 +238,11 @@ func (_c *BotCreate) check() error {
 	if _, ok := _c.mutation.OwnerID(); !ok {
 		return &ValidationError{Name: "owner_id", err: errors.New(`personal: missing required field "Bot.owner_id"`)}
 	}
+	if v, ok := _c.mutation.OwnerID(); ok {
+		if err := bot.OwnerIDValidator(v); err != nil {
+			return &ValidationError{Name: "owner_id", err: fmt.Errorf(`personal: validator failed for field "Bot.owner_id": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.Name(); !ok {
 		return &ValidationError{Name: "name", err: errors.New(`personal: missing required field "Bot.name"`)}
 	}
@@ -427,6 +250,15 @@ func (_c *BotCreate) check() error {
 		if err := bot.NameValidator(v); err != nil {
 			return &ValidationError{Name: "name", err: fmt.Errorf(`personal: validator failed for field "Bot.name": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.Description(); !ok {
+		return &ValidationError{Name: "description", err: errors.New(`personal: missing required field "Bot.description"`)}
+	}
+	if _, ok := _c.mutation.SessionID(); !ok {
+		return &ValidationError{Name: "session_id", err: errors.New(`personal: missing required field "Bot.session_id"`)}
+	}
+	if _, ok := _c.mutation.PackID(); !ok {
+		return &ValidationError{Name: "pack_id", err: errors.New(`personal: missing required field "Bot.pack_id"`)}
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`personal: missing required field "Bot.status"`)}
@@ -436,42 +268,11 @@ func (_c *BotCreate) check() error {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`personal: validator failed for field "Bot.status": %w`, err)}
 		}
 	}
-	if _, ok := _c.mutation.Revision(); !ok {
-		return &ValidationError{Name: "revision", err: errors.New(`personal: missing required field "Bot.revision"`)}
+	if _, ok := _c.mutation.Avatar(); !ok {
+		return &ValidationError{Name: "avatar", err: errors.New(`personal: missing required field "Bot.avatar"`)}
 	}
-	if _, ok := _c.mutation.Version(); !ok {
-		return &ValidationError{Name: "version", err: errors.New(`personal: missing required field "Bot.version"`)}
-	}
-	if _, ok := _c.mutation.SchemaVersion(); !ok {
-		return &ValidationError{Name: "schema_version", err: errors.New(`personal: missing required field "Bot.schema_version"`)}
-	}
-	if _, ok := _c.mutation.HomeSessionID(); !ok {
-		return &ValidationError{Name: "home_session_id", err: errors.New(`personal: missing required field "Bot.home_session_id"`)}
-	}
-	if v, ok := _c.mutation.HomeSessionID(); ok {
-		if err := bot.HomeSessionIDValidator(v); err != nil {
-			return &ValidationError{Name: "home_session_id", err: fmt.Errorf(`personal: validator failed for field "Bot.home_session_id": %w`, err)}
-		}
-	}
-	if _, ok := _c.mutation.CreateKey(); !ok {
-		return &ValidationError{Name: "create_key", err: errors.New(`personal: missing required field "Bot.create_key"`)}
-	}
-	if v, ok := _c.mutation.CreateKey(); ok {
-		if err := bot.CreateKeyValidator(v); err != nil {
-			return &ValidationError{Name: "create_key", err: fmt.Errorf(`personal: validator failed for field "Bot.create_key": %w`, err)}
-		}
-	}
-	if _, ok := _c.mutation.LastSeq(); !ok {
-		return &ValidationError{Name: "last_seq", err: errors.New(`personal: missing required field "Bot.last_seq"`)}
-	}
-	if _, ok := _c.mutation.Fence(); !ok {
-		return &ValidationError{Name: "fence", err: errors.New(`personal: missing required field "Bot.fence"`)}
-	}
-	if _, ok := _c.mutation.Data(); !ok {
-		return &ValidationError{Name: "data", err: errors.New(`personal: missing required field "Bot.data"`)}
-	}
-	if _, ok := _c.mutation.CleanupComplete(); !ok {
-		return &ValidationError{Name: "cleanup_complete", err: errors.New(`personal: missing required field "Bot.cleanup_complete"`)}
+	if _, ok := _c.mutation.Pinned(); !ok {
+		return &ValidationError{Name: "pinned", err: errors.New(`personal: missing required field "Bot.pinned"`)}
 	}
 	switch _c.driver.Dialect() {
 	case dialect.MySQL, dialect.SQLite:
@@ -479,11 +280,8 @@ func (_c *BotCreate) check() error {
 			return &ValidationError{Name: "created_at", err: errors.New(`personal: missing required field "Bot.created_at"`)}
 		}
 	}
-	switch _c.driver.Dialect() {
-	case dialect.MySQL, dialect.SQLite:
-		if _, ok := _c.mutation.UpdatedAt(); !ok {
-			return &ValidationError{Name: "updated_at", err: errors.New(`personal: missing required field "Bot.updated_at"`)}
-		}
+	if _, ok := _c.mutation.UpdatedAt(); !ok {
+		return &ValidationError{Name: "updated_at", err: errors.New(`personal: missing required field "Bot.updated_at"`)}
 	}
 	return nil
 }
@@ -521,72 +319,36 @@ func (_c *BotCreate) createSpec() (*Bot, *sqlgraph.CreateSpec) {
 		_spec.ID.Value = &id
 	}
 	if value, ok := _c.mutation.OwnerID(); ok {
-		_spec.SetField(bot.FieldOwnerID, field.TypeUUID, value)
+		_spec.SetField(bot.FieldOwnerID, field.TypeString, value)
 		_node.OwnerID = value
 	}
 	if value, ok := _c.mutation.Name(); ok {
 		_spec.SetField(bot.FieldName, field.TypeString, value)
 		_node.Name = value
 	}
+	if value, ok := _c.mutation.Description(); ok {
+		_spec.SetField(bot.FieldDescription, field.TypeString, value)
+		_node.Description = value
+	}
+	if value, ok := _c.mutation.SessionID(); ok {
+		_spec.SetField(bot.FieldSessionID, field.TypeString, value)
+		_node.SessionID = value
+	}
+	if value, ok := _c.mutation.PackID(); ok {
+		_spec.SetField(bot.FieldPackID, field.TypeString, value)
+		_node.PackID = value
+	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(bot.FieldStatus, field.TypeEnum, value)
 		_node.Status = value
 	}
-	if value, ok := _c.mutation.Revision(); ok {
-		_spec.SetField(bot.FieldRevision, field.TypeInt64, value)
-		_node.Revision = value
+	if value, ok := _c.mutation.Avatar(); ok {
+		_spec.SetField(bot.FieldAvatar, field.TypeString, value)
+		_node.Avatar = value
 	}
-	if value, ok := _c.mutation.Version(); ok {
-		_spec.SetField(bot.FieldVersion, field.TypeInt64, value)
-		_node.Version = value
-	}
-	if value, ok := _c.mutation.SchemaVersion(); ok {
-		_spec.SetField(bot.FieldSchemaVersion, field.TypeInt, value)
-		_node.SchemaVersion = value
-	}
-	if value, ok := _c.mutation.HomeSessionID(); ok {
-		_spec.SetField(bot.FieldHomeSessionID, field.TypeString, value)
-		_node.HomeSessionID = value
-	}
-	if value, ok := _c.mutation.HomeBinding(); ok {
-		_spec.SetField(bot.FieldHomeBinding, field.TypeJSON, value)
-		_node.HomeBinding = value
-	}
-	if value, ok := _c.mutation.CreateKey(); ok {
-		_spec.SetField(bot.FieldCreateKey, field.TypeString, value)
-		_node.CreateKey = value
-	}
-	if value, ok := _c.mutation.LastSeq(); ok {
-		_spec.SetField(bot.FieldLastSeq, field.TypeInt64, value)
-		_node.LastSeq = value
-	}
-	if value, ok := _c.mutation.Fence(); ok {
-		_spec.SetField(bot.FieldFence, field.TypeInt64, value)
-		_node.Fence = value
-	}
-	if value, ok := _c.mutation.ActiveRunID(); ok {
-		_spec.SetField(bot.FieldActiveRunID, field.TypeUUID, value)
-		_node.ActiveRunID = &value
-	}
-	if value, ok := _c.mutation.LeaseExpiresAt(); ok {
-		_spec.SetField(bot.FieldLeaseExpiresAt, field.TypeTime, value)
-		_node.LeaseExpiresAt = &value
-	}
-	if value, ok := _c.mutation.Data(); ok {
-		_spec.SetField(bot.FieldData, field.TypeJSON, value)
-		_node.Data = value
-	}
-	if value, ok := _c.mutation.DeletedAt(); ok {
-		_spec.SetField(bot.FieldDeletedAt, field.TypeTime, value)
-		_node.DeletedAt = &value
-	}
-	if value, ok := _c.mutation.PurgeAfter(); ok {
-		_spec.SetField(bot.FieldPurgeAfter, field.TypeTime, value)
-		_node.PurgeAfter = &value
-	}
-	if value, ok := _c.mutation.CleanupComplete(); ok {
-		_spec.SetField(bot.FieldCleanupComplete, field.TypeBool, value)
-		_node.CleanupComplete = value
+	if value, ok := _c.mutation.Pinned(); ok {
+		_spec.SetField(bot.FieldPinned, field.TypeBool, value)
+		_node.Pinned = value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(bot.FieldCreatedAt, field.TypeTime, value)
@@ -595,86 +357,6 @@ func (_c *BotCreate) createSpec() (*Bot, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.UpdatedAt(); ok {
 		_spec.SetField(bot.FieldUpdatedAt, field.TypeTime, value)
 		_node.UpdatedAt = value
-	}
-	if nodes := _c.mutation.VersionsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.VersionsTable,
-			Columns: []string{bot.VersionsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botversion.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges = append(_spec.Edges, edge)
-	}
-	if nodes := _c.mutation.GoalsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.GoalsTable,
-			Columns: []string{bot.GoalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botgoal.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges = append(_spec.Edges, edge)
-	}
-	if nodes := _c.mutation.RunsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.RunsTable,
-			Columns: []string{bot.RunsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botrun.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges = append(_spec.Edges, edge)
-	}
-	if nodes := _c.mutation.ApprovalsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.ApprovalsTable,
-			Columns: []string{bot.ApprovalsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botapproval.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges = append(_spec.Edges, edge)
-	}
-	if nodes := _c.mutation.OutboxIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   bot.OutboxTable,
-			Columns: []string{bot.OutboxColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(botoutbox.FieldID, field.TypeUUID),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges = append(_spec.Edges, edge)
 	}
 	return _node, _spec
 }

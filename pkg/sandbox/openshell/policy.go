@@ -112,16 +112,6 @@ func defaultSandboxPolicy(cfg config.SandboxOpenShellConfig) *SandboxPolicySpec 
 	return policy
 }
 
-// botHomePolicy leaves normal sessions unchanged. The supervisor prepares the
-// explicit writable home for the image's sandbox user before privilege drop.
-func botHomePolicy(policy *SandboxPolicySpec, binding *sandbox.BotHomeBinding) *SandboxPolicySpec {
-	if binding != nil {
-		policy.Filesystem.ReadWrite = append(policy.Filesystem.ReadWrite, botHomeMountPath)
-		policy.Process = &ProcessSpec{RunAsUser: "sandbox", RunAsGroup: "sandbox"}
-	}
-	return policy
-}
-
 // mergeSessionNetworkAllows appends SessionSpec allow endpoints into the
 // astonish-egress rule (creating the rule if presets produced none).
 func mergeSessionNetworkAllows(policy *SandboxPolicySpec, extra []sandbox.NetworkAllowEndpoint) *SandboxPolicySpec {

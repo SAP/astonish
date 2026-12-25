@@ -3,12 +3,13 @@ package agent
 import (
 	"context"
 	"fmt"
-	"github.com/SAP/astonish/pkg/credentials"
 	"iter"
 	"reflect"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/SAP/astonish/pkg/credentials"
 
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/session"
@@ -312,12 +313,8 @@ func buildTurnContextContentForMode(overrides *PromptOverrides, relevantTools, r
 
 	if overrides != nil {
 		add("Output Constraints", overrides.ChannelHints)
-		// Bot execution hints/persona belong only to the cloned system prompt.
-		// Do not persist them as user-role events, including external rendering.
-		if overrides.Bot == nil {
-			add("Execution Context", overrides.SchedulerHints)
-			add("Session Task", overrides.SessionContext)
-		}
+		add("Execution Context", overrides.SchedulerHints)
+		add("Session Task", overrides.SessionContext)
 		add("Available Skills For This Request", overrides.SkillIndex)
 		var modes []string
 		if overrides.PlanMode {

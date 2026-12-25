@@ -2,9 +2,10 @@ package chatruntime
 
 import (
 	"context"
+	"testing"
+
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/store"
-	"testing"
 )
 
 // Embedding interfaces supplies unused methods while keeping fixture identity distinct.

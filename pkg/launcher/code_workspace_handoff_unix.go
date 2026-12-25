@@ -5,10 +5,11 @@ package launcher
 import (
 	"context"
 	"fmt"
-	"github.com/SAP/astonish/pkg/secretenv"
-	"github.com/SAP/astonish/pkg/tui/backend"
 	"os"
 	"syscall"
+
+	"github.com/SAP/astonish/pkg/secretenv"
+	"github.com/SAP/astonish/pkg/tui/backend"
 )
 
 // RunCodeWorkspaceHandoff replaces the closed TUI with a fresh local Code process.

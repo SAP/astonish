@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"entgo.io/ent/dialect/sql"
-	"entgo.io/ent/dialect/sql/sqlgraph"
 	"github.com/SAP/astonish/ent/team/predicate"
 	"github.com/google/uuid"
 )
@@ -57,7 +56,7 @@ func IDLTE(id uuid.UUID) predicate.Bot {
 }
 
 // OwnerID applies equality check predicate on the "owner_id" field. It's identical to OwnerIDEQ.
-func OwnerID(v uuid.UUID) predicate.Bot {
+func OwnerID(v string) predicate.Bot {
 	return predicate.Bot(sql.FieldEQ(FieldOwnerID, v))
 }
 
@@ -66,64 +65,29 @@ func Name(v string) predicate.Bot {
 	return predicate.Bot(sql.FieldEQ(FieldName, v))
 }
 
-// Revision applies equality check predicate on the "revision" field. It's identical to RevisionEQ.
-func Revision(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldRevision, v))
+// Description applies equality check predicate on the "description" field. It's identical to DescriptionEQ.
+func Description(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEQ(FieldDescription, v))
 }
 
-// Version applies equality check predicate on the "version" field. It's identical to VersionEQ.
-func Version(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldVersion, v))
+// SessionID applies equality check predicate on the "session_id" field. It's identical to SessionIDEQ.
+func SessionID(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEQ(FieldSessionID, v))
 }
 
-// SchemaVersion applies equality check predicate on the "schema_version" field. It's identical to SchemaVersionEQ.
-func SchemaVersion(v int) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldSchemaVersion, v))
+// PackID applies equality check predicate on the "pack_id" field. It's identical to PackIDEQ.
+func PackID(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEQ(FieldPackID, v))
 }
 
-// HomeSessionID applies equality check predicate on the "home_session_id" field. It's identical to HomeSessionIDEQ.
-func HomeSessionID(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldHomeSessionID, v))
+// Avatar applies equality check predicate on the "avatar" field. It's identical to AvatarEQ.
+func Avatar(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEQ(FieldAvatar, v))
 }
 
-// CreateKey applies equality check predicate on the "create_key" field. It's identical to CreateKeyEQ.
-func CreateKey(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldCreateKey, v))
-}
-
-// LastSeq applies equality check predicate on the "last_seq" field. It's identical to LastSeqEQ.
-func LastSeq(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldLastSeq, v))
-}
-
-// Fence applies equality check predicate on the "fence" field. It's identical to FenceEQ.
-func Fence(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldFence, v))
-}
-
-// ActiveRunID applies equality check predicate on the "active_run_id" field. It's identical to ActiveRunIDEQ.
-func ActiveRunID(v uuid.UUID) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldActiveRunID, v))
-}
-
-// LeaseExpiresAt applies equality check predicate on the "lease_expires_at" field. It's identical to LeaseExpiresAtEQ.
-func LeaseExpiresAt(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldLeaseExpiresAt, v))
-}
-
-// DeletedAt applies equality check predicate on the "deleted_at" field. It's identical to DeletedAtEQ.
-func DeletedAt(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldDeletedAt, v))
-}
-
-// PurgeAfter applies equality check predicate on the "purge_after" field. It's identical to PurgeAfterEQ.
-func PurgeAfter(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldPurgeAfter, v))
-}
-
-// CleanupComplete applies equality check predicate on the "cleanup_complete" field. It's identical to CleanupCompleteEQ.
-func CleanupComplete(v bool) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldCleanupComplete, v))
+// Pinned applies equality check predicate on the "pinned" field. It's identical to PinnedEQ.
+func Pinned(v bool) predicate.Bot {
+	return predicate.Bot(sql.FieldEQ(FieldPinned, v))
 }
 
 // CreatedAt applies equality check predicate on the "created_at" field. It's identical to CreatedAtEQ.
@@ -137,43 +101,68 @@ func UpdatedAt(v time.Time) predicate.Bot {
 }
 
 // OwnerIDEQ applies the EQ predicate on the "owner_id" field.
-func OwnerIDEQ(v uuid.UUID) predicate.Bot {
+func OwnerIDEQ(v string) predicate.Bot {
 	return predicate.Bot(sql.FieldEQ(FieldOwnerID, v))
 }
 
 // OwnerIDNEQ applies the NEQ predicate on the "owner_id" field.
-func OwnerIDNEQ(v uuid.UUID) predicate.Bot {
+func OwnerIDNEQ(v string) predicate.Bot {
 	return predicate.Bot(sql.FieldNEQ(FieldOwnerID, v))
 }
 
 // OwnerIDIn applies the In predicate on the "owner_id" field.
-func OwnerIDIn(vs ...uuid.UUID) predicate.Bot {
+func OwnerIDIn(vs ...string) predicate.Bot {
 	return predicate.Bot(sql.FieldIn(FieldOwnerID, vs...))
 }
 
 // OwnerIDNotIn applies the NotIn predicate on the "owner_id" field.
-func OwnerIDNotIn(vs ...uuid.UUID) predicate.Bot {
+func OwnerIDNotIn(vs ...string) predicate.Bot {
 	return predicate.Bot(sql.FieldNotIn(FieldOwnerID, vs...))
 }
 
 // OwnerIDGT applies the GT predicate on the "owner_id" field.
-func OwnerIDGT(v uuid.UUID) predicate.Bot {
+func OwnerIDGT(v string) predicate.Bot {
 	return predicate.Bot(sql.FieldGT(FieldOwnerID, v))
 }
 
 // OwnerIDGTE applies the GTE predicate on the "owner_id" field.
-func OwnerIDGTE(v uuid.UUID) predicate.Bot {
+func OwnerIDGTE(v string) predicate.Bot {
 	return predicate.Bot(sql.FieldGTE(FieldOwnerID, v))
 }
 
 // OwnerIDLT applies the LT predicate on the "owner_id" field.
-func OwnerIDLT(v uuid.UUID) predicate.Bot {
+func OwnerIDLT(v string) predicate.Bot {
 	return predicate.Bot(sql.FieldLT(FieldOwnerID, v))
 }
 
 // OwnerIDLTE applies the LTE predicate on the "owner_id" field.
-func OwnerIDLTE(v uuid.UUID) predicate.Bot {
+func OwnerIDLTE(v string) predicate.Bot {
 	return predicate.Bot(sql.FieldLTE(FieldOwnerID, v))
+}
+
+// OwnerIDContains applies the Contains predicate on the "owner_id" field.
+func OwnerIDContains(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldContains(FieldOwnerID, v))
+}
+
+// OwnerIDHasPrefix applies the HasPrefix predicate on the "owner_id" field.
+func OwnerIDHasPrefix(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldHasPrefix(FieldOwnerID, v))
+}
+
+// OwnerIDHasSuffix applies the HasSuffix predicate on the "owner_id" field.
+func OwnerIDHasSuffix(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldHasSuffix(FieldOwnerID, v))
+}
+
+// OwnerIDEqualFold applies the EqualFold predicate on the "owner_id" field.
+func OwnerIDEqualFold(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEqualFold(FieldOwnerID, v))
+}
+
+// OwnerIDContainsFold applies the ContainsFold predicate on the "owner_id" field.
+func OwnerIDContainsFold(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldContainsFold(FieldOwnerID, v))
 }
 
 // NameEQ applies the EQ predicate on the "name" field.
@@ -241,6 +230,201 @@ func NameContainsFold(v string) predicate.Bot {
 	return predicate.Bot(sql.FieldContainsFold(FieldName, v))
 }
 
+// DescriptionEQ applies the EQ predicate on the "description" field.
+func DescriptionEQ(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEQ(FieldDescription, v))
+}
+
+// DescriptionNEQ applies the NEQ predicate on the "description" field.
+func DescriptionNEQ(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldNEQ(FieldDescription, v))
+}
+
+// DescriptionIn applies the In predicate on the "description" field.
+func DescriptionIn(vs ...string) predicate.Bot {
+	return predicate.Bot(sql.FieldIn(FieldDescription, vs...))
+}
+
+// DescriptionNotIn applies the NotIn predicate on the "description" field.
+func DescriptionNotIn(vs ...string) predicate.Bot {
+	return predicate.Bot(sql.FieldNotIn(FieldDescription, vs...))
+}
+
+// DescriptionGT applies the GT predicate on the "description" field.
+func DescriptionGT(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldGT(FieldDescription, v))
+}
+
+// DescriptionGTE applies the GTE predicate on the "description" field.
+func DescriptionGTE(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldGTE(FieldDescription, v))
+}
+
+// DescriptionLT applies the LT predicate on the "description" field.
+func DescriptionLT(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldLT(FieldDescription, v))
+}
+
+// DescriptionLTE applies the LTE predicate on the "description" field.
+func DescriptionLTE(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldLTE(FieldDescription, v))
+}
+
+// DescriptionContains applies the Contains predicate on the "description" field.
+func DescriptionContains(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldContains(FieldDescription, v))
+}
+
+// DescriptionHasPrefix applies the HasPrefix predicate on the "description" field.
+func DescriptionHasPrefix(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldHasPrefix(FieldDescription, v))
+}
+
+// DescriptionHasSuffix applies the HasSuffix predicate on the "description" field.
+func DescriptionHasSuffix(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldHasSuffix(FieldDescription, v))
+}
+
+// DescriptionEqualFold applies the EqualFold predicate on the "description" field.
+func DescriptionEqualFold(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEqualFold(FieldDescription, v))
+}
+
+// DescriptionContainsFold applies the ContainsFold predicate on the "description" field.
+func DescriptionContainsFold(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldContainsFold(FieldDescription, v))
+}
+
+// SessionIDEQ applies the EQ predicate on the "session_id" field.
+func SessionIDEQ(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEQ(FieldSessionID, v))
+}
+
+// SessionIDNEQ applies the NEQ predicate on the "session_id" field.
+func SessionIDNEQ(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldNEQ(FieldSessionID, v))
+}
+
+// SessionIDIn applies the In predicate on the "session_id" field.
+func SessionIDIn(vs ...string) predicate.Bot {
+	return predicate.Bot(sql.FieldIn(FieldSessionID, vs...))
+}
+
+// SessionIDNotIn applies the NotIn predicate on the "session_id" field.
+func SessionIDNotIn(vs ...string) predicate.Bot {
+	return predicate.Bot(sql.FieldNotIn(FieldSessionID, vs...))
+}
+
+// SessionIDGT applies the GT predicate on the "session_id" field.
+func SessionIDGT(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldGT(FieldSessionID, v))
+}
+
+// SessionIDGTE applies the GTE predicate on the "session_id" field.
+func SessionIDGTE(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldGTE(FieldSessionID, v))
+}
+
+// SessionIDLT applies the LT predicate on the "session_id" field.
+func SessionIDLT(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldLT(FieldSessionID, v))
+}
+
+// SessionIDLTE applies the LTE predicate on the "session_id" field.
+func SessionIDLTE(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldLTE(FieldSessionID, v))
+}
+
+// SessionIDContains applies the Contains predicate on the "session_id" field.
+func SessionIDContains(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldContains(FieldSessionID, v))
+}
+
+// SessionIDHasPrefix applies the HasPrefix predicate on the "session_id" field.
+func SessionIDHasPrefix(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldHasPrefix(FieldSessionID, v))
+}
+
+// SessionIDHasSuffix applies the HasSuffix predicate on the "session_id" field.
+func SessionIDHasSuffix(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldHasSuffix(FieldSessionID, v))
+}
+
+// SessionIDEqualFold applies the EqualFold predicate on the "session_id" field.
+func SessionIDEqualFold(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEqualFold(FieldSessionID, v))
+}
+
+// SessionIDContainsFold applies the ContainsFold predicate on the "session_id" field.
+func SessionIDContainsFold(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldContainsFold(FieldSessionID, v))
+}
+
+// PackIDEQ applies the EQ predicate on the "pack_id" field.
+func PackIDEQ(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEQ(FieldPackID, v))
+}
+
+// PackIDNEQ applies the NEQ predicate on the "pack_id" field.
+func PackIDNEQ(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldNEQ(FieldPackID, v))
+}
+
+// PackIDIn applies the In predicate on the "pack_id" field.
+func PackIDIn(vs ...string) predicate.Bot {
+	return predicate.Bot(sql.FieldIn(FieldPackID, vs...))
+}
+
+// PackIDNotIn applies the NotIn predicate on the "pack_id" field.
+func PackIDNotIn(vs ...string) predicate.Bot {
+	return predicate.Bot(sql.FieldNotIn(FieldPackID, vs...))
+}
+
+// PackIDGT applies the GT predicate on the "pack_id" field.
+func PackIDGT(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldGT(FieldPackID, v))
+}
+
+// PackIDGTE applies the GTE predicate on the "pack_id" field.
+func PackIDGTE(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldGTE(FieldPackID, v))
+}
+
+// PackIDLT applies the LT predicate on the "pack_id" field.
+func PackIDLT(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldLT(FieldPackID, v))
+}
+
+// PackIDLTE applies the LTE predicate on the "pack_id" field.
+func PackIDLTE(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldLTE(FieldPackID, v))
+}
+
+// PackIDContains applies the Contains predicate on the "pack_id" field.
+func PackIDContains(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldContains(FieldPackID, v))
+}
+
+// PackIDHasPrefix applies the HasPrefix predicate on the "pack_id" field.
+func PackIDHasPrefix(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldHasPrefix(FieldPackID, v))
+}
+
+// PackIDHasSuffix applies the HasSuffix predicate on the "pack_id" field.
+func PackIDHasSuffix(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldHasSuffix(FieldPackID, v))
+}
+
+// PackIDEqualFold applies the EqualFold predicate on the "pack_id" field.
+func PackIDEqualFold(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEqualFold(FieldPackID, v))
+}
+
+// PackIDContainsFold applies the ContainsFold predicate on the "pack_id" field.
+func PackIDContainsFold(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldContainsFold(FieldPackID, v))
+}
+
 // StatusEQ applies the EQ predicate on the "status" field.
 func StatusEQ(v Status) predicate.Bot {
 	return predicate.Bot(sql.FieldEQ(FieldStatus, v))
@@ -261,554 +445,79 @@ func StatusNotIn(vs ...Status) predicate.Bot {
 	return predicate.Bot(sql.FieldNotIn(FieldStatus, vs...))
 }
 
-// RevisionEQ applies the EQ predicate on the "revision" field.
-func RevisionEQ(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldRevision, v))
+// AvatarEQ applies the EQ predicate on the "avatar" field.
+func AvatarEQ(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEQ(FieldAvatar, v))
 }
 
-// RevisionNEQ applies the NEQ predicate on the "revision" field.
-func RevisionNEQ(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldNEQ(FieldRevision, v))
+// AvatarNEQ applies the NEQ predicate on the "avatar" field.
+func AvatarNEQ(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldNEQ(FieldAvatar, v))
 }
 
-// RevisionIn applies the In predicate on the "revision" field.
-func RevisionIn(vs ...int64) predicate.Bot {
-	return predicate.Bot(sql.FieldIn(FieldRevision, vs...))
+// AvatarIn applies the In predicate on the "avatar" field.
+func AvatarIn(vs ...string) predicate.Bot {
+	return predicate.Bot(sql.FieldIn(FieldAvatar, vs...))
 }
 
-// RevisionNotIn applies the NotIn predicate on the "revision" field.
-func RevisionNotIn(vs ...int64) predicate.Bot {
-	return predicate.Bot(sql.FieldNotIn(FieldRevision, vs...))
+// AvatarNotIn applies the NotIn predicate on the "avatar" field.
+func AvatarNotIn(vs ...string) predicate.Bot {
+	return predicate.Bot(sql.FieldNotIn(FieldAvatar, vs...))
 }
 
-// RevisionGT applies the GT predicate on the "revision" field.
-func RevisionGT(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldGT(FieldRevision, v))
+// AvatarGT applies the GT predicate on the "avatar" field.
+func AvatarGT(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldGT(FieldAvatar, v))
 }
 
-// RevisionGTE applies the GTE predicate on the "revision" field.
-func RevisionGTE(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldGTE(FieldRevision, v))
+// AvatarGTE applies the GTE predicate on the "avatar" field.
+func AvatarGTE(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldGTE(FieldAvatar, v))
 }
 
-// RevisionLT applies the LT predicate on the "revision" field.
-func RevisionLT(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldLT(FieldRevision, v))
+// AvatarLT applies the LT predicate on the "avatar" field.
+func AvatarLT(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldLT(FieldAvatar, v))
 }
 
-// RevisionLTE applies the LTE predicate on the "revision" field.
-func RevisionLTE(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldLTE(FieldRevision, v))
+// AvatarLTE applies the LTE predicate on the "avatar" field.
+func AvatarLTE(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldLTE(FieldAvatar, v))
 }
 
-// VersionEQ applies the EQ predicate on the "version" field.
-func VersionEQ(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldVersion, v))
+// AvatarContains applies the Contains predicate on the "avatar" field.
+func AvatarContains(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldContains(FieldAvatar, v))
 }
 
-// VersionNEQ applies the NEQ predicate on the "version" field.
-func VersionNEQ(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldNEQ(FieldVersion, v))
+// AvatarHasPrefix applies the HasPrefix predicate on the "avatar" field.
+func AvatarHasPrefix(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldHasPrefix(FieldAvatar, v))
 }
 
-// VersionIn applies the In predicate on the "version" field.
-func VersionIn(vs ...int64) predicate.Bot {
-	return predicate.Bot(sql.FieldIn(FieldVersion, vs...))
+// AvatarHasSuffix applies the HasSuffix predicate on the "avatar" field.
+func AvatarHasSuffix(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldHasSuffix(FieldAvatar, v))
 }
 
-// VersionNotIn applies the NotIn predicate on the "version" field.
-func VersionNotIn(vs ...int64) predicate.Bot {
-	return predicate.Bot(sql.FieldNotIn(FieldVersion, vs...))
+// AvatarEqualFold applies the EqualFold predicate on the "avatar" field.
+func AvatarEqualFold(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldEqualFold(FieldAvatar, v))
 }
 
-// VersionGT applies the GT predicate on the "version" field.
-func VersionGT(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldGT(FieldVersion, v))
+// AvatarContainsFold applies the ContainsFold predicate on the "avatar" field.
+func AvatarContainsFold(v string) predicate.Bot {
+	return predicate.Bot(sql.FieldContainsFold(FieldAvatar, v))
 }
 
-// VersionGTE applies the GTE predicate on the "version" field.
-func VersionGTE(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldGTE(FieldVersion, v))
+// PinnedEQ applies the EQ predicate on the "pinned" field.
+func PinnedEQ(v bool) predicate.Bot {
+	return predicate.Bot(sql.FieldEQ(FieldPinned, v))
 }
 
-// VersionLT applies the LT predicate on the "version" field.
-func VersionLT(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldLT(FieldVersion, v))
-}
-
-// VersionLTE applies the LTE predicate on the "version" field.
-func VersionLTE(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldLTE(FieldVersion, v))
-}
-
-// SchemaVersionEQ applies the EQ predicate on the "schema_version" field.
-func SchemaVersionEQ(v int) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldSchemaVersion, v))
-}
-
-// SchemaVersionNEQ applies the NEQ predicate on the "schema_version" field.
-func SchemaVersionNEQ(v int) predicate.Bot {
-	return predicate.Bot(sql.FieldNEQ(FieldSchemaVersion, v))
-}
-
-// SchemaVersionIn applies the In predicate on the "schema_version" field.
-func SchemaVersionIn(vs ...int) predicate.Bot {
-	return predicate.Bot(sql.FieldIn(FieldSchemaVersion, vs...))
-}
-
-// SchemaVersionNotIn applies the NotIn predicate on the "schema_version" field.
-func SchemaVersionNotIn(vs ...int) predicate.Bot {
-	return predicate.Bot(sql.FieldNotIn(FieldSchemaVersion, vs...))
-}
-
-// SchemaVersionGT applies the GT predicate on the "schema_version" field.
-func SchemaVersionGT(v int) predicate.Bot {
-	return predicate.Bot(sql.FieldGT(FieldSchemaVersion, v))
-}
-
-// SchemaVersionGTE applies the GTE predicate on the "schema_version" field.
-func SchemaVersionGTE(v int) predicate.Bot {
-	return predicate.Bot(sql.FieldGTE(FieldSchemaVersion, v))
-}
-
-// SchemaVersionLT applies the LT predicate on the "schema_version" field.
-func SchemaVersionLT(v int) predicate.Bot {
-	return predicate.Bot(sql.FieldLT(FieldSchemaVersion, v))
-}
-
-// SchemaVersionLTE applies the LTE predicate on the "schema_version" field.
-func SchemaVersionLTE(v int) predicate.Bot {
-	return predicate.Bot(sql.FieldLTE(FieldSchemaVersion, v))
-}
-
-// HomeSessionIDEQ applies the EQ predicate on the "home_session_id" field.
-func HomeSessionIDEQ(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldHomeSessionID, v))
-}
-
-// HomeSessionIDNEQ applies the NEQ predicate on the "home_session_id" field.
-func HomeSessionIDNEQ(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldNEQ(FieldHomeSessionID, v))
-}
-
-// HomeSessionIDIn applies the In predicate on the "home_session_id" field.
-func HomeSessionIDIn(vs ...string) predicate.Bot {
-	return predicate.Bot(sql.FieldIn(FieldHomeSessionID, vs...))
-}
-
-// HomeSessionIDNotIn applies the NotIn predicate on the "home_session_id" field.
-func HomeSessionIDNotIn(vs ...string) predicate.Bot {
-	return predicate.Bot(sql.FieldNotIn(FieldHomeSessionID, vs...))
-}
-
-// HomeSessionIDGT applies the GT predicate on the "home_session_id" field.
-func HomeSessionIDGT(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldGT(FieldHomeSessionID, v))
-}
-
-// HomeSessionIDGTE applies the GTE predicate on the "home_session_id" field.
-func HomeSessionIDGTE(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldGTE(FieldHomeSessionID, v))
-}
-
-// HomeSessionIDLT applies the LT predicate on the "home_session_id" field.
-func HomeSessionIDLT(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldLT(FieldHomeSessionID, v))
-}
-
-// HomeSessionIDLTE applies the LTE predicate on the "home_session_id" field.
-func HomeSessionIDLTE(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldLTE(FieldHomeSessionID, v))
-}
-
-// HomeSessionIDContains applies the Contains predicate on the "home_session_id" field.
-func HomeSessionIDContains(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldContains(FieldHomeSessionID, v))
-}
-
-// HomeSessionIDHasPrefix applies the HasPrefix predicate on the "home_session_id" field.
-func HomeSessionIDHasPrefix(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldHasPrefix(FieldHomeSessionID, v))
-}
-
-// HomeSessionIDHasSuffix applies the HasSuffix predicate on the "home_session_id" field.
-func HomeSessionIDHasSuffix(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldHasSuffix(FieldHomeSessionID, v))
-}
-
-// HomeSessionIDEqualFold applies the EqualFold predicate on the "home_session_id" field.
-func HomeSessionIDEqualFold(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldEqualFold(FieldHomeSessionID, v))
-}
-
-// HomeSessionIDContainsFold applies the ContainsFold predicate on the "home_session_id" field.
-func HomeSessionIDContainsFold(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldContainsFold(FieldHomeSessionID, v))
-}
-
-// HomeBindingIsNil applies the IsNil predicate on the "home_binding" field.
-func HomeBindingIsNil() predicate.Bot {
-	return predicate.Bot(sql.FieldIsNull(FieldHomeBinding))
-}
-
-// HomeBindingNotNil applies the NotNil predicate on the "home_binding" field.
-func HomeBindingNotNil() predicate.Bot {
-	return predicate.Bot(sql.FieldNotNull(FieldHomeBinding))
-}
-
-// CreateKeyEQ applies the EQ predicate on the "create_key" field.
-func CreateKeyEQ(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldCreateKey, v))
-}
-
-// CreateKeyNEQ applies the NEQ predicate on the "create_key" field.
-func CreateKeyNEQ(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldNEQ(FieldCreateKey, v))
-}
-
-// CreateKeyIn applies the In predicate on the "create_key" field.
-func CreateKeyIn(vs ...string) predicate.Bot {
-	return predicate.Bot(sql.FieldIn(FieldCreateKey, vs...))
-}
-
-// CreateKeyNotIn applies the NotIn predicate on the "create_key" field.
-func CreateKeyNotIn(vs ...string) predicate.Bot {
-	return predicate.Bot(sql.FieldNotIn(FieldCreateKey, vs...))
-}
-
-// CreateKeyGT applies the GT predicate on the "create_key" field.
-func CreateKeyGT(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldGT(FieldCreateKey, v))
-}
-
-// CreateKeyGTE applies the GTE predicate on the "create_key" field.
-func CreateKeyGTE(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldGTE(FieldCreateKey, v))
-}
-
-// CreateKeyLT applies the LT predicate on the "create_key" field.
-func CreateKeyLT(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldLT(FieldCreateKey, v))
-}
-
-// CreateKeyLTE applies the LTE predicate on the "create_key" field.
-func CreateKeyLTE(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldLTE(FieldCreateKey, v))
-}
-
-// CreateKeyContains applies the Contains predicate on the "create_key" field.
-func CreateKeyContains(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldContains(FieldCreateKey, v))
-}
-
-// CreateKeyHasPrefix applies the HasPrefix predicate on the "create_key" field.
-func CreateKeyHasPrefix(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldHasPrefix(FieldCreateKey, v))
-}
-
-// CreateKeyHasSuffix applies the HasSuffix predicate on the "create_key" field.
-func CreateKeyHasSuffix(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldHasSuffix(FieldCreateKey, v))
-}
-
-// CreateKeyEqualFold applies the EqualFold predicate on the "create_key" field.
-func CreateKeyEqualFold(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldEqualFold(FieldCreateKey, v))
-}
-
-// CreateKeyContainsFold applies the ContainsFold predicate on the "create_key" field.
-func CreateKeyContainsFold(v string) predicate.Bot {
-	return predicate.Bot(sql.FieldContainsFold(FieldCreateKey, v))
-}
-
-// LastSeqEQ applies the EQ predicate on the "last_seq" field.
-func LastSeqEQ(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldLastSeq, v))
-}
-
-// LastSeqNEQ applies the NEQ predicate on the "last_seq" field.
-func LastSeqNEQ(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldNEQ(FieldLastSeq, v))
-}
-
-// LastSeqIn applies the In predicate on the "last_seq" field.
-func LastSeqIn(vs ...int64) predicate.Bot {
-	return predicate.Bot(sql.FieldIn(FieldLastSeq, vs...))
-}
-
-// LastSeqNotIn applies the NotIn predicate on the "last_seq" field.
-func LastSeqNotIn(vs ...int64) predicate.Bot {
-	return predicate.Bot(sql.FieldNotIn(FieldLastSeq, vs...))
-}
-
-// LastSeqGT applies the GT predicate on the "last_seq" field.
-func LastSeqGT(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldGT(FieldLastSeq, v))
-}
-
-// LastSeqGTE applies the GTE predicate on the "last_seq" field.
-func LastSeqGTE(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldGTE(FieldLastSeq, v))
-}
-
-// LastSeqLT applies the LT predicate on the "last_seq" field.
-func LastSeqLT(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldLT(FieldLastSeq, v))
-}
-
-// LastSeqLTE applies the LTE predicate on the "last_seq" field.
-func LastSeqLTE(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldLTE(FieldLastSeq, v))
-}
-
-// FenceEQ applies the EQ predicate on the "fence" field.
-func FenceEQ(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldFence, v))
-}
-
-// FenceNEQ applies the NEQ predicate on the "fence" field.
-func FenceNEQ(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldNEQ(FieldFence, v))
-}
-
-// FenceIn applies the In predicate on the "fence" field.
-func FenceIn(vs ...int64) predicate.Bot {
-	return predicate.Bot(sql.FieldIn(FieldFence, vs...))
-}
-
-// FenceNotIn applies the NotIn predicate on the "fence" field.
-func FenceNotIn(vs ...int64) predicate.Bot {
-	return predicate.Bot(sql.FieldNotIn(FieldFence, vs...))
-}
-
-// FenceGT applies the GT predicate on the "fence" field.
-func FenceGT(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldGT(FieldFence, v))
-}
-
-// FenceGTE applies the GTE predicate on the "fence" field.
-func FenceGTE(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldGTE(FieldFence, v))
-}
-
-// FenceLT applies the LT predicate on the "fence" field.
-func FenceLT(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldLT(FieldFence, v))
-}
-
-// FenceLTE applies the LTE predicate on the "fence" field.
-func FenceLTE(v int64) predicate.Bot {
-	return predicate.Bot(sql.FieldLTE(FieldFence, v))
-}
-
-// ActiveRunIDEQ applies the EQ predicate on the "active_run_id" field.
-func ActiveRunIDEQ(v uuid.UUID) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldActiveRunID, v))
-}
-
-// ActiveRunIDNEQ applies the NEQ predicate on the "active_run_id" field.
-func ActiveRunIDNEQ(v uuid.UUID) predicate.Bot {
-	return predicate.Bot(sql.FieldNEQ(FieldActiveRunID, v))
-}
-
-// ActiveRunIDIn applies the In predicate on the "active_run_id" field.
-func ActiveRunIDIn(vs ...uuid.UUID) predicate.Bot {
-	return predicate.Bot(sql.FieldIn(FieldActiveRunID, vs...))
-}
-
-// ActiveRunIDNotIn applies the NotIn predicate on the "active_run_id" field.
-func ActiveRunIDNotIn(vs ...uuid.UUID) predicate.Bot {
-	return predicate.Bot(sql.FieldNotIn(FieldActiveRunID, vs...))
-}
-
-// ActiveRunIDGT applies the GT predicate on the "active_run_id" field.
-func ActiveRunIDGT(v uuid.UUID) predicate.Bot {
-	return predicate.Bot(sql.FieldGT(FieldActiveRunID, v))
-}
-
-// ActiveRunIDGTE applies the GTE predicate on the "active_run_id" field.
-func ActiveRunIDGTE(v uuid.UUID) predicate.Bot {
-	return predicate.Bot(sql.FieldGTE(FieldActiveRunID, v))
-}
-
-// ActiveRunIDLT applies the LT predicate on the "active_run_id" field.
-func ActiveRunIDLT(v uuid.UUID) predicate.Bot {
-	return predicate.Bot(sql.FieldLT(FieldActiveRunID, v))
-}
-
-// ActiveRunIDLTE applies the LTE predicate on the "active_run_id" field.
-func ActiveRunIDLTE(v uuid.UUID) predicate.Bot {
-	return predicate.Bot(sql.FieldLTE(FieldActiveRunID, v))
-}
-
-// ActiveRunIDIsNil applies the IsNil predicate on the "active_run_id" field.
-func ActiveRunIDIsNil() predicate.Bot {
-	return predicate.Bot(sql.FieldIsNull(FieldActiveRunID))
-}
-
-// ActiveRunIDNotNil applies the NotNil predicate on the "active_run_id" field.
-func ActiveRunIDNotNil() predicate.Bot {
-	return predicate.Bot(sql.FieldNotNull(FieldActiveRunID))
-}
-
-// LeaseExpiresAtEQ applies the EQ predicate on the "lease_expires_at" field.
-func LeaseExpiresAtEQ(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldLeaseExpiresAt, v))
-}
-
-// LeaseExpiresAtNEQ applies the NEQ predicate on the "lease_expires_at" field.
-func LeaseExpiresAtNEQ(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldNEQ(FieldLeaseExpiresAt, v))
-}
-
-// LeaseExpiresAtIn applies the In predicate on the "lease_expires_at" field.
-func LeaseExpiresAtIn(vs ...time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldIn(FieldLeaseExpiresAt, vs...))
-}
-
-// LeaseExpiresAtNotIn applies the NotIn predicate on the "lease_expires_at" field.
-func LeaseExpiresAtNotIn(vs ...time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldNotIn(FieldLeaseExpiresAt, vs...))
-}
-
-// LeaseExpiresAtGT applies the GT predicate on the "lease_expires_at" field.
-func LeaseExpiresAtGT(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldGT(FieldLeaseExpiresAt, v))
-}
-
-// LeaseExpiresAtGTE applies the GTE predicate on the "lease_expires_at" field.
-func LeaseExpiresAtGTE(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldGTE(FieldLeaseExpiresAt, v))
-}
-
-// LeaseExpiresAtLT applies the LT predicate on the "lease_expires_at" field.
-func LeaseExpiresAtLT(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldLT(FieldLeaseExpiresAt, v))
-}
-
-// LeaseExpiresAtLTE applies the LTE predicate on the "lease_expires_at" field.
-func LeaseExpiresAtLTE(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldLTE(FieldLeaseExpiresAt, v))
-}
-
-// LeaseExpiresAtIsNil applies the IsNil predicate on the "lease_expires_at" field.
-func LeaseExpiresAtIsNil() predicate.Bot {
-	return predicate.Bot(sql.FieldIsNull(FieldLeaseExpiresAt))
-}
-
-// LeaseExpiresAtNotNil applies the NotNil predicate on the "lease_expires_at" field.
-func LeaseExpiresAtNotNil() predicate.Bot {
-	return predicate.Bot(sql.FieldNotNull(FieldLeaseExpiresAt))
-}
-
-// DeletedAtEQ applies the EQ predicate on the "deleted_at" field.
-func DeletedAtEQ(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldDeletedAt, v))
-}
-
-// DeletedAtNEQ applies the NEQ predicate on the "deleted_at" field.
-func DeletedAtNEQ(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldNEQ(FieldDeletedAt, v))
-}
-
-// DeletedAtIn applies the In predicate on the "deleted_at" field.
-func DeletedAtIn(vs ...time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldIn(FieldDeletedAt, vs...))
-}
-
-// DeletedAtNotIn applies the NotIn predicate on the "deleted_at" field.
-func DeletedAtNotIn(vs ...time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldNotIn(FieldDeletedAt, vs...))
-}
-
-// DeletedAtGT applies the GT predicate on the "deleted_at" field.
-func DeletedAtGT(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldGT(FieldDeletedAt, v))
-}
-
-// DeletedAtGTE applies the GTE predicate on the "deleted_at" field.
-func DeletedAtGTE(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldGTE(FieldDeletedAt, v))
-}
-
-// DeletedAtLT applies the LT predicate on the "deleted_at" field.
-func DeletedAtLT(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldLT(FieldDeletedAt, v))
-}
-
-// DeletedAtLTE applies the LTE predicate on the "deleted_at" field.
-func DeletedAtLTE(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldLTE(FieldDeletedAt, v))
-}
-
-// DeletedAtIsNil applies the IsNil predicate on the "deleted_at" field.
-func DeletedAtIsNil() predicate.Bot {
-	return predicate.Bot(sql.FieldIsNull(FieldDeletedAt))
-}
-
-// DeletedAtNotNil applies the NotNil predicate on the "deleted_at" field.
-func DeletedAtNotNil() predicate.Bot {
-	return predicate.Bot(sql.FieldNotNull(FieldDeletedAt))
-}
-
-// PurgeAfterEQ applies the EQ predicate on the "purge_after" field.
-func PurgeAfterEQ(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldPurgeAfter, v))
-}
-
-// PurgeAfterNEQ applies the NEQ predicate on the "purge_after" field.
-func PurgeAfterNEQ(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldNEQ(FieldPurgeAfter, v))
-}
-
-// PurgeAfterIn applies the In predicate on the "purge_after" field.
-func PurgeAfterIn(vs ...time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldIn(FieldPurgeAfter, vs...))
-}
-
-// PurgeAfterNotIn applies the NotIn predicate on the "purge_after" field.
-func PurgeAfterNotIn(vs ...time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldNotIn(FieldPurgeAfter, vs...))
-}
-
-// PurgeAfterGT applies the GT predicate on the "purge_after" field.
-func PurgeAfterGT(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldGT(FieldPurgeAfter, v))
-}
-
-// PurgeAfterGTE applies the GTE predicate on the "purge_after" field.
-func PurgeAfterGTE(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldGTE(FieldPurgeAfter, v))
-}
-
-// PurgeAfterLT applies the LT predicate on the "purge_after" field.
-func PurgeAfterLT(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldLT(FieldPurgeAfter, v))
-}
-
-// PurgeAfterLTE applies the LTE predicate on the "purge_after" field.
-func PurgeAfterLTE(v time.Time) predicate.Bot {
-	return predicate.Bot(sql.FieldLTE(FieldPurgeAfter, v))
-}
-
-// PurgeAfterIsNil applies the IsNil predicate on the "purge_after" field.
-func PurgeAfterIsNil() predicate.Bot {
-	return predicate.Bot(sql.FieldIsNull(FieldPurgeAfter))
-}
-
-// PurgeAfterNotNil applies the NotNil predicate on the "purge_after" field.
-func PurgeAfterNotNil() predicate.Bot {
-	return predicate.Bot(sql.FieldNotNull(FieldPurgeAfter))
-}
-
-// CleanupCompleteEQ applies the EQ predicate on the "cleanup_complete" field.
-func CleanupCompleteEQ(v bool) predicate.Bot {
-	return predicate.Bot(sql.FieldEQ(FieldCleanupComplete, v))
-}
-
-// CleanupCompleteNEQ applies the NEQ predicate on the "cleanup_complete" field.
-func CleanupCompleteNEQ(v bool) predicate.Bot {
-	return predicate.Bot(sql.FieldNEQ(FieldCleanupComplete, v))
+// PinnedNEQ applies the NEQ predicate on the "pinned" field.
+func PinnedNEQ(v bool) predicate.Bot {
+	return predicate.Bot(sql.FieldNEQ(FieldPinned, v))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
@@ -889,121 +598,6 @@ func UpdatedAtLT(v time.Time) predicate.Bot {
 // UpdatedAtLTE applies the LTE predicate on the "updated_at" field.
 func UpdatedAtLTE(v time.Time) predicate.Bot {
 	return predicate.Bot(sql.FieldLTE(FieldUpdatedAt, v))
-}
-
-// HasVersions applies the HasEdge predicate on the "versions" edge.
-func HasVersions() predicate.Bot {
-	return predicate.Bot(func(s *sql.Selector) {
-		step := sqlgraph.NewStep(
-			sqlgraph.From(Table, FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, VersionsTable, VersionsColumn),
-		)
-		sqlgraph.HasNeighbors(s, step)
-	})
-}
-
-// HasVersionsWith applies the HasEdge predicate on the "versions" edge with a given conditions (other predicates).
-func HasVersionsWith(preds ...predicate.BotVersion) predicate.Bot {
-	return predicate.Bot(func(s *sql.Selector) {
-		step := newVersionsStep()
-		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
-			for _, p := range preds {
-				p(s)
-			}
-		})
-	})
-}
-
-// HasGoals applies the HasEdge predicate on the "goals" edge.
-func HasGoals() predicate.Bot {
-	return predicate.Bot(func(s *sql.Selector) {
-		step := sqlgraph.NewStep(
-			sqlgraph.From(Table, FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, GoalsTable, GoalsColumn),
-		)
-		sqlgraph.HasNeighbors(s, step)
-	})
-}
-
-// HasGoalsWith applies the HasEdge predicate on the "goals" edge with a given conditions (other predicates).
-func HasGoalsWith(preds ...predicate.BotGoal) predicate.Bot {
-	return predicate.Bot(func(s *sql.Selector) {
-		step := newGoalsStep()
-		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
-			for _, p := range preds {
-				p(s)
-			}
-		})
-	})
-}
-
-// HasRuns applies the HasEdge predicate on the "runs" edge.
-func HasRuns() predicate.Bot {
-	return predicate.Bot(func(s *sql.Selector) {
-		step := sqlgraph.NewStep(
-			sqlgraph.From(Table, FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, RunsTable, RunsColumn),
-		)
-		sqlgraph.HasNeighbors(s, step)
-	})
-}
-
-// HasRunsWith applies the HasEdge predicate on the "runs" edge with a given conditions (other predicates).
-func HasRunsWith(preds ...predicate.BotRun) predicate.Bot {
-	return predicate.Bot(func(s *sql.Selector) {
-		step := newRunsStep()
-		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
-			for _, p := range preds {
-				p(s)
-			}
-		})
-	})
-}
-
-// HasApprovals applies the HasEdge predicate on the "approvals" edge.
-func HasApprovals() predicate.Bot {
-	return predicate.Bot(func(s *sql.Selector) {
-		step := sqlgraph.NewStep(
-			sqlgraph.From(Table, FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, ApprovalsTable, ApprovalsColumn),
-		)
-		sqlgraph.HasNeighbors(s, step)
-	})
-}
-
-// HasApprovalsWith applies the HasEdge predicate on the "approvals" edge with a given conditions (other predicates).
-func HasApprovalsWith(preds ...predicate.BotApproval) predicate.Bot {
-	return predicate.Bot(func(s *sql.Selector) {
-		step := newApprovalsStep()
-		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
-			for _, p := range preds {
-				p(s)
-			}
-		})
-	})
-}
-
-// HasOutbox applies the HasEdge predicate on the "outbox" edge.
-func HasOutbox() predicate.Bot {
-	return predicate.Bot(func(s *sql.Selector) {
-		step := sqlgraph.NewStep(
-			sqlgraph.From(Table, FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, OutboxTable, OutboxColumn),
-		)
-		sqlgraph.HasNeighbors(s, step)
-	})
-}
-
-// HasOutboxWith applies the HasEdge predicate on the "outbox" edge with a given conditions (other predicates).
-func HasOutboxWith(preds ...predicate.BotOutbox) predicate.Bot {
-	return predicate.Bot(func(s *sql.Selector) {
-		step := newOutboxStep()
-		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
-			for _, p := range preds {
-				p(s)
-			}
-		})
-	})
 }
 
 // And groups predicates with the AND operator between them.

@@ -51,7 +51,7 @@ type workspaceResultMsg struct {
 }
 
 func (m model) workspaceCap() backend.CodeWorkspaceBackend {
-	if m.info.Mode != "code" || m.botSelected() {
+	if m.info.Mode != "code" {
 		return nil
 	}
 	c, _ := m.backend.(backend.CodeWorkspaceBackend)

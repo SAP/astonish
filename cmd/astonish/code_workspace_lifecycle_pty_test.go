@@ -124,6 +124,7 @@ func TestCodeWorkspaceLifecyclePTYAcceptance(t *testing.T) {
 	graceful(b)
 	t.Log(fmt.Sprintf("graceful Code shutdown stops owned heartbeat only; other checkout %s remains active until its own quit", records[running].Root))
 }
+
 // Opening a managed checkout with --dir (no --resume) returns to the
 // conversation that owns it: one workspace, one session.
 func TestCodeWorkspaceDirResumesOwner(t *testing.T) {

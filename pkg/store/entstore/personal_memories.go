@@ -54,11 +54,6 @@ func (ms *personalMemoryStore) hybridSearch(ctx context.Context, query string, m
 }
 
 func (ms *personalMemoryStore) SearchPrepared(ctx context.Context, query store.PreparedMemoryQuery, maxResults int, minScore float64, category string) (results []store.MemorySearchResult, err error) {
-	defer func() {
-		if err == nil {
-			err = ms.hydrateMemoryAttribution(ctx, results)
-		}
-	}()
 	if query.SemanticQuery != "" && len(query.Embedding) == 0 {
 		return nil, fmt.Errorf("semantic query requires embedding")
 	}
@@ -433,14 +428,6 @@ func (ms *personalMemoryStore) loadResultsByIDs(ctx context.Context, scored []sc
 }
 
 func (ms *personalMemoryStore) Add(ctx context.Context, entry store.MemoryEntry) error {
-	if err := ms.guardGenericMemorySession(ctx, entry.SessionID); err != nil {
-		return err
-	}
-	metadata, err := prepareMemoryAttribution(ctx, personalBotDB{client: ms.client}, entry)
-	if err != nil {
-		return err
-	}
-	entry.Metadata = metadata
 	create := ms.client.Memory.Create().
 		SetChunkText(entry.Content)
 
@@ -533,14 +520,8 @@ func (ms *personalMemoryStore) Update(ctx context.Context, id string, content st
 		return fmt.Errorf("invalid memory ID: %w", err)
 	}
 
-	row, err := ms.client.Memory.Get(ctx, uid)
-	if err != nil {
+	if _, err := ms.client.Memory.Get(ctx, uid); err != nil {
 		return err
-	}
-	if row.SessionID != nil {
-		if err := ms.guardGenericMemorySession(ctx, row.SessionID.String()); err != nil {
-			return err
-		}
 	}
 
 	update := ms.client.Memory.UpdateOneID(uid).
@@ -662,11 +643,10 @@ func (ms *personalMemoryStore) Close() error {
 
 func personalMemoryToSearchResult(e *personalent.Memory) store.MemorySearchResult {
 	r := store.MemorySearchResult{
-		Attribution: memoryAttributionResult(e.Metadata),
-		ID:          e.ID.String(),
-		Snippet:     e.ChunkText,
-		Scope:       "personal",
-		CreatedAt:   e.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
+		ID:        e.ID.String(),
+		Snippet:   e.ChunkText,
+		Scope:     "personal",
+		CreatedAt: e.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 	}
 	if e.Category != nil {
 		r.Category = *e.Category

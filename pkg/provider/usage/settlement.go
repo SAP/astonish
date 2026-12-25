@@ -6,7 +6,6 @@ import (
 	"context"
 	"sync"
 
-	"github.com/SAP/astonish/pkg/execution"
 	"google.golang.org/adk/model"
 	"google.golang.org/genai"
 )
@@ -19,8 +18,15 @@ const (
 	ProviderAttested
 )
 
+// Usage is settled token and cost accounting for one model call.
+type Usage struct {
+	InputTokens  int64
+	OutputTokens int64
+	CostMicros   *int64
+}
+
 type Settlement struct {
-	Usage      execution.BudgetUsage
+	Usage      Usage
 	Provenance Provenance
 }
 

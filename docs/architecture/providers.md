@@ -36,41 +36,26 @@ Only `ReportUpstreamActivity(ctx)` resets silence: actual response headers, none
 
 `httpool.Transport`, `Client`, and `StreamingClient` select a separate immutable shared generation pool only when `HealthEnabled(ctx)` is true. That pool disables `ResponseHeaderTimeout` but retains TCP/TLS establishment safeguards; unmonitored auth/discovery keep their previous header timeout. Explicit `Client(timeout)` limits still apply. Custom clients/transports not using httpool require their own byte observation; decoded Responses events remain observable, but opaque quiet bodies do not prove health.
 
-A monitored OpenAI Responses call internally requests SSE even when ADK requests nonstreaming delivery. Buffered mode emits no partial text, reasoning, or tool arguments and yields only the validated final `response.completed` content with usage. Both modes close immediately after that terminal event, not after a later EOF. Premature EOF, failed/incomplete/missing final payloads and invalid tool arguments fail closed; no uncertain request is replayed. These primitives require a per-generation caller to start/stop the monitor; they do not independently change Bot policy or legacy wrappers.
+A monitored OpenAI Responses call internally requests SSE even when ADK requests nonstreaming delivery. Buffered mode emits no partial text, reasoning, or tool arguments and yields only the validated final `response.completed` content with usage. Both modes close immediately after that terminal event, not after a later EOF. Premature EOF, failed/incomplete/missing final payloads and invalid tool arguments fail closed; no uncertain request is replayed. These primitives require a per-generation caller to start/stop the monitor; they do not independently change legacy wrappers.
 
-## Bot per-run budget wrapper
+## SAP image input estimation
 
-Built-in operator ceilings (`config.DefaultBotMandateConfig`) are **1,000,000 tokens per run** and **1,440,000,000 aggregate tokens**. Aggregate usage is lifetime cumulative on the Bot ledger, not daily. The top-level `bot_mandates` config is a complete-object override, not a per-field merge; explicit lower limits and zero rejection remain authoritative. New authenticated owner turns on existing Bots receive current-policy mandates, but pinned runs, resumes and schedule grants retain stored limits and cumulative usage. This raises neither provider context/output limits nor tool/runtime/action authority. See [configuration and pinned-grant compatibility](../bot-mandates.md#finite-operator-ceilings).
-
-`NewBudgetLLM(inner, budget, BudgetLLMOptions)` is a per-run decorator, never a pooled provider mutation. It reserves conservative input/output/cost before dispatch, clones request output limits and settles cumulative usage maxima (including thought/tool-prompt tokens), not the sum of repeated stream metadata. Missing/incomplete usage, cancellation or interruption retains the conservative reservation. Providers unable to enforce a reduced output allowance fail before dispatch. Parent, delegate, flow and compaction calls share the run ledger; approval continuation restores committed totals, not a new allowance.
-
-Unknown price is not zero cost. Production Bot readiness rejects `MaxModelCostMicros` until a conservative price oracle is supplied. Hidden billable retries beneath the decorator cannot be individually metered; billable retries must re-enter it. Controlled provider tests establish wrapper behavior, not external billing accuracy or every provider's output-limit enforcement. See [Phase 3 boundaries](bots.md).
-
-The default input estimator (`pkg/provider/budget_input.go`) starts with the full request JSON byte bound. After a successfully settled, completely consumed response with non-partial positive prompt usage, that **per-decorator** observation may price the identical prompt prefix again at its full observed input count. This is not a cached-token discount or a learned bytes/token ratio. SHA-256 snapshots require identical model name, request model, serialized non-history configuration (including system instructions and model-facing tool declarations), and every complete prior history message. Appended messages are charged at JSON byte length plus 64 tokens per message and 256 tokens of framing headroom. Changed/compacted history or configuration falls back to the byte bound; explicit `EstimateInput` callbacks remain authoritative and do not learn. One immutable observation is retained behind a mutex, with no prompt text copied into long-lived state. Runtime tool implementations excluded by ADK JSON are not model input.
-
-This assumes the same effective provider's prompt accounting is stable for an identical serialized prefix; it does not establish tokenizer-exact bounds for arbitrary provider-side transformations or hidden same-name model changes. Remote/cached/media requests still require a model-aware estimator, and cold or changed large prompts can still conservatively fail admission. Finite run/mandate token limits, output clamping, actual-usage settlement, unknown-cost rejection and overrun blocking are unchanged. Tests cover the observed 80,920 reservation → 33,018 settlement shape followed by an append-only continuation under the same 100,000-token limit, plus invalidation and concurrent accounting. This is controlled regression evidence, not a live schedule acceptance claim.
-
-## SAP screenshot budget admission
-
-Inline PNG/JPEG requests use the effective SAP provider's local `EstimateInputTokens` capability when the text-only estimator cannot account for media. `botGenerationModel`, its inner `botObservedModel`, `SwappableLLM`, Employee inspection and factory wrappers preserve that capability. Explicit `BudgetLLMOptions.EstimateInput` remains authoritative; ordinary text requests keep the existing exact-prefix observation path. Image-bearing requests never reuse a textual history observation.
+The SAP provider exposes a local `EstimateInputTokens` capability (`pkg/provider/sap/budget_input.go`) for inline PNG/JPEG requests that a text-only estimator cannot account for. `SwappableLLM` and factory wrappers preserve that capability.
 
 The accounting copy excludes raster bytes from JSON **only for estimation**, replacing them with a positive dimension-based image charge; the original inference request retains the complete image. Text, system instructions, tools and configuration retain the JSON byte bound plus framing. PNG/JPEG headers must match their MIME type and stay within 32 MiB / 32 megapixels. Claude uses rounded-up original pixels/750 plus framing ([Anthropic vision](https://docs.anthropic.com/en/docs/build-with-claude/vision)); Gemini 2.5 uses 258 tokens per crop with conservative 384-pixel steps covering overlapping 768-pixel crops ([Gemini image understanding](https://ai.google.dev/gemini-api/docs/image-understanding)). SAP's allowlisted OpenAI deployments use the highest documented tile tariff, GPT-4o-mini's 2,833 base plus 5,667 per 512-pixel tile using original dimensions or the larger short-side-to-768 upscale, which conservatively exceeds documented patch accounting as well ([OpenAI vision costs](https://platform.openai.com/docs/guides/images-vision#calculating-costs)). No downscale or low-detail discount is assumed. This intentionally over-reserves, particularly for non-mini OpenAI models, and is not tokenizer-exact or external billing validation. New/unknown model encodings require review rather than automatic media admission.
 
-Remote files, cached contents, unsupported media and unknown image model families still fail before dispatch. Finite token/spend limits, unknown-price rejection, output clamping and actual-usage settlement are unchanged. `TestEmployeeSavedRasterSAPBudgetFinalHTTP` saves a PNG/JPEG fixture, queues exact artifact inspection, resolves the real SAP adapter through local auth/deployment HTTP, dispatches the unchanged pixels through production estimation (no injected estimator), and requires one complete synthesis response and no after-final request. This proves a controlled transport/model-boundary journey, not live SAP inference or Studio message persistence.
+## Serial tool-call generation option
 
-## Serial generation for Bot checkpoints
-
-`botApprovalCaptureModel` clones each parent-turn request and sets the typed
-`common.ParallelToolCallsOption` boolean to `false` using ADK's existing
-`GenerateContentConfig.HTTPOptions.ExtraBody` extension carrier. ADK v1.9.0 /
+A caller may set the typed `common.ParallelToolCallsOption` boolean on a cloned
+request using ADK's existing `GenerateContentConfig.HTTPOptions.ExtraBody`
+extension carrier. ADK v1.9.0 /
 GenAI v1.76.0 has no native parallel-call configuration field. The shared OpenAI
 adapter explicitly reads this one boolean and emits `parallel_tool_calls: false`
 on both Chat Completions and Responses requests when function tools are present,
 including LiteLLM and positively detected compatible Responses routes. It does
 not enable arbitrary ExtraBody forwarding. Absent values retain provider defaults;
-malformed explicit values fail before HTTP dispatch. Explicit `true` remains
-available to non-checkpoint callers, but checkpoint capture overrides it locally.
-Tool-less requests omit the parameter.
+malformed explicit values fail before HTTP dispatch. Tool-less requests omit the
+parameter.
 
 Direct Anthropic's separate request builder and the Bedrock protocol converter
 used by SAP AI Core Claude translate the same explicit boolean to native
@@ -84,22 +69,15 @@ this payload on `/invoke` and `/invoke-with-response-stream`; direct Anthropic
 uses `/v1/messages`. This is SAP-native coverage, not a claim of a separate direct
 AWS Bedrock runtime adapter.
 
-This is per request, not a pooled model setting. Budget clamping, swappable models
-and tool canonicalization preserve it. Ordinary Chat, auxiliary Bot calls and
-provider factory/cache identities are unchanged. Native Google only strips the
+This is per request, not a pooled model setting. Swappable models and tool
+canonicalization preserve it. Provider factory/cache identities are unchanged. Native Google only strips the
 OpenAI-only extension before GenAI dispatch to avoid an unsupported native field;
 it does not translate it into native serial enforcement. The Vertex converter
 still does not forward it. Serial-generation support is not established for
-Google/Vertex. All retain the checkpoint's complete-response batch rejection
-before execution. Servers that reject the option fail normally; there is no retry
-that removes the constraint. Servers that ignore it cannot bypass batch rejection.
+Google/Vertex. Servers that reject the option fail normally; there is no retry
+that removes the constraint.
 
-`TestBotApprovalCaptureSerialProviderWire` exercises actual serialized requests
-through capture → budget → swappable model → OpenAI/LiteLLM/compatible adapters →
-a loopback HTTP fixture, including compatible Responses discovery. It asserts
-single-action identity, rejects malicious multi-action replies with no forwarded
-response, proves pending checkpoints make no further request, and reuses the same
-provider with ordinary Chat to prove no setting leak. `TestParallelToolCallsWire`
+`TestParallelToolCallsWire`
 covers streaming/non-streaming, both endpoints, absent/true/false/malformed options
 and tool-less requests. `TestConvertRequestParallelToolCalls` and
 `TestToAnthropicRequestParallelToolCalls` cover native conversion, explicit option
@@ -107,7 +85,7 @@ validation, source immutability and unchanged non-option fields.
 `TestSAPAnthropicParallelToolCallsWire` and `TestAnthropicParallelToolCallsWire`
 exercise actual loopback HTTP requests in streaming and non-streaming modes,
 including ordinary-request reuse and rejection before HTTP for malformed values.
-These are controlled tests, not external provider or live employee-journey acceptance.
+These are controlled tests, not external provider acceptance.
 
 ## Key Design Decisions
 

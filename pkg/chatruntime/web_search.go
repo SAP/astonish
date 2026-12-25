@@ -2,13 +2,14 @@ package chatruntime
 
 import (
 	"context"
+	"log/slog"
+	"strings"
+
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/tools"
 	adktool "google.golang.org/adk/tool"
-	"log/slog"
-	"strings"
 )
 
 func WithWebSearchContext(ctx context.Context, appCfg *config.AppConfig) context.Context {

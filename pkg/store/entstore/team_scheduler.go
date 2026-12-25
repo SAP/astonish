@@ -178,11 +178,11 @@ func jobToPayloadMap(job *store.ScheduledJob) map[string]any {
 	if job.Payload.BotID != "" {
 		payload["bot_id"] = job.Payload.BotID
 	}
-	if job.Payload.BotVersion != 0 {
-		payload["bot_version"] = job.Payload.BotVersion
+	if job.Payload.BotScope != "" {
+		payload["bot_scope"] = job.Payload.BotScope
 	}
-	if job.Payload.BotTriggerID != "" {
-		payload["bot_trigger_id"] = job.Payload.BotTriggerID
+	if job.Payload.BotRoutineID != "" {
+		payload["bot_routine_id"] = job.Payload.BotRoutineID
 	}
 
 	// Store schedule timezone in payload.
@@ -235,15 +235,8 @@ func jobToPayloadMap(job *store.ScheduledJob) map[string]any {
 func payloadMapToJobPayload(m map[string]any) store.JobPayload {
 	var p store.JobPayload
 	p.BotID, _ = m["bot_id"].(string)
-	p.BotTriggerID, _ = m["bot_trigger_id"].(string)
-	switch v := m["bot_version"].(type) {
-	case int64:
-		p.BotVersion = v
-	case float64:
-		if v == float64(int64(v)) {
-			p.BotVersion = int64(v)
-		}
-	}
+	p.BotScope, _ = m["bot_scope"].(string)
+	p.BotRoutineID, _ = m["bot_routine_id"].(string)
 	if flow, ok := m["flow"].(string); ok {
 		p.Flow = flow
 	}

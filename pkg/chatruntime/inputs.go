@@ -4,6 +4,10 @@ package chatruntime
 import (
 	"context"
 	"fmt"
+	"iter"
+	"reflect"
+	"sync"
+
 	"github.com/SAP/astonish/pkg/a2aclient"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/config"
@@ -15,9 +19,6 @@ import (
 	"github.com/SAP/astonish/pkg/tools"
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/tool"
-	"iter"
-	"reflect"
-	"sync"
 )
 
 type FallbackPolicy uint8
@@ -158,7 +159,6 @@ func BuildScopedChatRuntimeInputs(ctx context.Context, o BuildOptions) (*Inputs,
 			s.PersonalSessions = nil
 			s.PersonalScheduler = nil
 			s.PersonalSettings = nil
-			s.PersonalBots = nil
 			s.MemorySearcher = nil // may contain a personal tier
 			s.TenantRouter = nil   // team tools must not route to arbitrary users
 		}

@@ -1,0 +1,581 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"google.golang.org/adk/session"
+
+	"github.com/SAP/astonish/pkg/agentteam"
+	"github.com/SAP/astonish/pkg/process"
+	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/scheduler"
+	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/store/entstore"
+)
+
+// botFixture is a SQLite platform store with one org, team "general", a
+// member user and a second user, and request contexts for both scopes.
+type botFixture struct {
+	t        *testing.T
+	ctx      context.Context
+	svc      *store.Services
+	db       *entstore.Store
+	org      store.OrgDataStore
+	user     string
+	other    string
+	personal *store.AgentTeamStores
+	team     *store.AgentTeamStores
+	sched    store.SchedulerStore
+}
+
+func newBotFixture(t *testing.T) *botFixture {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	svc, db, err := entstore.NewPlatformServices(ctx, entstore.Config{DSN: "file:" + filepath.Join(dir, "platform.db"), DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	orgID := uuid.NewString()
+	if err := db.Organizations().Create(ctx, &store.Organization{ID: orgID, Name: "Bots", Slug: "bots", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ProvisionOrg(ctx, orgID, "bots"); err != nil {
+		t.Fatal(err)
+	}
+	orgStore, err := db.ForOrg("bots")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := orgStore.ProvisionTeam(ctx, "general"); err != nil {
+		t.Fatal(err)
+	}
+	team := &store.Team{ID: uuid.NewString(), Name: "General", Slug: "general", SchemaName: "team_general"}
+	if err := orgStore.Teams().CreateTeam(ctx, team); err != nil {
+		t.Fatal(err)
+	}
+	f := &botFixture{t: t, ctx: ctx, svc: svc, db: db, org: orgStore, user: uuid.NewString(), other: uuid.NewString()}
+	for _, u := range []string{f.user, f.other} {
+		if err := orgStore.Teams().AddMember(ctx, &store.TeamMembership{TeamID: team.ID, UserID: u, Role: "member"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.personal = store.AgentTeamStoresFor(orgStore.ForUser(f.user), store.BotScopePersonal)
+	f.team = store.AgentTeamStoresFor(orgStore.ForTeam("general"), store.BotScopeTeam)
+	f.sched = newTestSchedulerStore(t)
+	return f
+}
+
+// request is an authenticated request of user with the scoped services.
+func (f *botFixture) request(user string) *http.Request {
+	ps := f.org.ForUser(user)
+	ts := f.org.ForTeam("general")
+	svc := *f.svc
+	svc.PersonalSessions = ps.Sessions()
+	svc.Sessions = ts.Sessions()
+	if at := store.AgentTeamStoresFor(ps, store.BotScopePersonal); at != nil {
+		svc.PersonalBots, svc.PersonalAgentRuns, svc.PersonalAgentPacks = at.Bots, at.Runs, at.Packs
+	}
+	if at := store.AgentTeamStoresFor(ts, store.BotScopeTeam); at != nil {
+		svc.Bots, svc.AgentRuns, svc.AgentPacks = at.Bots, at.Runs, at.Packs
+	}
+	svc.PersonalScheduler, svc.Scheduler = f.sched, f.sched
+	ctx := store.WithServices(context.Background(), &svc)
+	ctx = store.WithTenantContext(ctx, &store.TenantContext{OrgSlug: "bots", TeamSlug: "general", UserID: user})
+	ctx = WithPlatformUser(ctx, &PlatformUser{ID: user, OrgSlug: "bots", TeamSlug: "general", Role: "member"})
+	return httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+}
+
+// newBot stores a Bot with its session, pack and run (no container).
+func (f *botFixture) newBot(scope store.BotScope, name string, scripted bool, script json.RawMessage) *botTeam {
+	f.t.Helper()
+	r := f.request(f.user)
+	st := botStoresFor(r, scope)
+	b, err := st.Bots.Create(f.ctx, &store.BotRecord{OwnerID: f.user, Name: name, PackID: botPackID})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	sid := "bot-" + b.ID[:8]
+	b, err = st.Bots.Update(f.ctx, b.ID, time.Time{}, func(x *store.BotRecord) { x.SessionID = sid })
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	t := &botTeam{bot: b, stores: st}
+	pack, _ := process.Builtin(botPackID)
+	if err := botInitTeam(f.ctx, t, pack, "Find me cheap flights to Lisbon", botRunOwner(r), scripted, script); err != nil {
+		f.t.Fatal(err)
+	}
+	return t
+}
+
+func (f *botFixture) run(t *botTeam) *process.Run {
+	f.t.Helper()
+	run, _, err := t.runStore().Load(f.ctx, t.bot.SessionID)
+	if err != nil || run == nil {
+		f.t.Fatalf("load run: %v", err)
+	}
+	return run
+}
+
+// botTestEnv is a codeProcessEnv over the Bot's run store with in-memory
+// workspace and transcripts (no model, no container).
+type botTestEnv struct {
+	env      *codeProcessEnv
+	mu       sync.Mutex
+	messages map[string][]string
+	files    map[string]string
+	onTurn   func(spec codeTurnSpec) codeTurnResult
+}
+
+func newBotTestEnv(t *botTeam) *botTestEnv {
+	e := &botTestEnv{messages: map[string][]string{}, files: map[string]string{}}
+	env := &codeProcessEnv{sessionID: t.bot.SessionID, rs: t.runStore(), prompts: botPrompts{bot: t.bot}, appName: BotAppName, log: "bot team", orchWhileWorking: true}
+	env.read = func(_ context.Context, rel string) (string, bool) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		v, ok := e.files[rel]
+		return v, ok
+	}
+	env.write = func(_ context.Context, rel, content string) error {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.files[rel] = content
+		return nil
+	}
+	env.appendLine = func(_ context.Context, rel, line string) error {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.files[rel] += line + "\n"
+		return nil
+	}
+	env.turn = func(spec codeTurnSpec) codeTurnResult {
+		e.mu.Lock()
+		cb := e.onTurn
+		e.mu.Unlock()
+		if cb != nil {
+			return cb(spec)
+		}
+		return codeTurnResult{}
+	}
+	env.roleSession = func(role *process.RoleSpec, existing string) (string, error) {
+		if existing != "" {
+			return existing, nil
+		}
+		return t.bot.SessionID + "-" + string(role.ID), nil
+	}
+	env.persist = func(_ context.Context, sid, role, text string) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.messages[sid] = append(e.messages[sid], role+": "+text)
+	}
+	env.deliver = func(ctx context.Context, run *process.Run) (string, error) {
+		botDeliverMessage(ctx, env, run)
+		return "", nil
+	}
+	env.propose = func(ctx context.Context, spec process.RoleSpec) error {
+		_, err := botProposeRole(ctx, t, spec)
+		return err
+	}
+	e.env = env
+	return e
+}
+
+func (e *botTestEnv) transcript(sid string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return strings.Join(e.messages[sid], "\n")
+}
+
+func botFastTimers(t *testing.T) {
+	t.Helper()
+	oldDelay, oldPoll := codeScriptedStageDelay, codeProcessInterruptPoll
+	codeScriptedStageDelay, codeProcessInterruptPoll = 0, 10*time.Millisecond
+	t.Cleanup(func() { codeScriptedStageDelay, codeProcessInterruptPoll = oldDelay, oldPoll })
+}
+
+var researcherScript = json.RawMessage(`[
+  {"op":"reply","text":"Hi! I will look for flights. I suggest adding a Researcher to the team."},
+  {"op":"propose_role","roleSpec":{"id":"researcher","name":"Researcher","description":"Researches the web.","instructions":"Research carefully.","toolGroups":["browser","web","files"]}},
+  {"op":"wait"},
+  {"op":"create","label":"t","kind":"TASK","title":"Find flights","owner":"researcher"},
+  {"op":"assign","role":"researcher","items":["t"],"text":"Find cheap flights to Lisbon.","delay":"300ms","report":{"status":"done","summary":"Three options under 200 EUR.","artifacts":[{"name":"flights.md"}]}},
+  {"op":"wait"},
+  {"op":"deliver","text":"Here are three flights under 200 EUR."}
+]`)
+
+func TestBotTeamCreateQueuesOrchestrator(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Travel", false, nil)
+	run := f.run(bt)
+	if run.Status != process.RunRunning || !run.OrchPending || run.PackID != botPackID || run.Owner == nil || run.Owner.UserID != f.user {
+		t.Fatalf("run %+v", run)
+	}
+	if data, err := bt.stores.Packs.GetPack(f.ctx, botPackScope(bt.bot.ID), botPackID); err != nil || len(data) == 0 {
+		t.Fatalf("pack not stored: %v", err)
+	}
+	msg := botPrompts{bot: bt.bot}.OrchestratorMessage(run)
+	if !strings.Contains(msg, "Find me cheap flights to Lisbon") || !strings.Contains(msg, "team_propose_role") {
+		t.Fatalf("first Employee message %q", msg)
+	}
+	got := botTeamForSession(f.request(f.user).Context(), bt.bot.SessionID)
+	if got == nil || got.bot.ID != bt.bot.ID {
+		t.Fatal("the Bot does not resolve from its session")
+	}
+}
+
+func TestBotTeamProposeRoleApproval(t *testing.T) {
+	botFastTimers(t)
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Travel", true, researcherScript)
+	e := newBotTestEnv(bt)
+	ctx := f.request(f.user).Context()
+	e.env.drive(ctx)
+	run := f.run(bt)
+	p := run.PendingProposal()
+	if p == nil || p.Role.ID != "researcher" || run.Pack.Role("researcher") != nil {
+		t.Fatalf("proposal %+v roles %+v", p, run.Pack.Roles)
+	}
+	if !strings.Contains(e.transcript(bt.bot.SessionID), "I suggest adding a Researcher") {
+		t.Fatalf("Employee reply missing: %s", e.transcript(bt.bot.SessionID))
+	}
+	// The user approves the card; the next message wakes the Employee.
+	if _, err := botDecideProposal(ctx, bt, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	run = f.run(bt)
+	if run.Pack.Role("researcher") == nil || run.Roles["researcher"] == nil {
+		t.Fatal("the run did not adopt the approved role")
+	}
+	stored, _ := botPack(ctx, bt)
+	if stored.Role("researcher") == nil || len(stored.Role("researcher").ToolGroups) != 3 {
+		t.Fatal("the Bot's pack does not hold the approved role")
+	}
+	if _, err := botDecideProposal(ctx, bt, p.ID, true); err == nil {
+		t.Fatal("a decided proposal was decided again")
+	}
+	_, _ = agentteam.Update(ctx, bt.runStore(), bt.bot.SessionID, func(r *process.Run) (bool, error) { return true, r.Input("Approve") })
+	e.env.drive(ctx)
+	run = f.run(bt)
+	if run.Status != process.RunDelivered {
+		t.Fatalf("status %s err %q", run.Status, run.Error)
+	}
+	if run.Roles["researcher"].SessionID == "" || run.Roles["researcher"].Turns == 0 {
+		t.Fatalf("researcher state %+v", run.Roles["researcher"])
+	}
+	final := e.transcript(bt.bot.SessionID)
+	if !strings.Contains(final, "Here are three flights under 200 EUR.") || !strings.Contains(final, "outputs/flights.md") {
+		t.Fatalf("delivery message missing: %s", final)
+	}
+}
+
+func TestBotTeamUserMessageWhileRoleRunning(t *testing.T) {
+	botFastTimers(t)
+	f := newBotFixture(t)
+	script := json.RawMessage(`[
+	  {"op":"create","label":"t","kind":"TASK","title":"Research","owner":"generalist"},
+	  {"op":"assign","role":"generalist","items":["t"],"text":"Research it.","delay":"1500ms","report":{"status":"done","summary":"Found it."}},
+	  {"op":"wait"},
+	  {"op":"deliver","text":"Found it."}
+	]`)
+	bt := f.newBot(store.BotScopePersonal, "Helper", true, script)
+	e := newBotTestEnv(bt)
+	ctx := f.request(f.user).Context()
+	done := make(chan struct{})
+	go func() { e.env.drive(ctx); close(done) }()
+	// Wait until the role works, then write to the Employee.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		run := f.run(bt)
+		if len(run.Handoffs) > 0 && run.Handoffs[0].Status == process.HandoffRunning {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the role never started")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := agentteam.Update(ctx, bt.runStore(), bt.bot.SessionID, func(r *process.Run) (bool, error) { return true, r.Input("how is it going?") }); err != nil {
+		t.Fatal(err)
+	}
+	answered := false
+	for time.Now().Before(deadline) {
+		run := f.run(bt)
+		if strings.Contains(e.transcript(bt.bot.SessionID), "The team is still working") && run.Handoffs[0].Status == process.HandoffRunning {
+			answered = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	<-done
+	if !answered {
+		t.Fatalf("the Employee did not answer while the role worked: %s", e.transcript(bt.bot.SessionID))
+	}
+	if run := f.run(bt); run.Status != process.RunDelivered {
+		t.Fatalf("status %s", run.Status)
+	}
+}
+
+func TestBotTeamRoleToolGroupsFiltered(t *testing.T) {
+	ctx := withCodeTurnRole(context.Background(), codeTurnRole{Main: "m", Role: "researcher", ToolGroups: []string{"browser", "web"}})
+	r := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx)
+	if got := agentTurnToolGroups(r, true); strings.Join(got, ",") != "browser,web" {
+		t.Fatalf("groups %v", got)
+	}
+	if got := agentTurnToolGroups(r, false); got != nil {
+		t.Fatalf("Code Cloud role turns must stay unrestricted: %v", got)
+	}
+	r0 := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(withCodeTurnRole(context.Background(), codeTurnRole{Main: "m", Role: "x"}))
+	if got := agentTurnToolGroups(r0, true); strings.Join(got, ",") != "files,shell" {
+		t.Fatalf("default groups %v", got)
+	}
+	if got := agentTurnToolGroups(httptest.NewRequest(http.MethodPost, "/", nil), true); got != nil {
+		t.Fatalf("the Employee's own turn must not be restricted: %v", got)
+	}
+	// The spec builder rejects unknown groups.
+	if _, err := (BotRoleArgs{ID: "x1", Name: "X", Instructions: "i", ToolGroups: []string{"warp"}}).spec(); err == nil {
+		t.Fatal("unknown tool group accepted")
+	}
+	// Role turns carry the role's groups into the chat request marker.
+	spec := codeTurnSpec{SessionID: "r", MainSessionID: "m", Role: "researcher", ToolGroups: []string{"web"}, AppName: BotAppName}
+	if req := codeTurnRequest(spec); req.AppName != BotAppName {
+		t.Fatalf("role turn app %q", req.AppName)
+	}
+}
+
+func TestBotTeamRecoverAfterCrash(t *testing.T) {
+	botFastTimers(t)
+	f := newBotFixture(t)
+	script := json.RawMessage(`[
+	  {"op":"create","label":"t","kind":"TASK","title":"Research","owner":"generalist"},
+	  {"op":"assign","role":"generalist","items":["t"],"text":"Research it.","report":{"status":"done","summary":"Found it."}},
+	  {"op":"wait"},
+	  {"op":"deliver","text":"Found it."}
+	]`)
+	bt := f.newBot(store.BotScopePersonal, "Helper", true, script)
+	ctx := f.request(f.user).Context()
+	// A driver that died mid-handoff: the handoff is running and the lease
+	// expired.
+	if _, err := agentteam.CreateItems(ctx, bt.runStore(), bt.bot.SessionID, []agentteam.ItemArg{{Kind: "TASK", Title: "x", Owner: "generalist"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = agentteam.Update(ctx, bt.runStore(), bt.bot.SessionID, func(r *process.Run) (bool, error) {
+		r.OrchPending = false
+		r.ScriptPos = 3
+		r.ScriptLabels = map[string]string{"t": "TK-1"}
+		if _, err := r.Assign("generalist", []string{"TK-1"}, "go", time.Now()); err != nil {
+			return false, err
+		}
+		r.ScriptLabels["handoff:H-1"] = "1"
+		return true, r.StartHandoff("H-1", time.Now())
+	})
+	if err := bt.stores.Runs.AcquireLease(ctx, bt.bot.SessionID, "dead-pod", time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := bt.stores.Runs.Get(ctx, bt.bot.SessionID)
+	owner, ok := BotTeamRecoverCandidate(rec, "bots", "general", time.Now())
+	if !ok || owner.UserID != f.user {
+		t.Fatalf("candidate %+v %v", owner, ok)
+	}
+	report, err := agentteam.ApplyRecover(ctx, bt.runStore(), bt.bot.SessionID)
+	if err != nil || len(report.Restarted) != 1 {
+		t.Fatalf("recover %+v %v", report, err)
+	}
+	e := newBotTestEnv(bt)
+	e.env.drive(ctx)
+	run := f.run(bt)
+	if run.Status != process.RunDelivered || run.Handoffs[0].Attempt < 2 || run.RecoveredAt == nil {
+		t.Fatalf("status %s handoff %+v", run.Status, run.Handoffs[0])
+	}
+	if !strings.Contains(e.transcript(bt.bot.SessionID+"-generalist"), "interrupted by a server restart") {
+		t.Fatalf("restart note missing: %s", e.transcript(bt.bot.SessionID+"-generalist"))
+	}
+}
+
+func TestBotTeamRoleSessionForbidden(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Travel", false, nil)
+	r := f.request(f.user)
+	svc := store.FromRequest(r)
+	main, err := svc.PersonalSessions.Create(r.Context(), &session.CreateRequest{AppName: BotAppName, UserID: f.user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = bt.stores.Bots.Update(f.ctx, bt.bot.ID, time.Time{}, func(b *store.BotRecord) { b.SessionID = main.Session.ID() })
+	bt.bot.SessionID = main.Session.ID()
+	role, err := botEnsureRoleSession(r, bt, &process.RoleSpec{ID: "researcher", Name: "Researcher"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := botRoleMain(r, role); !ok || m != bt.bot.SessionID {
+		t.Fatalf("role session not recognized: %q %v", m, ok)
+	}
+	if _, ok := botRoleMain(r, bt.bot.SessionID); ok {
+		t.Fatal("the main session read as a role session")
+	}
+	metas, _ := svc.PersonalSessions.ListSessionMetas(r.Context(), BotAppName, f.user)
+	for _, m := range metas {
+		if m.ID == role {
+			t.Fatal("the role session is listed")
+		}
+	}
+	if errBotRoleSessionForbidden != "This is an agent's session; talk to the Employee" {
+		t.Fatal("403 text changed")
+	}
+}
+
+func TestBotTeamScopeIsolation(t *testing.T) {
+	f := newBotFixture(t)
+	mine := f.newBot(store.BotScopePersonal, "Mine", false, nil)
+	teamBot := f.newBot(store.BotScopeTeam, "Team bot", false, nil)
+	// The other user resolves neither Bot.
+	other := f.request(f.other)
+	if _, err := botResolve(other, mine.bot.ID); !errors.Is(err, store.ErrBotNotFound) {
+		t.Fatalf("foreign personal Bot resolved: %v", err)
+	}
+	if _, err := botResolve(other, teamBot.bot.ID); !errors.Is(err, store.ErrBotNotFound) {
+		t.Fatalf("someone else's team Bot resolved: %v", err)
+	}
+	if botTeamForSession(other.Context(), mine.bot.SessionID) != nil || botTeamForSession(other.Context(), teamBot.bot.SessionID) != nil {
+		t.Fatal("a Bot resolved from another user's session lookup")
+	}
+	// Without a user identity nothing resolves.
+	if botTeamForSession(context.Background(), mine.bot.SessionID) != nil {
+		t.Fatal("a Bot resolved without a user")
+	}
+	// The owner resolves each in its own scope only.
+	r := f.request(f.user)
+	if got, err := botResolve(r, mine.bot.ID); err != nil || got.stores.Scope != store.BotScopePersonal {
+		t.Fatalf("personal %v %v", got, err)
+	}
+	if got, err := botResolve(r, teamBot.bot.ID); err != nil || got.stores.Scope != store.BotScopeTeam {
+		t.Fatalf("team %v %v", got, err)
+	}
+	if run, _ := f.personal.Runs.Get(f.ctx, teamBot.bot.SessionID); run != nil {
+		t.Fatal("the team Bot's run is in the personal store")
+	}
+	// Listing shows only the caller's Bots.
+	w := httptest.NewRecorder()
+	BotListHandler(w, other)
+	var list []BotView
+	_ = json.Unmarshal(w.Body.Bytes(), &list)
+	if len(list) != 0 {
+		t.Fatalf("other user lists %d Bots", len(list))
+	}
+}
+
+func TestBotRoutineWakesOrchestrator(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Scout", false, nil)
+	r := f.request(f.user)
+	oldDrive := botDrive
+	var driven []string
+	var mu sync.Mutex
+	botDrive = func(_ codeTurnContext, sid string) { mu.Lock(); driven = append(driven, sid); mu.Unlock() }
+	t.Cleanup(func() { botDrive = oldDrive })
+	// The first request is done: the run waits for the user.
+	_, _ = agentteam.Update(f.ctx, bt.runStore(), bt.bot.SessionID, func(run *process.Run) (bool, error) {
+		run.OrchPending = false
+		return true, run.WaitUser()
+	})
+	j, err := botCreateRoutine(r.Context(), bt, "Weekly scan", "0 9 * * 1", "Europe/Berlin", "Scan competitors and report new features.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Mode != string(scheduler.ModeBotRoutine) || j.Payload.BotID != bt.bot.ID || j.NextRun == nil {
+		t.Fatalf("job %+v", j)
+	}
+	if w := botWhenText(j.Schedule.Cron, j.Schedule.Timezone); w != "Every Monday at 09:00 (Europe/Berlin)" {
+		t.Fatalf("when %q", w)
+	}
+	job := storeJobToSchedulerJob(j)
+	out, err := BotRoutineRun(r.Context(), job)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !strings.Contains(out, "Scout") {
+		t.Fatalf("result %q", out)
+	}
+	run := f.run(bt)
+	if run.Status != process.RunRunning || len(run.Inbox) != 1 || !strings.Contains(run.Inbox[0], "**Routine** Weekly scan: Scan competitors") {
+		t.Fatalf("run %s inbox %v", run.Status, run.Inbox)
+	}
+	mu.Lock()
+	if len(driven) != 1 || driven[0] != bt.bot.SessionID {
+		t.Fatalf("driver starts %v", driven)
+	}
+	mu.Unlock()
+	views := []BotRoutineView{}
+	for _, jj := range botRoutineJobs(r.Context(), bt) {
+		views = append(views, botRoutineView(jj, run))
+	}
+	if len(views) != 1 || len(views[0].History) != 1 || views[0].History[0].Status != "succeeded" {
+		t.Fatalf("history %+v", views)
+	}
+	// Another user's routine payload cannot reach the Bot.
+	job.OwnerID = f.other
+	if _, err := BotRoutineRun(r.Context(), job); err == nil {
+		t.Fatal("a routine of another owner reached the Bot")
+	}
+	// A routine without a recorded owner fails closed.
+	job.OwnerID = ""
+	if _, err := BotRoutineRun(r.Context(), job); err == nil {
+		t.Fatal("a routine without an owner reached the Bot")
+	}
+	if _, err := botSetRoutinePaused(r.Context(), bt, views[0].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if botFindRoutine(r.Context(), bt, views[0].ID).Enabled {
+		t.Fatal("routine not paused")
+	}
+}
+
+func TestCodeSessionUnchangedBySharedHelper(t *testing.T) {
+	// The shared workspace helper writes exactly the scripts Code Cloud
+	// used before it was shared.
+	var scripts []string
+	backend := &scriptRecorder{fn: func(s string) { scripts = append(scripts, s) }}
+	env := &codeProcessEnv{}
+	agentWorkspaceIO(env, backend, "/root/workspace", "s1")
+	_ = env.write(context.Background(), "docs/a/requirements.md", "hi")
+	_ = env.appendLine(context.Background(), "SCRIPTED.md", "line")
+	_, _ = env.read(context.Background(), "docs/a/requirements.md")
+	want := []string{
+		"mkdir -p '/root/workspace/docs/a' && printf '%s' 'hi' > '/root/workspace/docs/a/requirements.md'",
+		"printf '%s\\n' 'line' >> '/root/workspace/SCRIPTED.md'",
+		`f='/root/workspace/docs/a/requirements.md'; [ -f "$f" ] || exit 3; head -c 65536 "$f"`,
+	}
+	if strings.Join(scripts, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("scripts\n%s\nwant\n%s", strings.Join(scripts, "\n"), strings.Join(want, "\n"))
+	}
+	// Code envs keep their store and app namespace.
+	ps := newMemCodeProjects()
+	code := &codeProcessEnv{ps: ps, sessionID: "s1"}
+	if _, ok := code.store().(codeRunStore); !ok || code.app() != codeTurnAppName || code.orchWhileWorking {
+		t.Fatal("a Code env changed by the Bot adapter fields")
+	}
+	if team := code.team(); team.Config.OrchWhileWorking || team.Log != "code process" {
+		t.Fatalf("code team %+v", team.Config)
+	}
+}
+
+// scriptRecorder is a sandbox backend that records exec scripts.
+type scriptRecorder struct {
+	sandbox.Backend
+	fn func(string)
+}
+
+func (b *scriptRecorder) Exec(_ context.Context, _ string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
+	b.fn(spec.Command[len(spec.Command)-1])
+	return &sandbox.ExecResult{}, nil
+}

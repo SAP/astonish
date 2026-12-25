@@ -20,9 +20,6 @@ var _ store.NetworkPolicyStore = (*teamNetworkPolicyStore)(nil)
 
 func (s *teamNetworkPolicyStore) List(ctx context.Context) ([]store.NetworkPolicyRule, error) {
 	client := s.client
-	if tx, ok := ctx.Value(botPolicyTransactionKey{}).(botPolicyTransaction); ok && tx.outer == client {
-		client = tx.current
-	}
 	rows, err := client.NetworkPolicy.Query().
 		Order(networkpolicy.ByHost()).
 		All(ctx)

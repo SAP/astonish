@@ -29,7 +29,7 @@ func (s *sessionFilesHTTPStore) GetSessionFileBinding(context.Context, string) (
 }
 func (s *sessionFilesHTTPStore) BindSessionFiles(_ context.Context, _ string, b store.FileStorageBinding) (*store.FileStorageBinding, error) {
 	if s.binding != nil && *s.binding != b {
-		return nil, store.ErrBotConflict
+		return nil, store.ErrSessionFileConflict
 	}
 	s.binding = b.Clone()
 	return b.Clone(), nil
@@ -41,12 +41,12 @@ type sessionHTTPFiles struct {
 	calls   int
 }
 
-func (s *sessionHTTPFiles) Open(_ context.Context, _ store.FileStorageBinding, p string, _ store.BotFileRange) (*store.BotFileStream, error) {
+func (s *sessionHTTPFiles) Open(_ context.Context, _ store.FileStorageBinding, p string, _ store.SessionFileRange) (*store.SessionFileStream, error) {
 	s.calls++
 	if p != "result.txt" {
-		return nil, store.ErrBotNotFound
+		return nil, store.ErrSessionFileNotFound
 	}
-	return &store.BotFileStream{ReadCloser: io.NopCloser(bytes.NewReader(s.content))}, nil
+	return &store.SessionFileStream{ReadCloser: io.NopCloser(bytes.NewReader(s.content))}, nil
 }
 func sessionHTTPPrincipal(t *testing.T, r *http.Request, svc *store.Services, user, team string) *http.Request {
 	t.Helper()
@@ -217,6 +217,21 @@ func TestSessionFilesFreshAdmissionBeforeRuntime(t *testing.T) {
 	}
 }
 
+// A platform admin may inspect another user's Chat, but must not create its
+// permanent file binding (it would record the admin's org for the owner).
+func TestResumedUnboundChatAdminDoesNotBind(t *testing.T) {
+	id := uuid.NewString()
+	ss := &sessionFilesHTTPStore{memSessionStore: &memSessionStore{metas: map[string]*store.SessionMeta{id: {ID: id, UserID: "owner"}}}}
+	svc := &store.Services{PersonalSessions: ss, SessionFilesFactory: func(context.Context, *store.Services) (store.SessionFiles, error) { return &sessionHTTPFiles{}, nil }}
+	r := sessionHTTPPrincipal(t, httptest.NewRequest("POST", "/", nil), svc, "admin", "eng")
+	r = r.WithContext(WithPlatformUser(r.Context(), &PlatformUser{ID: "admin", OrgSlug: "other-org", TeamSlug: "eng", PlatformRole: "superadmin"}))
+	if !sessionOwnerAllowed(r, "owner") {
+		t.Fatal("precondition: admin override expected")
+	}
+	if err := admitSessionFiles(r, ss, id, false); err == nil || ss.binding != nil {
+		t.Fatalf("admin bound another user's Chat: err=%v binding=%+v", err, ss.binding)
+	}
+}
 func TestSharedSessionFilesServiceContract(t *testing.T) {
 	for _, mode := range []string{"ok", "missing-terminal", "wrong-terminal", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
@@ -274,12 +289,12 @@ func TestSharedSessionFilesServiceContract(t *testing.T) {
 				frame(3, terminal)
 			}))
 			defer service.Close()
-			files := &SharedSessionFiles{Service: &sandbox.BotFileService{Client: &sandbox.FileServiceClient{URL: service.URL}, SigningKey: key, StorageInstanceID: "service", Audience: "api", Backend: sandbox.BackendKind("docker")}}
+			files := &SharedSessionFiles{Service: &sandbox.SessionFileService{Client: &sandbox.FileServiceClient{URL: service.URL}, SigningKey: key, StorageInstanceID: "service", Audience: "api", Backend: sandbox.BackendKind("docker")}}
 			b, err := files.NewBinding(t.Context(), store.FileStorageBinding{OrgID: "acme", ResourceScope: store.FileResourceUser, OwnerID: "owner", ResourceID: uuid.NewString()})
 			if err != nil {
 				t.Fatal(err)
 			}
-			stream, err := files.Open(t.Context(), *b, "result.txt", store.BotFileRange{})
+			stream, err := files.Open(t.Context(), *b, "result.txt", store.SessionFileRange{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -303,25 +318,9 @@ func TestSharedSessionFilesServiceContract(t *testing.T) {
 			}
 			// A forged service identity is rejected before opening a transport.
 			b.StorageInstanceID = "foreign"
-			if _, err = files.Open(t.Context(), *b, "result.txt", store.BotFileRange{}); err == nil {
+			if _, err = files.Open(t.Context(), *b, "result.txt", store.SessionFileRange{}); err == nil {
 				t.Fatal("foreign binding accepted")
 			}
 		})
-	}
-}
-
-// A platform admin may inspect another user's Chat, but must not create its
-// permanent file binding (it would record the admin's org for the owner).
-func TestResumedUnboundChatAdminDoesNotBind(t *testing.T) {
-	id := uuid.NewString()
-	ss := &sessionFilesHTTPStore{memSessionStore: &memSessionStore{metas: map[string]*store.SessionMeta{id: {ID: id, UserID: "owner"}}}}
-	svc := &store.Services{PersonalSessions: ss, SessionFilesFactory: func(context.Context, *store.Services) (store.SessionFiles, error) { return &sessionHTTPFiles{}, nil }}
-	r := sessionHTTPPrincipal(t, httptest.NewRequest("POST", "/", nil), svc, "admin", "eng")
-	r = r.WithContext(WithPlatformUser(r.Context(), &PlatformUser{ID: "admin", OrgSlug: "other-org", TeamSlug: "eng", PlatformRole: "superadmin"}))
-	if !sessionOwnerAllowed(r, "owner") {
-		t.Fatal("precondition: admin override expected")
-	}
-	if err := admitSessionFiles(r, ss, id, false); err == nil || ss.binding != nil {
-		t.Fatalf("admin bound another user's Chat: err=%v binding=%+v", err, ss.binding)
 	}
 }

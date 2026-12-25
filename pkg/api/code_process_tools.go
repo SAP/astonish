@@ -16,6 +16,7 @@ import (
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 
+	"github.com/SAP/astonish/pkg/agentteam"
 	"github.com/SAP/astonish/pkg/process"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -83,221 +84,50 @@ func (a CodeRoleReportArgs) report() process.Report {
 
 // --- shared operations (tools and the scripted Orchestrator) -----------------
 
-var errCodeNoOpenRun = errors.New("there is no open process run in this session")
+var errCodeNoOpenRun = agentteam.ErrNoOpenRun
+
+func codeItemArgs(items []CodeProcessItemArg) []agentteam.ItemArg {
+	out := make([]agentteam.ItemArg, len(items))
+	for i, a := range items {
+		out[i] = agentteam.ItemArg{Kind: a.Kind, Title: a.Title, Detail: a.Detail, Owner: a.Owner, Parent: a.Parent}
+	}
+	return out
+}
 
 func codeOpCreateItems(ctx context.Context, ps store.CodeProjectStore, mainID string, items []CodeProcessItemArg) ([]process.Item, error) {
-	if len(items) == 0 {
-		return nil, errors.New("no items")
-	}
-	var created []process.Item
-	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
-		created = nil
-		if !run.Status.Open() {
-			return false, errCodeNoOpenRun
-		}
-		now := time.Now()
-		for i, a := range items {
-			it, err := run.CreateItem(process.KindID(a.Kind), a.Title, a.Detail, process.RoleID(a.Owner), a.Parent, now)
-			if err != nil {
-				return false, fmt.Errorf("items[%d]: %w", i, err)
-			}
-			created = append(created, *it)
-		}
-		return true, nil
-	})
-	return created, err
+	return agentteam.CreateItems(ctx, codeRunStore{ps: ps}, mainID, codeItemArgs(items))
 }
 
 // codeOpAssign hands items to a role. A rule refusal is returned as the
 // *process.RuleError and is recorded on the run.
 func codeOpAssign(ctx context.Context, ps store.CodeProjectStore, mainID, role string, ids []string, text string) (*process.Handoff, *process.RuleError, error) {
-	var h process.Handoff
-	var refusal *process.RuleError
-	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
-		refusal = nil
-		if !run.Status.Open() {
-			return false, errCodeNoOpenRun
-		}
-		got, err := run.Assign(process.RoleID(role), ids, text, time.Now())
-		var rerr *process.RuleError
-		if errors.As(err, &rerr) {
-			refusal = rerr
-			return true, nil // record the refusal
-		}
-		if err != nil {
-			return false, err
-		}
-		h = got
-		return true, nil
-	})
-	if err != nil || refusal != nil {
-		return nil, refusal, err
-	}
-	return &h, nil, nil
+	return agentteam.Assign(ctx, codeRunStore{ps: ps}, mainID, role, ids, text)
 }
 
 func codeOpDeliver(ctx context.Context, ps store.CodeProjectStore, mainID, summary string) (*process.RuleError, error) {
-	var refusal *process.RuleError
-	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
-		refusal = nil
-		if !run.Status.Open() {
-			return false, errCodeNoOpenRun
-		}
-		var rerr *process.RuleError
-		if err := run.RequestDeliver(summary); errors.As(err, &rerr) {
-			refusal = rerr
-		} else if err != nil {
-			return false, err
-		}
-		return true, nil
-	})
-	return refusal, err
+	return agentteam.Deliver(ctx, codeRunStore{ps: ps}, mainID, summary)
 }
 
-// codeOpCancelItems closes items that are no longer needed. A refusal (an
-// item being worked on, an unknown or closed item) is returned as reason.
+// codeOpCancelItems closes items that are no longer needed.
 func codeOpCancelItems(ctx context.Context, ps store.CodeProjectStore, mainID string, ids []string, reason string) ([]string, string, error) {
-	if len(ids) == 0 {
-		return nil, "", errors.New("no items")
-	}
-	if strings.TrimSpace(reason) == "" {
-		return nil, "", errors.New("a reason is required")
-	}
-	var refused string
-	var cancelled []string
-	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
-		refused, cancelled = "", nil
-		if !run.Status.Open() {
-			return false, errCodeNoOpenRun
-		}
-		before := map[string]process.ItemStatus{}
-		for _, it := range run.Items {
-			before[it.ID] = it.Status
-		}
-		if err := run.CancelItems(ids, strings.TrimSpace(reason), time.Now()); err != nil {
-			refused = err.Error()
-			return false, nil
-		}
-		for _, it := range run.Items {
-			if it.Status == process.ItemCancelled && before[it.ID] != process.ItemCancelled {
-				cancelled = append(cancelled, it.ID)
-			}
-		}
-		return true, nil
-	})
-	return cancelled, refused, err
+	return agentteam.CancelItems(ctx, codeRunStore{ps: ps}, mainID, ids, reason)
 }
 
 // codeOpInterrupt records the Orchestrator's request to redirect or stop a
-// running handoff. A refusal (board or interrupt_limit) is returned as the
-// *process.RuleError and recorded on the run.
+// running handoff.
 func codeOpInterrupt(ctx context.Context, ps store.CodeProjectStore, mainID, handoff, mode, reason string) (*process.RuleError, error) {
-	var refusal *process.RuleError
-	_, _, err := codeUpdateRun(ctx, ps, mainID, func(run *process.Run) (bool, error) {
-		refusal = nil
-		if !run.Status.Open() {
-			return false, errCodeNoOpenRun
-		}
-		err := run.RequestInterrupt(strings.TrimSpace(handoff), process.InterruptMode(strings.TrimSpace(mode)), reason, time.Now())
-		var rerr *process.RuleError
-		if errors.As(err, &rerr) {
-			refusal = rerr
-			return rerr.Rule != "board", nil // rule refusals are recorded
-		}
-		if err != nil {
-			return false, err
-		}
-		return true, nil
-	})
-	return refusal, err
+	return agentteam.Interrupt(ctx, codeRunStore{ps: ps}, mainID, handoff, mode, reason)
 }
 
-func codeRefusalResult(r *process.RuleError) map[string]any {
-	return map[string]any{"ok": false, "refused": true, "rule": r.Rule, "reason": r.Reason}
-}
+func codeRefusalResult(r *process.RuleError) map[string]any { return agentteam.RefusalResult(r) }
 
 func codeStatusResult(run *process.Run, rec *store.CodeProcessRecord) map[string]any {
-	items := make([]map[string]any, 0, len(run.Items))
-	for _, it := range run.Items {
-		m := map[string]any{"id": it.ID, "kind": it.Kind, "title": it.Title, "owner": it.Owner, "status": it.Status}
-		if it.Status == process.ItemCancelled {
-			m["cancelled"] = strings.TrimPrefix(it.Answer, "cancelled: ")
-		}
-		if it.Parent != "" {
-			m["parent"] = it.Parent
-		}
-		if it.Answer != "" {
-			m["answer"] = it.Answer
-		}
-		if it.Loops > 0 {
-			m["loops"] = it.Loops
-		}
-		items = append(items, m)
-	}
-	roles := map[string]any{}
-	for id, rs := range run.Roles {
-		if rs != nil {
-			roles[string(id)] = map[string]any{"status": rs.Status, "turns": rs.Turns}
-		}
-	}
-	// Handoffs not finished yet: their state, attempt and whether a restart
-	// cut them off (they re-run by themselves; never assign them again).
-	var open []map[string]any
-	for _, h := range run.Handoffs {
-		if h.Status != process.HandoffPending && h.Status != process.HandoffRunning {
-			continue
-		}
-		m := map[string]any{"handoff": h.ID, "role": h.Role, "items": h.Items, "status": h.Status, "attempt": h.Attempt}
-		if h.StartedAt != nil {
-			m["startedAt"] = h.StartedAt
-		}
-		if h.Interrupted {
-			m["interrupted"] = true
-		}
-		if h.Recoveries > 0 {
-			m["recoveries"] = h.Recoveries
-		}
-		if h.Status == process.HandoffRunning && h.StartedAt != nil {
-			m["elapsedSeconds"] = int(time.Since(*h.StartedAt).Seconds())
-		}
-		if p := h.Progress; p != nil {
-			m["actions"], m["changes"], m["progressAt"] = p.Actions, p.Changes, p.UpdatedAt
-		}
-		if h.Redirects > 0 {
-			m["redirects"] = h.Redirects
-		}
-		if h.StopRequest != nil {
-			m["stopRequested"] = h.StopRequest.Mode
-		}
-		open = append(open, m)
-	}
-	var reports []map[string]any
-	for _, h := range run.Handoffs {
-		if h.Report == nil && h.Status != process.HandoffFailed {
-			continue
-		}
-		m := map[string]any{"handoff": h.ID, "role": h.Role, "items": h.Items, "status": h.Status, "attempt": h.Attempt}
-		if h.Recoveries > 0 {
-			m["recoveries"] = h.Recoveries
-		}
-		if h.Report != nil {
-			m["report"] = h.Report
-		}
-		if h.Error != "" {
-			m["error"] = h.Error
-		}
-		reports = append(reports, m)
-	}
-	if len(reports) > 10 {
-		reports = reports[len(reports)-10:]
-	}
-	out := map[string]any{"ok": true, "status": run.Status, "items": items, "roles": roles, "handoffs": open, "reports": reports, "delivered": run.Delivered}
-	if rec != nil {
-		out["leaseLive"] = codeLeaseLive(rec, time.Now())
-	}
-	if run.RecoveredAt != nil {
-		out["recoveredAt"] = run.RecoveredAt
-		out["recoveries"] = run.Recoveries
+	var out map[string]any
+	if rec == nil {
+		out = agentteam.StatusResult(run, nil)
+	} else {
+		live := codeLeaseLive(rec, time.Now())
+		out = agentteam.StatusResult(run, &live)
 	}
 	if gates := codeStatusGates(run); len(gates) > 0 {
 		out["gates"] = gates
@@ -305,11 +135,6 @@ func codeStatusResult(run *process.Run, rec *store.CodeProcessRecord) map[string
 	}
 	if run.Risk != "" {
 		out["risk"] = run.Risk
-	}
-	if rerr := process.CheckDeliver(run); rerr != nil {
-		out["deliverBlockedBy"] = rerr.Reason
-	} else {
-		out["deliverable"] = true
 	}
 	return out
 }
@@ -403,6 +228,19 @@ func codePackKindList(p *process.Pack) string {
 }
 
 func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.Pack) []tool.Tool {
+	return teamOrchestratorTools(codeRunStore{ps: ps}, mainID, p,
+		"Deliver the work (commit and open the pull request for project sessions). Refused until the pack's delivery rule passes.",
+		func(ctx context.Context) map[string]any {
+			run, rec, err := codeLoadRun(ctx, ps, mainID)
+			if err != nil || run == nil {
+				return map[string]any{"ok": false, "error": errCodeNoOpenRun.Error()}
+			}
+			return codeStatusResult(run, rec)
+		})
+}
+
+// teamOrchestratorTools builds the Orchestrator tools over any run store.
+func teamOrchestratorTools(rs agentteam.RunStore, mainID string, p *process.Pack, deliverDesc string, status func(context.Context) map[string]any) []tool.Tool {
 	var out []tool.Tool
 	add := func(t tool.Tool, err error) {
 		if err != nil {
@@ -415,7 +253,7 @@ func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.
 		Name:        "process_create_items",
 		Description: "Add work items to the process board. Kinds: " + codePackKindList(p) + ". Returns the new item ids.",
 	}, func(ctx tool.Context, args CodeProcessCreateArgs) (map[string]any, error) {
-		created, err := codeOpCreateItems(ctx, ps, mainID, args.Items)
+		created, err := agentteam.CreateItems(ctx, rs, mainID, codeItemArgs(args.Items))
 		if err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}, nil
 		}
@@ -430,7 +268,7 @@ func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.
 		Description: "Hand work items to a role with a short handoff message. Roles: " + codePackRoleList(p) +
 			". The process rules are checked; a refusal names the rule and the reason. The role works after your turn ends; you get its report.",
 	}, func(ctx tool.Context, args CodeProcessAssignArgs) (map[string]any, error) {
-		h, refusal, err := codeOpAssign(ctx, ps, mainID, args.Role, args.Items, args.Handoff)
+		h, refusal, err := agentteam.Assign(ctx, rs, mainID, args.Role, args.Items, args.Handoff)
 		switch {
 		case err != nil:
 			return map[string]any{"ok": false, "error": err.Error()}, nil
@@ -445,11 +283,7 @@ func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.
 			"and for a working agent its elapsed time, latest actions and workspace changes), " +
 			"the latest reports, the approval gates (pending ones wait for the user's decision on the approval card) and whether delivery is allowed. A handoff marked interrupted re-runs by itself: wait for its report and never assign its items again.",
 	}, func(ctx tool.Context, _ CodeProcessStatusArgs) (map[string]any, error) {
-		run, rec, err := codeLoadRun(ctx, ps, mainID)
-		if err != nil || run == nil {
-			return map[string]any{"ok": false, "error": errCodeNoOpenRun.Error()}, nil
-		}
-		return codeStatusResult(run, rec), nil
+		return status(ctx), nil
 	}))
 	add(functiontool.New(functiontool.Config{
 		Name: "process_cancel_items",
@@ -457,7 +291,7 @@ func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.
 			"Cancelled items count as closed for delivery. Items being worked on cannot be cancelled. " +
 			"Do not use it for a handoff interrupted by a server restart: interrupted handoffs re-run by themselves.",
 	}, func(ctx tool.Context, args CodeProcessCancelArgs) (map[string]any, error) {
-		cancelled, refused, err := codeOpCancelItems(ctx, ps, mainID, args.Items, args.Reason)
+		cancelled, refused, err := agentteam.CancelItems(ctx, rs, mainID, args.Items, args.Reason)
 		switch {
 		case err != nil:
 			return map[string]any{"ok": false, "error": err.Error()}, nil
@@ -473,7 +307,7 @@ func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.
 			"Use mode stop when the work is no longer needed: the handoff fails and its items can be reassigned or cancelled. " +
 			"If the work only needs additions or small fixes, let it finish and add a follow-up item instead. The agent stops within seconds; you are told the outcome in the next report.",
 	}, func(ctx tool.Context, args CodeProcessInterruptArgs) (map[string]any, error) {
-		refusal, err := codeOpInterrupt(ctx, ps, mainID, args.Handoff, args.Mode, args.Reason)
+		refusal, err := agentteam.Interrupt(ctx, rs, mainID, args.Handoff, args.Mode, args.Reason)
 		switch {
 		case err != nil:
 			return map[string]any{"ok": false, "error": err.Error()}, nil
@@ -484,9 +318,9 @@ func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.
 	}))
 	add(functiontool.New(functiontool.Config{
 		Name:        "process_deliver",
-		Description: "Deliver the work (commit and open the pull request for project sessions). Refused until the pack's delivery rule passes.",
+		Description: deliverDesc,
 	}, func(ctx tool.Context, args CodeProcessDeliverArgs) (map[string]any, error) {
-		refusal, err := codeOpDeliver(ctx, ps, mainID, args.Summary)
+		refusal, err := agentteam.Deliver(ctx, rs, mainID, args.Summary)
 		switch {
 		case err != nil:
 			return map[string]any{"ok": false, "error": err.Error()}, nil
@@ -499,14 +333,16 @@ func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.
 }
 
 func codeRoleReportTool(ps store.CodeProjectStore, tr codeTurnRole) tool.Tool {
+	return teamRoleReportTool(codeRunStore{ps: ps}, tr)
+}
+
+// teamRoleReportTool is role_report over any run store.
+func teamRoleReportTool(rs agentteam.RunStore, tr codeTurnRole) tool.Tool {
 	t, err := functiontool.New(functiontool.Config{
 		Name:        "role_report",
 		Description: "End your turn with a report to the Orchestrator: status done, blocked (with questions, each tagged with the role id that can answer) or findings (reviews: findings and a verdict). Call it exactly once, as your last action.",
 	}, func(ctx tool.Context, args CodeRoleReportArgs) (map[string]any, error) {
-		_, _, err := codeUpdateRun(ctx, ps, tr.Main, func(run *process.Run) (bool, error) {
-			return true, run.SubmitReport(tr.Handoff, tr.Attempt, args.report())
-		})
-		if err != nil {
+		if err := agentteam.SubmitReport(ctx, rs, tr.Main, tr.Handoff, tr.Attempt, args.report()); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}, nil
 		}
 		return map[string]any{"ok": true, "note": "Report recorded. Finish your turn now."}, nil
@@ -538,6 +374,12 @@ type codeScriptStep struct {
 	// Delay (a Go duration) overrides how long this assign's scripted role
 	// turn takes, so restart checks can kill the daemon mid-turn.
 	Delay string `json:"delay,omitempty"`
+	// RoleSpec is the role a propose_role step proposes (Bots).
+	RoleSpec *process.RoleSpec `json:"roleSpec,omitempty"`
+	// Bot and Project name the target of a bot_handoff / code_request step
+	// (Bots); Text is the request.
+	Bot     string `json:"bot,omitempty"`
+	Project string `json:"project,omitempty"`
 	// Writes are extra feature documents (bare name → content) the scripted
 	// role writes after its turn.
 	Writes map[string]string `json:"writes,omitempty"`
@@ -547,7 +389,7 @@ type codeScriptStep struct {
 // step is retried next turn); on_changes is the scripted owner's report for
 // a "request changes" re-run of its item (never played by the Orchestrator).
 var codeScriptOps = map[string]bool{"create": true, "assign": true, "expect_refusal": true, "deliver": true, "expect_deliver_refused": true, "wait": true,
-	"wait_gates": true, "on_changes": true}
+	"wait_gates": true, "on_changes": true, "propose_role": true, "reply": true, "bot_handoff": true, "code_request": true}
 
 func codeParseScript(raw json.RawMessage) ([]codeScriptStep, error) {
 	if len(raw) == 0 {
@@ -599,7 +441,7 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 		return codeTurnResult{Err: ctx.Err()}
 	case <-time.After(codeScriptedStageDelay):
 	}
-	run, _, err := codeLoadRun(ctx, e.ps, e.sessionID)
+	run, _, err := e.loadRunRec(ctx)
 	if err != nil || run == nil {
 		return codeTurnResult{Err: fmt.Errorf("scripted orchestrator: %v", err)}
 	}
@@ -610,13 +452,22 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 	if e.persist != nil {
 		e.persist(ctx, e.sessionID, "user", msg)
 	}
+	if e.orchWhileWorking && !run.OrchPending && len(run.UnseenResults()) == 0 && len(run.Inbox) > 0 && len(run.PendingHandoffs())+teamRunningHandoffs(run) > 0 {
+		// A message while the team works (Bots): answer it without moving
+		// the script on; the script continues with the agents' reports.
+		reply := "Got it. The team is still working; I will report back when they are done."
+		if e.persist != nil {
+			e.persist(ctx, e.sessionID, "model", reply)
+		}
+		return codeTurnResult{FinalText: reply}
+	}
 	var log []string
 	fail := func(err error) codeTurnResult {
 		log = append(log, "script failed: "+err.Error())
 		if e.persist != nil {
 			e.persist(ctx, e.sessionID, "model", strings.Join(log, "\n"))
 		}
-		_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
+		_, _ = e.updateRun(ctx, func(cur *process.Run) (bool, error) {
 			if !cur.Status.Open() && cur.Status != process.RunRunning {
 				return false, nil
 			}
@@ -626,7 +477,7 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 	}
 	pos := run.ScriptPos
 	advance := func(to int) {
-		_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
+		_, _ = e.updateRun(ctx, func(cur *process.Run) (bool, error) {
 			cur.ScriptPos = to
 			return true, nil
 		})
@@ -646,7 +497,7 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 			continue
 		}
 		if s.Op == "wait_gates" {
-			cur, _, err := codeLoadRun(ctx, e.ps, e.sessionID)
+			cur, _, err := e.loadRunRec(ctx)
 			if err != nil || cur == nil {
 				return fail(fmt.Errorf("load run: %v", err))
 			}
@@ -658,7 +509,7 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 			advance(pos)
 			continue
 		}
-		cur, _, err := codeLoadRun(ctx, e.ps, e.sessionID)
+		cur, _, err := e.loadRunRec(ctx)
 		if err != nil || cur == nil {
 			return fail(fmt.Errorf("load run: %v", err))
 		}
@@ -671,7 +522,7 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 			if s.Parent != "" {
 				parent = codeScriptRef(cur, s.Parent)
 			}
-			created, err := codeOpCreateItems(ctx, e.ps, e.sessionID, []CodeProcessItemArg{{Kind: s.Kind, Title: s.Title, Detail: s.Detail, Owner: s.Owner, Parent: parent}})
+			created, err := agentteam.CreateItems(ctx, e.store(), e.sessionID, []agentteam.ItemArg{{Kind: s.Kind, Title: s.Title, Detail: s.Detail, Owner: s.Owner, Parent: parent}})
 			if stopped(err) {
 				return codeTurnResult{Err: err}
 			}
@@ -680,7 +531,7 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 			}
 			id := created[0].ID
 			if s.Label != "" {
-				_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
+				_, _ = e.updateRun(ctx, func(cur *process.Run) (bool, error) {
 					if cur.ScriptLabels == nil {
 						cur.ScriptLabels = map[string]string{}
 					}
@@ -691,7 +542,7 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 			log = append(log, fmt.Sprintf("process_create_items → %s %s", id, s.Title))
 		case "assign", "expect_refusal":
 			ids := codeScriptRefs(cur, s.Items)
-			h, refusal, err := codeOpAssign(ctx, e.ps, e.sessionID, s.Role, ids, s.Text)
+			h, refusal, err := agentteam.Assign(ctx, e.store(), e.sessionID, s.Role, ids, s.Text)
 			if stopped(err) {
 				return codeTurnResult{Err: err}
 			}
@@ -709,7 +560,7 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 				return fail(fmt.Errorf("step %d: assign refused: %s", pos, refusal.Reason))
 			}
 			step := pos
-			_, _, _ = codeUpdateRun(ctx, e.ps, e.sessionID, func(cur *process.Run) (bool, error) {
+			_, _ = e.updateRun(ctx, func(cur *process.Run) (bool, error) {
 				if cur.ScriptLabels == nil {
 					cur.ScriptLabels = map[string]string{}
 				}
@@ -718,7 +569,7 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 			})
 			log = append(log, fmt.Sprintf("process_assign %s %v → %s", s.Role, ids, h.ID))
 		case "deliver", "expect_deliver_refused":
-			refusal, err := codeOpDeliver(ctx, e.ps, e.sessionID, s.Text)
+			refusal, err := agentteam.Deliver(ctx, e.store(), e.sessionID, s.Text)
 			if stopped(err) {
 				return codeTurnResult{Err: err}
 			}
@@ -736,6 +587,35 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 				return fail(fmt.Errorf("step %d: delivery refused: %s", pos, refusal.Reason))
 			}
 			log = append(log, "process_deliver → delivering")
+		case "reply":
+			if e.persist != nil {
+				e.persist(ctx, e.sessionID, "model", s.Text)
+			}
+			log = append(log, "reply")
+		case "propose_role":
+			if e.propose == nil || s.RoleSpec == nil {
+				return fail(fmt.Errorf("step %d: propose_role is not available here", pos))
+			}
+			if err := e.propose(ctx, *s.RoleSpec); err != nil {
+				return fail(fmt.Errorf("step %d propose_role: %w", pos, err))
+			}
+			log = append(log, "team_propose_role → "+string(s.RoleSpec.ID))
+		case "bot_handoff":
+			if e.handoff == nil {
+				return fail(fmt.Errorf("step %d: bot_handoff is not available here", pos))
+			}
+			if err := e.handoff(ctx, s.Bot, s.Text); err != nil {
+				return fail(fmt.Errorf("step %d bot_handoff: %w", pos, err))
+			}
+			log = append(log, "bot_handoff → "+s.Bot)
+		case "code_request":
+			if e.codeRequest == nil {
+				return fail(fmt.Errorf("step %d: code_request is not available here", pos))
+			}
+			if err := e.codeRequest(ctx, s.Project, s.Text); err != nil {
+				return fail(fmt.Errorf("step %d code_request: %w", pos, err))
+			}
+			log = append(log, "code_request → "+s.Project)
 		}
 		pos++
 		advance(pos)
@@ -823,7 +703,7 @@ func (e *codeProcessEnv) scriptedRole(ctx context.Context, run *process.Run, h *
 	}
 	reply := "role_report · " + string(rep.Status) + ": " + rep.Summary
 	if codeScriptedStreamEnabled() {
-		codeScriptedStream(ctx, sid, run.Pack.RoleName(h.Role)+" is working on "+strings.Join(h.Items, ", ")+"… "+reply)
+		codeScriptedStream(ctx, sid, run.Pack.RoleName(h.Role)+" is working on "+strings.Join(h.Items, ", ")+"… "+reply, e.app())
 	}
 	if e.persist != nil {
 		e.persist(ctx, sid, "model", reply)
@@ -843,8 +723,8 @@ var codeScriptedStreamDuration = 6 * time.Second
 // codeScriptedStream registers a runner for sessionID that streams text
 // for a few seconds, so a browser watching the session attaches to it
 // exactly as to a model turn.
-func codeScriptedStream(ctx context.Context, sessionID, text string) {
-	runner := newChatRunner(sessionID, "", codeTurnAppName, false)
+func codeScriptedStream(ctx context.Context, sessionID, text string, app string) {
+	runner := newChatRunner(sessionID, "", app, false)
 	reg := getChatRunnerRegistry()
 	if reg.Get(sessionID) != nil {
 		return
@@ -869,4 +749,15 @@ func codeScriptedStream(ctx context.Context, sessionID, text string) {
 	runner.doneMu.Unlock()
 	close(runner.titleDone)
 	runner.closeSubscribers()
+}
+
+// teamRunningHandoffs counts the handoffs a role works on right now.
+func teamRunningHandoffs(run *process.Run) int {
+	n := 0
+	for _, h := range run.Handoffs {
+		if h.Status == process.HandoffRunning {
+			n++
+		}
+	}
+	return n
 }

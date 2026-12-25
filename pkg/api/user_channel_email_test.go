@@ -62,7 +62,7 @@ func TestChannelLinkEmailLiveAccount(t *testing.T) {
 			}
 		})
 	}
-	if _, err := channelLinkEmail(context.Background(), nil, "owner", ""); !errors.Is(err, store.ErrBotForbidden) {
+	if _, err := channelLinkEmail(context.Background(), nil, "owner", ""); !errors.Is(err, store.ErrSessionFileForbidden) {
 		t.Fatal(err)
 	}
 }

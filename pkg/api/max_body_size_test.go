@@ -86,6 +86,8 @@ func TestLimitForPath(t *testing.T) {
 		{"/api/sandbox/templates/create", "POST", largeMaxBody},
 		{"/api/studio/sessions/import", "POST", largeMaxBody},
 		{"/api/docs/slides/import", "POST", pptxImportMaxBody},
+		{"/api/studio/bots/b1/files/upload", "POST", botUploadMaxBytes},
+		{"/api/studio/bots/b1", "PATCH", defaultMaxBody},
 		{"/api/agents", "GET", defaultMaxBody},
 		{"/api/agents/test", "DELETE", defaultMaxBody},
 	}

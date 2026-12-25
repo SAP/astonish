@@ -1,13 +1,14 @@
 package tui
 
 import (
-	tea "charm.land/bubbletea/v2"
 	"context"
 	"fmt"
-	"github.com/SAP/astonish/pkg/tui/backend"
-	"github.com/SAP/astonish/pkg/tui/events"
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/SAP/astonish/pkg/tui/backend"
+	"github.com/SAP/astonish/pkg/tui/events"
 )
 
 type stateDetailBackend struct{ staticBackend }

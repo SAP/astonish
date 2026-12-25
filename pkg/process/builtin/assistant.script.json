@@ -1,0 +1,6 @@
+[
+  {"op": "create", "label": "task", "kind": "TASK", "title": "Do the request", "owner": "generalist"},
+  {"op": "assign", "role": "generalist", "items": ["task"], "text": "Do the request.", "report": {"status": "done", "summary": "Done."}},
+  {"op": "wait"},
+  {"op": "deliver", "text": "Here is the result."}
+]

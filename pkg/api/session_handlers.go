@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,7 +25,6 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/store"
-	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"google.golang.org/adk/session"
 )
@@ -59,11 +56,7 @@ func resolveSessionStore(svc *store.Services, sessionID string, requests ...*htt
 	if len(requests) > 0 && requests[0] != nil {
 		ctx = requests[0].Context()
 	}
-	allowed := func(meta *store.SessionMeta, scope store.BotScope) bool {
-		if meta.HasBotLinkage() {
-			return len(requests) > 0 && botSessionReadAllowed(requests[0], svc, meta, scope)
-		}
-		// Preserve ordinary Chat support/owner behavior.
+	allowed := func(meta *store.SessionMeta) bool {
 		return len(requests) == 0 || sessionOwnerAllowed(requests[0], meta.UserID)
 	}
 	if svc.PersonalSessions != nil {
@@ -72,14 +65,14 @@ func resolveSessionStore(svc *store.Services, sessionID string, requests ...*htt
 			return nil
 		}
 		if meta != nil {
-			if allowed(meta, store.BotScopePersonal) {
+			if allowed(meta) {
 				return svc.PersonalSessions
 			}
 			return nil // A denied private record must not fall through to team scope.
 		}
 	}
 	if svc.Sessions != nil {
-		if meta, err := svc.Sessions.GetSessionMeta(ctx, sessionID); err == nil && meta != nil && allowed(meta, store.BotScopeTeam) {
+		if meta, err := svc.Sessions.GetSessionMeta(ctx, sessionID); err == nil && meta != nil && allowed(meta) {
 			return svc.Sessions
 		}
 	}
@@ -119,9 +112,6 @@ func requireSessionIDOwner(w http.ResponseWriter, r *http.Request, sessionID str
 				respondError(w, http.StatusNotFound, "Session not found")
 				return false
 			}
-			if meta.HasBotLinkage() {
-				return true
-			} // Already resolved against the scoped Bot above.
 			return requireSessionOwner(w, r, meta.UserID)
 		}
 		// Scoped storage misses must not fall through to daemon-local data.
@@ -262,11 +252,7 @@ func StudioSessionHandler(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusNotFound, "Session not found")
 			return
 		}
-		if meta.HasBotLinkage() {
-			// Authorization used the viewer; storage Get still uses the recorded
-			// execution owner, preserving teamSessionStore.Get's owner constraint.
-			userID = meta.UserID
-		} else if !requireSessionOwner(w, r, meta.UserID) {
+		if !requireSessionOwner(w, r, meta.UserID) {
 			return
 		}
 
@@ -308,42 +294,8 @@ func StudioSessionHandler(w http.ResponseWriter, r *http.Request) {
 			redactor.HydrateFromStore(merged)
 		}
 		events := getResp.Session.Events()
-		var presentation *[]ChatEvent
-		if meta.HasBotLinkage() {
-			scope := store.BotScopePersonal
-			if sessionStore == svc.Sessions {
-				scope = store.BotScopeTeam
-			}
-			repo := svc.PersonalBots
-			if scope == store.BotScopeTeam {
-				repo = svc.Bots
-			}
-			if repo == nil {
-				respondError(w, http.StatusNotFound, "Session not found")
-				return
-			}
-			bid, parseErr := uuid.Parse(meta.BotID)
-			sid, sidErr := uuid.Parse(meta.ID)
-			b, readErr := repo.Get(r.Context(), bid)
-			if parseErr != nil || sidErr != nil || readErr != nil || b == nil || !botSessionReadAllowed(r, svc, meta, scope) {
-				respondError(w, http.StatusNotFound, "Session not found")
-				return
-			}
-			clean, display, projectErr := projectLinkedBotSession(r.Context(), &SessionEventProjector{BotID: bid, HomeSessionID: b.HomeSessionID, SessionID: sid, Repository: repo, Redactor: redactor}, events)
-			if projectErr != nil {
-				respondError(w, http.StatusInternalServerError, "Failed to load session")
-				return
-			}
-			events, presentation = clean, &display
-			if resolveSessionStore(svc, sessionID, r) != sessionStore {
-				respondError(w, http.StatusNotFound, "Session not found")
-				return
-			}
-		}
 		messages := eventsToMessages(events, redactor)
-		if !meta.HasBotLinkage() {
-			messages = overlaySessionPlan(messages, getResp.Session, redactor)
-		}
+		messages = overlaySessionPlan(messages, getResp.Session, redactor)
 		artifacts := collectArtifacts(events)
 		// Preserve the ordinary report three-signal gate on sanitized content.
 		artifacts = joinReportMarkers(artifacts, collectReportMarkers(events))
@@ -351,7 +303,6 @@ func StudioSessionHandler(w http.ResponseWriter, r *http.Request) {
 
 		resp := StudioSessionDetailResponse{
 			StudioSessionResponse: storeMetaToResponse(*meta),
-			PresentationEvents:    presentation,
 			Messages:              messages,
 			Artifacts:             artifacts,
 			TotalUsage:            totalUsage,
@@ -1037,6 +988,11 @@ func StudioDeleteSessionHandler(w http.ResponseWriter, r *http.Request) {
 		CodeSessionDeleteHandler(w, r)
 		return
 	}
+	if IsBotApp(appName) {
+		// A Bot session is deleted with its Bot (DELETE /api/studio/bots/{id}).
+		respondError(w, http.StatusConflict, "Delete the Bot instead")
+		return
+	}
 	deleteStudioSession(w, r, sessionID, appName)
 }
 
@@ -1269,15 +1225,6 @@ func StudioArtifactDownloadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	fileName := filepath.Base(cleanPath)
 
-	if content, handled := readRetainedBotArtifact(r, sessionID); handled {
-		if content == nil {
-			respondError(w, http.StatusNotFound, "file not found")
-		} else {
-			serveArtifactDownload(w, fileName, content)
-		}
-		return
-	}
-
 	// Tier 1: Try serving directly from host filesystem
 	if content, ok := readLocalArtifact(r, cleanPath); ok {
 		serveArtifactDownload(w, fileName, content)
@@ -1382,16 +1329,6 @@ func StudioArtifactContentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if content, handled := readRetainedBotArtifact(r, sessionID); handled {
-		if content == nil {
-			respondError(w, http.StatusNotFound, "file not found")
-		} else {
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			w.Write(content)
-		}
-		return
-	}
-
 	// Tier 1: Try reading from host filesystem
 	if content, ok := readLocalArtifact(r, cleanPath); ok { // #nosec G304 -- path validated by validateArtifactPath
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -1435,125 +1372,9 @@ func StudioArtifactContentHandler(w http.ResponseWriter, r *http.Request) {
 	respondError(w, http.StatusNotFound, "file not found")
 }
 
-// readRetainedBotArtifact resolves storage identity exclusively from a persisted
-// report in the authorized session scope. It does not resume disposable compute.
-// A matched report is authoritative: failures must not return stale transcript bytes.
-func readRetainedBotArtifact(r *http.Request, sessionID string) ([]byte, bool) {
-	svc := store.FromRequest(r)
-	meta, err := botSessionMetadata(r.Context(), svc, sessionID)
-	if err != nil {
-		return nil, true
-	}
-	if meta == nil || !meta.HasBotLinkage() {
-		return nil, false
-	}
-	if meta.Purpose != store.SessionPurposeBotRun {
-		return nil, true // Home-linked Bot content also has no transcript fallback.
-	}
-	ss := resolveSessionStore(svc, sessionID, r)
-	if ss == nil {
-		return nil, true
-	}
-	repo := svc.Bots
-	if ss == svc.PersonalSessions {
-		repo = svc.PersonalBots
-	}
-	if repo == nil {
-		return nil, true
-	}
-	botID, err := uuid.Parse(meta.BotID)
-	if err != nil {
-		return nil, true
-	}
-	b, err := repo.Get(r.Context(), botID)
-	if err != nil || b == nil || b.ID != botID || b.OwnerID.String() != meta.UserID {
-		return nil, true
-	}
-	runID, err := uuid.Parse(meta.BotRunID)
-	if err != nil {
-		return nil, true
-	}
-	run, err := repo.GetRun(r.Context(), b.ID, runID)
-	if err != nil || run == nil || run.ID != runID || run.BotID != b.ID || run.SessionID.String() != sessionID {
-		return nil, true
-	}
-	requested := r.URL.Query().Get("path")
-	for _, artifact := range run.Report.Artifacts {
-		// Relative report paths and their canonical in-sandbox /root spelling
-		// identify the same artifact; neither is ever passed through as a host path.
-		if requested != artifact.RelativePath && requested != "/root/"+artifact.RelativePath {
-			continue
-		}
-		home := b.Home
-		if artifact.ID == uuid.Nil || home.ID == uuid.Nil || home.BotID != b.ID || home.Scope != b.Scope || home.Revision < 1 || artifact.HomeID != home.ID || sandbox.ValidateBotHomeArtifactPath(artifact.RelativePath) != nil {
-			return nil, true
-		}
-		digest, err := hex.DecodeString(artifact.SHA256)
-		if err != nil || len(digest) != sha256.Size {
-			return nil, true
-		}
-		tc := store.TenantContextFrom(r.Context())
-		if tc == nil {
-			return nil, true
-		}
-		binding := &sandbox.BotHomeBinding{Scope: sandbox.BotHomeScope{OrgID: tc.OrgSlug, TeamID: tc.TeamSlug, UserID: b.OwnerID.String(), BotID: b.ID.String()}, Backend: sandbox.BackendKind(home.Backend), Ref: home.StorageKey}
-		if binding.Validate() != nil {
-			return nil, true
-		}
-		backend, cleanup, err := sandboxBackendForAuthorizedRequest(r)
-		if cleanup != nil {
-			defer cleanup()
-		}
-		if artifact.ContentRef != nil {
-			ref := *artifact.ContentRef
-			scope := store.BotContentScope{OrgID: binding.Scope.OrgID, TeamID: binding.Scope.TeamID, OwnerID: binding.Scope.UserID, BotID: b.ID}
-			if err != nil || ref.Validate() != nil || ref.Kind != store.BotContentArtifact || ref.Scope != scope || ref.SHA256 != artifact.SHA256 || ref.SizeBytes != artifact.SizeBytes || ref.SizeBytes > sandbox.MaxBotHomeArtifactBytes {
-				return nil, true
-			}
-			files, ok := backend.(sandbox.BotHomeFilesBackend)
-			if !ok {
-				return nil, true
-			}
-			stream, openErr := files.OpenBotContent(r.Context(), binding, ref, store.BotFileRange{})
-			if stream != nil && stream.ReadCloser != nil {
-				defer botOwnFileStream(r.Context(), stream)()
-			}
-			if openErr != nil || stream == nil || stream.ReadCloser == nil {
-				return nil, true
-			}
-			data, readErr := io.ReadAll(io.LimitReader(stream, ref.SizeBytes+1))
-			closeErr := stream.Close()
-			actual := sha256.Sum256(data)
-			if readErr != nil || closeErr != nil || r.Context().Err() != nil || int64(len(data)) != ref.SizeBytes || stream.Entry.SizeBytes != ref.SizeBytes || stream.Entry.SHA256 != ref.SHA256 || hex.EncodeToString(actual[:]) != ref.SHA256 {
-				return nil, true
-			}
-			return append([]byte{}, data...), true
-		}
-		reader, ok := backend.(sandbox.BotHomeArtifactBackend)
-		if err == nil && ok {
-			data, readErr := reader.ReadBotHomeArtifact(r.Context(), binding, artifact.RelativePath, sandbox.MaxBotHomeArtifactBytes)
-			actual := sha256.Sum256(data)
-			if readErr == nil && int64(len(data)) <= sandbox.MaxBotHomeArtifactBytes && strings.EqualFold(artifact.SHA256, hex.EncodeToString(actual[:])) {
-				return append([]byte{}, data...), true
-			}
-			return nil, true
-		}
-		return nil, true
-	}
-	return nil, true // Bot content never falls back to reconstructed tool transcripts.
-}
-
 func artifactSessionVisible(w http.ResponseWriter, r *http.Request, sessionID string) bool {
 	if !requireSessionIDOwner(w, r, sessionID) {
 		return false
-	}
-	if meta, err := botSessionMetadata(r.Context(), store.FromRequest(r), sessionID); err != nil {
-		respondError(w, http.StatusNotFound, "Session not found")
-		return false
-	} else if meta != nil {
-		// Authorized Bot history can reconstruct artifacts without granting any
-		// right to resume or inspect the disposable compute associated with it.
-		return true
 	}
 	reg := sandboxRegistryFromRequest(r)
 	var err error
@@ -1579,10 +1400,6 @@ func readFromSandboxContainer(r *http.Request, sessionID, filePath string) ([]by
 	if sessionID == "" || filePath == "" {
 		return nil, false
 	}
-	if meta, err := botSessionMetadata(r.Context(), store.FromRequest(r), sessionID); err != nil || meta != nil {
-		return nil, false
-	}
-
 	if backend, cleanup, err := sandboxBackendForAuthorizedRequest(r); err == nil && backend != nil {
 		if cleanup != nil {
 			defer cleanup()
@@ -1665,7 +1482,7 @@ func pullArtifactFromSandboxBackend(ctx context.Context, backend sandbox.Backend
 // GET /api/studio/artifacts/pdf?path=<path>&session=<sessionID>
 func StudioArtifactPDFHandler(w http.ResponseWriter, r *http.Request) {
 	if _, binding, err := resolveSessionFileStore(r, r.URL.Query().Get("session")); err != nil {
-		botFileError(w, err)
+		sessionFileError(w, err)
 		return
 	} else if binding != nil && binding.Adapter == store.SharedFilesV1 {
 		if strings.EqualFold(filepath.Ext(r.URL.Query().Get("path")), ".pdf") {
@@ -1691,13 +1508,6 @@ func StudioArtifactPDFHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if meta, err := botSessionMetadata(r.Context(), store.FromRequest(r), sessionID); err != nil {
-		respondError(w, http.StatusNotFound, "Session not found")
-		return
-	} else if meta != nil {
-		respondError(w, http.StatusServiceUnavailable, "Bot PDF rendering requires an authorized render adapter")
-		return
-	}
 	// Read the source markdown content using the same 3-tier fallback.
 	var mdContent []byte
 

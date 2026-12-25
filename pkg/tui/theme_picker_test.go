@@ -1,17 +1,18 @@
 package tui
 
 import (
-	"charm.land/bubbles/v2/viewport"
-	tea "charm.land/bubbletea/v2"
 	"context"
 	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/tui/backend"
 	"github.com/SAP/astonish/pkg/tui/events"
 	"github.com/charmbracelet/x/ansi"
-	"reflect"
-	"strings"
-	"testing"
 )
 
 type themeTestBackend struct {

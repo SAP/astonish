@@ -127,17 +127,20 @@ func codeGateView(run *process.Run, g *process.Gate) CodeProcessGateView {
 }
 
 type CodeProcessItemView struct {
-	ID      string            `json:"id"`
-	Kind    string            `json:"kind"`
-	Title   string            `json:"title"`
-	Detail  string            `json:"detail,omitempty"`
-	Owner   string            `json:"owner"`
-	Status  string            `json:"status"`
-	Parent  string            `json:"parent,omitempty"`
-	Docs    []CodeProcessFile `json:"docs"`
-	Loops   int               `json:"loops"`
-	Answer  string            `json:"answer,omitempty"`
-	Verdict string            `json:"verdict,omitempty"`
+	// External is set on Bot items handled outside the team (another Bot,
+	// a Code Cloud run); Code Cloud items never have it.
+	External *process.ExternalRef `json:"external,omitempty"`
+	ID       string               `json:"id"`
+	Kind     string               `json:"kind"`
+	Title    string               `json:"title"`
+	Detail   string               `json:"detail,omitempty"`
+	Owner    string               `json:"owner"`
+	Status   string               `json:"status"`
+	Parent   string               `json:"parent,omitempty"`
+	Docs     []CodeProcessFile    `json:"docs"`
+	Loops    int                  `json:"loops"`
+	Answer   string               `json:"answer,omitempty"`
+	Verdict  string               `json:"verdict,omitempty"`
 	// Interrupts counts Orchestrator interrupts of the item's handoffs.
 	Interrupts int `json:"interrupts,omitempty"`
 }
@@ -313,7 +316,7 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 	for _, it := range run.Items {
 		iv := CodeProcessItemView{ID: it.ID, Kind: string(it.Kind), Title: it.Title, Detail: it.Detail, Owner: string(it.Owner),
 			Status: string(it.Status), Parent: it.Parent, Docs: []CodeProcessFile{}, Loops: it.Loops, Answer: it.Answer, Verdict: string(it.Verdict),
-			Interrupts: it.Interrupts}
+			Interrupts: it.Interrupts, External: it.External}
 		for _, d := range it.Docs {
 			p := run.FeatureDir + "/" + d
 			f := CodeProcessFile{Path: p}
@@ -807,6 +810,10 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 		owner.OrgSlug, owner.TeamSlug = tc.OrgSlug, tc.TeamSlug
 	}
 	run.Owner = owner
+	if ref, ok := codeRunRequesterFrom(r.Context()); ok {
+		// A Bot asked for this run (code_request): it is told the result.
+		run.Requesters = append(run.Requesters, ref)
+	}
 	if prev != nil {
 		codeCarryOver(prev, run)
 	}

@@ -3,8 +3,8 @@ package tools
 import (
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 )

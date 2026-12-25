@@ -137,8 +137,18 @@ type Run struct {
 	LastRefusal      *RuleError  `json:"lastRefusal,omitempty"`
 	Refusals         []RuleError `json:"refusals,omitempty"`
 	Inbox            []string    `json:"inbox,omitempty"`
-	Error            string      `json:"error,omitempty"`
-	Usage            Usage       `json:"usage"`
+	// RoleProposals are roles the Orchestrator proposed for the team and
+	// the user's decision on each (Bots).
+	RoleProposals []RoleProposal `json:"roleProposals,omitempty"`
+	// Events is a short log of things that reached the run from outside a
+	// turn (routine runs, handoffs from other teams), newest last.
+	Events []RunEvent `json:"events,omitempty"`
+	// Requesters are other teams waiting for this run's delivery (a Bot
+	// that handed work here, a Bot that asked for a Code Cloud run). They
+	// are told the result on delivery.
+	Requesters []ExternalRef `json:"requesters,omitempty"`
+	Error      string        `json:"error,omitempty"`
+	Usage      Usage         `json:"usage"`
 	// Epoch changes on every pause, interrupt, resume, reopen and cancel,
 	// so a driver can tell that the turn it ran was superseded.
 	Epoch int `json:"epoch"`
@@ -566,6 +576,100 @@ func (r *Run) MarkDelivered(prURL string, now time.Time) error {
 	r.FinishedAt = &t
 	r.UpdatedAt = now
 	return nil
+}
+
+// RoleProposalStatus is the user's decision on a proposed role.
+type RoleProposalStatus string
+
+const (
+	ProposalPending  RoleProposalStatus = "pending"
+	ProposalApproved RoleProposalStatus = "approved"
+	ProposalRejected RoleProposalStatus = "rejected"
+)
+
+// RoleProposal is a role the Orchestrator asked the user to add.
+type RoleProposal struct {
+	ID     string             `json:"id"`
+	Role   RoleSpec           `json:"role"`
+	Status RoleProposalStatus `json:"status"`
+	At     time.Time          `json:"at"`
+}
+
+// RunEvent is one entry of Run.Events.
+type RunEvent struct {
+	At     time.Time `json:"at"`
+	Kind   string    `json:"kind"`
+	Ref    string    `json:"ref,omitempty"`
+	Status string    `json:"status,omitempty"`
+	Text   string    `json:"text,omitempty"`
+}
+
+// MaxRunEvents bounds Run.Events.
+const MaxRunEvents = 50
+
+// AddEvent appends an event, keeping the newest MaxRunEvents.
+func (r *Run) AddEvent(e RunEvent) {
+	r.Events = append(r.Events, e)
+	if len(r.Events) > MaxRunEvents {
+		r.Events = append([]RunEvent(nil), r.Events[len(r.Events)-MaxRunEvents:]...)
+	}
+}
+
+// PendingProposal returns the newest pending role proposal, or nil.
+func (r *Run) PendingProposal() *RoleProposal {
+	for i := len(r.RoleProposals) - 1; i >= 0; i-- {
+		if r.RoleProposals[i].Status == ProposalPending {
+			return &r.RoleProposals[i]
+		}
+	}
+	return nil
+}
+
+// Input queues a message for the Orchestrator and makes the run run: a
+// delivered run is reopened, a waiting run woken. Paused, interrupted and
+// closed runs refuse (ErrInvalidTransition).
+func (r *Run) Input(text string) error {
+	if r.Status == RunDelivered {
+		if err := r.Reopen(); err != nil {
+			return err
+		}
+	}
+	if r.Status == RunWaitingUser {
+		_ = r.Wake()
+	}
+	if r.Status != RunRunning {
+		return ErrInvalidTransition
+	}
+	r.Inbox = append(r.Inbox, text)
+	return nil
+}
+
+// AdoptPack takes the roles of p that the run's frozen pack does not have
+// yet (a team that grew while the run was open). Nothing else of the frozen
+// pack changes, so the rules a run started with stay in force.
+func (r *Run) AdoptPack(p *Pack) ([]RoleID, error) {
+	if p == nil {
+		return nil, nil
+	}
+	var added []RoleID
+	next := r.Pack.Clone()
+	for _, rs := range p.Roles {
+		if next.Role(rs.ID) != nil {
+			continue
+		}
+		next.Roles = append(next.Roles, rs)
+		added = append(added, rs.ID)
+	}
+	if len(added) == 0 {
+		return nil, nil
+	}
+	if err := next.Validate(); err != nil {
+		return nil, err
+	}
+	r.Pack = *next
+	r.PackDigest = next.Digest()
+	r.normalize()
+	return added, nil
 }
 
 // TakeInbox returns and clears the queued user input.

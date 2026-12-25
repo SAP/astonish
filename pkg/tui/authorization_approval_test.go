@@ -3,9 +3,10 @@ package tui
 import (
 	"context"
 	"fmt"
-	"github.com/SAP/astonish/pkg/agent"
 	"strings"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/agent"
 
 	tea "charm.land/bubbletea/v2"
 

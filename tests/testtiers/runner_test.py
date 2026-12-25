@@ -18,193 +18,44 @@ from unittest import mock
 import runner
 
 
-# Pinned from the original 105-root campaign (8fabe0ac), not from the live
-# manifest. A renamed root or moved source must not silently replace coverage.
-ORIGINAL_CONTROLLED_BASELINE = frozenset(
-    (package, test, f'{package[2:]}/{source}_test.go')
-    for package, sources in {
-        './pkg/api': {
-            'bot_blocked_publication_http': ('TestBotBlockedExplanationPublicationHTTP',),
-            'bot_employee_presentation_http': ('TestEmployeePresentationHTTPAcceptance',),
-            'bot_employee_skill_publication_http': ('TestBotReviewedSkillFailurePublicationHTTPReopen',),
-            'bot_employee_title_http': ('TestEmployeePrivateChatHTTPAcceptance',),
-            'bot_event_stream': ('TestBotEventsHTTPAcceptance',),
-            'bot_generation_health_http': ('TestBotGenerationHealthHTTPQuick', 'TestBotGenerationHealthHTTPStops'),
-            'bot_home_delivery_composed': ('TestBotHomeDeliveryComposedHTTPAcceptance',),
-            'bot_mandate_restart_acceptance': ('TestBotAgentContinuityHTTPAcceptance',),
-            'bot_mandate_runtime_acceptance': ('TestBotMandateRuntimeHTTPAcceptance',),
-            'bot_notifications_acceptance': ('TestBotNotifications', 'TestBotAgentDeliveryHTTPAcceptance'),
-            'bot_private_mcp_http': ('TestEmployeePrivateConfiguredMCPHTTP',),
-            'bot_progress_clock_acceptance': ('TestBotProgressSixHourClockAcceptance',),
-            'bot_progress_controls_http': ('TestBotProgressLifecycleHTTP', 'TestBotProgressRestartHTTP', 'TestBotProgressDeleteHTTP', 'TestBotProgressStateSSE'),
-            'bot_progress_employee_http': ('TestBotProgressEmployeeHTTP',),
-            'bot_progress_mandate_profile': ('TestBotProgressMandateTwelveReadProfile',),
-            'bot_progress_recovery_http': ('TestBotProgressRecoveryHTTP',),
-            'bot_progress_synthesis_receipt_http': ('TestBotProgressSynthesisReceiptHTTP',),
-            'bot_runner_title_followup': ('TestBotTitleConfirmedLaterQuestionContinuation',),
-            'bot_runtime_acceptance': ('TestBotEmployeeExplicitFileHTTP', 'TestBotRuntimeHTTPAcceptance', 'TestBotChatFirstConversationHTTPAcceptance'),
-            'bot_scheduled_new_run_process_acceptance': ('TestBotDatabaseScheduledOccurrenceHTTP',),
-            'bot_skill_recovery_acceptance': ('TestBotSkillRecoveryHTTPAcceptance',),
-            'bot_skill_storage_acceptance': ('TestBotSkillStorageHTTPAcceptance',),
-            'bot_synthesis_recovery_http': ('TestBotSynthesisRecoveryHTTP',),
-            'bot_title_answer_authority': ('TestBotTitleAnswerAuthorityHTTPRegression',),
-            'bot_title_mandate_narration_http': ('TestBotTitleMandateAcknowledgementHomeHTTP', 'TestBotEmployeeObjectiveInquiryHTTP'),
-            'bot_title_schedule_followup_http': ('TestBotTitleSchedulingFollowupLatestInputHTTP',),
-            'bot_title_state_acceptance': ('TestBotTitleConfirmationStateHTTPAcceptance', 'TestBotRunStateHTTPAcceptance'),
-            'bot_skill_runtime_acceptance': ('TestBotAgentLearningHTTPAcceptance', 'TestBotAgentLearningRejectionHTTPAcceptance', 'TestBotAgentOptionalWorkSchemaHTTPAcceptance', 'TestBotSkillRuntimeHTTPAcceptance'),
-            'bot_skill_eligibility_http': ('TestBotAgentLearningEligibilityHTTPAcceptance',),
-            'bot_content_quality_http': ('TestBotContentQualityHTTPAcceptance',),
-            'bot_work_runtime_acceptance': ('TestBotWorkPublicationHTTPAcceptance', 'TestBotWorkRuntimeHTTPAcceptance'),
-            'bot_interactive_chat_acceptance': ('TestBotAgentProgressHTTPAcceptance', 'TestBotAgentCheckHTTPAcceptance', 'TestBotAgentSourceFallbackHTTPAcceptance', 'TestBotAgentWorkHTTPAcceptance', 'TestBotInteractiveChatHTTPAcceptance', 'TestBotInteractivePersonalHTTPAcceptance', 'TestBotInteractiveMissingRegistryHTTPAcceptance', 'TestBotInteractiveAuthorityHTTPAcceptance', 'TestBotInteractiveQuestionHTTPAcceptance'),
-            'bot_progress_process_acceptance': ('TestBotProgressProcessRestartAcceptance',),
-            'bot_budget_composed': ('TestBotBudgetComposedHTTP',),
-            'bot_checkpoint_failure_composed': ('TestBotCheckpointFailureCommittedHTTP',),
-            'bot_interactive_accounting_ledger': ('TestInteractiveAccountingDurableLedgerAndReplay',),
-        },
-        './pkg/daemon': {
-            'bot_authorized_schedule_http': ('TestBotAuthorizedScheduleHTTPAcceptance', 'TestBotClarifiedScheduleHTTPAcceptance', 'TestEmployeeSynchronousScheduleHTTPAcceptance', 'TestEmployeeScheduleArtifactCrashRecoveryHTTP', 'TestEmployeeOriginalAuthorityExpiryContract', 'TestEmployeeScheduleArtifactChangedJobExpiryHTTP'),
-            'bot_chat_configured_admission_parity': ('TestBotChatConfiguredAdmissionParityHTTP',),
-            'bot_configured_browser_admission': ('TestBotConfiguredBrowserAdmissionHTTP',),
-            'bot_configured_process_admission': ('TestBotConfiguredProcessAdmissionHTTP',),
-            'bot_configured_protocol_admission': ('TestBotConfiguredProtocolAdmissionHTTP',),
-            'bot_configured_search_resume': ('TestBotConfiguredSearchOwnerResumeHTTP',),
-            'bot_configured_service_admission': ('TestBotConfiguredServiceAdmissionHTTP',),
-            'bot_recovered_schedule_cleanup_http': ('TestBotRecoveredScheduleCleanupHTTP',),
-            'bot_uncertain_effect_crash_http': ('TestBotUncertainEffectCrashHTTPNoReplay',),
-            'bot_uncertain_effect_restart_http': ('TestBotUncertainEffectRestartHTTPNoReplay',),
-            'bot_skill_schedule_http': ('TestBotAgentScheduleHTTPAcceptance',),
-            'bot_skill_title_followup_http': ('TestBotSkillTitleFollowupHTTPAcceptance',),
-            'bot_employee_operations_acceptance': ('TestBotEmployeeOperationsHTTPAcceptance',),
-            'bot_execution_intent': ('TestBotIntentHTTPWorkerConversation',),
-            'bot_filefirst_worker_http': ('TestBotFileFirstWorkerHTTP',),
-            'bot_title_search_http': ('TestBotTitleConfiguredSearchHTTP',),
-            'bot_prepared_plan_admission_http': ('TestBotOwnerPlanConsentHTTP', 'TestPrivateWorkerNormalModeHTTP', 'TestBotPreparedPlanAdmissionHTTP', 'TestPrivateWorkerPlanModeHTTP'),
-            'bot_startup_order': ('TestDaemonBotStartupOrder',),
-            'bot_correction_followup': ('TestBotCorrectionFollowupHTTPWorker',),
-            'bot_configured_search_acceptance': ('TestBotConfiguredSearchHTTPAcceptance',),
-            'bot_captured_drill_http': ('TestCapturedScheduledDrillDriftHTTP',),
-            'bot_optional_skill_read_http': ('TestBotOptionalSkillReadNoApprovalHTTP',),
-            'bot_private_fresh_approval_http': ('TestPrivateInteractiveFreshUnknownHTTPExactOnce',),
-            'bot_chat_configured_continuous': ('TestBotChatConfiguredContinuousAdmissionParityHTTP',),
-            'bot_trigger_execution': ('TestBotExternalTriggersHTTPWorkerExecution',),
-            'bot_draft_approval_http': ('TestBotApproveContinueHTTPWorkerExactOnce', 'TestBotIntentHTTPWorkerDraftApprovalExactOnce'),
-            'bot_home_setup': ('TestBotHomeSetupHTTPConfiguredDaemon',),
-            'bot_progress_schedule_http': ('TestBotProgressScheduledAdmissionHTTP',),
-        },
-        './pkg/launcher': {
-            'bot_employee_research_factory': ('TestBotEmployeeGuidedResearchProductionJourney',),
-            'bot_configured_search_sap': ('TestBotConfiguredSearchSAPProductionParity',),
-            'bot_routine_capture_runner': ('TestBotWorkResponsibilityContinuityRunner',),
-            'bot_shared_runtime': ('TestBotSharedRuntimeFailedFetchAlternateCommittedAcceptance',),
-            'bot_capability_fixture': ('TestBotSharedEmailSMTPExactApproval',),
-            'bot_email_tools': ('TestBotEmailSMTPScopedSend',),
-            'bot_email_reply': ('TestBotEmailReplySMTPSnapshot',),
-            'bot_proposal_http': ('TestBotConversationalControlHTTPAcceptance',),
-        },
-        './pkg/store/entstore': {
-            'bot_approval_chat': ('TestBotApprovalSQLiteReopenChatRunner',),
-            'bot_interaction_chat': ('TestBotQuestionSQLiteReopenChatRunner', 'TestBotApproveContinueQuestionHTTP'),
-        },
-    }.items()
-    for source, tests in sources.items()
-    for test in tests
-)
-
-# Register additions explicitly; never grow the campaign by reading the manifest
-# into this set. Later composed roots belong here, not in the pinned baseline.
-CONTROLLED_EXTENSIONS = frozenset({
+# Pinned campaign after the legacy Bot runtime and its 175 composed roots were
+# deleted (agent-team Bots replace them). Pinned here, not read from the live
+# manifest: a renamed root or moved source must not silently replace coverage.
+ORIGINAL_CONTROLLED_BASELINE = frozenset({
     ('./pkg/launcher', 'TestCodePlanNoAssistantPrefillRunTurnAcceptance', 'pkg/launcher/code_plan_prefill_test.go'),
-    ('./pkg/store/entstore', 'TestBotExecutorAdmissionBootstrap', 'pkg/store/entstore/bot_executor_test.go'),
-    ('./pkg/store/entstore', 'TestComputeOwnershipHTTPAcceptance', 'pkg/store/entstore/bot_executor_test.go'),
-    ('./pkg/launcher', 'TestBotComputeDurableManagerSQLiteAdmission', 'pkg/launcher/bot_home_manager_test.go'),
+    ('./pkg/launcher', 'TestCodePlanReviewIntentRunTurnAcceptance', 'pkg/launcher/code_plan_execution_test.go'),
     ('./pkg/launcher', 'TestStudioChatRuntimeFactoryManagedTurnLifecycle', 'pkg/launcher/chat_construction_test.go'),
     ('./pkg/launcher', 'TestChatComputeTurnModeAndFinalLifecycle', 'pkg/launcher/chat_construction_test.go'),
     ('./pkg/api', 'TestSessionFileStorageHTTPAcceptance', 'pkg/api/session_file_storage_test.go'),
     ('./pkg/api', 'TestResumedUnboundChatAdoptsSharedStorageHTTPAcceptance', 'pkg/api/session_file_storage_test.go'),
     ('./pkg/api', 'TestSharedSessionFilesServiceContract', 'pkg/api/session_file_storage_test.go'),
     ('./pkg/sandbox', 'TestFileServiceHTTPAcceptance', 'pkg/sandbox/file_service_test.go'),
-    ('./pkg/daemon', 'TestBotRetentionK8sReleasedComputeRetirement', 'pkg/daemon/bot_retention_k8s_test.go'),
-    ('./pkg/api', 'TestEmployeeWorkerPanicContainedSubprocess', 'pkg/api/bot_employee_worker_join_regression_test.go'),
-    ('./pkg/api', 'TestEmployeeWorkerContinueAfterSteerRetainsActualDispatch', 'pkg/api/bot_employee_worker_join_regression_test.go'),
-    ('./pkg/launcher', 'TestEmployeeWorkerBuiltinOutputRegistration', 'pkg/launcher/bot_generated_artifacts_worker_regression_test.go'),
-    ('./pkg/launcher', 'TestBotProgressAnthropicSharedSettlementHTTP', 'pkg/launcher/bot_progress_billing_http_test.go'),
-    ('./pkg/provider', 'TestAccountingLLMAnthropicHTTPUsage', 'pkg/provider/accounting_provenance_test.go'),
-    ('./pkg/launcher', 'TestBotFinalOutcomeWireOneEvent', 'pkg/launcher/tui_bots_wire_test.go'),
-    ('./pkg/launcher', 'TestBotProgressCopiedWorkerParentBeforeModelAfterBoundedAwait', 'pkg/launcher/bot_progress_worker_local_regression_test.go'),
-    ('./pkg/launcher', 'TestBotProtectedBrowserWaitHeadedReceipt', 'pkg/launcher/bot_browser_wait_protected_test.go'),
-    ('./pkg/tools', 'TestProtectedBrowserWaitHeadedAcceptance', 'pkg/tools/browser_wait_protected_test.go'),
-    ('./pkg/api', 'TestEmployeeFailedReadWorkerThenSuccessfulWorker', 'pkg/api/bot_employee_discardable_worker_test.go'),
-    ('./pkg/daemon', 'TestEmployeeInspectedNoChangeFollowupDocker', 'pkg/daemon/bot_employee_dialog_no_budget_docker_test.go'),
-    ('./pkg/launcher', 'TestEmployeeSavedRasterNoBudgetHTTP', 'pkg/launcher/bot_no_budget_http_test.go'),
-    ('./pkg/daemon', 'TestEmployeeDialogCorrectionNoBudgetDocker', 'pkg/daemon/bot_employee_dialog_no_budget_docker_test.go'),
-    ('./pkg/api', 'TestBotConcreteBlockerWorkerHTTP', 'pkg/api/bot_concrete_blocker_http_test.go'),
-    ('./pkg/api', 'TestBotConcreteBlockerBrowserAcceptance', 'pkg/api/bot_concrete_blocker_browser_test.go'),
-    ('./pkg/store/entstore', 'TestBotBlockerFinalPublicationAtomicCommit', 'pkg/store/entstore/bot_blocker_publication_test.go'),
-    ('./pkg/launcher', 'TestEmployeeSavedRasterSAPBudgetFinalHTTP', 'pkg/launcher/bot_model_estimation_http_test.go'),
-    ('./pkg/daemon', 'TestEmployeeLegacySendWaitScreenshotDocker', 'pkg/daemon/bot_employee_legacy_screenshot_docker_test.go'),
-    ('./pkg/daemon', 'TestBotModelSubmissionMetadataLatency', 'pkg/daemon/bot_model_submission_latency_test.go'),
-    ('./pkg/daemon', 'TestProductionBotMandateSingleMetadataDiscovery', 'pkg/daemon/bot_mandate_single_discovery_test.go'),
-    ('./pkg/daemon', 'TestEmployeeTitleHomePrerequisiteFailureDocker', 'pkg/daemon/bot_home_prerequisite_docker_test.go'),
-    ('./pkg/daemon', 'TestEmployeeTitleResumeWorkerStartupDocker', 'pkg/daemon/bot_worker_startup_conflict_docker_test.go'),
-    ('./pkg/daemon', 'TestBotHomeResumePreparationDocker', 'pkg/daemon/bot_home_resume_docker_test.go'),
-    ('./pkg/daemon', 'TestEmployeeOwnershipDockerAcceptance', 'pkg/daemon/bot_employee_ownership_docker_test.go'),
-    ('./pkg/api', 'TestBotFinalOutcomeBrowserAcceptance', 'pkg/api/bot_final_outcome_browser_test.go'),
-    ('./pkg/api', 'TestEmployeeSavedArtifactFollowupHTTP', 'pkg/api/bot_employee_artifact_followup_http_test.go'),
-    ('./pkg/api', 'TestEmployeeWorkerStopFencingPersistenceFailure', 'pkg/api/bot_employee_worker_stop_persistence_test.go'),
-    ('./pkg/api', 'TestEmployeeWorkerTranscriptPanicContainedSubprocess', 'pkg/api/bot_employee_worker_stop_persistence_test.go'),
-    ('./pkg/api', 'TestEmployeeArtifactCorrectionHTTPAcceptance', 'pkg/api/bot_employee_artifact_correction_http_test.go'),
-    ('./pkg/api', 'TestEmployeeConstructionHTTPAcceptance', 'pkg/api/bot_employee_efficiency_test.go'),
-    ('./pkg/store/entstore', 'TestMandateWorkerTwoApprovalQuotaContinuation', 'pkg/store/entstore/bot_worker_approval_quota_regression_test.go'),
-    ('./pkg/api', 'TestEmployeeWorkerControlHTTPAcceptance', 'pkg/api/bot_employee_worker_control_http_test.go'),
-    ('./pkg/api', 'TestEmployeeEfficiencyHTTPAcceptance', 'pkg/api/bot_employee_efficiency_test.go'),
-    ('./pkg/api', 'TestBotFileWorkspaceBrowserAcceptance', 'pkg/api/bot_file_workspace_browser_test.go'),
-    ('./pkg/daemon', 'TestBotChatNavigateScreenshotDockerAcceptance', 'pkg/daemon/bot_chat_tools_acceptance_test.go'),
-    ('./pkg/daemon', 'TestBotKnowledgeRotationHTTPAcceptance', 'pkg/daemon/bot_knowledge_input_http_test.go'),
-    ('./pkg/store/entstore', 'TestBotKnowledgeRetentionBackupRestore', 'pkg/store/entstore/backup_bot_knowledge_extraction_test.go'),
-    ('./pkg/store/entstore', 'TestBotKnowledgeRetentionBackupRejectsMalformedPlan', 'pkg/store/entstore/backup_bot_knowledge_extraction_test.go'),
-    ('./pkg/store/entstore', 'TestBotKnowledgeRotationDecisionReferences', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
-    ('./pkg/launcher', 'TestCodePlanReviewIntentRunTurnAcceptance', 'pkg/launcher/code_plan_execution_test.go'),
-    ('./pkg/daemon', 'TestBotSelectedHomeRecoveryHTTP', 'pkg/daemon/bot_filefirst_worker_http_test.go'),
-    ('./pkg/daemon', 'TestBotSharedResourcesResetHTTP', 'pkg/daemon/bot_shared_resources_test.go'),
-    ('./pkg/daemon', 'TestBotExecutorIdentityHTTP', 'pkg/daemon/bot_worker_candidates_test.go'),
-    ('./pkg/daemon', 'TestBotKnowledgeEvidenceConflictHTTP', 'pkg/daemon/bot_knowledge_input_http_test.go'),
-    ('./pkg/daemon', 'TestBotKnowledgeRefreshedCredentialHeldHTTP', 'pkg/daemon/bot_knowledge_input_http_test.go'),
-    ('./pkg/daemon', 'TestBotKnowledgeRecallReopenedChatWithoutMemorySave', 'pkg/daemon/bot_knowledge_pending_test.go'),
-    ('./pkg/daemon', 'TestBotCostDeliveryDurabilityHTTP', 'pkg/daemon/bot_worker_meter_resume_test.go'),
-    ('./pkg/daemon', 'TestBotWorkerMaintainTerminalExecutorAfterRestart', 'pkg/daemon/bot_worker_candidates_test.go'),
-    ('./pkg/daemon', 'TestBotCausalCorrectionHTTP', 'pkg/daemon/bot_knowledge_input_http_test.go'),
-    ('./pkg/daemon', 'TestBotAffectedFileCorrectionHTTP', 'pkg/daemon/bot_knowledge_input_http_test.go'),
-    ('./pkg/daemon', 'TestBotKnowledgePagedRecallReopenedChat', 'pkg/daemon/bot_knowledge_pending_test.go'),
-    ('./pkg/daemon', 'TestBotLearningRefillDeletedCursorStartedWorker', 'pkg/daemon/bot_learning_worker_test.go'),
-    ('./pkg/daemon', 'TestBotLazyModelOnlySequentialDockerAcceptance', 'pkg/daemon/bot_all_mode_docker_acceptance_test.go'),
-    ('./pkg/daemon', 'TestBotTerminalMaintenanceDockerAcceptance', 'pkg/daemon/bot_delete_attached_docker_test.go'),
-    ('./pkg/daemon', 'TestBotRestoreQuiescedDockerAcceptance', 'pkg/daemon/bot_delete_attached_docker_test.go'),
-    ('./pkg/daemon', 'TestBotPermanentDeleteAttachedDockerAcceptance', 'pkg/daemon/bot_delete_attached_docker_test.go'),
-    ('./pkg/daemon', 'TestBotPostTeardownKnowledgeDockerAcceptance', 'pkg/daemon/bot_knowledge_docker_test.go'),
-    ('./pkg/store/entstore', 'TestBotMemoryRewriteRollbackReclamationAcceptance', 'pkg/store/entstore/bot_content_gc_test.go'),
-    ('./pkg/store/entstore', 'TestBotMemorySelectedHomeReclamationAcceptance', 'pkg/store/entstore/bot_content_gc_test.go'),
-    ('./pkg/daemon', 'TestBotKnowledgeRotationQuotaDoesNotBlockLaterCorrection', 'pkg/daemon/bot_knowledge_input_http_test.go'),
-    ('./pkg/store/entstore', 'TestBotKnowledgeRotationPublicationCAS', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
-    ('./pkg/store/entstore', 'TestBotKnowledgeRotationPhysicalCommitSQLRollback', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
-    ('./pkg/store/entstore', 'TestBotKnowledgeRotationQuotaDoesNotBlockLaterCorrection', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
-    ('./pkg/store/entstore', 'TestBotKnowledgeRotationFreshAuthority', 'pkg/store/entstore/bot_knowledge_extraction_test.go'),
-    ('./pkg/sandbox/docker', 'TestBotKnowledgeRotationDockerPhysical', 'pkg/sandbox/docker/bot_knowledge_workspace_test.go'),
+})
+
+# Register additions explicitly; never grow the campaign by reading the manifest
+# into this set. Later composed roots belong here, not in the pinned baseline.
+CONTROLLED_EXTENSIONS = frozenset({
     ('./pkg/api', 'TestSessionBrowserDocker', 'pkg/api/session_browser_docker_test.go'),
     ('./pkg/sandbox/docker', 'TestDockerSessionPortRelayManaged', 'pkg/sandbox/docker/session_port_docker_test.go'),
     ('./pkg/sandbox/docker', 'TestDockerSessionServiceLifecycle', 'pkg/sandbox/docker/session_port_docker_test.go'),
     ('./pkg/sandbox/docker', 'TestDockerSessionBrowserAcrossTurns', 'pkg/sandbox/docker/session_port_docker_test.go'),
+    # Agent-team Bots (docs/architecture/bots.md).
+    ('./pkg/api', 'TestBotTeamProposeRoleApproval', 'pkg/api/bot_team_test.go'),
+    ('./pkg/api', 'TestBotTeamUserMessageWhileRoleRunning', 'pkg/api/bot_team_test.go'),
+    ('./pkg/api', 'TestBotHandoffRepliesClosesItem', 'pkg/api/bot_team_bridge_test.go'),
+    ('./pkg/api', 'TestCodeRequestCreatesFactoryRun', 'pkg/api/bot_team_bridge_test.go'),
+    ('./pkg/daemon', 'TestBotTeamRecoverSweepPicksExpiredRuns', 'pkg/daemon/bot_team_recover_test.go'),
 })
 
 
 def assert_controlled_manifest(entries):
     """Validate exact campaign identity before deriving any acceptance count."""
     check = unittest.TestCase()
-    check.assertEqual(len(ORIGINAL_CONTROLLED_BASELINE), 105)
+    check.assertEqual(len(ORIGINAL_CONTROLLED_BASELINE), 8)
     counts = {}
     for package, _, _ in ORIGINAL_CONTROLLED_BASELINE:
         counts[package] = counts.get(package, 0) + 1
-    check.assertEqual(counts, {'./pkg/api': 57, './pkg/daemon': 37,
-                              './pkg/launcher': 8, './pkg/store/entstore': 3})
+    check.assertEqual(counts, {'./pkg/api': 3, './pkg/launcher': 4, './pkg/sandbox': 1})
     check.assertFalse(ORIGINAL_CONTROLLED_BASELINE & CONTROLLED_EXTENSIONS)
     expected = ORIGINAL_CONTROLLED_BASELINE | CONTROLLED_EXTENSIONS
     actual = {(e['package'], e['test'], e['source']) for e in entries}
@@ -217,24 +68,17 @@ def assert_controlled_manifest(entries):
 # requires external infrastructure; their passing terminal events prove execution.
 FAST_SENTINELS = {
     './pkg/api': (
-        'TestBotConversationalControlHTTPAcceptance',
         'TestScopedChatRuntimeParserWrapper',
-        'TestIsolatedBotWorkflowEvidence',
-        'TestInternalIsolatedBotWorkflowEvidence',
         'TestSSODeviceSecurityHTTP',
         'TestSSODeviceSQLConsumeDeleteFailure',
         'TestSSODeviceExpiredAndLegacy',
         'TestSSODeviceSuccessHTTP',
     ),
     './pkg/daemon': (
-        'TestBotConfiguredProtocolPolicyBoundaries',
-        'TestIsolatedBotWorkflowEvidence',
-        'TestBotIntentLiveGuardNeverElevatesConversation',
-        'TestSubmissionRequiredReadAttribution',
+        'TestChannelLinkDatabaseBindingSurvivesRestartAndSingleConsume',
+        'TestChannelLinkRejectsWrongPrincipalWithoutConsume',
     ),
     './pkg/store/entstore': (
-        'TestBotContentVersionCodec',
-        'TestBotContentVersionCodecMissingStorage',
         'TestDeviceSessionStoreMultiReplicaClaimCompleteAndConsume',
     ),
     './pkg/browser': ('TestNavigationGuardAllowLoopbackRetainsSSRFProtection',),
@@ -432,7 +276,7 @@ class TierSelectorTests(unittest.TestCase):
     def test_archive_roots_remain_pr_selected_not_reclassified(self):
         entries = runner.load_manifest()
         p = './pkg/store/entstore'
-        names = ['TestBotFileInventoryScopedSQL', 'TestBotFileInventoryAllEnvelopeCategories']
+        names = ['TestSessionFileInventoryScopedSQL', 'TestSessionFileInventoryAllEnvelopeCategories']
         registered = {(e['package'], e['test']) for e in entries}
         for name in names:
             self.assertNotIn((p, name), registered)
@@ -453,9 +297,9 @@ class TierSelectorTests(unittest.TestCase):
     def test_selection_fixture_roots_remain_pr_selected_not_reclassified(self):
         entries = runner.load_manifest()
         p = './pkg/store/entstore'
-        names = ['TestBotHomeRecoveryLegacyExistingOnly', 'TestBotHomePersonalTeamSwitchSavedScope',
-                 'TestBotHomeRecoveryMalformedSelection', 'TestBotHomeRestoredGenerationExactRecovery',
-                 'TestBotContentHomeConfigurationSQL', 'TestBotContentHomeConfigurationRollback']
+        names = ['TestSessionRecoveryLegacyExistingOnly', 'TestSessionPersonalTeamSwitchSavedScope',
+                 'TestSessionRecoveryMalformedSelection', 'TestSessionRestoredGenerationExactRecovery',
+                 'TestSessionContentConfigurationSQL', 'TestSessionContentConfigurationRollback']
         registered = {(e['package'], e['test']) for e in entries}
         for name in names:
             self.assertNotIn((p, name), registered)
@@ -490,15 +334,15 @@ class TierSelectorTests(unittest.TestCase):
         self.assertIn('TestControlled', fast['selected_roots']['./pkg/b'])
         self.assertEqual(self.selection('controlled')['selected_roots'], {'./pkg/a': ['TestControlled']})
 
-    def test_no_budget_docker_root_is_excluded_and_controlled_selectable(self):
+    def test_docker_root_is_excluded_and_controlled_selectable(self):
         entries = runner.load_manifest()
-        p = './pkg/daemon'
-        name = 'TestEmployeeDialogCorrectionNoBudgetDocker'
-        source = 'pkg/daemon/bot_employee_dialog_no_budget_docker_test.go'
+        p = './pkg/sandbox/docker'
+        name = 'TestDockerSessionBrowserAcrossTurns'
+        source = 'pkg/sandbox/docker/session_port_docker_test.go'
         self.assertIn((p, name, source), CONTROLLED_EXTENSIONS)
         # Discover this root independently of the manifest, so a missing entry
         # cannot silently remove it from both sides of the fixture partition.
-        packages = {p: package(p, ['TestBotWorkerWiredRuntimeDurableEventsAndOwnerPin', name])}
+        packages = {p: package(p, ['TestDockerSessionSpecFastGuard', name])}
         for e in entries:
             info = packages.setdefault(e['package'], package(e['package']))
             if e['test'] not in info['tests']:
@@ -514,8 +358,7 @@ class TierSelectorTests(unittest.TestCase):
     def test_unified_composed_roots_are_controlled_and_guards_stay_fast(self):
         entries = runner.load_manifest()
         roots = {
-            './pkg/store/entstore': ['TestBotExecutorAdmissionBootstrap', 'TestComputeOwnershipHTTPAcceptance'],
-            './pkg/launcher': ['TestBotComputeDurableManagerSQLiteAdmission', 'TestStudioChatRuntimeFactoryManagedTurnLifecycle', 'TestChatComputeTurnModeAndFinalLifecycle'],
+            './pkg/launcher': ['TestStudioChatRuntimeFactoryManagedTurnLifecycle', 'TestChatComputeTurnModeAndFinalLifecycle'],
             './pkg/api': ['TestSessionFileStorageHTTPAcceptance', 'TestResumedUnboundChatAdoptsSharedStorageHTTPAcceptance', 'TestSharedSessionFilesServiceContract'],
             './pkg/sandbox': ['TestFileServiceHTTPAcceptance'],
         }
@@ -570,7 +413,7 @@ class TierSelectorTests(unittest.TestCase):
         fast = runner.build_selection(packages, entries, 'fast')
         for p, names in sentinels.items():
             self.assertTrue(set(names) <= set(fast['selected_roots'][p]))
-        self.assertNotIn('TestBotConversationalControlHTTPAcceptance', fast['selected_roots']['./pkg/launcher'])
+        self.assertNotIn('TestScopedChatRuntimeParserWrapper', fast['selected_roots']['./pkg/launcher'])
         self.assertEqual(sum(map(len, runner.build_selection(packages, entries, 'controlled')['selected_roots'].values())), campaign_count)
 
     def test_pinned_manifest_rejects_missing_replaced_duplicate_and_unregistered_roots(self):
@@ -1417,7 +1260,7 @@ class ReviewBuildWiringTests(unittest.TestCase):
                                  'Linux', 'fresh pushed'):
                     self.assertIn(contract, text)
         architecture = (self.root / 'docs/architecture/testing.md').read_text()
-        self.assertIn('`pkg/api`, `pkg/daemon`, `pkg/launcher`, and `pkg/store/entstore`', architecture)
+        self.assertIn('`pkg/api`, `pkg/launcher`, `pkg/sandbox` and `pkg/sandbox/docker`', architecture)
 
     def test_guides_document_commands_and_reduced_review_coverage(self):
         for path in ('AGENTS.md', 'tests/AGENTS.md', 'docs/TESTING.md', 'docs/architecture/testing.md'):
@@ -1434,46 +1277,3 @@ class ReviewBuildWiringTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-class SaveFirstLiveEvidenceTests(unittest.TestCase):
-    def test_live_evidence_requires_all_live_roots(self):
-        script = Path(__file__).resolve().parents[1] / 'scenarios' / 'bot-files-ui.mjs'
-        result = subprocess.run(['node', str(script), '--live-evidence'], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('reject skipped tests', result.stderr)
-
-    def test_missing_live_evidence_is_not_a_pass(self):
-        script = Path(__file__).resolve().parents[1] / 'scenarios' / 'bot-files-ui.mjs'
-        with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(['node', str(script), '--live-evidence', '--require-all-live-tests', '--docker-evidence', directory + '/missing.json'], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('ENOENT', result.stderr)
-
-
-class SaveFirstLiveEvidenceGateTests(unittest.TestCase):
-    """Receipt failures must stop before launching a browser or generating fixtures."""
-    def invoke(self, receipt, require=True):
-        root = Path(__file__).resolve().parents[2]
-        with tempfile.TemporaryDirectory() as directory:
-            evidence = Path(directory) / 'docker.json'
-            evidence.write_text(json.dumps(receipt))
-            command = ['node', str(root / 'tests/scenarios/bot-files-ui.mjs'), '--live-evidence', '--docker-evidence', str(evidence)]
-            if require:
-                command.append('--require-all-live-tests')
-            return subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=15)
-
-    def test_missing_required_live_flag_rejected(self):
-        result = self.invoke({}, require=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Live acceptance must reject skipped tests', result.stderr)
-
-    def test_stale_receipt_rejected(self):
-        result = self.invoke({'test': 'TestBotChatNavigateScreenshotDockerAcceptance', 'at': '2000-01-01T00:00:00Z'})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Stale live evidence', result.stderr)
-
-    def test_current_wrong_source_receipt_rejected(self):
-        import datetime
-        result = self.invoke({'test': 'TestBotChatNavigateScreenshotDockerAcceptance', 'at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'source_sha256': 'stale'})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Evidence source changed', result.stderr)

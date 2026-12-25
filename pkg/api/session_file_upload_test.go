@@ -2,18 +2,13 @@ package api
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
@@ -32,7 +27,7 @@ func (s *guardedUploadStore) WithSessionFileCommit(ctx context.Context, b store.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.revoked || s.binding == nil || *s.binding != b {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -50,13 +45,13 @@ type conditionalUploadFiles struct {
 	published bool
 }
 
-func (s *conditionalUploadFiles) Write(ctx context.Context, b store.FileStorageBinding, p string, body io.Reader, size int64) (*store.BotFileEntry, error) {
+func (s *conditionalUploadFiles) Write(ctx context.Context, b store.FileStorageBinding, p string, body io.Reader, size int64) (*store.SessionFileEntry, error) {
 	data, err := io.ReadAll(body)
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) != size {
-		return nil, store.ErrBotInvalid
+		return nil, store.ErrSessionFileInvalid
 	}
 	if s.revoke {
 		s.ss.mu.Lock()
@@ -65,7 +60,7 @@ func (s *conditionalUploadFiles) Write(ctx context.Context, b store.FileStorageB
 	}
 	authority, ok := ctx.Value(sessionFileCommitKey{}).(sessionFileCommit)
 	if !ok {
-		return nil, store.ErrBotUnsupported
+		return nil, store.ErrSessionFileUnsupported
 	}
 	expected, _ := ctx.Value(sessionFileExpectedKey{}).(string)
 	err = authority.store.WithSessionFileCommit(ctx, b, func() error {
@@ -73,12 +68,12 @@ func (s *conditionalUploadFiles) Write(ctx context.Context, b store.FileStorageB
 			return errors.New("authorization released before publication")
 		}
 		if expected != s.digest || expected == "" && s.digest != "" {
-			return store.ErrBotConflict
+			return store.ErrSessionFileConflict
 		}
 		s.published = true
 		return nil
 	})
-	return &store.BotFileEntry{Path: p}, err
+	return &store.SessionFileEntry{Path: p}, err
 }
 
 func TestSessionUploadConditionalHTTP(t *testing.T) {
@@ -123,7 +118,7 @@ func TestSessionUploadConditionalHTTP(t *testing.T) {
 
 func TestSharedSessionUploadRequiresTrustedBarrier(t *testing.T) {
 	files := &SharedSessionFiles{}
-	if _, err := files.Write(t.Context(), store.FileStorageBinding{}, "file", strings.NewReader("x"), -1); !errors.Is(err, store.ErrBotInvalid) {
+	if _, err := files.Write(t.Context(), store.FileStorageBinding{}, "file", strings.NewReader("x"), -1); !errors.Is(err, store.ErrSessionFileInvalid) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -138,79 +133,4 @@ func TestSharedSessionUploadRequiresTrustedBarrier(t *testing.T) {
 		t.Fatal("valid digest rejected")
 	}
 
-}
-
-func TestSharedSessionUploadWirePreconditions(t *testing.T) {
-	for _, expected := range []string{"", strings.Repeat("a", 64)} {
-		t.Run("expected-"+expected, func(t *testing.T) {
-			ss := &guardedUploadStore{}
-			key := []byte(strings.Repeat("k", 32))
-			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = http.NewResponseController(w).EnableFullDuplex()
-				var envelope sandbox.FileServiceRequest
-				dec := json.NewDecoder(r.Body)
-				if err := dec.Decode(&envelope); err != nil {
-					t.Error(err)
-					return
-				}
-				var q map[string]any
-				if err := json.Unmarshal(envelope.Request, &q); err != nil {
-					t.Error(err)
-					return
-				}
-				if expected == "" {
-					if q["create_only"] != true || q["expected"] != nil {
-						t.Error("missing create-only")
-					}
-				} else if q["expected"] != expected || q["create_only"] != nil {
-					t.Error("missing exact CAS")
-				}
-				var grant sandbox.FileServiceGrant
-				part, _, _ := strings.Cut(envelope.Capability, ".")
-				raw, _ := base64.RawURLEncoding.DecodeString(part)
-				_ = json.Unmarshal(raw, &grant)
-				body := io.MultiReader(dec.Buffered(), r.Body)
-				data := make([]byte, 4)
-				if _, err := io.ReadFull(body, data); err != nil || string(data) != "\nnew" {
-					t.Errorf("body %q %v", data, err)
-					return
-				}
-				frame := func(kind byte, data []byte) {
-					var h [5]byte
-					h[0] = kind
-					binary.BigEndian.PutUint32(h[1:], uint32(len(data)))
-					_, _ = w.Write(h[:])
-					_, _ = w.Write(data)
-					_ = http.NewResponseController(w).Flush()
-				}
-				frame(2, nil)
-				commit := make([]byte, 7)
-				if _, err := io.ReadFull(body, commit); err != nil || string(commit) != "commit\n" {
-					t.Errorf("commit %q %v", commit, err)
-					return
-				}
-				if !ss.held {
-					t.Error("authority not held at commit")
-				}
-				frame(1, []byte(`{"path":"file","kind":"file","size_bytes":3}`+"\n"))
-				receipt, _ := json.Marshal(sandbox.FileServiceReceipt{OperationID: grant.OperationID, RequestDigest: grant.RequestDigest, State: sandbox.FileServiceDurable})
-				frame(3, receipt)
-			}))
-			defer service.Close()
-			files := &SharedSessionFiles{Service: &sandbox.BotFileService{Client: &sandbox.FileServiceClient{URL: service.URL}, SigningKey: key, StorageInstanceID: "service", Audience: "api", Backend: sandbox.BackendKind("docker")}}
-			b, err := files.NewBinding(t.Context(), store.FileStorageBinding{OrgID: "acme", ResourceScope: store.FileResourceUser, OwnerID: "owner", ResourceID: uuid.NewString()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			ss.sessionFilesHTTPStore = &sessionFilesHTTPStore{binding: b}
-			ctx := context.WithValue(t.Context(), sessionFileCommitKey{}, sessionFileCommit{binding: *b, store: ss})
-			ctx = context.WithValue(ctx, sessionFileExpectedKey{}, expected)
-			if _, err = files.Write(ctx, *b, "file", strings.NewReader("new"), 3); err != nil {
-				t.Fatal(err)
-			}
-			if ss.held {
-				t.Fatal("authority not released after terminal")
-			}
-		})
-	}
 }

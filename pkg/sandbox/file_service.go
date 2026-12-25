@@ -168,27 +168,6 @@ func validateFileServiceOperation(g FileServiceGrant, raw []byte) error {
 		case "ensure", "list", "stat", "open", "write", "snapshot":
 			return nil
 		}
-	case FileServiceContent:
-		switch q.Op {
-		case "stage_inventory":
-			if g.Binding.BackendID == "private-content" && g.Namespace == FileServiceSessions {
-				return nil
-			}
-		case "ensure", "put", "gc_content", "gc_content_begin":
-			return nil
-		case "open", "stat":
-			if q.Private {
-				return nil
-			}
-		}
-	case FileServiceWorkspace:
-		if q.Op != workspaceScript && IsCompiledWorkspaceOperation(q.Op) {
-			return nil
-		}
-	case FileServiceArchive:
-		if q.Op == "export" || q.Op == "restore" || q.Op == "purge" {
-			return nil
-		}
 	}
 	return ErrFileServiceDenied
 }

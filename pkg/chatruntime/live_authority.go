@@ -73,10 +73,9 @@ func newLiveAuthority(ctx context.Context, s *store.Services, scope ResourceScop
 }
 
 func hasTeamResources(s *store.Services) bool {
-	// Personal Chat merges private and team capabilities. Personal-only Bot
-	// compositions need not depend on a selected team's membership, but a
-	// personal label alone cannot exempt a runtime that exposes team stores.
-	return s.Sessions != nil || s.Bots != nil || s.BotTemplates != nil || s.BotMandates != nil ||
+	// Personal Chat merges private and team capabilities. A personal label
+	// alone cannot exempt a runtime that exposes team stores.
+	return s.Sessions != nil ||
 		s.Memory != nil || s.MemorySearcher != nil || s.Credentials != nil || s.Docs != nil ||
 		s.Apps != nil || s.AppState != nil || s.AppStateSQL != nil || s.Flows != nil || s.Scheduler != nil ||
 		s.FleetTemplates != nil || s.FleetPlans != nil || s.FleetSetupProfiles != nil || s.FleetSetupDrafts != nil ||

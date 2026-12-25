@@ -131,3 +131,50 @@ func BuiltinIDs() []string {
 	sort.Strings(ids)
 	return ids
 }
+
+// DeliverySource serves only the packs of Inner whose delivery mode is in
+// Allow (for example a Code Cloud adapter that can only open pull requests).
+type DeliverySource struct {
+	Inner PackSource
+	Allow []Delivery
+}
+
+func (s DeliverySource) allowed(d Delivery) bool {
+	for _, a := range s.Allow {
+		if a == d {
+			return true
+		}
+	}
+	return false
+}
+
+// Pack resolves id; a pack with another delivery mode is unknown here.
+func (s DeliverySource) Pack(ctx context.Context, id string) (*Pack, error) {
+	p, err := s.Inner.Pack(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !s.allowed(p.DeliveryMode()) {
+		return nil, fmt.Errorf("%w %q (delivery %s is not supported here)", ErrUnknownPack, id, p.DeliveryMode())
+	}
+	return p, nil
+}
+
+// List lists the allowed packs.
+func (s DeliverySource) List(ctx context.Context) ([]PackInfo, error) {
+	infos, err := s.Inner.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []PackInfo
+	for _, in := range infos {
+		p, err := s.Inner.Pack(ctx, in.ID)
+		if err != nil {
+			return nil, err
+		}
+		if s.allowed(p.DeliveryMode()) {
+			out = append(out, in)
+		}
+	}
+	return out, nil
+}

@@ -771,16 +771,6 @@ fi
 `)
 	}
 
-	b.WriteString(botHomeMountScript)
-	b.WriteString(`# Managed views are scoped to the already-mounted public subtree only.
-# Unsupported idmapped filesystems fail closed, leaving persisted identity intact.
-if [ "$SUPERVISOR_MANAGED" = 1 ] && [ "${ASTONISH_BOT_HOME:-}" = 1 ]; then
-  /usr/local/bin/astonish-host run-supervisor mount-public \
-    --source=/mnt/astonish-bot-home --target="$MOUNT_POINT/workspace" \
-    --uid="$SUPERVISOR_UID" --gid="$SUPERVISOR_GID"
-fi
-`)
-
 	b.WriteString(`
 # Bind only the service-initialized public subtree into the composed rootfs.
 if [ -n "${ASTONISH_SESSION_WORKSPACE:-}" ]; then

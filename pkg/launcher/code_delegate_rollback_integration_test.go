@@ -40,7 +40,7 @@ func TestCodeDelegateRollbackIntegration(t *testing.T) {
 				seedUserEvent(t, b.fileStore, parent.Session, "event", strings.Repeat("x", 200))
 			}
 			mgr := agent.NewSubAgentManager(agent.SubAgentConfig{})
-			runtime, err := NewScopedChatRuntime(ctx, ChatRuntimeDependencies{Config: &ChatFactoryConfig{AppConfig: &config.AppConfig{}, CodeMode: mode != "chat", AutoApprove: true, WorkspaceDir: b.workingDir}, LLM: &botFactoryTestModel{}, Sessions: b.fileStore, Catalog: &ChatCatalog{SubAgentManager: mgr}}, ChatRuntimeHooks{})
+			runtime, err := NewScopedChatRuntime(ctx, ChatRuntimeDependencies{Config: &ChatFactoryConfig{AppConfig: &config.AppConfig{}, CodeMode: mode != "chat", AutoApprove: true, WorkspaceDir: b.workingDir}, LLM: &scriptedTestModel{}, Sessions: b.fileStore, Catalog: &ChatCatalog{SubAgentManager: mgr}}, ChatRuntimeHooks{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +135,7 @@ func TestCodeRollbackLegacyDelegatePreservation(t *testing.T) {
 				// Reproduce the old Code assembly: shared Chat app identity, exact
 				// Code parent and durable public-delegate handoff.
 				mgr := agent.NewSubAgentManager(agent.SubAgentConfig{})
-				runtime, buildErr := NewScopedChatRuntime(ctx, ChatRuntimeDependencies{Config: &ChatFactoryConfig{AppConfig: &config.AppConfig{}, AutoApprove: true}, LLM: &botFactoryTestModel{}, Sessions: b.fileStore, Catalog: &ChatCatalog{SubAgentManager: mgr}}, ChatRuntimeHooks{})
+				runtime, buildErr := NewScopedChatRuntime(ctx, ChatRuntimeDependencies{Config: &ChatFactoryConfig{AppConfig: &config.AppConfig{}, AutoApprove: true}, LLM: &scriptedTestModel{}, Sessions: b.fileStore, Catalog: &ChatCatalog{SubAgentManager: mgr}}, ChatRuntimeHooks{})
 				if buildErr != nil {
 					t.Fatal(buildErr)
 				}

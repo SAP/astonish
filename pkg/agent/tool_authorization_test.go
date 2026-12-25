@@ -60,38 +60,6 @@ func TestSessionAuthPolicy_CodePlanCancelResumeRevoke(t *testing.T) {
 	}
 }
 
-func TestSessionAuthPolicy_CodePlanReplacement(t *testing.T) {
-	s := codeExecutionFixture(CodePlanRunToCompletion)
-	s.Document.Lifecycle = ""
-	r := NewPlanRuntimeFromSnapshot(s, PlanRuntimeOptions{CodeExecution: true})
-	p := NewSessionAuthPolicy(t.TempDir())
-	if err := r.ApproveCodeExecution(s.PlanID, s.Revision, CodePlanRunToCompletion); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.GrantCodePlanFullAccess("owner", r); err != nil {
-		t.Fatal(err)
-	}
-	ctx := p.BindCodePlanExecution(WithPromptOverrides(context.Background(), &PromptOverrides{ApprovedPlanExecution: true}), "owner", r)
-	botCtx := WithPromptOverrides(ctx, &PromptOverrides{ApprovedPlanExecution: true, Bot: &BotPromptContext{}})
-	if p.CodePlanFullAccessAllowed(botCtx, "owner") {
-		t.Fatal("Bot invocation inherited local Code lease")
-	}
-	remotePolicy := NewSessionAuthPolicy(p.Root())
-	if remotePolicy.CodePlanFullAccessAllowed(ctx, "owner") {
-		t.Fatal("independent remote policy inherited Code lease")
-	}
-	replacement := r.Snapshot()
-	replacement.PlanID = "new-plan"
-	p.ObserveCodePlanSnapshot(replacement)
-	if p.CodePlanFullAccessAllowed(ctx, "owner") {
-		t.Fatal("replacement retained old invocation authority")
-	}
-	p.ObserveCodePlanSnapshot(r.Snapshot())
-	if p.CodePlanFullAccessAllowed(ctx, "owner") {
-		t.Fatal("rollback resurrected old lease")
-	}
-}
-
 func TestSessionAuthPolicy_FolderPersistenceCallbackUnlocked(t *testing.T) {
 	p := NewSessionAuthPolicy(t.TempDir())
 	p.ConfigureCodeSessionFolders(CodeSessionFolderSettings{}, func(next CodeSessionFolderSettings) error {

@@ -162,10 +162,6 @@ type Config struct {
 	// "astonish-uppers".
 	UppersPVCName string
 
-	// HomesPVCName opts in to retained Bot homes on an independent RWX claim.
-	// Empty disables retained homes; ordinary sessions are unchanged.
-	HomesPVCName string
-
 	// SandboxImage is the container image used for sandbox pods. It
 	// MUST ship the astonish-sandbox-entrypoint binary and the node
 	// runtime. Defaults to sandbox.DefaultSandboxImage(): the image tagged
@@ -267,7 +263,7 @@ func (c *Config) applyDefaults() {
 // K8sBackend is the Backend implementation backed by Kubernetes +
 // Sysbox. Zero value is NOT usable; construct via New.
 type K8sBackend struct {
-	botStorage *sandbox.BotFileService
+	botStorage *sandbox.SessionFileService
 	cfg        Config
 	client     kubernetes.Interface
 	restConfig *rest.Config
@@ -277,8 +273,6 @@ type K8sBackend struct {
 	// Executor for a given pod/container/command. Defaults to the real
 	// SPDY factory; tests override this to inject a stub.
 	execExecutorFactory execExecutorFactory
-
-	botFileSessions sync.Map // immutable Home binding -> canonical trusted session ID
 
 	// startedAt records construction time for Health reporting.
 	startedAt time.Time
@@ -297,9 +291,6 @@ func New(cfg Config) (*K8sBackend, error) {
 		return nil, errors.New("sandbox/k8s: Sessions registry is required")
 	}
 	cfg.applyDefaults()
-	if err := validateHomesConfig(cfg); err != nil {
-		return nil, err
-	}
 	return &K8sBackend{
 		cfg:                 cfg,
 		client:              cfg.Client,
@@ -342,7 +333,6 @@ func init() {
 			SandboxImage:          fc.K8s.SandboxImage,
 			LayersPVCName:         fc.K8s.LayersPVCName,
 			UppersPVCName:         fc.K8s.UppersPVCName,
-			HomesPVCName:          fc.K8s.HomesPVCName,
 			// Phase F: portable overlay knobs.
 			OverlayMode:        OverlayMode(fc.K8s.OverlayMode),
 			Privileged:         fc.K8s.PrivilegedPods,

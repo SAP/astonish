@@ -56,8 +56,8 @@ file service with no container. On the next compute start the backend resumes a
 usable retained overlay on its own recorded layer chain and mounts `/workspace`
 over it, persisting that recipe for later incarnations (Docker
 `docker-session.json`, Kubernetes registry recipe). Adoption requires a Chat
-spec whose workspace binding names this session; Kubernetes also requires the
-registry row to have no Bot home and, for a user workspace, the same creator.
+spec whose workspace binding names this session; Kubernetes also requires, for
+a user workspace, the same creator.
 
 Docker deletes the overlay volume and upper directory only for a proven data
 problem, and then continues on a fresh incarnation of the current template with
@@ -70,8 +70,8 @@ problem, and then continues on a fresh incarnation of the current template with
 - an overlay marker naming a different chain or session.
 
 Deletion also requires that the overlay is this user's Chat: stored metadata
-and the registry row must not belong to a Bot home or a non-Chat session, and a
-recorded user or creator must match the workspace owner.
+and the registry row must not belong to a non-Chat session, and a recorded user
+or creator must match the workspace owner.
 
 Everything else fails without deletion: unreadable metadata or layers (I/O,
 permissions, unmounted storage), metadata from a newer or unknown version (so a
@@ -80,8 +80,8 @@ container. The marker is read with the current sandbox image and `--pull=never`;
 only `cat` reporting the marker path missing counts as a pre-marker overlay.
 
 Kubernetes adopts but does not delete: an evicted Chat whose recorded chain can
-no longer mount fails closed and keeps its upper. Bot homes and unbound launches
-keep their exact fail-closed recovery.
+no longer mount fails closed and keeps its upper. Unbound launches keep their
+exact fail-closed recovery.
 Existing `legacy_chat_sandbox_v1`/`legacy_local_chat_v1` bindings keep their
 recorded recipe. Retention of overlays for Chats that are never resumed is a
 separate lifecycle concern. Local Code host workspaces and transcript paths stay
@@ -116,27 +116,15 @@ Artifact downloads use `nosniff` and a restrictive sandbox CSP. HTML, JavaScript
 
 Studio artifact cards, embedded reports and the Files panel fetch raw downloads and PDF exports through the team-aware blob transport (`fetchArtifactBlob` / `fetchArtifactPDFBlob`). Requests preserve the live or restored session ID, and sessionless trusted-local requests remain supported. Direct protected-URL navigation and bare PDF `fetch` are not fallback paths: rejected requests show a visible download error and do not save the error body. Media already uses scoped blob fetches with object-URL cleanup. These client transport rules do not establish backend PDF isolation or restore confined sandbox reads.
 
-## Bot retention in scoped Ent stores
+## Session purpose and retention
 
-Bot home and run sessions carry explicit Bot linkage, purpose and retention fields. Ordinary `List`/`ListSessionMetas` projections exclude those linked sessions rather than relying on display-name prefixes. Personal/team `Delete` and `RemoveSessionMeta` reject Bot-linked or Bot-retained records before deleting transcript events. Age-based cleanup selects only ordinary, unlinked, standard-retention Chats; the complete session-ID inventory still includes Bot sessions so orphan cleanup does not mistake retained history for missing sessions. Local Code's file store is unchanged.
-
-Legacy soft deletion of a Bot is not session deletion. It records a 30-day restore window and durable cleanup intent. Its `PurgeDue` path requires expired retention, confirmed external cleanup, no active-run pointer or lease, and no queued/running/waiting-approval run. Studio permanent deletion uses irreversible owner-authorized intent instead, with an immediate cleanup deadline and no restore window; `PurgeDue` skips those roots, and the worker retries exact-target `PurgeDeleted` after physical verification. Both paths recheck revision/sequence/fence and teardown barriers before a scoped transaction removes owned transcripts, schedules and Bot records. Permanent purge follows persisted parent edges through exclusively owned descendants, removes their memory and retrieval indexes/events/diagnostics, and blocks explicit foreign attribution rather than sweeping unrelated sessions. Unsupported or ambiguous physical cleanup remains pending. The production daemon/home adapters perform external deletion; repository receipts alone are not evidence of physical cleanup. See [Bot-home cleanup and permanent deletion](bots.md#retained-home-and-storage) for the HTTP completion contract and acceptance evidence.
-
-## Bot session read authorization
-
-Scoped Ent metadata projects `botId`, `botRunId`, `purpose` and `retention` for Bot sessions; ordinary sessions omit these additive fields. These are server-owned fields: generic metadata creation rejects Bot linkage, and metadata updates cannot attach/detach linkage or alter a Bot session's owner or parent.
-
-`bot_session_access.go` validates GET access against the same-scope Bot repository, current membership, recorded owner and exact home/run session identity. A team viewer may read the shared home detail without becoming the execution principal: after authorization, the detail handler calls the existing session store with the recorded owner's identity. Ordinary `sessionOwnerAllowed` behavior is unchanged. Private lookup errors and denied records cannot fall through to a same-ID team record. Request-less Bot lookups and generic Chat mutations remain unavailable pending dedicated runtime adapters. Generic session DELETE retains its existing idempotent 204 on inaccessible records but performs no Bot cleanup; use the Bot lifecycle API instead. This is a read/detail integration slice, not full stream/artifact/sandbox acceptance.
-
-Bot artifact content/download access reuses the scoped session resolver and reconstructs bytes from the authorized transcript. It remains available when a sandbox registry row exists, but does not authorize that compute: generic sandbox visibility rejects known Bot linkage before `CreatedBy` fallback, and generic live artifact reading returns before backend construction/resume. PDF export returns 503 until a dedicated Bot-safe render adapter exists. Request context and recorded owner propagate to transcript reads after viewer authorization. Tests cover retained transcript bytes and revoked membership, not retained-volume retrieval or physical run cleanup.
-
-## Bounded Bot learning transcript reads
-
-`store.BoundedTranscriptReader` is an optional learning-specific capability; public full-transcript reads and ordinary Chat history/compaction remain unchanged. Personal/team Ent implementations check the exact app and recorded session owner before selecting event rows; scoped Bot authority and event linkage are additionally validated when Bot event bodies are decoded. Pages use stable SQL event-row cursors (not slice positions), ascending/descending direction, an exclusive `After` and optional inclusive `Through`, event-count and byte limits. Selection and limits precede event-body hydration; a returned page exposes its selected cursor range, `HasMore` and `ByteLimitReached` rather than silently claiming exhaustion.
-
-Bot learning reads the mandatory current run ascending (up to 128 events/128 KiB) and optional recent Home context descending (up to 24 events/32 KiB). When the run uses the Home session, admission's exact `HistoryCursor`/`UserEventID` anchors the current turn and limits prior Home context to before that event. Current overflow or an anchor mismatch leaves the extraction incomplete/Held. Older Home omission is recorded explicitly and does not invalidate complete current-run evidence. Invocation/branch/call identity binds tool pairs; unsupported parts or incomplete pairs are not made complete by projection. No bounded-reader capability means Held learning, not fallback to a full history load.
-
-The versioned selection receipt records ranges/counts, current completeness, Home omission and prior-file full/excerpt paths. Its digest binds the selected evidence; legacy inputs without selection retain their legacy digest. An older binary that cannot interpret these additive records is not a supported rollback target after they are written. Learning context bounds do not remove the existing prior-file snapshot's physical I/O bounds, change retained transcript ownership, or grant execution authority. Background learning discovery and its one-slot lifecycle are described in [Bots](bots.md#bounded-background-work).
+Scoped Ent sessions carry server-owned `purpose` (`chat` | `bot`, default `chat`)
+and `retention` (`standard`) fields. `bot` marks a session that backs an
+agent-team Bot workspace (see [Bots](bots.md)). Ordinary `List`/`ListSessionMetas`
+projections and age-based cleanup select only top-level `purpose=chat`,
+standard-retention sessions. Metadata updates cannot change purpose or
+retention, and generic `Delete`/`RemoveSessionMeta` reject non-Chat sessions
+(`store.ErrSessionFileForbidden`). Local Code's file store is unchanged.
 
 ## Key Design Decisions
 

@@ -3,8 +3,8 @@ package tools
 import (
 	"fmt"
 
-	"github.com/go-rod/rod/lib/proto"
 	"github.com/SAP/astonish/pkg/browser"
+	"github.com/go-rod/rod/lib/proto"
 	"google.golang.org/adk/tool"
 )
 

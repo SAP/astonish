@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sync"
 	"time"
 
+	"github.com/SAP/astonish/pkg/agentteam"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/process"
 	"github.com/SAP/astonish/pkg/sandbox"
@@ -121,9 +121,7 @@ func CodeProcessRecoverCandidate(rec *store.CodeProcessRecord, b *store.CodeSess
 
 // codeRecoverable: only a running run (including one with a delivery
 // requested) is taken over; paused, waiting and closed runs never are.
-func codeRecoverable(run *process.Run) bool {
-	return run.Status == process.RunRunning
-}
+func codeRecoverable(run *process.Run) bool { return agentteam.Recoverable(run) }
 
 // CodeProcessRecoveryContext adds the owner-scoped identity a recovered run
 // continues as. It carries no roles and the code_process_recovery method.
@@ -148,10 +146,7 @@ func CodeProcessMarkInterrupted(ctx context.Context, ps store.CodeProjectStore, 
 	if ps == nil {
 		return nil
 	}
-	_, _, err := codeUpdateRun(ctx, ps, sessionID, func(run *process.Run) (bool, error) {
-		return run.Interrupt(reason) == nil, nil
-	})
-	return err
+	return agentteam.MarkInterrupted(ctx, codeRunStore{ps: ps}, sessionID, reason)
 }
 
 // CodeProcessRefuseRecovery interrupts a run the server must not continue,
@@ -161,60 +156,16 @@ func CodeProcessRefuseRecovery(ctx context.Context, ps store.CodeProjectStore, s
 	if ps == nil {
 		return CodeRecoverSkipped
 	}
-	ctx = context.WithoutCancel(ctx)
-	if err := ps.AcquireProcessLease(ctx, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)); err != nil {
-		if errors.Is(err, store.ErrCodeProcessLeased) {
-			return CodeRecoverLeased
-		}
-		return CodeRecoverFailed
-	}
-	defer func() { _ = ps.ReleaseProcessLease(ctx, sessionID, codeProcessOwner) }()
-	slog.Warn("code process recover: refused", "session", sessionID, "reason", reason)
-	if err := CodeProcessMarkInterrupted(ctx, ps, sessionID, reason); err != nil {
-		return CodeRecoverFailed
-	}
-	return CodeRecoverRevoked
+	return CodeRecoverOutcome(agentteam.RefuseRecovery(ctx, codeRunStore{ps: ps}, sessionID, codeProcessOwner, codeProcessLeaseTTL, reason))
 }
 
 // codeHoldLease renews this process's lease on a run (container preparation
 // can outlast the lease TTL) until stop is called, the context ends or
 // server shutdown begins. The returned context is cancelled as soon as the
-// lease is lost: another pod took it, or renewals kept failing until it
-// would have expired. stop is idempotent and must always be called.
+// lease is lost. stop is idempotent and must always be called.
 func codeHoldLease(ctx context.Context, ps store.CodeProjectStore, sessionID string) (lost context.Context, stop func()) {
-	lostCtx, markLost := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	var once sync.Once
-	stop = func() { once.Do(func() { close(done) }) }
 	// Read the process-wide settings once, here, not in the goroutine.
-	shutdown, ttl, renew := codeShutdownCtx, codeProcessLeaseTTL, codeProcessLeaseRenew
-	go func() {
-		t := time.NewTicker(renew)
-		defer t.Stop()
-		validUntil := time.Now().Add(ttl)
-		for {
-			select {
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case <-shutdown.Done():
-				return
-			case <-t.C:
-				now := time.Now()
-				err := ps.AcquireProcessLease(ctx, sessionID, codeProcessOwner, now.Add(ttl))
-				switch {
-				case err == nil:
-					validUntil = now.Add(ttl)
-				case errors.Is(err, store.ErrCodeProcessLeased) || !now.Before(validUntil):
-					slog.Warn("code process recover: lease lost while preparing", "session", sessionID, "error", err)
-					markLost()
-					return
-				}
-			}
-		}
-	}()
-	return lostCtx, stop
+	return agentteam.HoldLease(ctx, codeRunStore{ps: ps}, sessionID, codeProcessOwner, codeProcessLeaseTTL, codeProcessLeaseRenew, codeShutdownCtx)
 }
 
 // codeRecoverSlots bounds how many recoveries prepare containers at once in
@@ -321,14 +272,8 @@ func CodeProcessRecover(r *http.Request, sessionID string) CodeRecoverOutcome {
 			_ = ps.ReleaseProcessLease(bg, sessionID, codeProcessOwner)
 			return
 		}
-		var report process.RecoverReport
-		if _, _, err := codeUpdateRun(bg, ps, sessionID, func(run *process.Run) (bool, error) {
-			if run.Status != process.RunRunning {
-				return false, nil
-			}
-			report = run.Recover(time.Now())
-			return report.Any(), nil
-		}); err != nil {
+		report, err := agentteam.ApplyRecover(bg, codeRunStore{ps: ps}, sessionID)
+		if err != nil {
 			slog.Warn("code process recover: applying recovery failed", "session", sessionID, "error", err)
 			_ = ps.ReleaseProcessLease(bg, sessionID, codeProcessOwner)
 			return

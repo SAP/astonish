@@ -26,7 +26,7 @@ type BotHomeFileError struct {
 
 func (e *BotHomeFileError) Error() string { return "bot home file helper: " + string(e.Code) }
 func (e *BotHomeFileError) Is(target error) bool {
-	return e.Code == BotHomeFileNotFound && target == store.ErrBotNotFound || e.Code == BotHomeFileForbidden && target == store.ErrBotForbidden || e.Code == BotHomeFileConflict && target == store.ErrBotConflict
+	return e.Code == BotHomeFileNotFound && target == store.ErrSessionFileNotFound || e.Code == BotHomeFileForbidden && target == store.ErrSessionFileForbidden || e.Code == BotHomeFileConflict && target == store.ErrSessionFileConflict
 }
 
 // DecodeBotHomeFileLine preserves success metadata and rejects malformed or

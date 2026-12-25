@@ -3,6 +3,7 @@ package chatruntime
 import (
 	"context"
 	"fmt"
+
 	"github.com/SAP/astonish/pkg/store"
 )
 

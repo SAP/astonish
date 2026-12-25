@@ -40,11 +40,6 @@ func (m model) switchBackend() (tea.Model, tea.Cmd) {
 	}
 	m.workspacePicker.open = false
 	m.workspaceGeneration++
-	m.detachBotWatch()
-	m.bots = botsState{}
-	if cap := m.botCap(); cap != nil {
-		cap.DetachBot()
-	}
 	// Cancel any in-flight turn before switching — we don't need the returned
 	// model/cmd since switchBackend rebuilds state from the slot anyway.
 	//nolint:staticcheck // returned model unused; we overwrite state below.

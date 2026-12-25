@@ -20,11 +20,9 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/google/uuid"
 
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/provider/xai_oauth"
-	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/tui/backend"
 	"github.com/SAP/astonish/pkg/tui/events"
 	"github.com/SAP/astonish/pkg/tui/render"
@@ -288,15 +286,7 @@ type model struct {
 	// -1 means no item was pinned last frame.
 	stickyPinnedIdx int
 
-	botProposalSeen map[uuid.UUID]bool
-	botCancel       context.CancelFunc
-	botGeneration   uint64
-	botEvents       <-chan botWatchMsg
-	botSnapshots    <-chan botSnapshotMsg
-	botSnapshot     *store.BotSnapshot
-	botSnapshotErr  error
-	bots            botsState
-	planPanel       planPanelState
+	planPanel planPanelState
 	// overlays
 	sessions         sessionsState
 	rollback         rollbackState
@@ -481,9 +471,6 @@ func (m model) Init() tea.Cmd {
 	if m.codePermissionsCap() != nil {
 		cmds = append(cmds, func() tea.Msg { return codePermissionsRefreshMsg{} })
 	}
-	if m.botSelected() {
-		cmds = append(cmds, func() tea.Msg { return botStartMsg{} })
-	}
 	if m.info.IsResumed && m.info.SessionID != "" {
 		cmds = append(cmds, m.loadInitialHistoryCmd())
 	}
@@ -635,76 +622,6 @@ func (m model) Update(msg tea.Msg) (next tea.Model, command tea.Cmd) {
 			return m, m.refreshCodePermissions()
 		}
 		return m, nil
-	case botSnapshotMsg:
-		return m.applyBotSnapshot(msg)
-	case botAdmissionMsg:
-		return m.applyBotAdmission(msg)
-	case botOverviewMsg:
-		return m.applyBotOverview(msg)
-	case botStartMsg:
-		return m.startBotWatch()
-	case botWatchMsg:
-		if msg.generation == m.botGeneration && m.botSelected() && !msg.done && msg.err == nil && msg.event.BotFilePublication != nil && msg.event.Kind == events.KindSystem {
-			m.applyEvent(msg.event)
-			m.refreshViewport()
-			return m, waitBotEvent(m.botEvents)
-		}
-		return m.applyBotWatch(msg)
-	case botFilesMsg:
-		return m.applyBotFiles(msg)
-	case botSkillsLoadedMsg:
-		return m.applyBotSkills(msg)
-	case botsLoadedMsg:
-		if msg.generation != m.botGeneration || !m.bots.open || msg.requestID != m.bots.requestID {
-			return m, nil
-		}
-		m.bots.loading = false
-		if msg.err != nil {
-			m.bots.err = botEmployeeFailure(msg.err)
-		} else {
-			m.bots.runItems = msg.runs
-			m.bots.items = msg.items
-			m.bots.decisions = msg.approvals
-			m.bots.proposalItems = msg.proposals
-			m.bots.snapshot = msg.snapshot
-			if msg.snapshot != nil {
-				m.botSnapshot = msg.snapshot
-				m.botSnapshotErr = nil
-			}
-		}
-		return m, nil
-	case botSelectedMsg:
-		if msg.generation != m.botGeneration {
-			return m, nil
-		}
-		m.bots.loading = false
-		if msg.err != nil {
-			m.bots.err = botEmployeeFailure(msg.err)
-			return m, nil
-		}
-		m.bots = botsState{}
-		return m.startBotWatch()
-	case botDecisionMsg:
-		if msg.generation != m.botGeneration || !m.bots.open || msg.requestID != m.bots.requestID {
-			return m, nil
-		}
-		m.bots.loading = false
-		m.bots.confirm = ""
-		if msg.err != nil {
-			m.bots.err = botEmployeeFailure(msg.err)
-			return m, nil
-		}
-		if receipt, ok := botEmployeeApprovalReceipt(msg.continuation); ok {
-			m.tr.Items = append(m.tr.Items, receipt)
-			m.refreshViewport()
-		}
-		if m.bots.exceptions {
-			return m.openBotExceptions()
-		}
-		if m.bots.proposals {
-			return m.openBotProposals()
-		}
-		return m.botCommand("/bots approvals")
 	case delegationDetailPollMsg:
 		if m.delegationDetail.open && m.delegationDetail.request == msg.request && !m.delegationDetail.loading {
 			return m.fetchDelegationDetail()
@@ -774,9 +691,6 @@ func (m model) Update(msg tea.Msg) (next tea.Model, command tea.Cmd) {
 		}
 		if m.delegationDetail.open {
 			return m.handleDelegationDetailKey(msg)
-		}
-		if m.bots.open {
-			return m.handleBotsKey(msg)
 		}
 		// Sessions / model picker overlays capture keys first.
 		if m.sessions.open {
@@ -898,9 +812,7 @@ func (m model) Update(msg tea.Msg) (next tea.Model, command tea.Cmd) {
 			}
 		}
 
-		// Bot streams are observations: keep the composer available for local
-		// commands even when persisted text is partial.
-		if m.tr.Streaming && !m.botSelected() {
+		if m.tr.Streaming {
 			// Keep the existing mid-turn send lock, but permit the local palette
 			// command. It never enters RunTurn or cancels the current stream.
 			if next, cmd, handled := m.handleStreamingThemeCommand(msg); handled {
@@ -1337,9 +1249,6 @@ func (m *model) syncSlashCompletion() {
 	}
 	if m.codePermissionsCap() != nil {
 		extra = append(extra, permissionsSlashCommand)
-	}
-	if m.botCap() != nil {
-		extra = append(extra, botsSlashCommand)
 	}
 	if m.webSearchAdmin() != nil {
 		extra = append(extra, webSearchSlashCommand)
@@ -2367,40 +2276,6 @@ func (m model) submit() (tea.Model, tea.Cmd) {
 	if text == "/themes" {
 		return m.openThemePicker()
 	}
-	if m.botSelected() {
-		// Observed text can be partial indefinitely. Local commands must remain
-		// usable while the daemon streams; ordinary input must not enter history.
-		if strings.HasPrefix(text, "/") {
-			return m.handleSlash(text)
-		}
-		b := m.botCap().SelectedBot()
-		if m.info.SessionID != "" && m.info.SessionID != b.HomeSessionID.String() {
-			m.tr.Apply(events.NewSystem("selected run trace is read-only; /bots home to converse"))
-			m.refreshViewport()
-			return m, nil
-		}
-		if b.Status != store.BotActive && b.Status != store.BotPaused {
-			m.tr.Apply(events.NewSystem("This Bot cannot converse in its current state."))
-			m.refreshViewport()
-			return m, nil
-		}
-		admission, err := m.backend.RunTurn(m.ctx, text, backend.TurnOptions{Attachments: attachments})
-		if err != nil {
-			// Preserve the composer and never echo a rejected admission.
-			m.tr.Apply(events.NewError(err.Error()))
-		} else {
-			m.history = append(m.history, text)
-			m.historyIdx = -1
-			m.ta.Reset()
-			m.pastedBlocks = nil
-			m.pastedImages = nil
-		}
-		m.refreshViewport()
-		if err == nil && admission != nil {
-			return m, waitBotAdmission(admission, m.botGeneration)
-		}
-		return m, nil
-	}
 	if m.tr.Streaming && !m.tr.Awaiting {
 		return m, nil
 	}
@@ -2505,8 +2380,6 @@ func (m model) handleSlash(text string) (tea.Model, tea.Cmd) {
 	}
 	m.ta.Reset()
 	switch {
-	case text == "/bots" || strings.HasPrefix(text, "/bots "):
-		return m.botCommand(text)
 	case text == "/reintegrate":
 		return m.startReintegrate()
 	case text == "/help" || text == "/?":
@@ -2518,9 +2391,6 @@ func (m model) handleSlash(text string) (tea.Model, tea.Cmd) {
 		}
 		if m.codePermissionsCap() != nil {
 			m.tr.Apply(events.NewSystem("/permissions · Ctrl+P — view and revoke local Code grants"))
-		}
-		if m.botCap() != nil {
-			m.tr.Apply(events.NewSystem("/bots — remote picker; /bots approvals — exact durable decisions; /bots detach — leave work running"))
 		}
 		m.tr.Apply(events.NewSystem(helpText(m.webSearchAdmin() != nil, m.rollbackCap() != nil, m.compactionCap() != nil, m.localSkillsCap() != nil)))
 	case text == "/files":
@@ -2795,11 +2665,6 @@ func (m *model) applyEvent(ev events.Event) {
 		}
 	}
 	m.tr.Apply(ev)
-	if ev.Kind == events.KindSystem && ev.BotFilePublication != nil && len(m.tr.Items) > 0 {
-		// Artifact-only deliveries are neutral status but retain the immutable
-		// receipt used by /bots files. They are not a substitute Employee reply.
-		m.tr.Items[len(m.tr.Items)-1].BotFilePublication = ev.BotFilePublication
-	}
 	if previousRevision > 0 && ev.PlanSnapshot.Revision > previousRevision {
 		if it := m.approvalItem(); it != nil && it.PlanSnapshot != nil && it.PlanSnapshot.PlanID == ev.PlanSnapshot.PlanID && it.PlanSnapshot.Sequence == ev.PlanSnapshot.Sequence {
 			// A new approval presentation is not a quiet execution update.
@@ -3701,7 +3566,6 @@ func (m *model) renderTranscript() (string, []hitRegion, []artifactHit) {
 	}
 
 	for i, it := range m.tr.Items {
-		it = botEmployeeItem(it, m.botSelected())
 		switch it.Kind {
 		case events.ItemUser:
 			// User bubbles are cacheable (content never changes after submit).
@@ -4616,9 +4480,6 @@ func (m model) viewContent() string {
 	if m.delegationDetail.open {
 		return m.paintBackground(m.renderDelegationDetail())
 	}
-	if m.bots.open {
-		return m.paintBackground(lipgloss.Place(m.width, m.screenHeight(), lipgloss.Center, lipgloss.Center, m.renderBotsOverlay(), lipgloss.WithWhitespaceChars(" ")))
-	}
 	if m.sessions.open {
 		overlay := m.renderSessionsOverlay()
 		return m.paintBackground(lipgloss.Place(m.width, m.screenHeight(), lipgloss.Center, lipgloss.Center, overlay,
@@ -4836,11 +4697,6 @@ func (m model) renderHeader() string {
 	centerPlain := ""
 	if m.tr != nil && m.tr.Title != "" {
 		centerPlain = m.tr.Title
-	}
-	if m.botSelected() {
-		centerPlain = m.botHeaderTitle()
-		rightPlain = m.botHeaderStatus()
-		rightW = lipgloss.Width(rightPlain)
 	}
 	centerW := lipgloss.Width(centerPlain)
 

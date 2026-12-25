@@ -161,13 +161,9 @@ export type ChronologicalActivitySegment =
   | { kind: 'passthrough'; index: number }
   | { kind: 'activity'; start: number; end: number; entries: ActivityEntry[]; steps: ToolActivityStep[]; coveredIndices: number[] }
 
-export type ActivityTextMode = 'fold-intermediate' | 'preserve-agent'
-
 /** Lossless display projection; raw records retain their original identity and order. */
-export function groupChronologicalActivity(messages: ChatMsg[], textMode: ActivityTextMode = 'fold-intermediate'): ChronologicalActivitySegment[] {
-  // Bot progress is already explicitly published by the runtime. Keep that
-  // owner-facing narration visible, rather than hiding it in a collapsed tool.
-  const boundary = (message: ChatMsg) => isHardBreak(message) || (textMode === 'preserve-agent' && message.type === 'agent')
+export function groupChronologicalActivity(messages: ChatMsg[]): ChronologicalActivitySegment[] {
+  const boundary = isHardBreak
   const segments: ChronologicalActivitySegment[] = []
   let i = 0
   while (i < messages.length) {
@@ -219,12 +215,12 @@ export function groupChronologicalActivity(messages: ChatMsg[], textMode: Activi
   return segments
 }
 
-export function buildChronologicalActivityRenderIndex(messages: ChatMsg[], textMode: ActivityTextMode = 'fold-intermediate') {
+export function buildChronologicalActivityRenderIndex(messages: ChatMsg[]) {
   const activityByStart = new Map<number, Extract<ChronologicalActivitySegment, { kind: 'activity' }>>()
   const skipIndices = new Set<number>()
   let lastActivityStart = -1
   messages.forEach((message, index) => { if (message.type === 'thinking') skipIndices.add(index) })
-  for (const segment of groupChronologicalActivity(messages, textMode)) {
+  for (const segment of groupChronologicalActivity(messages)) {
     if (segment.kind !== 'activity') continue
     activityByStart.set(segment.start, segment)
     lastActivityStart = segment.start
@@ -399,20 +395,12 @@ function isVisibleBoundaryType(type: string): boolean {
     type === 'distill_preview'
 }
 
-// Canonical server publication identity, already carried by both replay and live
-// Bot envelopes. This is a display boundary only, never a markdown/harness gate.
-const BOT_REPORT_INVOCATION = /^bot-report:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-
-function isBotReportMessage(msg: ChatMsg): boolean {
-  return msg.type === 'agent' && (!!msg.operationId || BOT_REPORT_INVOCATION.test(msg.invocationId ?? ''))
-}
-
 export function isHardBreak(msg: ChatMsg): boolean {
-  return isBotReportMessage(msg) || isHardBreakType(msg.type)
+  return isHardBreakType(msg.type)
 }
 
 export function isSoftNote(msg: ChatMsg): boolean {
-  return !isBotReportMessage(msg) && isSoftNoteType(msg.type)
+  return isSoftNoteType(msg.type)
 }
 
 /** True when content hosts (or is streaming into) an astonish-app fence. */

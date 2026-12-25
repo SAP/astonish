@@ -127,3 +127,21 @@ describe('code routes', () => {
     expect(parseHash(`#${buildPath('code', { subView: 'import' })}`)).toEqual({ view: 'code', params: { sessionId: '', subView: 'import' } })
   })
 })
+
+describe('bots routes', () => {
+  it('parses #/bots to the bots home', () => {
+    expect(parseHash('#/bots')).toEqual({ view: 'bots', params: {} })
+  })
+
+  it.each(['personal', 'team'] as const)('parses #/bots/%s/:id', scope => {
+    expect(parseHash(`#/bots/${scope}/bot%2F1`)).toEqual({ view: 'bots', params: { botScope: scope, botId: 'bot/1' } })
+  })
+
+  it('ignores unknown scopes', () => {
+    expect(parseHash('#/bots/other/x')).toEqual({ view: 'bots', params: {} })
+  })
+
+  it('no longer routes legacy #/chat/bots links to a Bot', () => {
+    expect(parseHash('#/chat/bots/personal/x').params.botId).toBeUndefined()
+  })
+})

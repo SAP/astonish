@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -379,39 +378,6 @@ func TestFileServicePublicOwnershipPolicyLinux(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(base, "private")); !os.IsNotExist(err) {
 			t.Fatal("missing private adopted", err)
-		}
-	})
-	t.Run("archive-home-only", func(t *testing.T) {
-		_, _, r := ownershipFixture(t, NativeWorkloadV1)
-		src, priv := t.TempDir(), t.TempDir()
-		if err := os.Mkdir(filepath.Join(src, "dir"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(src, "dir/file"), []byte("bytes"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(priv, "object"), []byte("secret"), 0644); err != nil {
-			t.Fatal(err)
-		}
-		raw, err := compiledArchiveTest(t, src, priv, map[string]any{"op": "export", "binding": strings.Repeat("a", 64)}, nil, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m, body := compiledArchiveDecode(t, raw)
-		var in, out bytes.Buffer
-		if err = json.NewEncoder(&in).Encode(map[string]any{"op": "restore", "binding": strings.Repeat("b", 64), "manifest": m}); err != nil {
-			t.Fatal(err)
-		}
-		in.Write(body)
-		in.WriteString("commit\n")
-		if err = runBotHomeArchiveWithPolicy(r.public, r.private, &in, &out, false, r.policy); err != nil {
-			t.Fatal(err)
-		}
-		if err = validatePublicTree(r.public, NativeWorkloadV1, true); err != nil {
-			t.Fatal(err)
-		}
-		if err = validatePublicTree(r.private, RootIDMapV1, true); err != nil {
-			t.Fatal(err)
 		}
 	})
 }

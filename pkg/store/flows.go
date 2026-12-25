@@ -95,10 +95,10 @@ type JobSchedule struct {
 
 // JobPayload defines what a job executes.
 type JobPayload struct {
-	// Bot binding identifiers are revalidated against the immutable Bot version.
+	// Bot routine identifiers are revalidated against the Bot store.
 	BotID        string            `json:"bot_id,omitempty"`
-	BotVersion   int64             `json:"bot_version,omitempty"`
-	BotTriggerID string            `json:"bot_trigger_id,omitempty"`
+	BotScope     string            `json:"bot_scope,omitempty"`
+	BotRoutineID string            `json:"bot_routine_id,omitempty"`
 	Flow         string            `json:"flow,omitempty"`
 	Params       map[string]string `json:"params,omitempty"`
 	Instructions string            `json:"instructions,omitempty"`
@@ -126,4 +126,11 @@ type SchedulerStore interface {
 	Add(ctx context.Context, job *ScheduledJob) error
 	Update(ctx context.Context, job *ScheduledJob) error
 	Remove(ctx context.Context, id string) error
+}
+
+// BotOwnedSchedule reports whether a scheduled job is a Bot routine. Bot
+// routines are managed from the Bot and never through generic scheduler
+// publish/fork/mutate paths.
+func BotOwnedSchedule(j *ScheduledJob) bool {
+	return j != nil && (j.Mode == "bot_routine" || j.Payload.BotID != "" || j.Payload.BotRoutineID != "")
 }

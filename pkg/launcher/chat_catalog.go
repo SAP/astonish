@@ -3,6 +3,11 @@ package launcher
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/browser"
@@ -19,9 +24,6 @@ import (
 	adkagent "google.golang.org/adk/agent"
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/tool"
-	"log/slog"
-	"sync"
-	"time"
 )
 
 // ChatCatalogResources contains executables or explicitly supplied scoped resources.
@@ -533,13 +535,6 @@ func buildChatCatalog(ctx context.Context, inputs *chatruntime.Inputs, cfg *Chat
 			Tools:       credToolsSlice,
 		}
 	}
-	botTools, botToolsErr := tools.GetBotToolsForMode(cfg.CodeMode)
-	if botToolsErr != nil {
-		return nil, fmt.Errorf("create Bot tools: %w", botToolsErr)
-	}
-	if len(botTools) > 0 {
-		toolGroups[tools.BotToolGroup] = &agent.ToolGroup{Name: tools.BotToolGroup, Description: "Inspect Bots and request controlled lifecycle changes or manual runs", Tools: tools.BindScopedBotControls(botTools)}
-	}
 	if len(schedToolsSlice) > 0 {
 		toolGroups["scheduler"] = &agent.ToolGroup{
 			Name:        "scheduler",
@@ -609,7 +604,7 @@ func buildChatCatalog(ctx context.Context, inputs *chatruntime.Inputs, cfg *Chat
 	for _, g := range toolGroups {
 		if g != nil {
 			for _, t := range g.Tools {
-				if t != nil && agent.BotToolIdentity(g.Name, t.Name()) == t.Name() {
+				if t != nil && qualifiedToolIdentity(g.Name, t.Name()) == t.Name() {
 					mainGroups[t.Name()] = g.Name
 				}
 			}
@@ -808,4 +803,17 @@ func addChatExtendedGroups(cfg *ChatFactoryConfig, toolGroups map[string]*agent.
 	}
 
 	return nil
+}
+
+// qualifiedToolIdentity names MCP/A2A/request tools by group so a disable entry
+// for one server cannot accidentally match a same-named tool elsewhere.
+func qualifiedToolIdentity(group, name string) string {
+	if strings.HasPrefix(group, "mcp:") || group == "a2a" || group == "request" {
+		return group + "/" + name
+	}
+	return name
+}
+
+func chatToolDisabled(disabled map[string]bool, group, name string) bool {
+	return disabled[name] || disabled[group+"/"+name] || disabled[qualifiedToolIdentity(group, name)]
 }

@@ -3,11 +3,6 @@ package launcher
 import (
 	"context"
 	"errors"
-	"github.com/SAP/astonish/pkg/config"
-	"github.com/SAP/astonish/pkg/gitutil"
-	persistentsession "github.com/SAP/astonish/pkg/session"
-	"github.com/SAP/astonish/pkg/tui/backend"
-	adksession "google.golang.org/adk/session"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +10,12 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/gitutil"
+	persistentsession "github.com/SAP/astonish/pkg/session"
+	"github.com/SAP/astonish/pkg/tui/backend"
+	adksession "google.golang.org/adk/session"
 )
 
 func TestCodeWorkspaceCloseCurrentRuntime(t *testing.T) {

@@ -2,11 +2,11 @@ package events
 
 import (
 	"fmt"
-	"github.com/SAP/astonish/pkg/agent"
-	"github.com/SAP/astonish/pkg/store"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/SAP/astonish/pkg/agent"
 )
 
 // ItemKind classifies a rendered transcript item.
@@ -40,14 +40,9 @@ type ToolStep struct {
 
 // Item is one visual block in the transcript.
 type Item struct {
-	BotArtifactReady   *store.BotArtifactReady
-	BotFilePublication *store.BotFilePublication
-	PlanSnapshot       *agent.PlanSnapshot
-	InvocationID       string // canonical publication boundary, when present
-	EventID            string // stable persisted publication row
-	BotOperationID     string
-	Kind               ItemKind
-	Content            string
+	PlanSnapshot *agent.PlanSnapshot
+	Kind         ItemKind
+	Content      string
 
 	// Activity fold fields (ItemActivity).
 	Steps   []ToolStep
@@ -136,17 +131,14 @@ type DelegationActivity struct {
 
 // Transcript is the reduced UI state built from a stream of Events.
 type Transcript struct {
-	BotID         string
-	BotOperations map[string]store.BotOperationView
-	BotRunStates  map[string]store.BotRunState
-	Items         []Item
-	SessionID     string
-	Title         string
-	Status        string // live status line (Thinking…, Running X…)
-	Streaming     bool
-	Provider      string
-	Model         string
-	LastUsage     *Usage
+	Items     []Item
+	SessionID string
+	Title     string
+	Status    string // live status line (Thinking…, Running X…)
+	Streaming bool
+	Provider  string
+	Model     string
+	LastUsage *Usage
 	// ContextTokens is the current context-window occupancy: the token count of
 	// the most recent LLM request/response in the latest turn (input + output).
 	// Unlike LastUsage (which accumulates across the whole session), this tracks
@@ -285,23 +277,7 @@ func NewTranscript() *Transcript {
 // Apply reduces a single event into the transcript. It is pure aside from
 // mutating t; safe to call from the bubbletea Update path.
 func (t *Transcript) Apply(ev Event) {
-	defer t.restoreBotOperationState()
-	defer t.restoreBotRunState()
-	if ev.Kind == KindBotOperation {
-		t.applyBotOperation(ev.BotOperation)
-		return
-	}
-	if ev.Kind == KindBotRunState {
-		t.applyBotRunState(ev.BotRunState)
-		return
-	}
 	switch ev.Kind {
-	case KindBotFinalOutcome:
-		t.applyBotFinalOutcome(ev)
-	case KindBotArtifactReady:
-		t.appendBotArtifactReady(ev)
-	case KindBotReport:
-		t.appendBotReport(ev)
 	case KindSession:
 		if ev.SessionID != "" {
 			t.SessionID = ev.SessionID
@@ -582,18 +558,12 @@ func (t *Transcript) stampCurrentCall(ev Event) {
 		return
 	}
 	last := &t.Items[n-1]
-	if last.isBotPublication() {
-		return
-	}
 	if last.Kind == ItemAgent || last.Kind == ItemPlan {
 		stampItemRouting(last, ev.RoutingModel, ev.RoutingIsStrong, ev.RoutingTier)
 		return
 	}
 	for i := n - 1; i >= 0; i-- {
 		it := &t.Items[i]
-		if it.isBotPublication() {
-			return
-		}
 		switch it.Kind {
 		case ItemUser:
 			return
@@ -903,9 +873,6 @@ func (t *Transcript) addUsage(usage *Usage) {
 // File diffs stay inside the soft turn (do not hard-break).
 func (t *Transcript) turnStart() int {
 	for i := len(t.Items) - 1; i >= 0; i-- {
-		if t.Items[i].isBotPublication() {
-			return i + 1
-		}
 		switch t.Items[i].Kind {
 		case ItemUser, ItemError, ItemApproval, ItemNetworkDenial, ItemArtifact, ItemSystem, ItemPlan, ItemCompaction:
 			return i + 1
@@ -972,7 +939,7 @@ func (t *Transcript) appendAgentText(text string) {
 		t.nextTextReplaces = false
 		// Snapshot-backed plans are complete structured records, not text
 		// streams. Following prose must remain a separate answer.
-		if n := len(t.Items); n > 0 && !t.Items[n-1].isBotPublication() && (t.Items[n-1].Kind == ItemAgent || (t.Items[n-1].Kind == ItemPlan && t.Items[n-1].PlanSnapshot == nil)) {
+		if n := len(t.Items); n > 0 && (t.Items[n-1].Kind == ItemAgent || (t.Items[n-1].Kind == ItemPlan && t.Items[n-1].PlanSnapshot == nil)) {
 			// If the new text is a plan document but the last item is plain
 			// agent text, start a fresh ItemPlan instead of appending. The plan
 			// is a distinct visual block, not a continuation of prior prose.
@@ -1007,7 +974,7 @@ func (t *Transcript) appendAgentText(text string) {
 	t.nextTextReplaces = false
 
 	// Sticky agent already at end (common after tools reordered layout).
-	if n := len(t.Items); n > 0 && !t.Items[n-1].isBotPublication() && t.Items[n-1].Kind == ItemAgent {
+	if n := len(t.Items); n > 0 && t.Items[n-1].Kind == ItemAgent {
 		if replace {
 			t.Items[n-1].Content = text
 		} else {
@@ -1609,9 +1576,6 @@ func (t *Transcript) ClearApproval() {
 
 // Reset clears transcript items and turn state (used for /new and session switch).
 func (t *Transcript) Reset() {
-	t.BotID = ""
-	t.BotOperations = nil
-	t.BotRunStates = nil
 	t.Items = nil
 	t.Title = ""
 	t.Status = ""

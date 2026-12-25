@@ -56,6 +56,7 @@ const YamlDrawer = lazy(() => import('./components/YamlDrawer'))
 const SettingsPage = lazy(() => import('./components/SettingsPage'))
 const StudioChat = lazy(() => import('./components/StudioChat'))
 const CodeApp = lazy(() => import('./code/CodeApp'))
+const BotsApp = lazy(() => import('./bots/BotsApp'))
 const FleetView = lazy(() => import('./components/FleetView'))
 const DrillView = lazy(() => import('./components/DrillView'))
 const AppsView = lazy(() => import('./components/AppsView'))
@@ -252,7 +253,6 @@ function App() {
   const [aiFocusedNode, setAIFocusedNode] = useState<FocusedNodeData | null>(null)  // Node being edited when AI chat opens
   const [aiSelectedNodeIds, setAISelectedNodeIds] = useState<string[]>([])  // Multi-selected nodes for AI
   const [defaultProvider, setDefaultProvider] = useState(() => localStorage.getItem('astonish_provider') || '')
-  const [botsUiEnabled, setBotsUiEnabled] = useState(false)
   const [codeCloudEnabled, setCodeCloudEnabled] = useState(false)
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [defaultModel, setDefaultModel] = useState(() => localStorage.getItem('astonish_model') || '')
@@ -481,13 +481,11 @@ function App() {
 
   const loadSettings = async () => {
     // Visibility is opt-in, never restored from browser storage or a failed load.
-    setBotsUiEnabled(false)
     setCodeCloudEnabled(false)
     try {
       const res = await teamFetch('/api/settings/config')
       if (res.ok) {
         const data = await res.json()
-        setBotsUiEnabled(data.bots_ui_enabled === true)
         setCodeCloudEnabled(data.code_cloud_enabled === true)
         // Use display name from API for proper formatting
         const provider = data.general?.default_provider_display_name || data.general?.default_provider || ''
@@ -772,6 +770,8 @@ function App() {
       setView('canvas')
     } else if (path.view === 'chat') {
       setView('chat')
+    } else if (path.view === 'bots') {
+      setView('bots')
     } else if (path.view === 'code') {
       setView('code')
     } else if (path.view === 'canvas') {
@@ -1660,8 +1660,6 @@ layout:
               key={activeTeam || 'personal'}
               theme={theme}
               userId={auth.user?.id}
-              botsUiEnabled={botsUiEnabled}
-              botRoute={path.params.botId ? { botId: path.params.botId, scope: path.params.botScope === 'team' ? 'team' : 'personal', runId: path.params.runId } : undefined}
               initialSessionId={path.view === 'chat' ? path.params.sessionId : ''}
               pendingChatMessage={pendingChatMessage}
               onPendingChatMessageConsumed={() => setPendingChatMessage(null)}
@@ -1676,6 +1674,16 @@ layout:
                   replaceHash(buildPath('chat'))
                 }
               }}
+            />
+            </Suspense>
+          ) : view === 'bots' ? (
+            <Suspense fallback={null}>
+            <BotsApp
+              key={activeTeam || 'personal'}
+              theme={theme}
+              scope={path.view === 'bots' ? (path.params.botScope || '') : ''}
+              botId={path.view === 'bots' ? (path.params.botId || '') : ''}
+              onNavigate={navigate}
             />
             </Suspense>
           ) : view === 'code' && !codeCloudEnabled ? (

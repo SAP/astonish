@@ -2,6 +2,9 @@ import { useState, useEffect, useCallback } from 'react'
 
 // --- Types ---
 
+/** Scope segment of a `#/bots/{scope}/{id}` route. */
+export type BotRouteScope = 'personal' | 'team'
+
 export interface RouterPath {
   view: string
   params: Record<string, string>
@@ -28,6 +31,10 @@ export interface BuildPathParams {
   teamSlug?: string
   /** Settings: tab within team detail */
   teamTab?: string
+  /** Bots: scope of the Bot (#/bots/:scope/:id) */
+  botScope?: BotRouteScope
+  /** Bots: the Bot id */
+  botId?: string
 }
 
 // --- Hook ---
@@ -103,10 +110,15 @@ export function parseHash(hash: string): RouterPath {
     return { view: 'settings', params: { section } }
   }
 
-  if (view === 'chat' && parts[1] === 'bots' && (parts[2] === 'personal' || parts[2] === 'team') && parts[3]) {
-    try {
-      return { view: 'chat', params: { botId: decodeURIComponent(parts[3]), botScope: parts[2], ...(parts[4] === 'runs' && parts[5] ? { runId: decodeURIComponent(parts[5]) } : {}) } }
-    } catch { return { view: 'chat', params: {} } }
+  if (view === 'bots') {
+    const scope = parts[1]
+    if ((scope === 'personal' || scope === 'team') && parts[2]) {
+      try {
+        const botScope: BotRouteScope = scope
+        return { view: 'bots', params: { botScope, botId: decodeURIComponent(parts[2]) } }
+      } catch { return { view: 'bots', params: {} } }
+    }
+    return { view: 'bots', params: {} }
   }
 
   if (view === 'chat') {
@@ -244,6 +256,11 @@ export function buildPath(view: string, params: BuildPathParams = {}): string {
         return '/code/import'
       }
       return '/code'
+    case 'bots':
+      if (params.botScope && params.botId) {
+        return `/bots/${params.botScope}/${encodeURIComponent(params.botId)}`
+      }
+      return '/bots'
     case 'fleet':
       if (params.subView && params.subKey) {
         return `/fleet/${params.subView}/${encodeURIComponent(params.subKey)}`

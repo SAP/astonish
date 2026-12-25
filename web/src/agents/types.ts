@@ -1,0 +1,254 @@
+// Neutral view model of an agent-team run (Code Cloud Factory runs, Bots).
+//
+// It mirrors the JSON shape of the process view the server returns for a run
+// (`run.pack`, `run.items`, `run.roles`, `run.handoffs`), so an adapter only
+// has to narrow its own API type to it. The kit never imports a product API:
+// Code maps through `web/src/code/agentView.ts`.
+
+export const AgentRunStatus = {
+  Running: 'running',
+  WaitingUser: 'waiting_user',
+  Paused: 'paused',
+  Interrupted: 'interrupted',
+  Failed: 'failed',
+  Delivered: 'delivered',
+  Cancelled: 'cancelled',
+} as const
+// eslint-disable-next-line no-redeclare -- const + type pair (same pattern as api/code.ts)
+export type AgentRunStatus = typeof AgentRunStatus[keyof typeof AgentRunStatus]
+
+export const AgentItemStatus = {
+  Open: 'open',
+  Assigned: 'assigned',
+  Active: 'active',
+  /** The item waits on an answer from the user (Bots). */
+  WaitingUser: 'waiting_user',
+  Blocked: 'blocked',
+  Done: 'done',
+  Cancelled: 'cancelled',
+} as const
+// eslint-disable-next-line no-redeclare -- const + type pair (same pattern as api/code.ts)
+export type AgentItemStatus = typeof AgentItemStatus[keyof typeof AgentItemStatus]
+
+/** Board groups, in display order. */
+export const AgentItemGroup = {
+  InProgress: 'in_progress',
+  WaitingOnYou: 'waiting_on_you',
+  Blocked: 'blocked',
+  Open: 'open',
+  Done: 'done',
+  Cancelled: 'cancelled',
+} as const
+// eslint-disable-next-line no-redeclare -- const + type pair (same pattern as api/code.ts)
+export type AgentItemGroup = typeof AgentItemGroup[keyof typeof AgentItemGroup]
+
+export const AGENT_ITEM_GROUPS: { group: AgentItemGroup; label: string; statuses: AgentItemStatus[] }[] = [
+  { group: AgentItemGroup.InProgress, label: 'In progress', statuses: [AgentItemStatus.Active, AgentItemStatus.Assigned] },
+  { group: AgentItemGroup.WaitingOnYou, label: 'Waiting on you', statuses: [AgentItemStatus.WaitingUser] },
+  { group: AgentItemGroup.Blocked, label: 'Blocked', statuses: [AgentItemStatus.Blocked] },
+  { group: AgentItemGroup.Open, label: 'Open', statuses: [AgentItemStatus.Open] },
+  { group: AgentItemGroup.Done, label: 'Done', statuses: [AgentItemStatus.Done] },
+  { group: AgentItemGroup.Cancelled, label: 'Cancelled', statuses: [AgentItemStatus.Cancelled] },
+]
+
+export interface AgentUsage {
+  inputTokens: number
+  outputTokens: number
+  seconds: number
+}
+
+export interface AgentFileRef {
+  path: string
+  /** null when the workspace is not running (unknown). */
+  exists: boolean | null
+}
+
+export interface AgentPackRole {
+  id: string
+  name: string
+  description?: string
+}
+
+export interface AgentPackKind {
+  id: string
+  label: string
+  prefix: string
+  owner?: string
+  work?: boolean
+  review?: boolean
+  clarification?: boolean
+}
+
+export interface AgentPackView {
+  id: string
+  name: string
+  version: string
+  digest: string
+  roles: AgentPackRole[]
+  kinds: AgentPackKind[]
+  rules: string
+}
+
+/** Typed kinds of work handled outside a team. */
+export const AgentExternalKind = { Bot: 'bot', Code: 'code' } as const
+// eslint-disable-next-line no-redeclare -- const + type pair
+export type AgentExternalKind = (typeof AgentExternalKind)[keyof typeof AgentExternalKind]
+
+/** Work handed outside the team: another Bot, or a Code Cloud run. */
+export interface AgentExternalRef {
+  type: AgentExternalKind
+  botId?: string
+  scope?: string
+  name?: string
+  sessionId?: string
+  projectId?: string
+  /** The delivered result (a pull request). */
+  url?: string
+}
+
+export interface AgentItemView {
+  id: string
+  kind: string
+  title: string
+  detail?: string
+  owner: string
+  status: AgentItemStatus
+  parent?: string
+  docs: AgentFileRef[]
+  loops: number
+  answer?: string
+  verdict?: string
+  interrupts?: number
+  external?: AgentExternalRef
+}
+
+/** Runtime state of one pack role. */
+export interface AgentRoleView {
+  sessionId?: string
+  status: 'idle' | 'running' | 'failed'
+  usage: AgentUsage
+  turns: number
+}
+
+export interface AgentHandoffView {
+  id: string
+  role: string
+  items: string[]
+  status: 'pending' | 'running' | 'done' | 'failed'
+  attempt: number
+  report?: string
+  summary?: string
+  error?: string
+  interrupted?: boolean
+  recoveries?: number
+  elapsedSeconds?: number
+  progress?: { actions: string[]; changes?: string; updatedAt: string }
+  redirects?: number
+  redirect?: string
+  stopRequested?: 'redirect' | 'stop'
+  stopReason?: string
+}
+
+export interface AgentRefusal {
+  rule: string
+  reason: string
+}
+
+export interface AgentRunView {
+  id: string
+  pack: AgentPackView
+  request: string
+  status: AgentRunStatus
+  waitingUser: boolean
+  items: AgentItemView[]
+  roles: Record<string, AgentRoleView>
+  handoffs: AgentHandoffView[]
+  lastRefusal?: AgentRefusal
+  usage: AgentUsage
+  error?: string
+  startedAt: string
+  updatedAt: string
+  finishedAt?: string
+  recoveredAt?: string
+  recoveries?: number
+  interruptReason?: string
+}
+
+/** A work-item interrupt the lead requested on an open handoff. */
+export interface AgentItemInterrupt {
+  kind: 'redirected' | 'stopping'
+  reason?: string
+}
+
+/** Display name of a role (the raw id when the pack does not know it). */
+export function roleName(pack: AgentPackView | undefined, id: string): string {
+  return pack?.roles.find(r => r.id === id)?.name || id
+}
+
+/** Label of an item kind (the raw id when the pack does not know it). */
+export function kindLabel(pack: AgentPackView | undefined, id: string): string {
+  return pack?.kinds.find(k => k.id === id)?.label || id
+}
+
+export interface AgentItemGroupView {
+  group: AgentItemGroup
+  label: string
+  items: AgentItemView[]
+}
+
+/** The run's items grouped for the board, in display order; empty groups are omitted. */
+export function groupItems(run: Pick<AgentRunView, 'items'>): AgentItemGroupView[] {
+  return AGENT_ITEM_GROUPS
+    .map(g => ({ group: g.group, label: g.label, items: run.items.filter(it => g.statuses.includes(it.status)) }))
+    .filter(g => g.items.length > 0)
+}
+
+/** Items whose open handoff a server restart cut off → the attempt it is on. */
+export function restartedAttempts(run: Pick<AgentRunView, 'handoffs'>): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const h of run.handoffs) {
+    if ((h.status !== 'pending' && h.status !== 'running') || !h.recoveries) continue
+    const attempt = h.status === 'pending' ? h.attempt + 1 : h.attempt
+    for (const id of h.items) out[id] = attempt
+  }
+  return out
+}
+
+/** Items whose open handoff the lead redirected or is stopping. */
+export function interruptStates(run: Pick<AgentRunView, 'handoffs'>): Record<string, AgentItemInterrupt> {
+  const out: Record<string, AgentItemInterrupt> = {}
+  for (const h of run.handoffs) {
+    if (h.status === 'running' && h.stopRequested) {
+      for (const id of h.items) out[id] = { kind: 'stopping', reason: h.stopReason }
+    } else if (h.status === 'pending' && h.redirect) {
+      for (const id of h.items) out[id] = { kind: 'redirected', reason: h.redirect }
+    }
+  }
+  return out
+}
+
+/** Open handoffs a server restart cut off. */
+export function restartedHandoffs(run: Pick<AgentRunView, 'handoffs'>): number {
+  return run.handoffs.filter(h => (h.status === 'pending' || h.status === 'running') && h.recoveries).length
+}
+
+/** One tab of AgentTabs. */
+export interface AgentTabRole {
+  id: string
+  name: string
+  /** Unset while the role has no session yet (the tab is disabled). */
+  sessionId?: string
+  running?: boolean
+  description?: string
+}
+
+/** The run's pack roles as tabs, in pack order. */
+export function tabRolesFromRun(run: Pick<AgentRunView, 'pack' | 'roles'>): AgentTabRole[] {
+  return run.pack.roles.map(r => ({
+    id: r.id,
+    name: r.name || r.id,
+    sessionId: run.roles[r.id]?.sessionId,
+    running: run.roles[r.id]?.status === 'running',
+    description: r.description,
+  }))
+}

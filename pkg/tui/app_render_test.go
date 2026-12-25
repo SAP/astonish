@@ -8,10 +8,11 @@ import (
 	"net/http/httptest"
 	"reflect"
 
-	"github.com/SAP/astonish/pkg/client"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SAP/astonish/pkg/client"
 
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"

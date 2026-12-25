@@ -21,10 +21,6 @@ type Session struct {
 	ID string `json:"id,omitempty"`
 	// UserID holds the value of the "user_id" field.
 	UserID *uuid.UUID `json:"user_id,omitempty"`
-	// BotID holds the value of the "bot_id" field.
-	BotID *uuid.UUID `json:"bot_id,omitempty"`
-	// BotRunID holds the value of the "bot_run_id" field.
-	BotRunID *uuid.UUID `json:"bot_run_id,omitempty"`
 	// Purpose holds the value of the "purpose" field.
 	Purpose session.Purpose `json:"purpose,omitempty"`
 	// Retention holds the value of the "retention" field.
@@ -108,7 +104,7 @@ func (*Session) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case session.FieldUserID, session.FieldBotID, session.FieldBotRunID:
+		case session.FieldUserID:
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
 		case session.FieldMetadata:
 			values[i] = new([]byte)
@@ -145,20 +141,6 @@ func (_m *Session) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.UserID = new(uuid.UUID)
 				*_m.UserID = *value.S.(*uuid.UUID)
-			}
-		case session.FieldBotID:
-			if value, ok := values[i].(*sql.NullScanner); !ok {
-				return fmt.Errorf("unexpected type %T for field bot_id", values[i])
-			} else if value.Valid {
-				_m.BotID = new(uuid.UUID)
-				*_m.BotID = *value.S.(*uuid.UUID)
-			}
-		case session.FieldBotRunID:
-			if value, ok := values[i].(*sql.NullScanner); !ok {
-				return fmt.Errorf("unexpected type %T for field bot_run_id", values[i])
-			} else if value.Valid {
-				_m.BotRunID = new(uuid.UUID)
-				*_m.BotRunID = *value.S.(*uuid.UUID)
 			}
 		case session.FieldPurpose:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -314,16 +296,6 @@ func (_m *Session) String() string {
 	builder.WriteString(fmt.Sprintf("id=%v, ", _m.ID))
 	if v := _m.UserID; v != nil {
 		builder.WriteString("user_id=")
-		builder.WriteString(fmt.Sprintf("%v", *v))
-	}
-	builder.WriteString(", ")
-	if v := _m.BotID; v != nil {
-		builder.WriteString("bot_id=")
-		builder.WriteString(fmt.Sprintf("%v", *v))
-	}
-	builder.WriteString(", ")
-	if v := _m.BotRunID; v != nil {
-		builder.WriteString("bot_run_id=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
 	builder.WriteString(", ")

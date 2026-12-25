@@ -44,7 +44,7 @@ func Execute() error {
 	// Check for updates — skip for non-interactive / structured-stdout
 	// subcommands where stdout is a protocol channel (e.g. "node" emits
 	// NDJSON) or already handles its own output ("version").
-	if os.Args[1] != "version" && os.Args[1] != "node" && os.Args[1] != "bots" && os.Args[1] != "file-service" && os.Args[1] != "run-supervisor" {
+	if os.Args[1] != "version" && os.Args[1] != "node" && os.Args[1] != "file-service" && os.Args[1] != "run-supervisor" {
 		checkForUpdates()
 	}
 
@@ -60,8 +60,6 @@ func Execute() error {
 		return handleOrgCommand(os.Args[2:])
 	case "team":
 		return handleTeamCommand(os.Args[2:])
-	case "bots":
-		return handleBotsCommand(os.Args[2:])
 	case "chat":
 		return handleChatCommand(os.Args[2:])
 	case "code":
@@ -99,6 +97,9 @@ func Execute() error {
 	case "credential", "credentials":
 		mustNotBeRemote("credential")
 		return handleCredentialCommand(os.Args[2:])
+	case "bots":
+		mustBeRemote("bots")
+		return handleBotsCommand(os.Args[2:])
 	case "skills":
 		mustBeRemote("skills")
 		return handleSkillsCommand(os.Args[2:])
@@ -149,13 +150,13 @@ func printUsage() {
 	fmt.Println("                        Astonish CLI commands")
 	fmt.Println("    code                Local coding tool (in-process, host filesystem) [default]")
 	fmt.Println("    chat                Start an interactive chat session (requires login)")
-	fmt.Println("    bots                Manage remote Bots and watch durable logs (requires login)")
 	fmt.Println("    login               Connect to a remote Astonish server")
 	fmt.Println("    logout              Disconnect from the remote server")
 	fmt.Println("    status              Show connection mode and status")
 	fmt.Println("    org                 Manage organizations (remote mode)")
 	fmt.Println("    team                Manage teams (remote mode)")
 	fmt.Println("    sessions            Manage persistent sessions")
+	fmt.Println("    bots                List Bots and talk to their Employee")
 	fmt.Println("    flows               Design and run AI flows")
 	fmt.Println("    tap                 Manage extension repositories")
 	fmt.Println("    daemon              Manage the background daemon service")

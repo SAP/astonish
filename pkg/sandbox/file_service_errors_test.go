@@ -32,29 +32,10 @@ func TestFileServiceTypedErrorWithFailedTerminal(t *testing.T) {
 			}))
 			defer server.Close()
 			_, err := (&FileServiceClient{URL: server.URL}).Do(t.Context(), token, raw, nil, io.Discard, nil)
-			want := map[BotHomeFileErrorCode]error{BotHomeFileNotFound: store.ErrBotNotFound, BotHomeFileForbidden: store.ErrBotForbidden, BotHomeFileConflict: store.ErrBotConflict}[code]
+			want := map[BotHomeFileErrorCode]error{BotHomeFileNotFound: store.ErrSessionFileNotFound, BotHomeFileForbidden: store.ErrSessionFileForbidden, BotHomeFileConflict: store.ErrSessionFileConflict}[code]
 			if !errors.Is(err, want) || !strings.Contains(err.Error(), "file operation failed") {
 				t.Fatalf("lost typed or terminal error: %v", err)
 			}
 		})
-	}
-}
-
-func TestBotFileServiceCanonicalRequestPaths(t *testing.T) {
-	for _, op := range []string{"list", "stat", "open", "write", "snapshot"} {
-		for _, path := range []string{"", "../private", "/etc/passwd", "a//b", "a/./b", "a/../b", "a\\b", "a\x00b", "a\tb"} {
-			if !errors.Is(validateBotFileServiceRequest(FileServicePublic, map[string]any{"op": op, "path": path}), store.ErrBotInvalid) {
-				t.Fatalf("%s accepted %q", op, path)
-			}
-		}
-		err := validateBotFileServiceRequest(FileServicePublic, map[string]any{"op": op, "path": "."})
-		if (op == "list") != (err == nil) {
-			t.Fatalf("root alias %s: %v", op, err)
-		}
-	}
-	for _, after := range []string{"../foreign", "a/b", ".", "a//b"} {
-		if !errors.Is(validateBotFileServiceRequest(FileServicePublic, map[string]any{"op": "list", "path": ".", "after": after}), store.ErrBotInvalid) {
-			t.Fatalf("accepted cursor %q", after)
-		}
 	}
 }

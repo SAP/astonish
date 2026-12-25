@@ -1,0 +1,369 @@
+package agentteam
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/SAP/astonish/pkg/process"
+)
+
+// memStore is an in-memory RunStore with a lease.
+type memStore struct {
+	mu         sync.Mutex
+	raw        []byte
+	rev        int64
+	leaseOwner string
+	leaseUntil time.Time
+}
+
+func (s *memStore) Load(_ context.Context, _ string) (*process.Run, int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.raw == nil {
+		return nil, s.rev, nil
+	}
+	run, err := process.DecodeRun(s.raw)
+	return run, s.rev, err
+}
+
+func (s *memStore) CAS(_ context.Context, _ string, rev int64, run *process.Run) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rev != s.rev {
+		return 0, ErrConflict
+	}
+	raw, err := json.Marshal(run)
+	if err != nil {
+		return 0, err
+	}
+	s.raw, s.rev = raw, s.rev+1
+	return s.rev, nil
+}
+
+func (s *memStore) AcquireLease(_ context.Context, _, owner string, until time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.leaseOwner != "" && s.leaseOwner != owner && time.Now().Before(s.leaseUntil) {
+		return ErrLeased
+	}
+	s.leaseOwner, s.leaseUntil = owner, until
+	return nil
+}
+
+func (s *memStore) ReleaseLease(_ context.Context, _, owner string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.leaseOwner == owner {
+		s.leaseOwner, s.leaseUntil = "", time.Time{}
+	}
+	return nil
+}
+
+func (s *memStore) run(t *testing.T) *process.Run {
+	t.Helper()
+	r, _, err := s.Load(context.Background(), "m")
+	if err != nil || r == nil {
+		t.Fatalf("load: %v", err)
+	}
+	return r
+}
+
+func (s *memStore) put(t *testing.T, run *process.Run) {
+	t.Helper()
+	raw, _ := json.Marshal(run)
+	s.mu.Lock()
+	s.raw, s.rev = raw, s.rev+1
+	s.mu.Unlock()
+}
+
+// fakeHost runs role turns with a function; Orchestrator turns with orch.
+type fakeHost struct {
+	store   *memStore
+	role    func(spec TurnSpec) TurnResult
+	orch    func(spec TurnSpec) TurnResult
+	stopped sync.Map
+	mu      sync.Mutex
+	running int
+	maxPar  int
+}
+
+func (h *fakeHost) EnsureRoleSession(_ context.Context, _ string, role *process.RoleSpec, existing string) (string, error) {
+	if existing != "" {
+		return existing, nil
+	}
+	return "s-" + string(role.ID), nil
+}
+
+func (h *fakeHost) RunTurn(_ context.Context, spec TurnSpec) TurnResult {
+	if spec.Role == "" {
+		if h.orch != nil {
+			return h.orch(spec)
+		}
+		return TurnResult{}
+	}
+	h.mu.Lock()
+	h.running++
+	if h.running > h.maxPar {
+		h.maxPar = h.running
+	}
+	h.mu.Unlock()
+	defer func() { h.mu.Lock(); h.running--; h.mu.Unlock() }()
+	return h.role(spec)
+}
+
+func (h *fakeHost) StopTurn(sessionID string) { h.stopped.Store(sessionID, true) }
+
+type fakePrompts struct{}
+
+func (fakePrompts) OrchestratorMessage(*process.Run) string { return "reports" }
+func (fakePrompts) HandoffMessage(_ *process.Run, h *process.Handoff) string {
+	if h.Redirect != "" {
+		return "correction: " + h.Redirect
+	}
+	if h.Interrupted {
+		return "interrupted note"
+	}
+	return "do " + strings.Join(h.Items, ",")
+}
+func (fakePrompts) RoleSystemContext(*process.Run, *process.RoleSpec) string { return "" }
+
+type fakeDeliverer struct{ n atomic.Int32 }
+
+func (d *fakeDeliverer) Deliver(context.Context, *process.Run) (string, error) {
+	d.n.Add(1)
+	return "https://example.test/done", nil
+}
+
+func twoRolePack(t *testing.T) *process.Pack {
+	t.Helper()
+	data, err := os.ReadFile("../process/testdata/two-role.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := process.ParsePack(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func newTeam(s *memStore, h *fakeHost) *Team {
+	return &Team{
+		MainID: "m", Store: s, Host: h, Prompts: fakePrompts{}, Deliverer: &fakeDeliverer{}, Owner: "me",
+		Config: Config{LeaseTTL: time.Second, LeaseRenew: 50 * time.Millisecond, InterruptPoll: 10 * time.Millisecond,
+			ProgressEvery: time.Hour, BusyWait: 10 * time.Millisecond},
+	}
+}
+
+// roleReport makes a role turn submit a done report.
+func doneReport(s *memStore, spec TurnSpec) TurnResult {
+	_ = SubmitReport(context.Background(), s, "m", spec.Handoff, spec.Attempt, process.Report{Status: process.ReportDone, Summary: "ok"})
+	return TurnResult{}
+}
+
+func TestDriverParallelUnlessExclusive(t *testing.T) {
+	p := twoRolePack(t)
+	// Make both roles non-exclusive and give each an item: they must overlap.
+	s := &memStore{}
+	run := process.NewRun(p, "r1", "write", "piece", nil, "f", time.Now())
+	s.put(t, run)
+	ctx := context.Background()
+	items, err := CreateItems(ctx, s, "m", []ItemArg{{Kind: "DRAFT", Title: "a"}, {Kind: "DRAFT", Title: "b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two drafts to the same writer would be one role; use writer twice via
+	// two handoffs is serialised by role. Use writer + a NOTE for reviewer.
+	note, err := CreateItems(ctx, s, "m", []ItemArg{{Kind: "NOTE", Title: "q", Owner: "reviewer", Parent: items[0].ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ref, err := Assign(ctx, s, "m", "writer", []string{items[1].ID}, "go"); err != nil || ref != nil {
+		t.Fatalf("assign writer: %v %v", err, ref)
+	}
+	if _, ref, err := Assign(ctx, s, "m", "reviewer", []string{note[0].ID}, "answer"); err != nil || ref != nil {
+		t.Fatalf("assign reviewer: %v %v", err, ref)
+	}
+	h := &fakeHost{store: s}
+	h.role = func(spec TurnSpec) TurnResult {
+		time.Sleep(150 * time.Millisecond)
+		return doneReport(s, spec)
+	}
+	newTeam(s, h).Drive(ctx)
+	if h.maxPar < 2 {
+		t.Fatalf("roles without an exclusive capability should run in parallel, max %d", h.maxPar)
+	}
+	got := s.run(t)
+	for _, id := range []string{items[1].ID, note[0].ID} {
+		if it := got.Item(id); it == nil || it.Status != process.ItemDone {
+			t.Fatalf("%s not done: %+v", id, it)
+		}
+	}
+}
+
+func TestDriverLeaseTakeoverStops(t *testing.T) {
+	p := twoRolePack(t)
+	s := &memStore{}
+	s.put(t, process.NewRun(p, "r1", "write", "piece", nil, "f", time.Now()))
+	ctx := context.Background()
+	items, _ := CreateItems(ctx, s, "m", []ItemArg{{Kind: "DRAFT", Title: "a"}})
+	if _, ref, err := Assign(ctx, s, "m", "writer", []string{items[0].ID}, "go"); err != nil || ref != nil {
+		t.Fatalf("assign: %v %v", err, ref)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	h := &fakeHost{store: s}
+	h.role = func(spec TurnSpec) TurnResult {
+		close(started)
+		<-release
+		return doneReport(s, spec)
+	}
+	team := newTeam(s, h)
+	done := make(chan struct{})
+	go func() { team.Drive(ctx); close(done) }()
+	<-started
+	// Another process takes the lease over.
+	s.mu.Lock()
+	s.leaseOwner, s.leaseUntil = "other", time.Now().Add(time.Hour)
+	s.mu.Unlock()
+	select {
+	case <-done:
+		t.Fatal("driver must wait for its in-flight turn")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("driver did not stop after losing the lease")
+	}
+	if got := s.run(t); got.Status != process.RunRunning {
+		t.Fatalf("run status %s; the new driver owns it", got.Status)
+	}
+	if s.leaseOwner != "other" {
+		t.Fatalf("lease owner %q, want other", s.leaseOwner)
+	}
+}
+
+func TestInterruptRedirectRequeuesWithCorrection(t *testing.T) {
+	p := twoRolePack(t)
+	s := &memStore{}
+	s.put(t, process.NewRun(p, "r1", "write", "piece", nil, "f", time.Now()))
+	ctx := context.Background()
+	items, _ := CreateItems(ctx, s, "m", []ItemArg{{Kind: "DRAFT", Title: "a"}})
+	hh, _, _ := Assign(ctx, s, "m", "writer", []string{items[0].ID}, "go")
+	var msgs []string
+	var mu sync.Mutex
+	h := &fakeHost{store: s}
+	h.role = func(spec TurnSpec) TurnResult {
+		mu.Lock()
+		msgs = append(msgs, spec.Message)
+		n := len(msgs)
+		mu.Unlock()
+		if n == 1 {
+			if ref, err := Interrupt(ctx, s, "m", hh.ID, "redirect", "focus on pricing"); err != nil || ref != nil {
+				t.Errorf("interrupt: %v %v", err, ref)
+			}
+			for i := 0; i < 200; i++ {
+				if _, ok := h.stopped.Load(spec.SessionID); ok {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			return TurnResult{}
+		}
+		return doneReport(s, spec)
+	}
+	newTeam(s, h).Drive(ctx)
+	if len(msgs) != 2 || !strings.Contains(msgs[1], "correction: focus on pricing") {
+		t.Fatalf("redirect should re-run the handoff with the correction, got %q", msgs)
+	}
+	if it := s.run(t).Item(items[0].ID); it.Status != process.ItemDone {
+		t.Fatalf("item %s", it.Status)
+	}
+}
+
+func TestOrchTurnInputsConsumedOnlyAtEnd(t *testing.T) {
+	p := twoRolePack(t)
+	s := &memStore{}
+	run := process.NewRun(p, "r1", "write", "piece", nil, "f", time.Now())
+	run.Inbox = []string{"hello"}
+	s.put(t, run)
+	h := &fakeHost{store: s}
+	var during *process.Run
+	h.orch = func(TurnSpec) TurnResult {
+		during = s.run(t)
+		return TurnResult{}
+	}
+	newTeam(s, h).Drive(context.Background())
+	if during == nil || !during.OrchActive || len(during.Inbox) != 1 {
+		t.Fatalf("inputs must stay recorded while the turn runs: %+v", during)
+	}
+	got := s.run(t)
+	if got.OrchActive || len(got.Inbox) != 0 {
+		t.Fatalf("inputs must be consumed when the turn ends: active=%v inbox=%v", got.OrchActive, got.Inbox)
+	}
+	if got.Status != process.RunWaitingUser {
+		t.Fatalf("status %s, want waiting_user", got.Status)
+	}
+}
+
+// TestDriverOrchWhileWorkingAnswersDuringRoleTurn proves that with
+// OrchWhileWorking the Orchestrator answers new user input while a role
+// turn is still running, and that the role's result is still applied.
+func TestDriverOrchWhileWorkingAnswersDuringRoleTurn(t *testing.T) {
+	p, err := process.Builtin("assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &memStore{}
+	run := process.NewRun(p, "r1", "research", "request", nil, "f", time.Now())
+	s.put(t, run)
+	ctx := context.Background()
+	items, err := CreateItems(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "research", Owner: "generalist"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ref, err := Assign(ctx, s, "m", "generalist", []string{items[0].ID}, "go"); err != nil || ref != nil {
+		t.Fatalf("assign: %v %v", err, ref)
+	}
+	release := make(chan struct{})
+	var answeredWhileWorking atomic.Bool
+	h := &fakeHost{store: s}
+	h.role = func(spec TurnSpec) TurnResult {
+		// The user writes while the role works.
+		_, _ = Update(ctx, s, "m", func(r *process.Run) (bool, error) { return r.Input("how is it going?") == nil, nil })
+		<-release
+		return doneReport(s, spec)
+	}
+	h.orch = func(spec TurnSpec) TurnResult {
+		cur := s.run(t)
+		if len(cur.Inbox) > 0 && cur.Handoffs[0].Status == process.HandoffRunning {
+			answeredWhileWorking.Store(true)
+			close(release)
+		}
+		return TurnResult{}
+	}
+	team := newTeam(s, h)
+	team.Config.OrchWhileWorking = true
+	done := make(chan struct{})
+	go func() { team.Drive(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("driver did not finish")
+	}
+	if !answeredWhileWorking.Load() {
+		t.Fatal("the Orchestrator did not answer while the role worked")
+	}
+	if got := s.run(t).Handoffs[0].Status; got != process.HandoffDone {
+		t.Fatalf("handoff %s", got)
+	}
+}

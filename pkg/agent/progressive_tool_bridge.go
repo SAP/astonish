@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/store"
 	"google.golang.org/adk/agent"
@@ -203,11 +202,8 @@ func (b *executeToolBridge) Run(ctx agent.ToolContext, raw any) (map[string]any,
 		// instead of seeing the misleading generic "tool name is required".
 		return nil, fmt.Errorf("execute_tool requires a %q field naming the tool to run (from describe_tools), with its parameters under %q", "name", "arguments")
 	}
-	resolved, group, err := b.resolver.resolve(ctx, args.Name)
+	resolved, _, err := b.resolver.resolve(ctx, args.Name)
 	if err != nil {
-		if _, missing := err.(*unresolvedToolTargetError); missing {
-			botRejectedInvocation(ctx, args.Name, args.Arguments, bot.ToolFeedbackUnresolvedTarget)
-		}
 		return nil, err
 	}
 	runner, ok := resolved.(runnableDeferredTool)
@@ -215,15 +211,9 @@ func (b *executeToolBridge) Run(ctx agent.ToolContext, raw any) (map[string]any,
 		return nil, fmt.Errorf("tool %q is not executable", resolved.Name())
 	}
 	if err := common.ValidateToolArguments(resolved, args.Arguments); err != nil {
-		botRejectedInvocation(ctx, BotToolIdentity(group, resolved.Name()), args.Arguments, bot.ToolFeedbackCorrectCall)
 		return nil, err
 	}
-	dispatched, err := authorizeBotInvocation(ctx, BotToolIdentity(group, resolved.Name()), args.Arguments)
-	if err != nil {
-		botRejectedCause(ctx, BotToolIdentity(group, resolved.Name()), args.Arguments, err)
-		return nil, err
-	}
-	return runner.Run(dispatched, args.Arguments)
+	return runner.Run(ctx, args.Arguments)
 }
 
 func decodeExecuteToolArgs(raw any) (ExecuteToolArgs, error) {

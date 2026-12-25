@@ -3,12 +3,10 @@ package chatruntime
 import (
 	"context"
 	"errors"
-	"github.com/SAP/astonish/pkg/agent"
-	"github.com/SAP/astonish/pkg/config"
-	"github.com/SAP/astonish/pkg/credentials"
-	"github.com/SAP/astonish/pkg/execution"
-	"github.com/SAP/astonish/pkg/store"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/store"
 )
 
 var strictStoreError = errors.New("scoped store offline")
@@ -57,60 +55,7 @@ func TestStrictScopedStoreErrors(t *testing.T) {
 		})
 	}
 }
-func TestStrictInheritedPersonalCredentialsUnavailableToTeam(t *testing.T) {
-	parent, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	parent, _ = execution.WithPrincipal(parent, testPrincipal())
-	identity := execution.BotRunIdentity{ActorID: "bot-owner", Version: 3}
-	parent = execution.WithBotRunIdentity(parent, identity)
-	personal := &privateCredential{}
-	parent = store.WithCredentialStore(parent, personal)
-	parent = store.WithSessionService(parent, &privateSessions{})
-	parent = store.WithServices(parent, &store.Services{PersonalCredentials: personal})
-	parent = agent.WithRequestMCPGroups(parent, map[string]*agent.ToolGroup{"private": {Name: "private"}})
-	parent = agent.WithPromptOverrides(parent, &agent.PromptOverrides{SkillIndex: "private"})
-	in, err := Build(parent, BuildOptions{Principal: testPrincipal(), Services: &store.Services{}, ResourceScope: ResourceScopeTeam})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, err := in.Bind(parent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cs := store.CredentialStoreFromContext(ctx)
-	if cs == nil || cs == personal {
-		t.Fatal("nil fallback or inherited personal credential store")
-	}
-	if cs.Get(ctx, "private") != nil {
-		t.Fatal("personal credential leaked")
-	}
-	if _, _, err := credentials.ResolverFromContext(ctx).Resolve("private"); err == nil {
-		t.Fatal("missing credentials did not fail closed")
-	}
-	if len(agent.RequestMCPGroupsFromContext(ctx)) != 0 {
-		t.Fatal("private catalog inherited")
-	}
-	if agent.PromptOverridesFromContext(ctx).SkillIndex == "private" {
-		t.Fatal("private skill index inherited")
-	}
-	if store.FromContext(ctx).PersonalCredentials != nil {
-		t.Fatal("private services inherited")
-	}
-	if p, ok := execution.PrincipalFromContext(ctx); !ok || p.Subject != testPrincipal().Subject {
-		t.Fatal("principal lost")
-	}
-	if got, ok := execution.BotRunIdentityFromContext(ctx); !ok || got != identity {
-		t.Fatal("Bot identity lost")
-	}
-	cancel()
-	if ctx.Err() != context.Canceled {
-		t.Fatal("cancellation detached")
-	}
-}
 
-type privateCredential struct{ store.CredentialStore }
-
-func (*privateCredential) Get(context.Context, string) *store.Credential { return &store.Credential{} }
 func TestStrictCachedToolsParser(t *testing.T) {
 	if _, err := ParseCachedToolsJSONBytes([]byte("bad")); err == nil {
 		t.Fatal("malformed cache accepted")

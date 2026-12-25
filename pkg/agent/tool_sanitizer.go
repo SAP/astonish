@@ -25,8 +25,6 @@ func NewSanitizedToolset(ts tool.Toolset, debugMode bool) *SanitizedToolset {
 	return &SanitizedToolset{underlying: ts, debugMode: debugMode}
 }
 
-func (s *SanitizedToolset) BotMetadataOnly() bool { return IsBotMetadataOnlyToolset(s.underlying) }
-
 // Unwrap returns the wrapped toolset (used to route lazy MCP servers to a
 // session sandbox pool after construction).
 func (s *SanitizedToolset) Unwrap() tool.Toolset { return s.underlying }

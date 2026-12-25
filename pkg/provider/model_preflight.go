@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+
 	"github.com/SAP/astonish/pkg/execution"
 )
 
@@ -11,6 +12,3 @@ func WithModelPreflightEnd(ctx context.Context, end func()) context.Context {
 	return execution.WithModelPreflightEnd(ctx, end)
 }
 func EndModelPreflight(ctx context.Context) { execution.EndModelPreflight(ctx) }
-
-// SupportsModelPreflight promises cleanup before provider iterator creation.
-func (b *BudgetLLM) SupportsModelPreflight() bool { return true }

@@ -3,14 +3,15 @@ package launcher
 import (
 	"context"
 	"fmt"
-	"github.com/SAP/astonish/pkg/gitutil"
-	"github.com/SAP/astonish/pkg/tui/backend"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/SAP/astonish/pkg/gitutil"
+	"github.com/SAP/astonish/pkg/tui/backend"
 
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	adksession "google.golang.org/adk/session"

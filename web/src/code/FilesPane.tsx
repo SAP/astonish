@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ChevronLeft, File, FileText, Folder, Loader2, RefreshCw } from 'lucide-react'
 
-import { listCodeFiles, readCodeFile, type CodeFileEntry } from '@/api/code'
+import { listCodeFiles, readCodeFile, type CodeFileEntry, type CodeFileListing } from '@/api/code'
 
 export interface FilesPaneProps {
   sessionId: string
   visible: boolean
   refreshSignal: number
+  /** Lists a directory (defaults to the Code session files API). */
+  list?: (sessionId: string, path: string) => Promise<CodeFileListing>
+  /** Reads a file (defaults to the Code session files API). */
+  read?: (sessionId: string, path: string) => Promise<string>
 }
 
 function formatSize(bytes: number): string {
@@ -15,7 +19,7 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export default function FilesPane({ sessionId, visible, refreshSignal }: FilesPaneProps) {
+export default function FilesPane({ sessionId, visible, refreshSignal, list = listCodeFiles, read = readCodeFile }: FilesPaneProps) {
   const [dir, setDir] = useState('')
   const [entries, setEntries] = useState<CodeFileEntry[]>([])
   const [loading, setLoading] = useState(true)
@@ -27,7 +31,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal }: FilesPa
   const load = useCallback(async (path: string) => {
     setLoading(true)
     try {
-      const listing = await listCodeFiles(sessionId, path)
+      const listing = await list(sessionId, path)
       setEntries(listing.entries)
       setError(null)
     } catch (err) {
@@ -35,7 +39,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal }: FilesPa
     } finally {
       setLoading(false)
     }
-  }, [sessionId])
+  }, [sessionId, list])
 
   useEffect(() => {
     if (visible) void load(dir)
@@ -50,7 +54,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal }: FilesPa
     setOpen(entry)
     setContentLoading(true)
     try {
-      setContent(await readCodeFile(sessionId, entry.path))
+      setContent(await read(sessionId, entry.path))
     } catch (err) {
       setContent(err instanceof Error ? err.message : String(err))
     } finally {

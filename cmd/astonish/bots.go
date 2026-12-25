@@ -1,296 +1,212 @@
 package astonish
 
 import (
-	"context"
+	"bufio"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strings"
+	"text/tabwriter"
+	"time"
 
 	"github.com/SAP/astonish/pkg/client"
-	"github.com/SAP/astonish/pkg/store"
-	"github.com/google/uuid"
+	"github.com/SAP/astonish/pkg/tui"
 )
 
-const botsUsage = `usage: astonish bots <command> [flags] [Bot UUID or unique name]
-Commands: list, create, show, run, stop-run, test-once, conversation,
-          pause, resume, stop, delete, restore, logs, approvals, approval approve|deny
-Flags may precede or follow positional arguments:
-  --scope personal|team  --json
-  create NAME [--charter TEXT] [--start-from-title] [--key IDEMPOTENCY_KEY]
-  run BOT [--version N] [--instructions TEXT] [--key IDEMPOTENCY_KEY]
-  test-once|conversation BOT --version N --confirm SCOPE:BOT_UUID [--instructions TEXT] [--key KEY]
-  pause|resume|stop|delete|restore BOT --revision N --reason TEXT
-  resume BOT --run RUN_UUID --approval APPROVAL_UUID
-  stop-run BOT --run RUN_UUID --confirm SCOPE:BOT_UUID:RUN_UUID
-  logs BOT [--session UUID] [--follow] [--after SESSION_UUID:CURSOR]
-  approval approve|deny BOT APPROVAL_UUID --digest EXACT_DIGEST [--response JSON]
-Test-once requires Active and queues one explicit run without recurrence; conversation requires Paused and uses no tools.
-Neither command activates a Bot. --confirm binds the selected scope and exact Bot UUID.
-Resume resumes a reviewed paused/stopped Bot; --run resumes an approved checkpoint.
-Detach from logs or chat never stops a Bot. Decisions never auto-resume work.`
-
+// handleBotsCommand implements `astonish bots`: list Bots with their team
+// line, show a Bot's team board, and talk to a Bot's Employee.
 func handleBotsCommand(args []string) error {
-	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Println(botsUsage)
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		printBotsUsage()
 		return nil
-	}
-	if !client.IsRemoteMode() {
-		return fmt.Errorf("bots requires platform login; run: astonish login <url>")
 	}
 	c, err := client.New()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-	return runBotsCommand(ctx, c, args, os.Stdout)
+	if len(args) == 0 || args[0] == "list" || args[0] == "ls" {
+		return botsList(c, os.Stdout)
+	}
+	switch args[0] {
+	case "team", "show":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: astonish bots team <name>")
+		}
+		return botsTeam(c, os.Stdout, args[1])
+	case "chat", "send":
+		if len(args) < 2 {
+			return fmt.Errorf("usage: astonish bots chat <name> [message]")
+		}
+		b, err := c.FindBot(args[1])
+		if err != nil {
+			return err
+		}
+		if len(args) > 2 {
+			return botsSend(c, os.Stdout, b, strings.Join(args[2:], " "))
+		}
+		return botsChatLoop(c, os.Stdin, os.Stdout, b)
+	}
+	printBotsUsage()
+	return fmt.Errorf("unknown subcommand: %s", args[0])
 }
-func runBotsCommand(ctx context.Context, c *client.Client, args []string, out io.Writer) error {
-	if len(args) == 0 {
-		return fmt.Errorf("%s", botsUsage)
+
+func printBotsUsage() {
+	fmt.Println("usage: astonish bots [list | team <name> | chat <name> [message]]")
+	fmt.Println()
+	fmt.Println("  list               List your Bots with their team status (default)")
+	fmt.Println("  team <name>        Show a Bot's team board")
+	fmt.Println("  chat <name> [msg]  Send a message to the Bot's Employee; without a")
+	fmt.Println("                     message, read messages from stdin until EOF")
+}
+
+// botTeamLine renders the terminal team line of a Bot from its team view.
+func botTeamLine(team *client.BotTeam) string {
+	if team == nil || team.Run == nil {
+		return tui.BotTeamStatusLine(tui.BotTeamState{})
 	}
-	command := args[0]
-	switch command {
-	case "list", "create", "show", "run", "stop-run", "test-once", "conversation", "pause", "resume", "stop", "delete", "restore", "logs", "approvals", "approval":
-	default:
-		return fmt.Errorf("unknown bots command %q", command)
+	run := team.Run
+	st := tui.BotTeamState{RunStatus: run.Status, Reason: run.InterruptReason}
+	if st.Reason == "" {
+		st.Reason = run.Error
 	}
-	args = args[1:]
-	decision := ""
-	if command == "approval" {
-		if len(args) == 0 || (args[0] != "approve" && args[0] != "deny") {
-			return fmt.Errorf("use: bots approval approve|deny BOT APPROVAL_UUID --digest DIGEST")
-		}
-		decision = args[0]
-		args = args[1:]
+	names := map[string]string{}
+	for _, r := range run.Pack.Roles {
+		names[r.ID] = r.Name
 	}
-	fs := flag.NewFlagSet("bots "+command, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	scope := fs.String("scope", "personal", "Bot scope")
-	asJSON := fs.Bool("json", false, "JSON output")
-	startFromTitle := fs.Bool("start-from-title", false, "explicitly start an interactive conversation from the title")
-	charter := fs.String("charter", "", "Bot charter")
-	key := fs.String("key", "", "idempotency key")
-	revision := fs.Int64("revision", 0, "reviewed revision")
-	version := fs.Int64("version", 0, "reviewed version")
-	confirm := fs.String("confirm", "", "confirm exact SCOPE:BOT_UUID for test-once/conversation")
-	reason := fs.String("reason", "", "review reason")
-	instructions := fs.String("instructions", "", "run instructions")
-	session := fs.String("session", "", "transcript session")
-	follow := fs.Bool("follow", false, "follow persisted events")
-	after := fs.String("after", "", "durable event cursor")
-	digest := fs.String("digest", "", "reviewed action digest")
-	response := fs.String("response", "", "typed interaction response JSON")
-	runID := fs.String("run", "", "run UUID")
-	approvalID := fs.String("approval", "", "approved checkpoint UUID")
-	// flag.FlagSet stops at the first positional. Partition known flags so the
-	// documented noun-first CLI works without silently dropping trailing flags.
-	var flags, pos []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			pos = append(pos, args[i+1:]...)
-			break
-		}
-		if !strings.HasPrefix(a, "-") {
-			pos = append(pos, a)
-			continue
-		}
-		flags = append(flags, a)
-		name := strings.TrimLeft(strings.SplitN(a, "=", 2)[0], "-")
-		if !strings.Contains(a, "=") && name != "dry-run" && name != "json" && name != "follow" && name != "start-from-title" {
-			if i+1 >= len(args) {
-				return fmt.Errorf("missing value for %s", a)
-			}
-			i++
-			flags = append(flags, args[i])
+	running := map[string]time.Duration{}
+	for _, h := range run.Handoffs {
+		if h.Status == "running" {
+			running[h.Role] = time.Duration(h.ElapsedSeconds) * time.Second
 		}
 	}
-	if err := fs.Parse(flags); err != nil {
-		return err
+	for _, r := range run.Pack.Roles {
+		el, ok := running[r.ID]
+		st.Roles = append(st.Roles, tui.BotTeamRoleState{Name: r.Name, Working: ok, Elapsed: el})
 	}
-	b := client.Bots{Client: c, Scope: store.BotScope(*scope)}
-	print := func(v any) error {
-		enc := json.NewEncoder(out)
-		if !*asJSON {
-			enc.SetIndent("", "  ")
+	for _, it := range run.Items {
+		switch it.Status {
+		case "blocked":
+			st.Waiting++
+		case "done", "cancelled":
+		default:
+			st.Open++
 		}
-		return enc.Encode(v)
 	}
-	if command == "list" {
-		if len(pos) != 0 {
-			return fmt.Errorf("list takes no Bot")
-		}
-		v, err := b.List(ctx)
-		if err != nil {
-			return err
-		}
-		return print(v)
-	}
-	if len(pos) == 0 {
-		return fmt.Errorf("Bot UUID or unique name required")
-	}
-	if command == "create" {
-		if len(pos) != 1 || (!*startFromTitle && strings.TrimSpace(*charter) == "") {
-			return fmt.Errorf("Bot name and --charter required")
-		}
-		if *key == "" {
-			*key = uuid.NewString()
-		}
-		v, err := b.Create(ctx, client.BotCreate{StartFromTitle: *startFromTitle, Name: pos[0], IdempotencyKey: *key, Definition: client.BotCreateDefinition{Charter: *charter}})
-		if err != nil {
-			return err
-		}
-		return print(v)
-	}
-	if command != "approval" && len(pos) != 1 {
-		return fmt.Errorf("unexpected arguments")
-	}
-	bot, err := b.Resolve(ctx, pos[0])
+	return tui.BotTeamStatusLine(st)
+}
+
+func botsList(c *client.Client, w io.Writer) error {
+	bots, err := c.ListBots()
 	if err != nil {
 		return err
 	}
-	id := bot.ID.String()
-	switch command {
-	case "stop-run":
-		rid, parseErr := uuid.Parse(*runID)
-		if parseErr != nil || rid == uuid.Nil {
-			return fmt.Errorf("stop-run requires an exact --run RUN_UUID")
-		}
-		expected := string(b.Scope) + ":" + id + ":" + rid.String()
-		if *confirm != expected {
-			return fmt.Errorf("stop-run requires reviewed exact confirmation --confirm %s; this cancels only this run, not the Bot", expected)
-		}
-		runs, err := b.Runs(ctx, id)
-		if err != nil {
-			return err
-		}
-		found := false
-		for _, run := range runs {
-			if run.ID == rid && run.BotID == bot.ID {
-				found = true
-				break
+	if len(bots) == 0 {
+		fmt.Fprintln(w, "No Bots yet. Create one in Studio and tell it what it should do.")
+		return nil
+	}
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tSCOPE\tSTATUS\tTEAM")
+	for i := range bots {
+		b := &bots[i]
+		line := "Employee · starting"
+		if b.SessionID != "" {
+			team, err := c.GetBotTeam(b.ID)
+			if err != nil {
+				line = "team unavailable: " + err.Error()
+			} else {
+				line = botTeamLine(team)
 			}
 		}
-		if !found {
-			return fmt.Errorf("run does not belong to the selected Bot; reload and review")
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", b.Name, b.Scope, b.Status, line)
+	}
+	return tw.Flush()
+}
+
+func botsTeam(c *client.Client, w io.Writer, name string) error {
+	b, err := c.FindBot(name)
+	if err != nil {
+		return err
+	}
+	team, err := c.GetBotTeam(b.ID)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "%s — %s\n", b.Name, botTeamLine(team))
+	if team.Run == nil || len(team.Run.Items) == 0 {
+		fmt.Fprintf(w, "Nothing in progress. Ask %s for something.\n", b.Name)
+		return nil
+	}
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tSTATUS\tOWNER\tTITLE")
+	for _, it := range team.Run.Items {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", it.ID, it.Status, it.Owner, it.Title)
+	}
+	return tw.Flush()
+}
+
+// botsSend sends one message to the Bot's Employee and prints the streamed
+// reply text.
+func botsSend(c *client.Client, w io.Writer, b *client.Bot, message string) error {
+	stream, err := c.SendBotMessage(b, message)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stream.Close() }()
+	wrote := false
+	for {
+		ev, err := stream.Next()
+		if err == io.EOF {
+			break
 		}
-		v, err := b.CancelRun(ctx, id, rid.String())
 		if err != nil {
 			return err
 		}
-		return print(v)
-	case "show":
-		return print(bot)
-	case "test-once", "conversation":
-		if *version < 1 || *version != bot.Version {
-			return fmt.Errorf("%s requires explicitly reviewed --version %d; reload and review the Bot", command, bot.Version)
-		}
-		expected := string(b.Scope) + ":" + id
-		if *confirm != expected {
-			return fmt.Errorf("%s requires scoped confirmation --confirm %s", command, expected)
-		}
-		call := b.TestRun
-		want := store.BotActive
-		if command == "conversation" {
-			call, want = b.Conversation, store.BotPaused
-		}
-		if bot.Status != want {
-			return fmt.Errorf("%s requires a %s Bot (currently %s); no activation was performed", command, want, bot.Status)
-		}
-		if *key == "" {
-			*key = uuid.NewString()
-		}
-		v, err := call(ctx, id, *version, *key, *instructions)
-		if err != nil {
-			return err
-		}
-		return print(v)
-	case "run":
-		if *key == "" {
-			*key = uuid.NewString()
-		}
-		if *version == 0 {
-			*version = bot.Version
-		}
-		v, err := b.Run(ctx, id, *version, *key, *instructions)
-		if err != nil {
-			return err
-		}
-		return print(v)
-	case "pause", "resume", "stop", "delete", "restore":
-		if command == "resume" && *runID != "" {
-			if *approvalID == "" {
-				return fmt.Errorf("--approval required for checkpoint resume")
+		switch ev.Type {
+		case "text":
+			var p struct {
+				Text string `json:"text"`
 			}
-			if err := b.ResumeRun(ctx, id, *runID, *approvalID); err != nil {
-				return err
+			if json.Unmarshal([]byte(ev.Data), &p) == nil && p.Text != "" {
+				fmt.Fprint(w, p.Text)
+				wrote = true
 			}
-			return print(map[string]string{"status": "accepted"})
-		}
-		action := client.BotLifecycle(command)
-		if command == "resume" {
-			action = client.BotResume
-		}
-		v, err := b.Lifecycle(ctx, id, action, *revision, *reason)
-		if err != nil {
-			return err
-		}
-		return print(v)
-	case "approvals":
-		v, err := b.Approvals(ctx, id)
-		if err != nil {
-			return err
-		}
-		return print(v)
-	case "approval":
-		if len(pos) != 2 {
-			return fmt.Errorf("exact approval UUID required")
-		}
-		status := store.ApprovalDenied
-		if decision == "approve" {
-			status = store.ApprovalApproved
-		}
-		q := client.BotDecision{ActionDigest: *digest, Status: status}
-		if *response != "" {
-			q.Response = &store.BotInteractionResponse{}
-			d := json.NewDecoder(strings.NewReader(*response))
-			d.DisallowUnknownFields()
-			if err := d.Decode(q.Response); err != nil {
-				return err
+		case "error":
+			var p struct {
+				Error string `json:"error"`
 			}
-			if err := d.Decode(new(any)); err != io.EOF {
-				return fmt.Errorf("--response must contain exactly one JSON object")
+			if json.Unmarshal([]byte(ev.Data), &p) == nil && p.Error != "" {
+				return fmt.Errorf("%s", p.Error)
 			}
-		}
-		v, err := b.Decide(ctx, id, pos[1], q)
-		if err != nil {
-			return err
-		}
-		return print(v)
-	case "logs":
-		if *session == "" {
-			*session = bot.HomeSessionID.String()
-		}
-		if *session == uuid.Nil.String() {
-			return fmt.Errorf("Bot has no transcript session yet")
-		}
-		err := b.Watch(ctx, id, *session, *after, *follow, func(ev client.SSEEvent) error {
-			if *asJSON {
-				return print(ev)
+		case "done":
+			if wrote {
+				fmt.Fprintln(w)
 			}
-			_, err := fmt.Fprintf(out, "%s %s\n%s\n", ev.ID, ev.Type, ev.Data)
-			return err
-		})
-		if ctx.Err() != nil {
 			return nil
 		}
-		return err
-	default:
-		return fmt.Errorf("unknown bots command %q", command)
+	}
+	if wrote {
+		fmt.Fprintln(w)
+	}
+	return nil
+}
+
+func botsChatLoop(c *client.Client, in io.Reader, w io.Writer, b *client.Bot) error {
+	fmt.Fprintf(w, "Talking to %s's Employee. End with Ctrl+D.\n", b.Name)
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for {
+		fmt.Fprint(w, "> ")
+		if !sc.Scan() {
+			fmt.Fprintln(w)
+			return sc.Err()
+		}
+		msg := strings.TrimSpace(sc.Text())
+		if msg == "" {
+			continue
+		}
+		if err := botsSend(c, w, b, msg); err != nil {
+			fmt.Fprintf(w, "error: %v\n", err)
+		}
 	}
 }

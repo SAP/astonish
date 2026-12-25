@@ -3,7 +3,6 @@
 package team
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -20,109 +19,26 @@ type Bot struct {
 	// ID of the ent.
 	ID uuid.UUID `json:"id,omitempty"`
 	// OwnerID holds the value of the "owner_id" field.
-	OwnerID uuid.UUID `json:"owner_id,omitempty"`
+	OwnerID string `json:"owner_id,omitempty"`
 	// Name holds the value of the "name" field.
 	Name string `json:"name,omitempty"`
+	// Description holds the value of the "description" field.
+	Description string `json:"description,omitempty"`
+	// SessionID holds the value of the "session_id" field.
+	SessionID string `json:"session_id,omitempty"`
+	// PackID holds the value of the "pack_id" field.
+	PackID string `json:"pack_id,omitempty"`
 	// Status holds the value of the "status" field.
 	Status bot.Status `json:"status,omitempty"`
-	// Revision holds the value of the "revision" field.
-	Revision int64 `json:"revision,omitempty"`
-	// Version holds the value of the "version" field.
-	Version int64 `json:"version,omitempty"`
-	// SchemaVersion holds the value of the "schema_version" field.
-	SchemaVersion int `json:"schema_version,omitempty"`
-	// HomeSessionID holds the value of the "home_session_id" field.
-	HomeSessionID string `json:"home_session_id,omitempty"`
-	// HomeBinding holds the value of the "home_binding" field.
-	HomeBinding map[string]interface{} `json:"home_binding,omitempty"`
-	// CreateKey holds the value of the "create_key" field.
-	CreateKey string `json:"create_key,omitempty"`
-	// LastSeq holds the value of the "last_seq" field.
-	LastSeq int64 `json:"last_seq,omitempty"`
-	// Fence holds the value of the "fence" field.
-	Fence int64 `json:"fence,omitempty"`
-	// ActiveRunID holds the value of the "active_run_id" field.
-	ActiveRunID *uuid.UUID `json:"active_run_id,omitempty"`
-	// LeaseExpiresAt holds the value of the "lease_expires_at" field.
-	LeaseExpiresAt *time.Time `json:"lease_expires_at,omitempty"`
-	// Data holds the value of the "data" field.
-	Data map[string]interface{} `json:"data,omitempty"`
-	// DeletedAt holds the value of the "deleted_at" field.
-	DeletedAt *time.Time `json:"deleted_at,omitempty"`
-	// PurgeAfter holds the value of the "purge_after" field.
-	PurgeAfter *time.Time `json:"purge_after,omitempty"`
-	// CleanupComplete holds the value of the "cleanup_complete" field.
-	CleanupComplete bool `json:"cleanup_complete,omitempty"`
+	// Avatar holds the value of the "avatar" field.
+	Avatar string `json:"avatar,omitempty"`
+	// Pinned holds the value of the "pinned" field.
+	Pinned bool `json:"pinned,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// UpdatedAt holds the value of the "updated_at" field.
-	UpdatedAt time.Time `json:"updated_at,omitempty"`
-	// Edges holds the relations/edges for other nodes in the graph.
-	// The values are being populated by the BotQuery when eager-loading is set.
-	Edges        BotEdges `json:"edges"`
+	UpdatedAt    time.Time `json:"updated_at,omitempty"`
 	selectValues sql.SelectValues
-}
-
-// BotEdges holds the relations/edges for other nodes in the graph.
-type BotEdges struct {
-	// Versions holds the value of the versions edge.
-	Versions []*BotVersion `json:"versions,omitempty"`
-	// Goals holds the value of the goals edge.
-	Goals []*BotGoal `json:"goals,omitempty"`
-	// Runs holds the value of the runs edge.
-	Runs []*BotRun `json:"runs,omitempty"`
-	// Approvals holds the value of the approvals edge.
-	Approvals []*BotApproval `json:"approvals,omitempty"`
-	// Outbox holds the value of the outbox edge.
-	Outbox []*BotOutbox `json:"outbox,omitempty"`
-	// loadedTypes holds the information for reporting if a
-	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [5]bool
-}
-
-// VersionsOrErr returns the Versions value or an error if the edge
-// was not loaded in eager-loading.
-func (e BotEdges) VersionsOrErr() ([]*BotVersion, error) {
-	if e.loadedTypes[0] {
-		return e.Versions, nil
-	}
-	return nil, &NotLoadedError{edge: "versions"}
-}
-
-// GoalsOrErr returns the Goals value or an error if the edge
-// was not loaded in eager-loading.
-func (e BotEdges) GoalsOrErr() ([]*BotGoal, error) {
-	if e.loadedTypes[1] {
-		return e.Goals, nil
-	}
-	return nil, &NotLoadedError{edge: "goals"}
-}
-
-// RunsOrErr returns the Runs value or an error if the edge
-// was not loaded in eager-loading.
-func (e BotEdges) RunsOrErr() ([]*BotRun, error) {
-	if e.loadedTypes[2] {
-		return e.Runs, nil
-	}
-	return nil, &NotLoadedError{edge: "runs"}
-}
-
-// ApprovalsOrErr returns the Approvals value or an error if the edge
-// was not loaded in eager-loading.
-func (e BotEdges) ApprovalsOrErr() ([]*BotApproval, error) {
-	if e.loadedTypes[3] {
-		return e.Approvals, nil
-	}
-	return nil, &NotLoadedError{edge: "approvals"}
-}
-
-// OutboxOrErr returns the Outbox value or an error if the edge
-// was not loaded in eager-loading.
-func (e BotEdges) OutboxOrErr() ([]*BotOutbox, error) {
-	if e.loadedTypes[4] {
-		return e.Outbox, nil
-	}
-	return nil, &NotLoadedError{edge: "outbox"}
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -130,19 +46,13 @@ func (*Bot) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case bot.FieldActiveRunID:
-			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
-		case bot.FieldHomeBinding, bot.FieldData:
-			values[i] = new([]byte)
-		case bot.FieldCleanupComplete:
+		case bot.FieldPinned:
 			values[i] = new(sql.NullBool)
-		case bot.FieldRevision, bot.FieldVersion, bot.FieldSchemaVersion, bot.FieldLastSeq, bot.FieldFence:
-			values[i] = new(sql.NullInt64)
-		case bot.FieldName, bot.FieldStatus, bot.FieldHomeSessionID, bot.FieldCreateKey:
+		case bot.FieldOwnerID, bot.FieldName, bot.FieldDescription, bot.FieldSessionID, bot.FieldPackID, bot.FieldStatus, bot.FieldAvatar:
 			values[i] = new(sql.NullString)
-		case bot.FieldLeaseExpiresAt, bot.FieldDeletedAt, bot.FieldPurgeAfter, bot.FieldCreatedAt, bot.FieldUpdatedAt:
+		case bot.FieldCreatedAt, bot.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
-		case bot.FieldID, bot.FieldOwnerID:
+		case bot.FieldID:
 			values[i] = new(uuid.UUID)
 		default:
 			values[i] = new(sql.UnknownType)
@@ -166,10 +76,10 @@ func (_m *Bot) assignValues(columns []string, values []any) error {
 				_m.ID = *value
 			}
 		case bot.FieldOwnerID:
-			if value, ok := values[i].(*uuid.UUID); !ok {
+			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field owner_id", values[i])
-			} else if value != nil {
-				_m.OwnerID = *value
+			} else if value.Valid {
+				_m.OwnerID = value.String
 			}
 		case bot.FieldName:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -177,103 +87,41 @@ func (_m *Bot) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.Name = value.String
 			}
+		case bot.FieldDescription:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field description", values[i])
+			} else if value.Valid {
+				_m.Description = value.String
+			}
+		case bot.FieldSessionID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field session_id", values[i])
+			} else if value.Valid {
+				_m.SessionID = value.String
+			}
+		case bot.FieldPackID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field pack_id", values[i])
+			} else if value.Valid {
+				_m.PackID = value.String
+			}
 		case bot.FieldStatus:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field status", values[i])
 			} else if value.Valid {
 				_m.Status = bot.Status(value.String)
 			}
-		case bot.FieldRevision:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field revision", values[i])
-			} else if value.Valid {
-				_m.Revision = value.Int64
-			}
-		case bot.FieldVersion:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field version", values[i])
-			} else if value.Valid {
-				_m.Version = value.Int64
-			}
-		case bot.FieldSchemaVersion:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field schema_version", values[i])
-			} else if value.Valid {
-				_m.SchemaVersion = int(value.Int64)
-			}
-		case bot.FieldHomeSessionID:
+		case bot.FieldAvatar:
 			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field home_session_id", values[i])
+				return fmt.Errorf("unexpected type %T for field avatar", values[i])
 			} else if value.Valid {
-				_m.HomeSessionID = value.String
+				_m.Avatar = value.String
 			}
-		case bot.FieldHomeBinding:
-			if value, ok := values[i].(*[]byte); !ok {
-				return fmt.Errorf("unexpected type %T for field home_binding", values[i])
-			} else if value != nil && len(*value) > 0 {
-				if err := json.Unmarshal(*value, &_m.HomeBinding); err != nil {
-					return fmt.Errorf("unmarshal field home_binding: %w", err)
-				}
-			}
-		case bot.FieldCreateKey:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field create_key", values[i])
-			} else if value.Valid {
-				_m.CreateKey = value.String
-			}
-		case bot.FieldLastSeq:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field last_seq", values[i])
-			} else if value.Valid {
-				_m.LastSeq = value.Int64
-			}
-		case bot.FieldFence:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field fence", values[i])
-			} else if value.Valid {
-				_m.Fence = value.Int64
-			}
-		case bot.FieldActiveRunID:
-			if value, ok := values[i].(*sql.NullScanner); !ok {
-				return fmt.Errorf("unexpected type %T for field active_run_id", values[i])
-			} else if value.Valid {
-				_m.ActiveRunID = new(uuid.UUID)
-				*_m.ActiveRunID = *value.S.(*uuid.UUID)
-			}
-		case bot.FieldLeaseExpiresAt:
-			if value, ok := values[i].(*sql.NullTime); !ok {
-				return fmt.Errorf("unexpected type %T for field lease_expires_at", values[i])
-			} else if value.Valid {
-				_m.LeaseExpiresAt = new(time.Time)
-				*_m.LeaseExpiresAt = value.Time
-			}
-		case bot.FieldData:
-			if value, ok := values[i].(*[]byte); !ok {
-				return fmt.Errorf("unexpected type %T for field data", values[i])
-			} else if value != nil && len(*value) > 0 {
-				if err := json.Unmarshal(*value, &_m.Data); err != nil {
-					return fmt.Errorf("unmarshal field data: %w", err)
-				}
-			}
-		case bot.FieldDeletedAt:
-			if value, ok := values[i].(*sql.NullTime); !ok {
-				return fmt.Errorf("unexpected type %T for field deleted_at", values[i])
-			} else if value.Valid {
-				_m.DeletedAt = new(time.Time)
-				*_m.DeletedAt = value.Time
-			}
-		case bot.FieldPurgeAfter:
-			if value, ok := values[i].(*sql.NullTime); !ok {
-				return fmt.Errorf("unexpected type %T for field purge_after", values[i])
-			} else if value.Valid {
-				_m.PurgeAfter = new(time.Time)
-				*_m.PurgeAfter = value.Time
-			}
-		case bot.FieldCleanupComplete:
+		case bot.FieldPinned:
 			if value, ok := values[i].(*sql.NullBool); !ok {
-				return fmt.Errorf("unexpected type %T for field cleanup_complete", values[i])
+				return fmt.Errorf("unexpected type %T for field pinned", values[i])
 			} else if value.Valid {
-				_m.CleanupComplete = value.Bool
+				_m.Pinned = value.Bool
 			}
 		case bot.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -300,31 +148,6 @@ func (_m *Bot) Value(name string) (ent.Value, error) {
 	return _m.selectValues.Get(name)
 }
 
-// QueryVersions queries the "versions" edge of the Bot entity.
-func (_m *Bot) QueryVersions() *BotVersionQuery {
-	return NewBotClient(_m.config).QueryVersions(_m)
-}
-
-// QueryGoals queries the "goals" edge of the Bot entity.
-func (_m *Bot) QueryGoals() *BotGoalQuery {
-	return NewBotClient(_m.config).QueryGoals(_m)
-}
-
-// QueryRuns queries the "runs" edge of the Bot entity.
-func (_m *Bot) QueryRuns() *BotRunQuery {
-	return NewBotClient(_m.config).QueryRuns(_m)
-}
-
-// QueryApprovals queries the "approvals" edge of the Bot entity.
-func (_m *Bot) QueryApprovals() *BotApprovalQuery {
-	return NewBotClient(_m.config).QueryApprovals(_m)
-}
-
-// QueryOutbox queries the "outbox" edge of the Bot entity.
-func (_m *Bot) QueryOutbox() *BotOutboxQuery {
-	return NewBotClient(_m.config).QueryOutbox(_m)
-}
-
 // Update returns a builder for updating this Bot.
 // Note that you need to call Bot.Unwrap() before calling this method if this Bot
 // was returned from a transaction, and the transaction was committed or rolled back.
@@ -349,63 +172,28 @@ func (_m *Bot) String() string {
 	builder.WriteString("Bot(")
 	builder.WriteString(fmt.Sprintf("id=%v, ", _m.ID))
 	builder.WriteString("owner_id=")
-	builder.WriteString(fmt.Sprintf("%v", _m.OwnerID))
+	builder.WriteString(_m.OwnerID)
 	builder.WriteString(", ")
 	builder.WriteString("name=")
 	builder.WriteString(_m.Name)
 	builder.WriteString(", ")
+	builder.WriteString("description=")
+	builder.WriteString(_m.Description)
+	builder.WriteString(", ")
+	builder.WriteString("session_id=")
+	builder.WriteString(_m.SessionID)
+	builder.WriteString(", ")
+	builder.WriteString("pack_id=")
+	builder.WriteString(_m.PackID)
+	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Status))
 	builder.WriteString(", ")
-	builder.WriteString("revision=")
-	builder.WriteString(fmt.Sprintf("%v", _m.Revision))
+	builder.WriteString("avatar=")
+	builder.WriteString(_m.Avatar)
 	builder.WriteString(", ")
-	builder.WriteString("version=")
-	builder.WriteString(fmt.Sprintf("%v", _m.Version))
-	builder.WriteString(", ")
-	builder.WriteString("schema_version=")
-	builder.WriteString(fmt.Sprintf("%v", _m.SchemaVersion))
-	builder.WriteString(", ")
-	builder.WriteString("home_session_id=")
-	builder.WriteString(_m.HomeSessionID)
-	builder.WriteString(", ")
-	builder.WriteString("home_binding=")
-	builder.WriteString(fmt.Sprintf("%v", _m.HomeBinding))
-	builder.WriteString(", ")
-	builder.WriteString("create_key=")
-	builder.WriteString(_m.CreateKey)
-	builder.WriteString(", ")
-	builder.WriteString("last_seq=")
-	builder.WriteString(fmt.Sprintf("%v", _m.LastSeq))
-	builder.WriteString(", ")
-	builder.WriteString("fence=")
-	builder.WriteString(fmt.Sprintf("%v", _m.Fence))
-	builder.WriteString(", ")
-	if v := _m.ActiveRunID; v != nil {
-		builder.WriteString("active_run_id=")
-		builder.WriteString(fmt.Sprintf("%v", *v))
-	}
-	builder.WriteString(", ")
-	if v := _m.LeaseExpiresAt; v != nil {
-		builder.WriteString("lease_expires_at=")
-		builder.WriteString(v.Format(time.ANSIC))
-	}
-	builder.WriteString(", ")
-	builder.WriteString("data=")
-	builder.WriteString(fmt.Sprintf("%v", _m.Data))
-	builder.WriteString(", ")
-	if v := _m.DeletedAt; v != nil {
-		builder.WriteString("deleted_at=")
-		builder.WriteString(v.Format(time.ANSIC))
-	}
-	builder.WriteString(", ")
-	if v := _m.PurgeAfter; v != nil {
-		builder.WriteString("purge_after=")
-		builder.WriteString(v.Format(time.ANSIC))
-	}
-	builder.WriteString(", ")
-	builder.WriteString("cleanup_complete=")
-	builder.WriteString(fmt.Sprintf("%v", _m.CleanupComplete))
+	builder.WriteString("pinned=")
+	builder.WriteString(fmt.Sprintf("%v", _m.Pinned))
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

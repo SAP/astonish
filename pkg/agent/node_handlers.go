@@ -5,16 +5,17 @@ import (
 	"fmt"
 	"log/slog"
 
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/ui"
 	"google.golang.org/adk/agent"
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/session"
 	"google.golang.org/genai"
-	"strconv"
-	"strings"
-	"sync"
-	"sync/atomic"
 )
 
 // handleUpdateStateNode handles update_state nodes

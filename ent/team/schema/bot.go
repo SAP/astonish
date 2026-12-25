@@ -7,46 +7,65 @@ import (
 	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/entsql"
 	"entgo.io/ent/schema"
-	"entgo.io/ent/schema/edge"
 	"entgo.io/ent/schema/field"
 	"entgo.io/ent/schema/index"
 	"github.com/google/uuid"
 )
 
-// Bot is a scoped aggregate root. Definition snapshots are immutable BotVersions.
-type Bot struct{ ent.Schema }
+// Bot is an agent team: an Orchestrator (the Employee) in its main session
+// plus a team pack that grows from the conversation. The team run itself
+// lives in AgentRun, keyed by the main session id.
+type Bot struct {
+	ent.Schema
+}
 
 func (Bot) Fields() []ent.Field {
 	return []ent.Field{
-		field.UUID("id", uuid.UUID{}).Default(uuid.New),
-		field.UUID("owner_id", uuid.UUID{}).Immutable(),
-		field.String("name").NotEmpty(),
-		field.Enum("status").Values("active", "paused", "stopped", "deleted").Default("active"),
-		field.Int64("revision").Default(1),
-		field.Int64("version").Default(1),
-		field.Int("schema_version").Default(1),
-		field.String("home_session_id").NotEmpty().Unique().Immutable(),
-		field.JSON("home_binding", map[string]any{}).Optional(),
-		field.String("create_key").NotEmpty().Unique().Immutable(),
-		field.Int64("last_seq").Default(0),
-		field.Int64("fence").Default(0),
-		field.UUID("active_run_id", uuid.UUID{}).Optional().Nillable(),
-		field.Time("lease_expires_at").Optional().Nillable(),
-		field.JSON("data", map[string]any{}).Default(map[string]any{}),
-		field.Time("deleted_at").Optional().Nillable(),
-		field.Time("purge_after").Optional().Nillable(),
-		field.Bool("cleanup_complete").Default(false),
-		field.Time("created_at").Default(time.Now).Immutable().Annotations(botTimeDefault()),
-		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now).Annotations(botTimeDefault()),
+		field.UUID("id", uuid.UUID{}).
+			Default(uuid.New),
+		field.String("owner_id").
+			NotEmpty(),
+		field.String("name").
+			NotEmpty(),
+		field.String("description").
+			Default(""),
+		// session_id is the Bot's main chat session (the Employee).
+		field.String("session_id").
+			Default(""),
+		field.String("pack_id").
+			Default(""),
+		field.Enum("status").
+			Values("active", "paused", "deleted").
+			Default("active"),
+		field.String("avatar").
+			Default(""),
+		field.Bool("pinned").
+			Default(false),
+		field.Time("created_at").
+			Default(time.Now).
+			Immutable().
+			Annotations(&entsql.Annotation{
+				DefaultExprs: map[string]string{
+					dialect.Postgres: "now()",
+					dialect.SQLite:   "(datetime('now'))",
+				},
+			}),
+		field.Time("updated_at").
+			Default(time.Now).
+			UpdateDefault(time.Now),
 	}
 }
-func (Bot) Edges() []ent.Edge {
-	return []ent.Edge{edge.To("versions", BotVersion.Type), edge.To("goals", BotGoal.Type), edge.To("runs", BotRun.Type), edge.To("approvals", BotApproval.Type), edge.To("outbox", BotOutbox.Type)}
-}
+
 func (Bot) Indexes() []ent.Index {
-	return []ent.Index{index.Fields("status"), index.Fields("owner_id"), index.Fields("purge_after")}
+	return []ent.Index{
+		index.Fields("name").Unique(),
+		index.Fields("owner_id"),
+		index.Fields("session_id"),
+	}
 }
-func (Bot) Annotations() []schema.Annotation { return []schema.Annotation{entsql.Table("bots")} }
-func botTimeDefault() *entsql.Annotation {
-	return &entsql.Annotation{DefaultExprs: map[string]string{dialect.Postgres: "now()", dialect.SQLite: "(datetime('now'))"}}
+
+func (Bot) Annotations() []schema.Annotation {
+	return []schema.Annotation{
+		entsql.Table("agent_bots"),
+	}
 }

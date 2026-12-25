@@ -2,39 +2,32 @@ package launcher
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/SAP/astonish/pkg/cache"
-	"github.com/google/uuid"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
-	"github.com/SAP/astonish/pkg/bot"
+	"github.com/SAP/astonish/pkg/cache"
 	"github.com/SAP/astonish/pkg/chatruntime"
+	"github.com/google/uuid"
+
+	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/sandbox"
-	"github.com/SAP/astonish/pkg/sandbox/sessioncreds"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/tools"
-	"golang.org/x/net/websocket"
 	adkagent "google.golang.org/adk/agent"
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/session"
@@ -106,44 +99,6 @@ func (s *chatTurnSessionService) GetSessionFileBinding(context.Context, string) 
 }
 func (s *chatTurnSessionService) BindSessionFiles(context.Context, string, store.FileStorageBinding) (*store.FileStorageBinding, error) {
 	return s.binding.Clone(), nil
-}
-
-func TestStudioChatRuntimeFactoryManagedTurnLifecycle(t *testing.T) {
-	for _, completed := range []bool{true, false} {
-		t.Run(fmt.Sprint(completed), func(t *testing.T) {
-			f := newBotFactoryFixture(t)
-			cfg := &config.AppConfig{}
-			inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: chatruntime.ResourceScopeTeam, AppConfig: cfg})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer inputs.Close()
-			pool := &chatTurnTestPool{ToolNodePool: &catalogTestPool{}}
-			id := uuid.NewString()
-			sessions := &chatTurnSessionService{Service: session.InMemoryService(), binding: &store.FileStorageBinding{Adapter: store.SharedFilesV1, ResourceID: id}}
-			factory := newStudioChatRuntimeFactory(ChatFactoryConfig{AppConfig: cfg}, ChatCatalogResources{Pool: pool}, nil)
-			runtime, err := factory(t.Context(), api.StudioChatRuntimeRequest{Inputs: inputs, AppConfig: cfg, LLM: provider.NewPlaceholderLLM(), SessionService: sessions, SessionID: id, UserID: f.req.Principal.Subject})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if pool.acquires != 1 || pool.binds != 1 || pool.releases != 0 || pool.cancels != 0 {
-				t.Fatalf("construction lifecycle: %+v", pool)
-			}
-			if err := runtime.Finish(t.Context(), completed); err != nil {
-				t.Fatal(err)
-			}
-			runtime.Cleanup()
-			if completed && (pool.releases != 1 || pool.cancels != 0) {
-				t.Fatalf("completed lifecycle: %+v", pool)
-			}
-			if !completed && (pool.cancels != 1 || pool.releases != 0) {
-				t.Fatalf("cancel lifecycle: %+v", pool)
-			}
-			if !pool.joined {
-				t.Fatal("runtime operation not joined")
-			}
-		})
-	}
 }
 
 func TestChatComputeTurnModeAndFinalLifecycle(t *testing.T) {
@@ -256,10 +211,6 @@ func (b *scopedBrowserTestBackend) Exec(ctx context.Context, id string, spec san
 	return b.stat, b.err
 }
 
-type scopedBrowserToolContext struct{ runtimeTestToolContext }
-
-func (scopedBrowserToolContext) SessionID() string { return "browser-owner-session" }
-
 // Protocol fixture, not physical browser evidence. Common tools execute through
 // the real runtime callbacks and fake session backend; no user's Chrome starts.
 type countedExecutionPool struct {
@@ -340,184 +291,6 @@ func TestChatConstructionSharedResourcesOwnership(t *testing.T) {
 	}
 }
 
-func TestChatRuntimeScopedBrowserArtifactsAndHandoff(t *testing.T) {
-	f := newBotFactoryFixture(t)
-	cfg := &config.AppConfig{}
-	inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: chatruntime.ResourceScopeTeam, AppConfig: cfg})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = inputs.Close() })
-	ctx, err := inputs.Bind(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	backend := &scopedBrowserTestBackend{t: t, owner: f.req.Principal.Subject, stat: &sandbox.ExecResult{Stdout: []byte("123\n")}}
-	resources := &ChatCatalogResources{Backend: backend, Pool: &catalogTestPool{}}
-	// The complete constructor creates its own manager/catalog without mutating
-	// the caller's resource container or closing the borrowed backend.
-	runtime, err := NewScopedChatRuntime(ctx, ChatRuntimeDependencies{Inputs: inputs, Config: &ChatFactoryConfig{AppConfig: cfg}, LLM: provider.NewPlaceholderLLM(), Sessions: session.InMemoryService(), SessionID: "browser-owner-session", Resources: resources}, ChatRuntimeHooks{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runtime.ChatAgent.ToolIndex.GetToolEntry("browser_pdf") == nil || resources.BrowserManager != nil {
-		t.Fatal("constructor browser composition not isolated")
-	}
-	runtime.Cleanup()
-	missing := &ChatCatalogResources{Pool: &catalogTestPool{}}
-	if _, err := prepareScopedChatBrowser(ctx, &ChatFactoryConfig{AppConfig: cfg}, "browser-owner-session", missing, inputs); err == nil {
-		t.Fatal("nil backend accepted")
-	}
-	cleanup, err := prepareScopedChatBrowser(ctx, &ChatFactoryConfig{AppConfig: cfg}, "browser-owner-session", resources, inputs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(cleanup)
-	mgr := resources.BrowserManager
-	if mgr == nil || !mgr.ScopedHandoff || mgr.WriteArtifactFunc == nil || mgr.StatArtifactFunc == nil || mgr.RegisterHandoffFunc == nil || len(resources.BrowserTools) == 0 {
-		t.Fatal("incomplete browser wiring")
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/json/version" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/browser/test"})
-			return
-		}
-		websocket.Server{Handshake: func(*websocket.Config, *http.Request) error { return nil }, Handler: func(c *websocket.Conn) {
-			defer c.Close()
-			for {
-				var msg struct {
-					ID        int    `json:"id"`
-					Method    string `json:"method"`
-					SessionID string `json:"sessionId"`
-				}
-				if websocket.JSON.Receive(c, &msg) != nil {
-					return
-				}
-				result := map[string]any{}
-				target := map[string]any{"targetId": "page", "type": "page", "url": "https://fixture.invalid/", "attached": true}
-				switch msg.Method {
-				case "Browser.getVersion":
-					result = map[string]any{"product": "Chrome/130.0", "protocolVersion": "1.3"}
-				case "Target.getTargets":
-					result = map[string]any{"targetInfos": []any{target}}
-				case "Target.attachToTarget":
-					result = map[string]any{"sessionId": "page-session"}
-				case "Target.getTargetInfo":
-					result = map[string]any{"targetInfo": target}
-				case "Page.printToPDF":
-					result = map[string]any{"stream": "pdf"}
-				case "IO.read":
-					result = map[string]any{"data": base64.StdEncoding.EncodeToString([]byte("%PDF-session")), "base64Encoded": true, "eof": true}
-				}
-				if websocket.JSON.Send(c, map[string]any{"id": msg.ID, "sessionId": msg.SessionID, "result": result}) != nil {
-					return
-				}
-			}
-		}}.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-	// Only process/CDP transport is simulated. Artifact/handoff callbacks above
-	// are unchanged from production composition.
-	mgr.ContainerEnsureReadyFunc = func(context.Context, string) error { return nil }
-	mgr.ContainerResolveFunc = func(id string) (string, string, error) { return id, "127.0.0.1", nil }
-	mgr.ContainerStartBrowserFunc = func(string) (io.Closer, error) { return io.NopCloser(strings.NewReader("")), nil }
-	mgr.ContainerDialFunc = func(string, int) (net.Conn, error) { return net.Dial("tcp", server.Listener.Addr().String()) }
-	stopped := false
-	mgr.ContainerStartRecordingFunc = func(id, display, p string) (func() error, int, int, error) {
-		if id != "browser-owner-session" || p != "/tmp/astonish-recordings/demo.mp4" {
-			t.Fatal("wrong recording session")
-		}
-		return func() error { stopped = true; return nil }, 1920, 1080, nil
-	}
-	toolCtx := scopedBrowserToolContext{runtimeTestToolContext{lifetime: ctx}}
-	pdf, err := tools.BrowserPDF(mgr)(toolCtx, tools.BrowserPDFArgs{Path: "proof.pdf"})
-	if err != nil || pdf.SizeBytes != 12 || string(backend.data) != "%PDF-session" {
-		t.Fatalf("PDF %+v %q %v", pdf, backend.data, err)
-	}
-	if _, err = tools.BrowserStartRecording(mgr)(toolCtx, tools.BrowserStartRecordingArgs{Filename: "demo.mp4"}); err != nil {
-		t.Fatal(err)
-	}
-	recording, err := tools.BrowserStopRecording(mgr)(toolCtx, tools.BrowserStopRecordingArgs{})
-	if err != nil || recording.SizeBytes != 123 || !stopped {
-		t.Fatalf("recording %+v %v", recording, err)
-	}
-	handoff, err := tools.BrowserRequestHuman(mgr)(toolCtx, tools.BrowserRequestHumanArgs{Reason: "fixture"})
-	if err != nil || !handoff.Success || handoff.VNCProxyURL == "" {
-		t.Fatalf("handoff %+v %v", handoff, err)
-	}
-	request := httptest.NewRequest(http.MethodPost, "/api/browser/handoff-done", nil).WithContext(ctx)
-	response := httptest.NewRecorder()
-	api.BrowserHandoffDoneHandler(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("Done %d %s", response.Code, response.Body.String())
-	}
-	before := backend.calls
-	foreign := f.req.Principal
-	foreign.Subject = "other-owner"
-	foreignCtx, _ := execution.WithPrincipal(t.Context(), foreign)
-	for _, bad := range []context.Context{foreignCtx, t.Context()} {
-		if mgr.WriteArtifactFunc(bad, "browser-owner-session", "/workspace/proof.pdf", []byte("x")) == nil {
-			t.Fatal("foreign write accepted")
-		}
-		if _, err := mgr.StatArtifactFunc(bad, "browser-owner-session", "/tmp/astonish-recordings/demo.mp4"); err == nil {
-			t.Fatal("foreign stat accepted")
-		}
-	}
-	if backend.calls != before {
-		t.Fatal("denial reached backend")
-	}
-	if mgr.WriteArtifactFunc(ctx, "foreign-session", "/workspace/proof.pdf", []byte("x")) == nil {
-		t.Fatal("foreign session accepted")
-	}
-	for _, filename := range []string{"/tmp/proof.pdf", "/workspace/../proof.pdf", "/workspace/sub/proof.pdf"} {
-		if mgr.WriteArtifactFunc(ctx, "browser-owner-session", filename, []byte("x")) == nil {
-			t.Fatal("invalid path accepted")
-		}
-	}
-	if backend.calls != before {
-		t.Fatal("invalid path/session reached backend")
-	}
-	backend.stat = nil
-	if _, err := mgr.StatArtifactFunc(ctx, "browser-owner-session", "/tmp/astonish-recordings/demo.mp4"); err == nil {
-		t.Fatal("nil stat response accepted")
-	}
-	backend.err = errors.New("backend unavailable")
-	if mgr.WriteArtifactFunc(ctx, "browser-owner-session", "/workspace/proof.pdf", []byte("x")) == nil {
-		t.Fatal("push error hidden")
-	}
-	backend.err = nil
-	backend.pushStarted = make(chan struct{})
-	writeDone := make(chan error, 1)
-	go func() {
-		writeDone <- mgr.WriteArtifactFunc(ctx, "browser-owner-session", "/workspace/proof.pdf", []byte("x"))
-	}()
-	select {
-	case <-backend.pushStarted:
-	case <-time.After(time.Second):
-		t.Fatal("push did not start")
-	}
-	cleanup()
-	cleanup()
-	select {
-	case err := <-writeDone:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("cleanup did not cancel active push: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("cleanup left backend write running")
-	}
-	before = backend.calls
-	if mgr.WriteArtifactFunc(ctx, "browser-owner-session", "/workspace/proof.pdf", []byte("x")) == nil {
-		t.Fatal("released artifact callback accepted")
-	}
-	if backend.calls != before {
-		t.Fatal("released callback reached backend")
-	}
-	if _, err := mgr.RegisterHandoffFunc("browser-owner-session", "browser-owner-session"); err == nil {
-		t.Fatal("released handoff resurrected")
-	}
-}
-
 type runtimeDiscoveryToolset struct {
 	tool.Toolset
 	check func(adkagent.ReadonlyContext) error
@@ -537,101 +310,6 @@ func (s *runtimeDiscoveryToolset) Tools(ctx adkagent.ReadonlyContext) ([]tool.To
 type runtimeBindingFunc func(context.Context) (context.Context, error)
 
 func (f runtimeBindingFunc) Bind(ctx context.Context) (context.Context, error) { return f(ctx) }
-
-func TestChatRuntimeLazyDiscoveryScopeAndIdentity(t *testing.T) {
-	f := newBotFactoryFixture(t)
-	inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: chatruntime.ResourceScopeTeam, AppConfig: &config.AppConfig{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = inputs.Close() })
-	policy := &runtimeTestPolicy{deny: true}
-	lazy := agent.NewLazyMCPToolset("fixture", []cache.ToolEntry{{Name: "lazy_fixture", Description: "cached MCP fixture"}}, config.MCPServerConfig{}, false)
-	probe := &runtimeDiscoveryToolset{Toolset: lazy, check: func(ctx adkagent.ReadonlyContext) error {
-		p, ok := execution.PrincipalFromContext(ctx)
-		if !ok || p.Subject != f.req.Principal.Subject {
-			return errors.New("discovery lost principal")
-		}
-		g := agent.RequestMCPGroupsFromContext(ctx)["mcp:fixture"]
-		if g == nil {
-			return errors.New("discovery lost guarded groups")
-		}
-		if _, ok := g.Toolsets[0].(*chatRuntimeToolset); !ok {
-			return errors.New("discovery exposed raw toolset")
-		}
-		return nil
-	}}
-	deps := ChatRuntimeDependencies{Config: &ChatFactoryConfig{AppConfig: &config.AppConfig{}}, LLM: provider.NewPlaceholderLLM(), Sessions: session.InMemoryService(), Catalog: &ChatCatalog{Groups: map[string]*agent.ToolGroup{"mcp:fixture": {Name: "mcp:fixture", Toolsets: []tool.Toolset{probe}}}}, Toolsets: []tool.Toolset{probe}}
-	runtime, err := NewScopedChatRuntime(t.Context(), deps, ChatRuntimeHooks{Context: inputs, Authorization: policy})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(runtime.Cleanup)
-	entry := runtime.ChatAgent.ToolIndex.GetToolEntry("lazy_fixture")
-	if entry == nil {
-		t.Fatal("missing indexed lazy tool")
-	}
-	sets := []tool.Toolset{runtime.MCPToolsets[0], runtime.PromptBuilder.Catalog[0].Toolsets[0], runtime.ChatAgent.Toolsets[0]}
-	var wg sync.WaitGroup
-	for i := 0; i < 24; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for _, set := range sets {
-				got, err := set.Tools(runtimeTestToolContext{lifetime: t.Context()})
-				if err != nil || len(got) != 1 {
-					t.Errorf("discovery: %v %v", got, err)
-					return
-				}
-				if got[0] != entry.Tool {
-					t.Error("lazy executable changed across discovery views")
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	second, err := NewScopedChatRuntime(t.Context(), deps, ChatRuntimeHooks{Context: inputs, Authorization: policy})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(second.Cleanup)
-	if second.ChatAgent.ToolIndex.GetToolEntry("lazy_fixture").Tool == entry.Tool {
-		t.Fatal("separate attempts shared guarded executable")
-	}
-	request := &model.LLMRequest{}
-	ctx := runtimeTestToolContext{lifetime: t.Context()}
-	if err := entry.Tool.(chatRuntimeRunnable).ProcessRequest(ctx, request); err != nil {
-		t.Fatal(err)
-	}
-	if request.Tools[entry.Name] != entry.Tool {
-		t.Fatal("declaration registered raw executable")
-	}
-	if _, err := entry.Tool.(chatRuntimeRunnable).Run(ctx, map[string]any{}); !errors.Is(err, errRuntimeTestDenied) {
-		t.Fatalf("lazy dispatch bypassed policy: %v", err)
-	}
-	foreign := f.req.Principal
-	foreign.Subject = "foreign-owner"
-	foreignCtx, err := execution.WithPrincipal(t.Context(), foreign)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancelled, cancel := context.WithCancel(t.Context())
-	cancel()
-	before := probe.calls.Load()
-	for _, bad := range []context.Context{foreignCtx, cancelled} {
-		for _, set := range sets {
-			if _, err := set.Tools(runtimeTestToolContext{lifetime: bad}); err == nil {
-				t.Error("out-of-scope discovery accepted")
-			}
-		}
-	}
-	if probe.calls.Load() != before {
-		t.Fatal("invalid discovery reached underlying toolset")
-	}
-	if _, err := sets[0].Tools(nil); err == nil {
-		t.Fatal("nil discovery context accepted")
-	}
-}
 
 type runtimeFixedToolset struct{ tools []tool.Tool }
 
@@ -986,368 +664,6 @@ func TestChatRuntimeLifetimeLinkCleanup(t *testing.T) {
 	}
 }
 
-// TestStudioChatRuntimeFactoryFlowContinuationAcrossAttempts is a regression
-// contract: closing request resources must not discard an owner's paused flow.
-func TestStudioChatRuntimeFactoryFlowContinuationAcrossAttempts(t *testing.T) {
-	f := newBotFactoryFixture(t)
-	f.services.Flows = &productionFlowStore{yaml: `description: cross-attempt continuation
-nodes:
-  - name: seed
-    type: input
-    prompt: Seed
-  - name: answer
-    type: input
-    prompt: Answer
-  - name: done
-    type: output
-    user_message: [continued original flow]
-flow:
-  - from: START
-    to: seed
-  - from: seed
-    to: answer
-  - from: answer
-    to: done
-  - from: done
-    to: END
-`}
-	cfg := &config.AppConfig{}
-	factory := newStudioChatRuntimeFactory(ChatFactoryConfig{AppConfig: cfg}, ChatCatalogResources{Pool: &catalogTestPool{}}, nil)
-	ctx, err := execution.WithPrincipal(t.Context(), f.req.Principal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ss := session.InMemoryService()
-	attempt := func(params map[string]string) map[string]any {
-		t.Helper()
-		inputs, err := chatruntime.Build(ctx, chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: chatruntime.ResourceScopeTeam, AppConfig: cfg})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer inputs.Close()
-		runtime, err := factory(ctx, api.StudioChatRuntimeRequest{Inputs: inputs, AppConfig: cfg, LLM: provider.NewPlaceholderLLM(), SessionService: ss, SessionID: "same-session", UserID: f.req.Principal.Subject, AppName: "astonish"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer runtime.Cleanup()
-		entry := runtime.ChatAgent.ToolIndex.GetToolEntry("run_flow")
-		if entry == nil {
-			t.Fatal("missing run_flow")
-		}
-		out, err := entry.Tool.(chatRuntimeRunnable).Run(runtimeFlowDrillContext{runtimeTestToolContext{lifetime: ctx}}, map[string]any{"flow_name": "flow", "parameters": params})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	first := attempt(map[string]string{"seed": "original child state"})
-	if first["status"] != "waiting_for_input" || first["input_node"] != "answer" {
-		t.Fatalf("first attempt did not pause at answer: %v", first)
-	}
-	second := attempt(map[string]string{"answer": "owner response"})
-	if second["status"] != "completed" || second["output"] != "continued original flow" {
-		t.Fatalf("owner response restarted instead of resuming the paused child: %v", second)
-	}
-}
-
-func TestStudioChatRuntimeFactoryUsesSharedScopedConstructor(t *testing.T) {
-	f := newBotFactoryFixture(t)
-	f.services.Flows = &productionFlowStore{yaml: "description: factory engine\nnodes:\n  - name: done\n    type: output\n    user_message: [factory engine output]\nflow:\n  - from: START\n    to: done\n  - from: done\n    to: END\n"}
-	cfg := &config.AppConfig{}
-	inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: chatruntime.ResourceScopeTeam, AppConfig: cfg})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = inputs.Close() })
-	factory := newStudioChatRuntimeFactory(ChatFactoryConfig{AppConfig: cfg, ProviderName: "bootstrap-model"}, ChatCatalogResources{Pool: &catalogTestPool{}}, nil)
-	comp := studioChatComponentsFromFactoryResult(&ChatFactoryResult{RuntimeFactory: factory}, true)
-	if comp.RuntimeFactory == nil {
-		t.Fatal("Studio/daemon bootstrap lost factory")
-	}
-	ctx, err := execution.WithPrincipal(t.Context(), f.req.Principal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Supply the required live-authority wrapper explicitly so dependency identity
-	// assertions also prove the constructor does not replace an already guarded model.
-	llm := inputs.GuardModel(provider.NewPlaceholderLLM())
-	sessions := session.InMemoryService()
-	req := api.StudioChatRuntimeRequest{Inputs: inputs, AppConfig: cfg, LLM: llm, SessionService: sessions, SessionID: "scoped-session", UserID: f.req.Principal.Subject, AppName: "astonish", ProviderName: "scoped", ModelName: "fixture"}
-	first, err := comp.RuntimeFactory(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(first.Cleanup)
-	flow := first.ChatAgent.ToolIndex.GetToolEntry("run_flow")
-	if flow == nil {
-		t.Fatal("shared factory omitted run_flow")
-	}
-	out, err := flow.Tool.(chatRuntimeRunnable).Run(runtimeFlowDrillContext{runtimeTestToolContext{lifetime: ctx}}, map[string]any{"flow_name": "factory-flow"})
-	if err != nil || out["output"] != "factory engine output" || out["status"] != "completed" {
-		t.Fatalf("factory flow engine: %v %v", out, err)
-	}
-	if first.ChatAgent.FlowRunner == nil {
-		t.Fatal("shared factory omitted scoped distillation dry-run")
-	}
-	dryYAML, err := f.services.Flows.GetFlow(ctx, "factory-flow")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dryResult, err := first.ChatAgent.FlowRunner(ctx, dryYAML, nil)
-	if err != nil || dryResult == nil || !dryResult.Success || dryResult.Output != "factory engine output" {
-		t.Fatalf("factory dry-run engine: %+v %v", dryResult, err)
-	}
-	otherLLM := inputs.GuardModel(provider.NewPlaceholderLLM())
-	otherSessions := session.InMemoryService()
-	secondReq := req
-	secondReq.LLM, secondReq.SessionService = otherLLM, otherSessions
-	second, err := comp.RuntimeFactory(ctx, secondReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(second.Cleanup)
-	if first.ChatAgent == second.ChatAgent || first.ChatAgent.ToolIndex == second.ChatAgent.ToolIndex || first.ChatAgent.Redactor == second.ChatAgent.Redactor {
-		t.Fatal("shared mutable attempt state")
-	}
-	if first.ChatAgent.LLM != llm || first.ChatAgent.SessionService != sessions || first.ChatAgent.FlowDistiller == nil {
-		t.Fatal("incomplete shared composition")
-	}
-	if second.ChatAgent.LLM != otherLLM || second.ChatAgent.SessionService != otherSessions {
-		t.Fatal("request model/session dependencies leaked across attempts")
-	}
-	foreignReq := req
-	foreignReq.UserID = "foreign-owner"
-	if result, err := comp.RuntimeFactory(ctx, foreignReq); err == nil || result != nil {
-		t.Fatal("factory accepted a session owner different from the bound principal")
-	}
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if result, err := comp.RuntimeFactory(cancelled, req); err == nil || result != nil {
-		t.Fatal("factory accepted a cancelled attempt")
-	}
-	first.Cleanup()
-	first.Cleanup() // must never close borrowed pool/resources
-}
-
-// TestChatRuntimeCapabilityParity executes one future registration through the
-// same construction with and without policy; it does not claim physical parity.
-func TestChatRuntimeCapabilityParity(t *testing.T) {
-	t.Run("configured-three-mode-subset", testChatRuntimeConfiguredThreeModeSubset)
-	var calls atomic.Int32
-	fixture, err := functiontool.New(functiontool.Config{Name: "future_capability", Description: "fixture"}, func(ctx tool.Context, args struct {
-		Value string `json:"value"`
-	}) (map[string]any, error) {
-		calls.Add(1)
-		return map[string]any{"value": args.Value}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, guarded := range []bool{false, true} {
-		hooks := ChatRuntimeHooks{}
-		policy := &runtimeTestPolicy{}
-		if guarded {
-			hooks.Authorization = policy
-			hooks.Accounting = policy
-		}
-		catalog := &ChatCatalog{MainThreadTools: []tool.Tool{fixture}, Groups: map[string]*agent.ToolGroup{"fixture": {Name: "fixture", Tools: []tool.Tool{fixture}}}}
-		runtime, err := NewScopedChatRuntime(t.Context(), ChatRuntimeDependencies{Config: &ChatFactoryConfig{AppConfig: &config.AppConfig{}}, LLM: provider.NewPlaceholderLLM(), Catalog: catalog, Sessions: session.InMemoryService(), Prompt: &agent.SystemPromptBuilder{}}, hooks)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(runtime.Cleanup)
-		direct := runtime.ChatAgent.Tools[0]
-		if direct != runtime.PromptBuilder.Catalog[0].Tools[0] {
-			t.Fatal("direct and catalog executable differ")
-		}
-		runnable := direct.(interface {
-			Run(tool.Context, any) (map[string]any, error)
-		})
-		got, err := runnable.Run(runtimeTestToolContext{lifetime: t.Context()}, map[string]any{"value": "executed"})
-		if err != nil || got["value"] != "executed" {
-			t.Fatalf("execution: %v %v", got, err)
-		}
-		if guarded {
-			if policy.observed != 1 {
-				t.Fatal("missing accounting")
-			}
-			policy.deny = true
-			if _, err := runnable.Run(runtimeTestToolContext{lifetime: t.Context()}, map[string]any{"value": "denied"}); !errors.Is(err, errRuntimeTestDenied) {
-				t.Fatalf("denial: %v", err)
-			}
-		}
-	}
-	if calls.Load() != 2 {
-		t.Fatalf("denied capability executed: %d", calls.Load())
-	}
-}
-
-type runtimeCapabilityToolContext struct{ sharedBotToolContext }
-
-func (runtimeCapabilityToolContext) ToolConfirmation() *toolconfirmation.ToolConfirmation { return nil }
-
-// TestChatRuntimeCapabilityParityConfiguredHTTPAndFlow exercises real HTTP and
-// flow implementations through all three factory recipes. The borrowed node
-// transport is the existing in-process fixture, not Docker/Kubernetes evidence.
-func TestChatRuntimeCapabilityParityConfiguredHTTPAndFlow(t *testing.T) {
-	tools.SetAllowPrivateNetworks(true) // local fixture endpoint only
-	defer tools.SetAllowPrivateNetworks(false)
-	const ordinary = "chat"
-	const interactive = "interactive-bot"
-	const autonomous = "autonomous-bot"
-	for _, scope := range []chatruntime.ResourceScope{chatruntime.ResourceScopePersonal, chatruntime.ResourceScopeTeam} {
-		for _, mode := range []string{ordinary, interactive, autonomous} {
-			t.Run(string(scope)+"/"+mode, func(t *testing.T) {
-				f := newBotFactoryFixture(t)
-				if scope == chatruntime.ResourceScopeTeam {
-					f.req.Bot.Scope = store.BotScopeTeam
-				}
-				if mode == interactive {
-					setBotSharedInteractive(f)
-				} else if mode == autonomous {
-					var err error
-					f.req.Policy, err = execution.NewRunPolicy(execution.RunPolicySpec{Identity: f.req.Policy.Identity(), Level: execution.AutonomySupervised, AllowedTools: []string{"http_request", "run_flow"}})
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
-				own := sessioncreds.NewStore(map[string]*store.Credential{"owner": {Type: store.CredBearer, Token: productionTestSecret}})
-				other := sessioncreds.NewStore(map[string]*store.Credential{"owner": {Type: store.CredBearer, Token: "wrong-scope-secret"}})
-				var calls atomic.Int32
-				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					calls.Add(1)
-					if r.Header.Get("Authorization") != "Bearer "+productionTestSecret {
-						t.Error("HTTP execution lost scoped credential")
-					}
-					fmt.Fprint(w, "configured HTTP response")
-				}))
-				defer srv.Close()
-				fs := &productionFlowStore{yaml: fmt.Sprintf(`description: configured HTTP flow
-nodes:
-  - name: request
-    type: tool
-    tools_selection: [http_request]
-    args:
-      url: %q
-      credential: owner
-  - name: done
-    type: output
-    user_message: [configured flow completed]
-flow:
-  - from: START
-    to: request
-  - from: request
-    to: done
-  - from: done
-    to: END
-`, srv.URL)}
-				foreignFlow := &productionFlowStore{yaml: "not the selected scope"}
-				if scope == chatruntime.ResourceScopePersonal {
-					f.services.PersonalCredentials, f.services.Credentials = own, other
-					f.services.PersonalFlows, f.services.Flows = fs, foreignFlow
-				} else {
-					f.services.Credentials, f.services.PersonalCredentials = own, other
-					f.services.Flows, f.services.PersonalFlows = fs, foreignFlow
-				}
-				cfg := &config.AppConfig{}
-				backend := &productionCapabilityBackend{}
-				client := &productionCapabilityClient{backend: backend}
-				resources := ChatCatalogResources{Pool: productionCapabilityPool{backend: backend, client: client}}
-				var chat *agent.ChatAgent
-				var cleanup func()
-				if mode == ordinary {
-					inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: scope, AppConfig: cfg, Pool: resources.Pool, FallbackPolicy: chatruntime.FallbackForbidden})
-					if err != nil {
-						t.Fatal(err)
-					}
-					t.Cleanup(func() { _ = inputs.Close() })
-					factory := newStudioChatRuntimeFactory(ChatFactoryConfig{AppConfig: cfg}, resources, nil)
-					runtime, err := factory(f.ctx, api.StudioChatRuntimeRequest{Inputs: inputs, AppConfig: cfg, LLM: provider.NewPlaceholderLLM(), SessionService: f.sessions, SessionID: f.req.Run.SessionID.String(), UserID: f.req.Principal.Subject, AppName: "astonish"})
-					if err != nil {
-						t.Fatal(err)
-					}
-					chat, cleanup = runtime.ChatAgent, runtime.Cleanup
-				} else {
-					prepare := f.cfg.Prepare
-					f.cfg.Prepare = func(ctx context.Context, req bot.RunRequest, scope *BotChatScope) (*BotChatSafeResources, error) {
-						safe, err := prepare(ctx, req, scope)
-						if err == nil {
-							safe.ChatConfig, safe.Catalog = cfg, &resources
-							if mode == interactive {
-								safe.PolicyRuntime.Guard = preparedFixtureGuard{repo: f.services.Bots, request: &f.req}
-							}
-						}
-						return safe, err
-					}
-					runtime, err := f.constructRunWorker(t)
-					if err != nil {
-						t.Fatal(err)
-					}
-					chat, cleanup = runtime.Agent, runtime.Cleanup
-				}
-				t.Cleanup(cleanup)
-				if client.calls != 0 || calls.Load() != 0 || len(backend.vault) != 0 {
-					t.Fatal("constructor eagerly accessed transport or credentials")
-				}
-				invoke := func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
-					t.Helper()
-					entry := chat.ToolIndex.GetToolEntry(name)
-					if entry == nil {
-						t.Fatalf("missing configured capability %s", name)
-					}
-					if _, ok := entry.Tool.(*chatRuntimeTool); !ok {
-						t.Fatalf("%s bypassed shared wrapper: %T", name, entry.Tool)
-					}
-					return entry.Tool.(chatRuntimeRunnable).Run(runtimeCapabilityToolContext{sharedBotToolContext{proposalTestContext{botFactoryToolContext: botFactoryToolContext{base: ctx}, sid: f.req.Run.SessionID.String()}}}, args)
-				}
-				args := map[string]any{"url": srv.URL, "credential": "owner"}
-				out, err := invoke(f.ctx, "http_request", args)
-				encoded, _ := json.Marshal(out)
-				if err != nil || calls.Load() != 1 || !strings.Contains(string(encoded), "configured HTTP response") {
-					t.Fatalf("HTTP capability: %s %v calls=%d", encoded, err, calls.Load())
-				}
-				out, err = invoke(f.ctx, "run_flow", map[string]any{"flow_name": "configured-flow"})
-				if err != nil || out["status"] != "completed" || out["output"] != "configured flow completed" || calls.Load() != 2 || fs.calls != 1 || foreignFlow.calls != 0 {
-					t.Fatalf("flow capability: %v %v calls=%d selected=%d foreign=%d", out, err, calls.Load(), fs.calls, foreignFlow.calls)
-				}
-				if client.calls != 2 || backend.owner != f.req.Run.SessionID.String() || strings.Contains(string(backend.vault), "wrong-scope-secret") {
-					t.Fatal("nested execution escaped session/credential scope or replayed")
-				}
-				cancelled, cancel := context.WithCancel(f.ctx)
-				cancel()
-				foreign := f.req.Principal
-				foreign.TeamSlug = "foreign-team"
-				foreignCtx, err := execution.WithPrincipal(t.Context(), foreign)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, ctx := range []context.Context{cancelled, foreignCtx} {
-					for _, name := range []string{"http_request", "run_flow"} {
-						arguments := args
-						if name == "run_flow" {
-							arguments = map[string]any{"flow_name": "configured-flow"}
-						}
-						if _, err := invoke(ctx, name, arguments); err == nil || calls.Load() != 2 || client.calls != 2 || fs.calls != 1 {
-							t.Fatalf("cancelled/foreign %s dispatched: %v", name, err)
-						}
-					}
-				}
-				if mode != ordinary {
-					f.req.Run.Lease.Fence++
-					if _, err := invoke(f.ctx, "http_request", args); err == nil || client.calls != 2 {
-						t.Fatalf("stale lease dispatched: %v", err)
-					}
-				}
-				cleanup()
-				cleanup()
-				if mode != ordinary && (f.safeCleaned != 1 || f.scopeCleaned != 1) {
-					t.Fatal("attempt cleanup was not exactly once")
-				}
-			})
-		}
-	}
-}
-
 type runtimeTestToolContext struct {
 	tool.Context
 	lifetime context.Context
@@ -1598,9 +914,9 @@ func TestChatRuntimeCancelledInvocationDoesNotDispatch(t *testing.T) {
 	}
 }
 
-// TestBotEnhancedChatBaseline characterizes the ordinary supplied Chat core.
+// TestChatConstructionBaseline characterizes the ordinary supplied Chat core.
 // It does not claim full platform catalog or physical sandbox parity.
-func TestBotEnhancedChatBaseline(t *testing.T) {
+func TestChatConstructionBaseline(t *testing.T) {
 	t.Run("ordinary_chat_capability_identity", testOrdinaryChatCapabilityIdentity)
 	t.Run("supplied_dependencies_no_fallback", TestSuppliedChatDependenciesNoFallback)
 	t.Run("delegation_events_and_compaction", TestSharedChatDelegationAndCompactionBehavior)
@@ -1618,7 +934,7 @@ func testOrdinaryChatCapabilityIdentity(t *testing.T) {
 	prompt := &agent.SystemPromptBuilder{WorkspaceDir: t.TempDir()}
 	chat := newSuppliedChatAgent(suppliedChatDependencies{Sessions: sessions, Prompt: prompt, Tools: processTools})
 	if chat.SessionService != sessions || chat.SystemPrompt != prompt || chat.AutoApprove || chat.BeginModelPreparation != nil || chat.EndModelPreparation != nil {
-		t.Fatal("ordinary Chat session/prompt/approval identity changed or Bot-only hooks installed")
+		t.Fatal("ordinary Chat session/prompt/approval identity changed or preparation hooks installed")
 	}
 	if len(chat.Tools) != len(processTools) || len(chat.Toolsets) != 0 {
 		t.Fatalf("construction substituted capabilities: %d tools, %d toolsets", len(chat.Tools), len(chat.Toolsets))
@@ -1642,13 +958,11 @@ func testOrdinaryChatCapabilityIdentity(t *testing.T) {
 	}
 }
 
-// Both Bot recipes must construct through Chat's supplied-dependency core, not
-// merely enter a Bot branch hidden in the ordinary factory's context.
+// Chat recipes construct through the supplied-dependency core, never a
+// constructor hidden in the ordinary factory's context.
 func TestChatConstructionSharedByAllRecipes(t *testing.T) {
 	for file, constructor := range map[string]string{
-		"chat_factory.go":       "NewScopedChatRuntime",
-		"bot_chat_factory.go":   "newBotScopedChatRuntime",
-		"bot_shared_runtime.go": "NewScopedChatRuntime",
+		"chat_factory.go": "NewScopedChatRuntime",
 	} {
 		tree, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 		if err != nil {
@@ -1824,6 +1138,43 @@ func TestChatRuntimeFinalToolViewNarrowing(t *testing.T) {
 			}
 			if cleaned != 1 || catalog.Groups["fixture"].Tools[0] != fixture {
 				t.Fatal("cleanup or borrowed catalog mutated")
+			}
+		})
+	}
+}
+func TestStudioChatRuntimeFactoryManagedTurnLifecycle(t *testing.T) {
+	for _, completed := range []bool{true, false} {
+		t.Run(fmt.Sprint(completed), func(t *testing.T) {
+			f := newCodeRuntimeOwner(t)
+			cfg := &config.AppConfig{}
+			inputs, err := chatruntime.Build(t.Context(), chatruntime.BuildOptions{Principal: f.req.Principal, Services: f.services, ResourceScope: chatruntime.ResourceScopeTeam, AppConfig: cfg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inputs.Close()
+			pool := &chatTurnTestPool{ToolNodePool: &catalogTestPool{}}
+			id := uuid.NewString()
+			sessions := &chatTurnSessionService{Service: session.InMemoryService(), binding: &store.FileStorageBinding{Adapter: store.SharedFilesV1, ResourceID: id}}
+			factory := newStudioChatRuntimeFactory(ChatFactoryConfig{AppConfig: cfg}, ChatCatalogResources{Pool: pool}, nil)
+			runtime, err := factory(t.Context(), api.StudioChatRuntimeRequest{Inputs: inputs, AppConfig: cfg, LLM: provider.NewPlaceholderLLM(), SessionService: sessions, SessionID: id, UserID: f.req.Principal.Subject})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pool.acquires != 1 || pool.binds != 1 || pool.releases != 0 || pool.cancels != 0 {
+				t.Fatalf("construction lifecycle: %+v", pool)
+			}
+			if err := runtime.Finish(t.Context(), completed); err != nil {
+				t.Fatal(err)
+			}
+			runtime.Cleanup()
+			if completed && (pool.releases != 1 || pool.cancels != 0) {
+				t.Fatalf("completed lifecycle: %+v", pool)
+			}
+			if !completed && (pool.cancels != 1 || pool.releases != 0) {
+				t.Fatalf("cancel lifecycle: %+v", pool)
+			}
+			if !pool.joined {
+				t.Fatal("runtime operation not joined")
 			}
 		})
 	}

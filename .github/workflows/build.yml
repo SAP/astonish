@@ -162,7 +162,7 @@ jobs:
         # a Docker daemon, which the test-runner container does not provide.
         env:
           SHARD: ${{ matrix.shard }}
-          DOCKER_ONLY_TESTS: '^(TestBotHomeResumePreparationDocker|TestEmployeeDialogCorrectionNoBudgetDocker|TestEmployeeInspectedNoChangeFollowupDocker|TestEmployeeOwnershipDockerAcceptance|TestEmployeeTitleHomePrerequisiteFailureDocker|TestDaemonBotStartupOrder|TestEmployeeTitleResumeWorkerStartupDocker)$'
+          DOCKER_ONLY_TESTS: '^(TestSessionBrowserDocker|TestDockerSessionPortRelayManaged|TestDockerSessionServiceLifecycle|TestDockerSessionBrowserAcrossTurns)$'
         run: |
           TEST_CMD="scripts/ci-go-test-shard.sh '$SHARD' -v -timeout=20m -coverprofile=coverage.out -skip '$DOCKER_ONLY_TESTS'"
           mkdir -p "$RUNNER_TEMP/gomod" "$RUNNER_TEMP/gobuild"

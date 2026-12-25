@@ -276,7 +276,7 @@ type chatAdmissionWorkspacePool struct {
 
 func (p *chatAdmissionWorkspacePool) BindSessionWorkspace(id string, b store.FileStorageBinding) error {
 	if id != b.ResourceID {
-		return store.ErrBotConflict
+		return store.ErrSessionFileConflict
 	}
 	p.binding = b.Clone()
 	return nil
@@ -309,7 +309,7 @@ func TestStudioChatHTTPBuildObservesImmutableBindingBeforeFactory(t *testing.T) 
 		}
 		replacement := *got
 		replacement.StorageInstanceID = "other-service"
-		if _, err := bs.BindSessionFiles(fileCtx, got.ResourceID, replacement); !errors.Is(err, store.ErrBotConflict) {
+		if _, err := bs.BindSessionFiles(fileCtx, got.ResourceID, replacement); !errors.Is(err, store.ErrSessionFileConflict) {
 			t.Errorf("binding was replaceable during Build: %v", err)
 		}
 	}}

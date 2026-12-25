@@ -360,6 +360,9 @@ type StudioChatRuntimeRequest struct {
 	// Secrets are Code Cloud project secret values pushed into the session
 	// (label -> value), registered on the chat redactor.
 	Secrets map[string]string
+	// ToolGroups restricts an agent-team role turn to these tool groups
+	// (process.ToolGroup names); nil means no restriction.
+	ToolGroups []string
 }
 
 type StudioChatRuntime struct {
@@ -897,6 +900,18 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Bot role sessions likewise accept only server-started role turns.
+	if req.SessionID != "" {
+		if _, isRole := botRoleMain(r, req.SessionID); isRole {
+			if tr, ok := codeTurnRoleFrom(r.Context()); !ok || tr.Role == "" {
+				respondError(w, http.StatusForbidden, errBotRoleSessionForbidden)
+				return
+			}
+		}
+	}
+	if req.SessionID != "" && IsBotApp(effectiveApp) {
+		botBeforeUserTurn(r, req.SessionID)
+	}
 	// A follow-up to a delivered run reopens it for the Orchestrator; if the
 	// turn is then rejected before it starts, the reopen is undone.
 	codeTurnAdmitted := false
@@ -1349,6 +1364,13 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		runtimeOptions.MemorySaveOrMerge = chatAgent.PlatformReflector.MemorySaveOrMergeFunc()
 	}
 	codeCloud := IsCodeCloudApp(effectiveApp)
+	botSession := IsBotApp(effectiveApp)
+	if botSession && (comp.RuntimeFactory == nil || comp.SandboxPool == nil) {
+		runner.Stop()
+		SendErrorSSE(w, flusher, "Bots require the sandbox to be enabled")
+		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
+		return
+	}
 	if codeCloud && (comp.RuntimeFactory == nil || comp.SandboxPool == nil) {
 		runner.Stop()
 		SendErrorSSE(w, flusher, codeCloudSandboxRequiredMessage)
@@ -1357,10 +1379,10 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// Code Cloud turns always use the scoped factory (even in personal mode)
 	// so the code agent executes inside the session container.
-	useScopedRuntime := (requestIsPlatformMode(r) || codeCloud) && comp.RuntimeFactory != nil
+	useScopedRuntime := (requestIsPlatformMode(r) || codeCloud || botSession) && comp.RuntimeFactory != nil
 	if useScopedRuntime {
 		runtimeOptions.FallbackPolicy = chatruntime.FallbackForbidden
-		if !requestIsPlatformMode(r) {
+		if !requestIsPlatformMode(r) && (codeCloud || botSession) {
 			// Personal-mode Code Cloud: the operator's host config, MCP
 			// servers (incl. codegraph) and credentials remain authoritative,
 			// exactly as for ordinary personal Chat. Execution still moves
@@ -1406,8 +1428,8 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			if storeJob == nil || (jobScope == store.JobScopePersonal && storeJob.OwnerID != "" && storeJob.OwnerID != principal.Subject) {
 				return "", fmt.Errorf("job %q not found", jobID)
 			}
-			if storeJob.Mode == string(scheduler.ModeBotTrigger) {
-				return "", fmt.Errorf("Bot schedules require reviewed Bot trigger controls")
+			if storeJob.Mode == string(scheduler.ModeBotRoutine) {
+				return "", fmt.Errorf("Bot routines are managed from the Bot")
 			}
 			storeJob.Scope = jobScope
 			job := storeJobToSchedulerJob(storeJob)
@@ -1479,7 +1501,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 	// Code Cloud sessions keep their workspace in the session container's own
 	// overlay (paused/resumed with it); shared session file storage is not
 	// mounted over it. The pool client was prepared by /api/code/sessions.
-	if ss, ok := sessionService.(store.SessionStore); ok && !codeCloud {
+	if ss, ok := sessionService.(store.SessionStore); ok && !codeCloud && !botSession {
 		if err := admitSessionFiles(r, ss, sessionID, isNew); err != nil {
 			slog.Error("session file storage admission failed", "session_id", sessionID, "error", err)
 			SendErrorSSE(w, flusher, "Session file storage admission failed")
@@ -1496,7 +1518,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if ss, ok := sessionService.(store.SessionFileBindingStore); ok && !codeCloud {
+	if ss, ok := sessionService.(store.SessionFileBindingStore); ok && !codeCloud && !botSession {
 		binding, err := ss.GetSessionFileBinding(r.Context(), sessionID)
 		if err != nil {
 			SendErrorSSE(w, flusher, "Session workspace resolution failed")
@@ -1592,8 +1614,10 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			SessionService: sessionService, SessionID: sessionID, UserID: userID, AppName: effectiveApp,
 			ProviderName: requestConfig.General.DefaultProvider, ModelName: requestConfig.General.DefaultModel,
 			Debug: req.Debug, AutoApprove: req.AutoApprove,
-			NativeTools: codeCloudNativeTools(r, codeCloud, comp.SandboxPool, codeToolSessionID(r, sessionID), &codeChecklistSink{svc: sessionService, app: effectiveApp, user: userID, sessionID: sessionID, emit: runner.emitEvent}),
-			Secrets:     codeCloudSessionSecrets(r, codeCloud, comp.SandboxPool, codeToolSessionID(r, sessionID)),
+			NativeTools: append(codeCloudNativeTools(r, codeCloud, comp.SandboxPool, codeToolSessionID(r, sessionID), &codeChecklistSink{svc: sessionService, app: effectiveApp, user: userID, sessionID: sessionID, emit: runner.emitEvent}),
+				botNativeTools(r, botSession, sessionID)...),
+			Secrets:    codeCloudSessionSecrets(r, codeCloud, comp.SandboxPool, codeToolSessionID(r, sessionID)),
+			ToolGroups: agentTurnToolGroups(r, botSession),
 		})
 		if attempt != nil {
 			runtimeCleanup = attempt.Cleanup
@@ -1643,6 +1667,18 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if orch := codeProcessTurnContext(r, sessionID); orch != "" {
 			sessionCtx += "\n\n" + orch
+		}
+		runner.InjectSessionContext(sessionCtx)
+	}
+	if botSession {
+		codeTurnActivity(r, sessionID, runner.IsDone)
+		ws := CodeCloudWorkspaceFor("")
+		if requestConfig != nil {
+			ws = CodeCloudWorkspaceFor(sandbox.BackendKind(requestConfig.Sandbox.BackendKind()))
+		}
+		sessionCtx := BotSystemContext(ws)
+		if lead := botTurnContext(r, sessionID, comp.SandboxPool); lead != "" {
+			sessionCtx += "\n\n" + lead
 		}
 		runner.InjectSessionContext(sessionCtx)
 	}
@@ -1822,6 +1858,9 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		// driver continues with this request's context once it ends.
 		codeProcessAfterUserTurn(r, sessionID, runner)
 	}
+	if botSession {
+		botAfterUserTurn(r, sessionID, runner)
+	}
 	unlockAdmission()
 	unlockAdmission = func() {}
 
@@ -1858,7 +1897,7 @@ func StudioChatStreamHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "session ID required")
 		return
 	}
-	if !requireChatRuntimeSessionOwner(w, r, sessionID) {
+	if !requireSessionIDOwner(w, r, sessionID) {
 		return
 	}
 
@@ -1892,7 +1931,7 @@ func StudioChatStatusHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "session ID required")
 		return
 	}
-	if !requireChatRuntimeSessionOwner(w, r, sessionID) {
+	if !requireSessionIDOwner(w, r, sessionID) {
 		return
 	}
 
@@ -2405,10 +2444,7 @@ func GetSessionModelStatusHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "session ID required")
 		return
 	}
-	if handleBotHomeModel(w, r, sessionID, botModelRead) {
-		return
-	}
-	if !requireChatRuntimeSessionOwner(w, r, sessionID) {
+	if !requireSessionIDOwner(w, r, sessionID) {
 		return
 	}
 
@@ -2487,9 +2523,6 @@ func PatchSessionModelHandler(w http.ResponseWriter, r *http.Request) {
 	sessionID := mux.Vars(r)["id"]
 	if sessionID == "" || !validSessionID.MatchString(sessionID) {
 		respondError(w, http.StatusBadRequest, "invalid session ID")
-		return
-	}
-	if handleBotHomeModel(w, r, sessionID, botModelConfigure) {
 		return
 	}
 	if !requireSessionIDOwner(w, r, sessionID) {

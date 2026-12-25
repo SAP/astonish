@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/browser"
-	"github.com/SAP/astonish/pkg/execution"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
 	"google.golang.org/adk/tool"
@@ -41,7 +40,6 @@ func BrowserTabs(mgr *browser.Manager, guard *browser.NavigationGuard) func(tool
 		// browser, so the rejection is a true pre-dispatch nonexecution.
 		if strings.ToLower(args.Action) == "new" && args.URL != "" && args.URL != "about:blank" {
 			if err := guard.Check(args.URL); err != nil {
-				recordBrowserGuardRejection(ctx, "browser_tabs", args)
 				return BrowserTabsResult{}, err
 			}
 		}
@@ -240,10 +238,6 @@ func BrowserWaitFor(mgr *browser.Manager) func(tool.Context, BrowserWaitForArgs)
 		timeout := 30 * time.Second
 		if args.Timeout > 0 {
 			timeout = time.Duration(args.Timeout) * time.Millisecond
-		}
-		// Bot identity is supplied by trusted runtime composition, never arguments.
-		if _, botRun := execution.BotRunIdentityFromContext(ctx); botRun {
-			return protectedBrowserWait(ctx, pg, args, timeout)
 		}
 		pg = pg.Timeout(timeout)
 

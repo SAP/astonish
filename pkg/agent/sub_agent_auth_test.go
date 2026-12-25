@@ -3,6 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"iter"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/store"
 	"google.golang.org/adk/model"
@@ -10,12 +17,6 @@ import (
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 	"google.golang.org/genai"
-	"iter"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"testing"
-	"time"
 )
 
 // TestChildBridgeAuthorization exercises logical nested authorization, credential

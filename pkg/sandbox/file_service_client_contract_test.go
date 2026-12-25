@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 )
@@ -68,51 +67,6 @@ func TestFileServiceCommitCallbackContract(t *testing.T) {
 			}
 			if mode != "missing" && !errors.Is(err, ErrFileServiceUncertain) {
 				t.Fatalf("unknown effects hidden: %v", err)
-			}
-		})
-	}
-}
-
-func TestBotServiceUploadCancellationAndShortSource(t *testing.T) {
-	for _, mode := range []string{"blocked", "short"} {
-		t.Run(mode, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = http.NewResponseController(w).EnableFullDuplex()
-				_, _ = io.Copy(io.Discard, r.Body)
-			}))
-			defer server.Close()
-			raw := json.RawMessage(`{"op":"write","size":2}`)
-			g := testFileServiceGrant(raw)
-			token, _ := SignFileServiceGrant(bytes.Repeat([]byte("k"), 32), g)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var source io.Reader = strings.NewReader("x")
-			reader, writer := io.Pipe()
-			defer reader.Close()
-			defer writer.Close()
-			if mode == "blocked" {
-				source = reader
-			}
-			done := make(chan error, 1)
-			go func() {
-				_, err := (&FileServiceClient{URL: server.URL}).Do(ctx, token, raw, &botServiceUpload{source: source, remaining: 2}, nil, func(f func() error) error { return f() })
-				done <- err
-			}()
-			if mode == "blocked" {
-				if _, err := writer.Write([]byte("x")); err != nil {
-					t.Fatal(err)
-				}
-				cancel()
-			}
-			select {
-			case err := <-done:
-				if err == nil {
-					t.Fatal("incomplete upload accepted")
-				}
-			case <-time.After(time.Second):
-				cancel()
-				_ = reader.Close()
-				t.Fatal("incomplete upload failed to join promptly")
 			}
 		})
 	}

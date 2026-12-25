@@ -133,31 +133,3 @@ func TestDefaultLocalFileServiceForDockerSandbox(t *testing.T) {
 		t.Fatal("kubernetes must stay operator-configured")
 	}
 }
-
-type volumeCheckBackend struct {
-	sandbox.Backend
-	kind sandbox.BackendKind
-	set  bool
-}
-
-func (b *volumeCheckBackend) Kind() sandbox.BackendKind { return b.kind }
-func (b *volumeCheckBackend) SetFileService(*sandbox.FileServiceClient, string, string, string, []byte) {
-	b.set = true
-}
-
-// An endpoint-only file_service serves files but would start every Bot sandbox
-// with an empty shared-volume mount source. Startup must refuse it explicitly.
-func TestInstallProductionBotStorageRequiresSharedVolume(t *testing.T) {
-	runtime := &FileServiceRuntime{Client: &sandbox.FileServiceClient{URL: "http://127.0.0.1:9394"}, StorageInstanceID: "local-files", Audience: "astonish-files", key: []byte(strings.Repeat("k", 32))}
-	for _, kind := range []sandbox.BackendKind{sandbox.BackendKindDocker, sandbox.BackendKindK8s} {
-		b := &volumeCheckBackend{kind: kind}
-		cfg := &config.AppConfig{FileService: config.FileServiceDeploymentConfig{Enabled: true, StorageInstanceID: "local-files", Audience: "astonish-files", Endpoint: "http://127.0.0.1:9394"}}
-		err := installProductionBotStorage(nil, b, runtime, cfg)
-		if err == nil || !strings.Contains(err.Error(), "is required when file_service is enabled") {
-			t.Fatalf("%s: endpoint-only file_service accepted: %v", kind, err)
-		}
-		if b.set {
-			t.Fatalf("%s: storage installed with empty volume", kind)
-		}
-	}
-}

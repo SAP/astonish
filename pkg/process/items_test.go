@@ -1,6 +1,7 @@
 package process
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -248,5 +249,34 @@ func TestSubmitAndFinishHandoff(t *testing.T) {
 	_ = r.StartHandoff(h2.ID, t0)
 	if _, err := r.FinishHandoff(h2.ID, 1, "", t0); err != nil || r.Handoff(h2.ID).Error != "the turn ended without a report" || r.Item(arch).Status != ItemBlocked {
 		t.Fatalf("no report: %v %+v", err, r.Handoff(h2.ID))
+	}
+}
+
+func TestReportDocsAliasStillDecodes(t *testing.T) {
+	var rep Report
+	if err := json.Unmarshal([]byte(`{"status":"done","summary":"Written.","docs":["requirements.md"]}`), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Docs) != 1 || rep.Docs[0] != "requirements.md" || rep.Artifacts != nil {
+		t.Fatalf("report %+v", rep)
+	}
+	out, _ := json.Marshal(rep)
+	if string(out) != `{"status":"done","summary":"Written.","docs":["requirements.md"]}` {
+		t.Fatalf("encoded %s", out)
+	}
+	p, _ := Builtin(DefaultPackID)
+	r := NewRun(p, "run-1", "req", "feature", nil, "f", t0)
+	h := &Handoff{ID: "h1", Role: "po"}
+	if err := r.ValidateReport(h, rep); err != nil {
+		t.Fatal(err)
+	}
+	bad := rep
+	bad.Artifacts = []ArtifactRef{{Name: "../x.md"}}
+	if err := r.ValidateReport(h, bad); err == nil {
+		t.Fatal("bad artifact name accepted")
+	}
+	bad.Artifacts = []ArtifactRef{{Name: "notes.md", Path: "docs/notes.md"}}
+	if err := r.ValidateReport(h, bad); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -94,7 +94,6 @@ func (b *SystemPromptBuilder) Clone() *SystemPromptBuilder {
 // This eliminates shared mutable state across concurrent requests.
 type PromptOverrides struct {
 	PlanRevisionDecision *TrustedPlanRevisionDecision // Trusted transport input; never parsed from prose.
-	Bot                  *BotPromptContext            // Trusted, immutable Bot context; never a user-role event.
 	ChannelHints         string                       // Channel-specific output constraints
 	SchedulerHints       string                       // Scheduler-specific output constraints
 	SessionContext       string                       // Per-turn session context (fleet wizard, etc.)

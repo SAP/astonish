@@ -5,6 +5,7 @@
  * an isolated sandbox container. These wrappers cover the session lifecycle,
  * preview port discovery and the session-scoped terminal WebSocket.
  */
+import type { AgentExternalRef } from '@/agents/types'
 import { getActiveTeam, teamFetch } from './teamContext'
 
 /** Studio chat app name used for every Code Cloud turn and history fetch. */
@@ -1132,6 +1133,8 @@ export interface CodeProcessItem {
   verdict?: string
   /** How often the Orchestrator interrupted this item's handoffs. */
   interrupts?: number
+  /** Bot items handled outside the team (another Bot, a Code Cloud run). */
+  external?: AgentExternalRef
 }
 
 export interface CodeProcessRoleState {

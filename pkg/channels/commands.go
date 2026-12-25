@@ -195,7 +195,6 @@ func DefaultCommands() *CommandRegistry {
 	r.Register(newSessionCommand())
 	r.Register(distillCommand())
 	r.Register(jobsCommand())
-	r.Register(botRunCommand())
 	r.Register(authorizeCommand())
 	RegisterRoutingCommands(r)
 	r.Register(helpCommand(r))

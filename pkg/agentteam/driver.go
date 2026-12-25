@@ -1,0 +1,675 @@
+package agentteam
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync/atomic"
+	"time"
+
+	"github.com/SAP/astonish/pkg/process"
+)
+
+// Config holds the engine's timing and limits. Zero fields take the
+// defaults (DefaultConfig).
+type Config struct {
+	LeaseTTL   time.Duration
+	LeaseRenew time.Duration
+	// BusyWait / BusyTries bound the wait for a running user turn before an
+	// Orchestrator turn gives up.
+	BusyWait  time.Duration
+	BusyTries int
+	// InterruptPoll is how often a running role turn checks for an
+	// Orchestrator stop request; ProgressEvery how often it is sampled.
+	InterruptPoll time.Duration
+	ProgressEvery time.Duration
+	// OrchTurnMax caps Orchestrator turns per driver pass; RunOrchTurnMax
+	// over the whole run (persisted).
+	OrchTurnMax    int
+	RunOrchTurnMax int
+	// StuckNotices is how many passes in a row may find pending handoffs
+	// that cannot start before the run waits for the user.
+	StuckNotices int
+	// OrchWhileWorking lets an Orchestrator turn about new user input run
+	// while role turns are still working (Bots answer while their team
+	// works). Off by default: the Orchestrator then runs only between role
+	// turns.
+	OrchWhileWorking bool
+}
+
+// DefaultConfig is the production timing.
+func DefaultConfig() Config {
+	return Config{
+		LeaseTTL: 60 * time.Second, LeaseRenew: 20 * time.Second,
+		BusyWait: 5 * time.Second, BusyTries: 12,
+		InterruptPoll: 2 * time.Second, ProgressEvery: 20 * time.Second,
+		OrchTurnMax: 100, RunOrchTurnMax: 400, StuckNotices: 3,
+	}
+}
+
+func (c Config) withDefaults() Config {
+	d := DefaultConfig()
+	if c.LeaseTTL <= 0 {
+		c.LeaseTTL = d.LeaseTTL
+	}
+	if c.LeaseRenew <= 0 {
+		c.LeaseRenew = d.LeaseRenew
+	}
+	if c.BusyWait <= 0 {
+		c.BusyWait = d.BusyWait
+	}
+	if c.BusyTries <= 0 {
+		c.BusyTries = d.BusyTries
+	}
+	if c.InterruptPoll <= 0 {
+		c.InterruptPoll = d.InterruptPoll
+	}
+	if c.ProgressEvery <= 0 {
+		c.ProgressEvery = d.ProgressEvery
+	}
+	if c.OrchTurnMax <= 0 {
+		c.OrchTurnMax = d.OrchTurnMax
+	}
+	if c.RunOrchTurnMax <= 0 {
+		c.RunOrchTurnMax = d.RunOrchTurnMax
+	}
+	if c.StuckNotices <= 0 {
+		c.StuckNotices = d.StuckNotices
+	}
+	return c
+}
+
+// Team is everything a driver needs for one main session. Adapters build a
+// Team per driver pass (it carries request-scoped services).
+type Team struct {
+	MainID    string
+	Store     RunStore
+	Host      SessionHost
+	Prompts   Prompts
+	Workspace Workspace // optional
+	Deliverer Deliverer
+	Scripted  Scripted // used for runs with Scripted set
+	Gates     Gates    // optional approval gates
+	// Owner identifies this process as a lease holder.
+	Owner  string
+	Config Config
+	// Shutdown is cancelled when the server shuts down (nil: never).
+	Shutdown context.Context
+	// Log is a short tag for log lines (e.g. "code process").
+	Log string
+}
+
+func (t *Team) cfg() Config { return t.Config.withDefaults() }
+
+func (t *Team) shuttingDown() bool { return t.Shutdown != nil && t.Shutdown.Err() != nil }
+
+func (t *Team) tag() string {
+	if t.Log == "" {
+		return "agent team"
+	}
+	return t.Log
+}
+
+// Update reloads the run and applies fn until the CAS write wins. fn
+// returns false to skip the write. A nil run (no current run) is returned
+// as is.
+func Update(ctx context.Context, s RunStore, mainID string, fn func(*process.Run) (bool, error)) (*process.Run, error) {
+	for i := 0; i < 16; i++ {
+		run, rev, err := s.Load(ctx, mainID)
+		if err != nil || run == nil {
+			return run, err
+		}
+		write, err := fn(run)
+		if err != nil || !write {
+			return run, err
+		}
+		run.UpdatedAt = time.Now()
+		if _, err := s.CAS(ctx, mainID, rev, run); errors.Is(err, ErrConflict) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		return run, nil
+	}
+	return nil, ErrConflict
+}
+
+func (t *Team) update(ctx context.Context, fn func(*process.Run) (bool, error)) (*process.Run, error) {
+	return Update(ctx, t.Store, t.MainID, fn)
+}
+
+func (t *Team) load(ctx context.Context) (*process.Run, error) {
+	run, _, err := t.Store.Load(ctx, t.MainID)
+	return run, err
+}
+
+// OrchestratorDue reports whether the Orchestrator has something new.
+func OrchestratorDue(run *process.Run) bool {
+	return run.OrchPending || len(run.UnseenResults()) > 0 || len(run.Inbox) > 0 || len(run.Notices) > 0
+}
+
+// Drive drives the run until it rests, stops, is delivered, the lease is
+// lost or the server shuts down. It must only be called with a context that
+// carries the identity the run acts as.
+func (t *Team) Drive(parent context.Context) {
+	c := t.cfg()
+	if t.shuttingDown() {
+		// A lease taken for this pass (recovery, a user request) is
+		// released so another process continues at its next sweep.
+		_ = t.Store.ReleaseLease(context.WithoutCancel(parent), t.MainID, t.Owner)
+		return
+	}
+	if err := t.Store.AcquireLease(parent, t.MainID, t.Owner, time.Now().Add(c.LeaseTTL)); err != nil {
+		return // another driver holds the run
+	}
+	// The pass stops as soon as the lease is lost (another process took it)
+	// or cannot be renewed before it would expire, so two drivers never
+	// start turns for one run. Server shutdown stops it too.
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	if t.Shutdown != nil {
+		stopOnShutdown := context.AfterFunc(t.Shutdown, cancel)
+		defer stopOnShutdown()
+	}
+	stop := make(chan struct{})
+	go func() {
+		tk := time.NewTicker(c.LeaseRenew)
+		defer tk.Stop()
+		held := time.Now()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tk.C:
+				err := t.Store.AcquireLease(ctx, t.MainID, t.Owner, time.Now().Add(c.LeaseTTL))
+				switch {
+				case err == nil:
+					held = time.Now()
+				case errors.Is(err, ErrLeased):
+					slog.Warn(t.tag()+": lease taken over; stopping", "session", t.MainID)
+					cancel()
+					return
+				case time.Since(held)+c.LeaseRenew >= c.LeaseTTL:
+					slog.Warn(t.tag()+": lease renewal failing; stopping", "session", t.MainID, "error", err)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	results := make(chan string, 64)
+	inFlight := 0
+	defer func() {
+		// On shutdown the lease is released at once (role turns still in
+		// flight write only to the buffered channel); otherwise every
+		// started turn is waited for first.
+		for ; inFlight > 0 && !t.shuttingDown(); inFlight-- {
+			<-results
+		}
+		close(stop)
+		_ = t.Store.ReleaseLease(context.WithoutCancel(parent), t.MainID, t.Owner)
+	}()
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error(t.tag()+": driver panic", "session", t.MainID, "panic", fmt.Sprint(p))
+			_, _ = t.update(context.WithoutCancel(ctx), func(run *process.Run) (bool, error) {
+				return run.Interrupt("the process driver crashed") == nil, nil
+			})
+		}
+	}()
+	// Work left in flight by a driver that died is recovered: saved reports
+	// are applied, cut-off turns re-run, an Orchestrator turn is repeated.
+	_, _ = t.update(ctx, func(run *process.Run) (bool, error) {
+		return run.Status == process.RunRunning && run.Recover(time.Now()).Any(), nil
+	})
+	orchTurns, stuck := 0, 0
+	for {
+		// Shutdown is checked directly as well: the cancel it triggers runs
+		// asynchronously, and a role turn cut off by shutdown leaves its
+		// handoff running for recovery, which must not be read as idle.
+		if ctx.Err() != nil || t.shuttingDown() {
+			return // lease lost or shutting down: leave the run as it is
+		}
+		run, err := t.load(ctx)
+		if err != nil || run == nil || run.Status != process.RunRunning {
+			return
+		}
+		if t.Gates != nil && run.GateSyncNeeded() {
+			t.Gates.SyncIfNeeded(ctx, run)
+			if run, err = t.load(ctx); err != nil || run == nil || run.Status != process.RunRunning {
+				return
+			}
+		}
+		// Start every pending handoff the rules allow now.
+		for _, h := range run.PendingHandoffs() {
+			if t.startHandoff(ctx, h.ID, results) {
+				inFlight++
+				stuck = 0
+			}
+		}
+		if inFlight > 0 {
+			if c.OrchWhileWorking && len(run.Inbox) > 0 && !run.DeliverRequested {
+				if orchTurns >= c.OrchTurnMax || run.OrchTurns >= c.RunOrchTurnMax {
+					_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
+						return cur.Fail("the Orchestrator took too many turns without finishing", time.Now()) == nil, nil
+					})
+					return
+				}
+				orchTurns++
+				if !t.orchestratorTurn(ctx, run) {
+					return
+				}
+				continue
+			}
+			var poll <-chan time.Time
+			if c.OrchWhileWorking {
+				// Look for new user input now and then while roles work.
+				poll = time.After(c.InterruptPoll)
+			}
+			select {
+			case <-results:
+				inFlight--
+			case <-poll:
+			case <-ctx.Done():
+				return
+			}
+			continue
+		}
+		if ctx.Err() != nil || t.shuttingDown() {
+			return
+		}
+		run, err = t.load(ctx)
+		if err != nil || run == nil || run.Status != process.RunRunning {
+			return
+		}
+		if run.DeliverRequested {
+			t.doDeliver(ctx)
+			continue
+		}
+		if len(run.PendingGates()) > 0 && !OrchestratorDue(run) {
+			// Work waits for the user's approval: rest quietly (the gate
+			// card asks the user; no "cannot start" notices).
+			_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
+				if cur.Status != process.RunRunning || len(cur.PendingGates()) == 0 || OrchestratorDue(cur) {
+					return false, nil
+				}
+				cur.Rest(time.Now())
+				return true, nil
+			})
+			if cur, _ := t.load(ctx); cur != nil && cur.Status == process.RunRunning {
+				continue
+			}
+			return
+		}
+		if len(run.PendingHandoffs()) > 0 && !OrchestratorDue(run) {
+			// Pending but not startable with nothing running: tell the
+			// Orchestrator rather than spin, and after a few tries wait for
+			// the user instead of spending more turns.
+			stuck++
+			if stuck > c.StuckNotices {
+				_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
+					cur.Notices = append(cur.Notices, "Handoffs still cannot start; waiting for the user.")
+					return cur.WaitUser() == nil, nil
+				})
+				return
+			}
+			_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
+				cur.Notices = append(cur.Notices, "Some handoffs could not start; check the board.")
+				return true, nil
+			})
+			continue
+		}
+		if !OrchestratorDue(run) {
+			_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
+				if cur.Status != process.RunRunning || OrchestratorDue(cur) || len(cur.PendingHandoffs()) > 0 {
+					return false, nil
+				}
+				cur.Rest(time.Now())
+				return true, nil
+			})
+			if cur, _ := t.load(ctx); cur != nil && cur.Status == process.RunRunning {
+				continue
+			}
+			return
+		}
+		if orchTurns >= c.OrchTurnMax || run.OrchTurns >= c.RunOrchTurnMax {
+			_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
+				return cur.Fail("the Orchestrator took too many turns without finishing", time.Now()) == nil, nil
+			})
+			return
+		}
+		orchTurns++
+		if !t.orchestratorTurn(ctx, run) {
+			return
+		}
+	}
+}
+
+// startHandoff marks a pending handoff running and starts its role turn.
+func (t *Team) startHandoff(ctx context.Context, id string, results chan<- string) bool {
+	attempt, epoch := 0, 0
+	msg := ""
+	run, err := t.update(ctx, func(cur *process.Run) (bool, error) {
+		attempt = 0
+		if cur.Status != process.RunRunning || cur.StartHandoff(id, time.Now()) != nil {
+			return false, nil
+		}
+		h := cur.Handoff(id)
+		attempt, epoch = h.Attempt, cur.Epoch
+		// The message carries an Orchestrator correction once: build it,
+		// then clear the correction in the same write.
+		msg = t.Prompts.HandoffMessage(cur, h)
+		h.Redirect, h.GateFeedback = "", ""
+		return true, nil
+	})
+	if err != nil || run == nil || attempt == 0 {
+		return false
+	}
+	go func() {
+		defer func() {
+			if p := recover(); p != nil && !t.shuttingDown() {
+				slog.Error(t.tag()+": role turn panic", "session", t.MainID, "handoff", id, "panic", fmt.Sprint(p))
+				// Never leave the handoff running: fail it so the
+				// Orchestrator hears about it.
+				t.finishHandoff(context.WithoutCancel(ctx), id, run.Handoff(id).Role, attempt, epoch, "the role turn crashed", process.Usage{}, nil)
+			}
+			results <- id
+		}()
+		t.runRole(ctx, run, id, attempt, epoch, msg)
+	}()
+	return true
+}
+
+// runRole runs one role turn for a handoff and finishes the handoff.
+func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt, epoch int, msg string) {
+	h := run.Handoff(id)
+	role := run.Pack.Role(h.Role)
+	turnCtx, cancelTurn := context.WithCancel(ctx)
+	defer cancelTurn()
+	var stopped atomic.Bool
+	finish := func(reason string, usage process.Usage, rep *process.Report) {
+		cancelTurn()
+		if t.shuttingDown() {
+			// Cut off by shutdown: neither finished nor failed. The handoff
+			// stays running (with any report the role already submitted)
+			// for Recover on the process that picks the run up.
+			return
+		}
+		if stopped.Load() || t.stopRequested(ctx, id, attempt) {
+			// The Orchestrator interrupted this turn: apply its request (a
+			// report the role already submitted still wins).
+			t.applyInterrupt(ctx, id, h.Role, attempt, epoch, usage, rep)
+			return
+		}
+		t.finishHandoff(ctx, id, h.Role, attempt, epoch, reason, usage, rep)
+	}
+	if role == nil {
+		finish("unknown role "+string(h.Role), process.Usage{}, nil)
+		return
+	}
+	existing := ""
+	if rs := run.Roles[h.Role]; rs != nil {
+		existing = rs.SessionID
+	}
+	sid, err := t.Host.EnsureRoleSession(ctx, t.MainID, role, existing)
+	if err != nil {
+		finish("could not open the "+role.Name+" session: "+err.Error(), process.Usage{}, nil)
+		return
+	}
+	if sid != existing {
+		_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
+			rs := cur.Role(h.Role)
+			if rs == nil || rs.SessionID == sid {
+				return false, nil
+			}
+			rs.SessionID = sid
+			return true, nil
+		})
+	}
+	if msg == "" {
+		msg = t.Prompts.HandoffMessage(run, h)
+	}
+	go t.watchRole(turnCtx, id, attempt, sid, cancelTurn, &stopped)
+	if run.Scripted && t.Scripted != nil {
+		rep, err := t.Scripted.ScriptedRole(turnCtx, run, h, sid, msg)
+		if errors.Is(err, ErrTurnAbandoned) {
+			return
+		}
+		reason := ""
+		if err != nil {
+			reason = err.Error()
+		}
+		if err != nil && stopped.Load() {
+			rep = nil // cut off by the Orchestrator: no scripted report
+		}
+		finish(reason, process.Usage{}, rep)
+		return
+	}
+	turn := t.Host.RunTurn(ctx, TurnSpec{
+		SessionID: sid, MainSessionID: t.MainID, Role: h.Role, Handoff: id, Attempt: attempt,
+		Message: msg, SystemContext: t.Prompts.RoleSystemContext(run, role), Model: role.Model,
+		ToolGroups: append([]string(nil), role.ToolGroups...),
+	})
+	reason := ""
+	if turn.Err != nil {
+		reason = "the " + role.Name + " turn failed: " + turn.Err.Error()
+	}
+	finish(reason, turn.Usage, nil)
+}
+
+// watchRole runs alongside a role turn: it stops the turn as soon as the
+// Orchestrator asks for it (a stop request on the handoff, set by any
+// process), and samples the turn's progress for process_status.
+func (t *Team) watchRole(ctx context.Context, id string, attempt int, sid string, cancelTurn func(), stopped *atomic.Bool) {
+	c := t.cfg()
+	poll := time.NewTicker(c.InterruptPoll)
+	defer poll.Stop()
+	lastProgress := time.Time{}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-poll.C:
+		}
+		cur, err := t.load(ctx)
+		if err != nil || cur == nil {
+			continue
+		}
+		h := cur.Handoff(id)
+		if h == nil || h.Status != process.HandoffRunning || h.Attempt != attempt {
+			return
+		}
+		if h.StopRequest != nil {
+			stopped.Store(true)
+			cancelTurn()
+			t.Host.StopTurn(sid)
+			return
+		}
+		if t.Workspace != nil && time.Since(lastProgress) >= c.ProgressEvery {
+			lastProgress = time.Now()
+			p := t.Workspace.Progress(ctx, cur, h, sid)
+			_, _ = t.update(ctx, func(r *process.Run) (bool, error) {
+				return r.SetProgress(id, attempt, p), nil
+			})
+		}
+	}
+}
+
+// stopRequested reports whether the Orchestrator asked to interrupt this
+// attempt.
+func (t *Team) stopRequested(ctx context.Context, id string, attempt int) bool {
+	run, err := t.load(context.WithoutCancel(ctx))
+	if err != nil || run == nil {
+		return false
+	}
+	h := run.Handoff(id)
+	return h != nil && h.Status == process.HandoffRunning && h.Attempt == attempt && h.StopRequest != nil
+}
+
+// applyInterrupt resolves the Orchestrator's stop request for a turn that
+// ended. A report given by a scripted turn is submitted first, so it wins.
+func (t *Team) applyInterrupt(ctx context.Context, id string, roleID process.RoleID, attempt, epoch int, usage process.Usage, rep *process.Report) {
+	gates := t.prepareGates(ctx)
+	_, err := t.update(context.WithoutCancel(ctx), func(cur *process.Run) (bool, error) {
+		if cur.Epoch != epoch {
+			return false, nil
+		}
+		ch := cur.Handoff(id)
+		if ch == nil || ch.Status != process.HandoffRunning || ch.Attempt != attempt {
+			return false, nil
+		}
+		if rep != nil && ch.Pending == nil {
+			_ = cur.SubmitReport(id, attempt, *rep)
+		}
+		if _, err := cur.ApplyInterrupt(id, attempt, time.Now()); err != nil {
+			if ferr := cur.FailHandoff(id, "the report could not be applied: "+err.Error(), time.Now()); ferr != nil {
+				return false, nil
+			}
+		}
+		gates(cur)
+		cur.AddUsage(roleID, usage)
+		return true, nil
+	})
+	if err != nil {
+		slog.Error(t.tag()+": apply interrupt", "session", t.MainID, "handoff", id, "error", err)
+	}
+}
+
+// finishHandoff ends a running handoff attempt: the submitted (or given)
+// report is applied, or the handoff fails with reason. A report that cannot
+// be applied fails the handoff instead of leaving it running.
+func (t *Team) finishHandoff(ctx context.Context, id string, roleID process.RoleID, attempt, epoch int, reason string, usage process.Usage, rep *process.Report) {
+	gates := t.prepareGates(ctx)
+	_, err := t.update(ctx, func(cur *process.Run) (bool, error) {
+		if cur.Epoch != epoch {
+			return false, nil
+		}
+		ch := cur.Handoff(id)
+		if ch == nil || ch.Status != process.HandoffRunning || ch.Attempt != attempt {
+			return false, nil
+		}
+		why := reason
+		if rep != nil && why == "" {
+			if err := cur.SubmitReport(id, attempt, *rep); err != nil {
+				why = "invalid report: " + err.Error()
+			}
+		}
+		before, _ := json.Marshal(cur)
+		if _, err := cur.FinishHandoff(id, attempt, why, time.Now()); err != nil {
+			// The report could not be applied (e.g. a finding the pack
+			// cannot turn into an item): drop any partial change and fail
+			// the attempt instead.
+			if restored, derr := process.DecodeRun(before); derr == nil {
+				*cur = *restored
+			}
+			ch = cur.Handoff(id)
+			if ch == nil || ch.Status != process.HandoffRunning {
+				return false, nil
+			}
+			if ferr := cur.FailHandoff(id, "the report could not be applied: "+err.Error(), time.Now()); ferr != nil {
+				return false, nil
+			}
+		}
+		gates(cur)
+		cur.AddUsage(roleID, usage)
+		return true, nil
+	})
+	if err != nil {
+		slog.Error(t.tag()+": finish handoff", "session", t.MainID, "handoff", id, "error", err)
+	}
+}
+
+// prepareGates reads the gate inputs for a finishing handoff (a no-op
+// change without gates).
+func (t *Team) prepareGates(ctx context.Context) func(*process.Run) {
+	if t.Gates == nil {
+		return func(*process.Run) {}
+	}
+	if fn := t.Gates.Prepare(context.WithoutCancel(ctx)); fn != nil {
+		return fn
+	}
+	return func(*process.Run) {}
+}
+
+func (t *Team) doDeliver(ctx context.Context) {
+	run, err := t.load(ctx)
+	if err != nil || run == nil {
+		return
+	}
+	url, derr := t.Deliverer.Deliver(ctx, run)
+	if t.shuttingDown() {
+		return // delivery is re-run after recovery (it is idempotent)
+	}
+	_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
+		if cur.Status != process.RunRunning || !cur.DeliverRequested {
+			return false, nil
+		}
+		if derr != nil {
+			cur.DeliverRequested = false
+			cur.Notices = append(cur.Notices, "Delivery failed: "+derr.Error())
+			return true, nil
+		}
+		return cur.MarkDelivered(url, time.Now()) == nil, nil
+	})
+}
+
+// orchestratorTurn runs one Orchestrator turn about everything new. It
+// returns false when the driver should stop.
+func (t *Team) orchestratorTurn(ctx context.Context, run *process.Run) bool {
+	c := t.cfg()
+	var seen []string
+	for _, h := range run.UnseenResults() {
+		seen = append(seen, h.ID)
+	}
+	inbox, notices, first := len(run.Inbox), len(run.Notices), run.OrchPending
+	msg := t.Prompts.OrchestratorMessage(run)
+	epoch := run.Epoch
+	// The turn's inputs are recorded, not consumed: they are consumed when
+	// the turn ends (EndOrchTurn), so a turn cut off by a restart is
+	// repeated with the same inputs.
+	_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
+		if cur.Epoch != epoch {
+			return false, nil
+		}
+		cur.BeginOrchTurn(seen, inbox, notices)
+		if first {
+			cur.OrchPending = false
+		}
+		cur.OrchTurns++
+		return true, nil
+	})
+	var turn TurnResult
+	if run.Scripted && t.Scripted != nil {
+		turn = t.Scripted.ScriptedOrchestrator(ctx, msg)
+	} else {
+		spec := TurnSpec{SessionID: t.MainID, MainSessionID: t.MainID, Message: msg}
+		for try := 0; ; try++ {
+			turn = t.Host.RunTurn(ctx, spec)
+			if !errors.Is(turn.Err, ErrTurnBusy) || try >= c.BusyTries {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(c.BusyWait):
+			}
+		}
+	}
+	if t.shuttingDown() {
+		return false // the turn is repeated after recovery
+	}
+	cur, err := t.update(ctx, func(cur *process.Run) (bool, error) {
+		if cur.Epoch == epoch {
+			cur.EndOrchTurn()
+		}
+		cur.AddUsage("", turn.Usage)
+		if turn.Err != nil && cur.Status == process.RunRunning && cur.Epoch == epoch {
+			cur.Error = "Orchestrator turn failed: " + turn.Err.Error()
+			cur.Rest(time.Now())
+		}
+		return true, nil
+	})
+	return err == nil && cur != nil && cur.Status == process.RunRunning
+}

@@ -149,9 +149,7 @@ func TestRun_ManagedPublicSubtreeUsesIDMappedMount(t *testing.T) {
 	for _, want := range []string{
 		`/usr/local/bin/astonish-host run-supervisor mount-public`,
 		`--source=/astonish/session-workspace`,
-		`--source=/mnt/astonish-bot-home`,
 		`--target="$WORKSPACE_TARGET"`,
-		`--target="$MOUNT_POINT/workspace"`,
 		`--uid="$SUPERVISOR_UID" --gid="$SUPERVISOR_GID"`,
 	} {
 		if !strings.Contains(script, want) {

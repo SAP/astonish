@@ -5,9 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/SAP/astonish/pkg/sandbox"
 	"strings"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/sandbox"
 )
 
 func TestRunSupervisorCommandValidation(t *testing.T) {

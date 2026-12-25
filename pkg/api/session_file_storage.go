@@ -25,7 +25,7 @@ import (
 
 // SharedSessionFiles is the API-only adapter to the persistent file service.
 // No sandbox/backend factory is involved in a file request.
-type SharedSessionFiles struct{ Service *sandbox.BotFileService }
+type SharedSessionFiles struct{ Service *sandbox.SessionFileService }
 
 // SessionFileCommitStore is a trusted store seam, not workload-provided input.
 // Implementations must lock the persisted binding and current owner/membership
@@ -45,7 +45,7 @@ type sessionFileCommit struct {
 
 func (s *SharedSessionFiles) NewBinding(_ context.Context, b store.FileStorageBinding) (*store.FileStorageBinding, error) {
 	if s == nil || s.Service == nil || s.Service.Client == nil {
-		return nil, store.ErrBotUnsupported
+		return nil, store.ErrSessionFileUnsupported
 	}
 	b.Version = 1
 	b.Adapter = store.SharedFilesV1
@@ -58,15 +58,15 @@ func (s *SharedSessionFiles) NewBinding(_ context.Context, b store.FileStorageBi
 }
 func (s *SharedSessionFiles) do(ctx context.Context, b store.FileStorageBinding, q map[string]any, body io.Reader, out io.Writer, write bool) error {
 	if s == nil || s.Service == nil || s.Service.Client == nil {
-		return store.ErrBotUnsupported
+		return store.ErrSessionFileUnsupported
 	}
 	if b.Validate() != nil || b.Adapter != store.SharedFilesV1 || b.StorageInstanceID != s.Service.StorageInstanceID || b.BackendID != string(s.Service.Backend) {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
 	if op := q["op"]; op != "ensure" {
 		p, ok := q["path"].(string)
-		if !ok || (p != "." || op != "list") && !botPublicFilePath(p, false) {
-			return store.ErrBotInvalid
+		if !ok || (p != "." || op != "list") && !sessionPublicFilePath(p, false) {
+			return store.ErrSessionFileInvalid
 		}
 	}
 	q["binding"] = b.ResourceID
@@ -82,7 +82,7 @@ func (s *SharedSessionFiles) do(ctx context.Context, b store.FileStorageBinding,
 	if write {
 		authority, ok := ctx.Value(sessionFileCommitKey{}).(sessionFileCommit)
 		if !ok || authority.store == nil || authority.binding != b {
-			return store.ErrBotUnsupported
+			return store.ErrSessionFileUnsupported
 		}
 		barrier = func(commit func() error) error {
 			if err := ctx.Err(); err != nil {
@@ -108,24 +108,24 @@ func (s *SharedSessionFiles) json(c context.Context, b store.FileStorageBinding,
 		return err
 	}
 	line, _, _ := bytes.Cut(data.Bytes(), []byte{'\n'})
-	return sandbox.DecodeBotHomeFileLine(line, out)
+	return sandbox.DecodeSessionFileLine(line, out)
 }
-func (s *SharedSessionFiles) List(c context.Context, b store.FileStorageBinding, p string) (*store.BotFilePage, error) {
+func (s *SharedSessionFiles) List(c context.Context, b store.FileStorageBinding, p string) (*store.SessionFilePage, error) {
 	if p == "" {
 		p = "."
 	}
-	var v store.BotFilePage
+	var v store.SessionFilePage
 	err := s.json(c, b, map[string]any{"op": "list", "path": p, "limit": 100}, nil, &v, false)
 	return &v, err
 }
-func (s *SharedSessionFiles) Stat(c context.Context, b store.FileStorageBinding, p string) (*store.BotFileEntry, error) {
-	var v store.BotFileEntry
+func (s *SharedSessionFiles) Stat(c context.Context, b store.FileStorageBinding, p string) (*store.SessionFileEntry, error) {
+	var v store.SessionFileEntry
 	err := s.json(c, b, map[string]any{"op": "stat", "path": p}, nil, &v, false)
 	return &v, err
 }
-func (s *SharedSessionFiles) Open(c context.Context, b store.FileStorageBinding, p string, span store.BotFileRange) (*store.BotFileStream, error) {
+func (s *SharedSessionFiles) Open(c context.Context, b store.FileStorageBinding, p string, span store.SessionFileRange) (*store.SessionFileStream, error) {
 	if span.Validate() != nil {
-		return nil, store.ErrBotInvalid
+		return nil, store.ErrSessionFileInvalid
 	}
 	ctx, cancel := context.WithCancel(c)
 	pr, pw := io.Pipe()
@@ -137,9 +137,9 @@ func (s *SharedSessionFiles) Open(c context.Context, b store.FileStorageBinding,
 	}()
 	reader := bufio.NewReaderSize(pr, 64<<10)
 	line, err := reader.ReadSlice('\n')
-	var entry store.BotFileEntry
+	var entry store.SessionFileEntry
 	if err == nil {
-		err = sandbox.DecodeBotHomeFileLine(line, &entry)
+		err = sandbox.DecodeSessionFileLine(line, &entry)
 	}
 	if err != nil {
 		cancel()
@@ -147,11 +147,11 @@ func (s *SharedSessionFiles) Open(c context.Context, b store.FileStorageBinding,
 		terminal := <-done
 		return nil, errors.Join(err, terminal)
 	}
-	return &store.BotFileStream{Entry: entry, ReadCloser: &sessionServiceStream{Reader: reader, pipe: pr, cancel: cancel, done: done}}, nil
+	return &store.SessionFileStream{Entry: entry, ReadCloser: &sessionServiceStream{Reader: reader, pipe: pr, cancel: cancel, done: done}}, nil
 }
-func (s *SharedSessionFiles) Write(c context.Context, b store.FileStorageBinding, p string, body io.Reader, size int64) (*store.BotFileEntry, error) {
+func (s *SharedSessionFiles) Write(c context.Context, b store.FileStorageBinding, p string, body io.Reader, size int64) (*store.SessionFileEntry, error) {
 	if size < 0 || size > 64<<20 || body == nil {
-		return nil, store.ErrBotInvalid
+		return nil, store.ErrSessionFileInvalid
 	}
 	if err := c.Err(); err != nil {
 		return nil, err
@@ -159,12 +159,12 @@ func (s *SharedSessionFiles) Write(c context.Context, b store.FileStorageBinding
 	q := map[string]any{"op": "write", "path": p, "size": size, "create_only": true}
 	if expected, _ := c.Value(sessionFileExpectedKey{}).(string); expected != "" {
 		if !validSessionFileDigest(expected) {
-			return nil, store.ErrBotInvalid
+			return nil, store.ErrSessionFileInvalid
 		}
 		delete(q, "create_only")
 		q["expected"] = expected
 	}
-	var v store.BotFileEntry
+	var v store.SessionFileEntry
 	err := s.json(c, b, q, body, &v, true)
 	return &v, err
 }
@@ -212,11 +212,8 @@ func resolveSessionFileStore(r *http.Request, id string) (store.SessionStore, *s
 		if meta == nil {
 			continue
 		}
-		if meta.HasBotLinkage() {
-			return nil, nil, nil
-		}
 		if !sessionOwnerAllowed(r, meta.UserID) {
-			return nil, nil, store.ErrBotNotFound
+			return nil, nil, store.ErrSessionFileNotFound
 		}
 		bs, ok := ss.(store.SessionFileBindingStore)
 		if !ok {
@@ -230,7 +227,7 @@ func resolveSessionFileStore(r *http.Request, id string) (store.SessionStore, *s
 			return ss, nil, nil
 		}
 		if !principalOK {
-			return nil, nil, store.ErrBotNotFound
+			return nil, nil, store.ErrSessionFileNotFound
 		}
 		org := p.OrgSlug
 		if org == "" {
@@ -241,18 +238,18 @@ func resolveSessionFileStore(r *http.Request, id string) (store.SessionStore, *s
 			owner, scope = p.TeamSlug, store.FileResourceTeam
 		}
 		if b.ValidateOwner(org, scope, owner, id) != nil {
-			return nil, nil, store.ErrBotNotFound
+			return nil, nil, store.ErrSessionFileNotFound
 		}
 		return ss, b, nil
 	}
-	return nil, nil, store.ErrBotNotFound
+	return nil, nil, store.ErrSessionFileNotFound
 }
 
 // hideSessionFileDenial maps store authorization failures to not-found so the
 // status code does not reveal whether a session ID exists.
 func hideSessionFileDenial(err error) error {
-	if errors.Is(err, store.ErrBotForbidden) || errors.Is(err, store.ErrBotNotFound) {
-		return store.ErrBotNotFound
+	if errors.Is(err, store.ErrSessionFileForbidden) || errors.Is(err, store.ErrSessionFileNotFound) {
+		return store.ErrSessionFileNotFound
 	}
 	return err
 }
@@ -267,7 +264,7 @@ func admitSessionFiles(r *http.Request, ss store.SessionStore, id string, fresh 
 	}
 	bs, ok := ss.(store.SessionFileBindingStore)
 	if !ok {
-		return store.ErrBotUnsupported
+		return store.ErrSessionFileUnsupported
 	}
 	b, err := bs.GetSessionFileBinding(r.Context(), id)
 	if err != nil {
@@ -290,13 +287,13 @@ func admitSessionFiles(r *http.Request, ss store.SessionStore, id string, fresh 
 		// the caller's org, so an admin acting on another user's Chat (allowed
 		// by sessionOwnerAllowed for inspection) must not create it.
 		if meta == nil || meta.UserID == "" || meta.UserID != effectiveUserID(r) {
-			return store.ErrBotNotFound
+			return store.ErrSessionFileNotFound
 		}
 		owner = meta.UserID
 	}
 	p, ok := execution.PrincipalFromContext(r.Context())
 	if !ok {
-		return store.ErrBotForbidden
+		return store.ErrSessionFileForbidden
 	}
 	org := p.OrgSlug
 	if org == "" {
@@ -307,7 +304,7 @@ func admitSessionFiles(r *http.Request, ss store.SessionStore, id string, fresh 
 		return err
 	}
 	if files == nil {
-		return store.ErrBotUnsupported
+		return store.ErrSessionFileUnsupported
 	}
 	if owner == "" {
 		owner = p.Subject
@@ -375,7 +372,7 @@ func serveSharedSessionArtifact(w http.ResponseWriter, r *http.Request, download
 	}
 	_, b, err := resolveSessionFileStore(r, id)
 	if err != nil {
-		botFileError(w, err)
+		sessionFileError(w, err)
 		return true
 	}
 	if b == nil || b.Adapter != store.SharedFilesV1 {
@@ -383,15 +380,15 @@ func serveSharedSessionArtifact(w http.ResponseWriter, r *http.Request, download
 	}
 	svc := store.FromRequest(r)
 	if svc.SessionFilesFactory == nil {
-		botFileError(w, store.ErrBotUnsupported)
+		sessionFileError(w, store.ErrSessionFileUnsupported)
 		return true
 	}
 	files, err := svc.SessionFilesFactory(r.Context(), svc)
 	if err != nil || files == nil {
 		if err == nil {
-			err = store.ErrBotUnsupported
+			err = store.ErrSessionFileUnsupported
 		}
-		botFileError(w, err)
+		sessionFileError(w, err)
 		return true
 	}
 	p, inWorkspace := sharedSessionRelativePath(r.URL.Query().Get("path"))
@@ -401,17 +398,17 @@ func serveSharedSessionArtifact(w http.ResponseWriter, r *http.Request, download
 		serveSharedSessionTranscriptArtifact(w, r, id, download)
 		return true
 	}
-	if !botPublicFilePath(p, false) {
-		botFileError(w, store.ErrBotInvalid)
+	if !sessionPublicFilePath(p, false) {
+		sessionFileError(w, store.ErrSessionFileInvalid)
 		return true
 	}
-	stream, err := files.Open(r.Context(), *b, p, store.BotFileRange{})
+	stream, err := files.Open(r.Context(), *b, p, store.SessionFileRange{})
 	if err != nil {
-		botFileError(w, err)
+		sessionFileError(w, err)
 		return true
 	}
 	defer stream.Close()
-	botFileHeaders(w)
+	sessionFileHeaders(w)
 	if download {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		if strings.EqualFold(filepath.Ext(p), ".pdf") {
@@ -427,15 +424,15 @@ func serveSharedSessionArtifact(w http.ResponseWriter, r *http.Request, download
 	} else {
 		data, e := io.ReadAll(io.LimitReader(stream, sandbox.MaxBotHomeArtifactBytes+1))
 		if e != nil {
-			botFileError(w, e)
+			sessionFileError(w, e)
 			return true
 		}
 		if int64(len(data)) > sandbox.MaxBotHomeArtifactBytes {
-			botFileError(w, store.ErrBotInvalid)
+			sessionFileError(w, store.ErrSessionFileInvalid)
 			return true
 		}
 		if e = stream.Close(); e != nil {
-			botFileError(w, e)
+			sessionFileError(w, e)
 			return true
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -484,30 +481,30 @@ func StudioSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
 	ss, b, err := resolveSessionFileStore(r, id)
 	if err != nil {
-		botFileError(w, err)
+		sessionFileError(w, err)
 		return
 	}
 	if b == nil || b.Adapter != store.SharedFilesV1 {
-		botFileError(w, store.ErrBotUnsupported)
+		sessionFileError(w, store.ErrSessionFileUnsupported)
 		return
 	}
 	svc := store.FromRequest(r)
 	if svc == nil || svc.SessionFilesFactory == nil {
-		botFileError(w, store.ErrBotUnsupported)
+		sessionFileError(w, store.ErrSessionFileUnsupported)
 		return
 	}
 	files, err := svc.SessionFilesFactory(r.Context(), svc)
 	if err != nil {
-		botFileError(w, err)
+		sessionFileError(w, err)
 		return
 	}
 	if files == nil {
-		botFileError(w, store.ErrBotUnsupported)
+		sessionFileError(w, store.ErrSessionFileUnsupported)
 		return
 	}
 	p, inWorkspace := sharedSessionRelativePath(r.URL.Query().Get("path"))
 	if !inWorkspace {
-		botFileError(w, store.ErrBotInvalid)
+		sessionFileError(w, store.ErrSessionFileInvalid)
 		return
 	}
 	action := mux.Vars(r)["action"]
@@ -517,29 +514,29 @@ func StudioSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 	if action == "list" && p == "" {
 		p = "."
 	}
-	if (p != "." || action != "list") && !botPublicFilePath(p, false) {
-		botFileError(w, store.ErrBotInvalid)
+	if (p != "." || action != "list") && !sessionPublicFilePath(p, false) {
+		sessionFileError(w, store.ErrSessionFileInvalid)
 		return
 	}
-	botFileHeaders(w)
+	sessionFileHeaders(w)
 	switch action {
 	case "list":
 		v, e := files.List(r.Context(), *b, p)
 		if e != nil {
-			botFileError(w, e)
+			sessionFileError(w, e)
 			return
 		}
 		respondJSON(w, 200, v)
 	case "stat":
 		v, e := files.Stat(r.Context(), *b, p)
 		if e != nil {
-			botFileError(w, e)
+			sessionFileError(w, e)
 			return
 		}
 		respondJSON(w, 200, v)
 	case "upload":
 		if r.ContentLength < 0 || r.ContentLength > 64<<20 {
-			botFileError(w, store.ErrBotInvalid)
+			sessionFileError(w, store.ErrSessionFileInvalid)
 			return
 		}
 		// No precondition means create-only. Overwrites require the exact digest
@@ -547,24 +544,24 @@ func StudioSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		if match := r.Header.Get("If-Match"); match != "" {
 			if len(match) != 66 || match[0] != '"' || match[65] != '"' || !validSessionFileDigest(match[1:65]) {
-				botFileError(w, store.ErrBotInvalid)
+				sessionFileError(w, store.ErrSessionFileInvalid)
 				return
 			}
 			ctx = context.WithValue(ctx, sessionFileExpectedKey{}, match[1:65])
 		}
 		authority, ok := ss.(SessionFileCommitStore)
 		if !ok {
-			botFileError(w, store.ErrBotUnsupported)
+			sessionFileError(w, store.ErrSessionFileUnsupported)
 			return
 		}
 		ctx = context.WithValue(ctx, sessionFileCommitKey{}, sessionFileCommit{binding: *b, store: authority})
 		v, e := files.Write(ctx, *b, p, r.Body, r.ContentLength)
-		if errors.Is(e, store.ErrBotConflict) {
+		if errors.Is(e, store.ErrSessionFileConflict) {
 			respondError(w, http.StatusPreconditionFailed, "file precondition failed; refresh stat before retrying")
 			return
 		}
 		if e != nil {
-			botFileError(w, e)
+			sessionFileError(w, e)
 			return
 		}
 		respondJSON(w, 200, v)
@@ -575,18 +572,18 @@ func StudioSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		serveSessionDownload(w, r, files, *b, p)
 	default:
-		botFileError(w, store.ErrBotInvalid)
+		sessionFileError(w, store.ErrSessionFileInvalid)
 	}
 }
 func serveSessionDownload(w http.ResponseWriter, r *http.Request, files store.SessionFiles, b store.FileStorageBinding, p string) {
 	entry, err := files.Stat(r.Context(), b, p)
 	if err != nil {
-		botFileError(w, err)
+		sessionFileError(w, err)
 		return
 	}
-	span := store.BotFileRange{}
+	span := store.SessionFileRange{}
 	if r.Header.Get("Range") != "" {
-		selected, _, e := botDownloadRange(r.Header.Get("Range"), entry.SizeBytes)
+		selected, _, e := sessionDownloadRange(r.Header.Get("Range"), entry.SizeBytes)
 		if e != nil {
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", entry.SizeBytes))
 			w.WriteHeader(416)
@@ -596,7 +593,7 @@ func serveSessionDownload(w http.ResponseWriter, r *http.Request, files store.Se
 	}
 	stream, err := files.Open(r.Context(), b, p, span)
 	if err != nil {
-		botFileError(w, err)
+		sessionFileError(w, err)
 		return
 	}
 	defer stream.Close()
@@ -619,33 +616,33 @@ func serveSessionDownload(w http.ResponseWriter, r *http.Request, files store.Se
 func serveSessionPreview(w http.ResponseWriter, r *http.Request, files store.SessionFiles, b store.FileStorageBinding, p string) {
 	entry, err := files.Stat(r.Context(), b, p)
 	if err != nil {
-		botFileError(w, err)
+		sessionFileError(w, err)
 		return
 	}
-	if entry.Kind != store.BotFileRegular || botFilePreviewKind(p) != store.BotFilePreviewText {
+	if entry.Kind != store.SessionFileRegular || sessionFilePreviewKind(p) != store.SessionFilePreviewText {
 		http.Error(w, "Download required", 415)
 		return
 	}
-	redactor, err := botFilePreviewRedactor(r)
+	redactor, err := sessionFilePreviewRedactor(r)
 	if err != nil {
-		botFileError(w, err)
+		sessionFileError(w, err)
 		return
 	}
-	truncated := entry.SizeBytes > store.BotFilePreviewMaxBytes
-	span := store.BotFileRange{}
+	truncated := entry.SizeBytes > store.SessionFilePreviewMaxBytes
+	span := store.SessionFileRange{}
 	if truncated {
-		span.Length = store.BotFilePreviewMaxBytes
+		span.Length = store.SessionFilePreviewMaxBytes
 	}
 	stream, err := files.Open(r.Context(), b, p, span)
 	if err != nil {
-		botFileError(w, err)
+		sessionFileError(w, err)
 		return
 	}
 	defer stream.Close()
-	data, err := io.ReadAll(io.LimitReader(stream, store.BotFilePreviewMaxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(stream, store.SessionFilePreviewMaxBytes+1))
 	closeErr := stream.Close()
 	if err != nil || closeErr != nil {
-		botFileError(w, errors.Join(err, closeErr))
+		sessionFileError(w, errors.Join(err, closeErr))
 		return
 	}
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
@@ -665,7 +662,7 @@ func admitLegacyLocalSessionFiles(r *http.Request, fs *localsession.FileStore, i
 		return err
 	}
 	if meta == nil || !filepath.IsAbs(meta.WorkspaceDir) || !sessionOwnerAllowed(r, meta.UserID) {
-		return store.ErrBotUnsupported
+		return store.ErrSessionFileUnsupported
 	}
 	org := "local"
 	if p, ok := execution.PrincipalFromContext(r.Context()); ok && p.OrgSlug != "" {

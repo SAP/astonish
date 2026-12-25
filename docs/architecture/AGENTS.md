@@ -37,7 +37,8 @@ This directory is the **authoritative reference** for cross-cutting design decis
 - `a2a-server-research.md` — Historical research and superseded channel-adapter decision for A2A integration.
 
 ### Bots
-- [`bots.md`](bots.md) — the single current Bots architecture: daemon resource ownership, durable authority, shared Chat runtime, assignments, scheduling, retained storage, publication, clients, and capability boundaries.
+- [`bots.md`](bots.md) — current Bots architecture: a Bot is an Orchestrator (the Employee) plus a team pack on the agent-team engine.
+- [`agent-teams.md`](agent-teams.md) — shared `pkg/agentteam` engine (driver, lease, recovery, role sessions) used by Code Cloud Factory runs and Bots.
 
 ### Session behavior
 - `smart-compaction.md` — session compaction algorithm.
@@ -52,4 +53,4 @@ Use the nearest package guide for implementation contracts: [`pkg/config`](../..
 1. **These docs are versioned invariants, not tutorials.** Keep them precise, terse, and code-adjacent (reference file paths, function names, and PR/commit hashes when useful).
 2. **A code change that alters a documented invariant must update the doc in the same commit.**
 3. **New cross-cutting design?** Add a new file here rather than burying it in a package README.
-4. **Keep Bot architecture current, not historical.** `bots.md` is the only current Bot architecture in this directory; current-design links target its stable sections. Delete superseded Bot continuation notes, checklists and dated evidence rather than maintaining an archive. For other subsystems, mark removed subjects historical with a header note; the regression story in root `AGENTS.md` (commits `b5310ae`, `ee2d47d`) is the pattern.
+4. **Keep Bot architecture current, not historical.** `bots.md` (with `agent-teams.md` for the shared engine) is the only current Bot architecture in this directory. Delete superseded Bot continuation notes, checklists and dated evidence rather than maintaining an archive. For other subsystems, mark removed subjects historical with a header note; the regression story in root `AGENTS.md` (commits `b5310ae`, `ee2d47d`) is the pattern.

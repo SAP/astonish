@@ -4,10 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/SAP/astonish/pkg/tools"
-	adkagent "google.golang.org/adk/agent"
-	"google.golang.org/adk/runner"
-	"google.golang.org/adk/tool"
 	"iter"
 	"os"
 	"path/filepath"
@@ -15,6 +11,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SAP/astonish/pkg/tools"
+	adkagent "google.golang.org/adk/agent"
+	"google.golang.org/adk/runner"
+	"google.golang.org/adk/tool"
 
 	adkmodel "google.golang.org/adk/model"
 	adksession "google.golang.org/adk/session"

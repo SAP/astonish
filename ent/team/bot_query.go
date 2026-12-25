@@ -4,7 +4,6 @@ package team
 
 import (
 	"context"
-	"database/sql/driver"
 	"fmt"
 	"math"
 
@@ -13,11 +12,6 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/SAP/astonish/ent/team/bot"
-	"github.com/SAP/astonish/ent/team/botapproval"
-	"github.com/SAP/astonish/ent/team/botgoal"
-	"github.com/SAP/astonish/ent/team/botoutbox"
-	"github.com/SAP/astonish/ent/team/botrun"
-	"github.com/SAP/astonish/ent/team/botversion"
 	"github.com/SAP/astonish/ent/team/predicate"
 	"github.com/google/uuid"
 )
@@ -25,15 +19,10 @@ import (
 // BotQuery is the builder for querying Bot entities.
 type BotQuery struct {
 	config
-	ctx           *QueryContext
-	order         []bot.OrderOption
-	inters        []Interceptor
-	predicates    []predicate.Bot
-	withVersions  *BotVersionQuery
-	withGoals     *BotGoalQuery
-	withRuns      *BotRunQuery
-	withApprovals *BotApprovalQuery
-	withOutbox    *BotOutboxQuery
+	ctx        *QueryContext
+	order      []bot.OrderOption
+	inters     []Interceptor
+	predicates []predicate.Bot
 	// intermediate query (i.e. traversal path).
 	sql  *sql.Selector
 	path func(context.Context) (*sql.Selector, error)
@@ -68,116 +57,6 @@ func (_q *BotQuery) Unique(unique bool) *BotQuery {
 func (_q *BotQuery) Order(o ...bot.OrderOption) *BotQuery {
 	_q.order = append(_q.order, o...)
 	return _q
-}
-
-// QueryVersions chains the current query on the "versions" edge.
-func (_q *BotQuery) QueryVersions() *BotVersionQuery {
-	query := (&BotVersionClient{config: _q.config}).Query()
-	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
-		if err := _q.prepareQuery(ctx); err != nil {
-			return nil, err
-		}
-		selector := _q.sqlQuery(ctx)
-		if err := selector.Err(); err != nil {
-			return nil, err
-		}
-		step := sqlgraph.NewStep(
-			sqlgraph.From(bot.Table, bot.FieldID, selector),
-			sqlgraph.To(botversion.Table, botversion.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, bot.VersionsTable, bot.VersionsColumn),
-		)
-		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
-		return fromU, nil
-	}
-	return query
-}
-
-// QueryGoals chains the current query on the "goals" edge.
-func (_q *BotQuery) QueryGoals() *BotGoalQuery {
-	query := (&BotGoalClient{config: _q.config}).Query()
-	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
-		if err := _q.prepareQuery(ctx); err != nil {
-			return nil, err
-		}
-		selector := _q.sqlQuery(ctx)
-		if err := selector.Err(); err != nil {
-			return nil, err
-		}
-		step := sqlgraph.NewStep(
-			sqlgraph.From(bot.Table, bot.FieldID, selector),
-			sqlgraph.To(botgoal.Table, botgoal.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, bot.GoalsTable, bot.GoalsColumn),
-		)
-		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
-		return fromU, nil
-	}
-	return query
-}
-
-// QueryRuns chains the current query on the "runs" edge.
-func (_q *BotQuery) QueryRuns() *BotRunQuery {
-	query := (&BotRunClient{config: _q.config}).Query()
-	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
-		if err := _q.prepareQuery(ctx); err != nil {
-			return nil, err
-		}
-		selector := _q.sqlQuery(ctx)
-		if err := selector.Err(); err != nil {
-			return nil, err
-		}
-		step := sqlgraph.NewStep(
-			sqlgraph.From(bot.Table, bot.FieldID, selector),
-			sqlgraph.To(botrun.Table, botrun.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, bot.RunsTable, bot.RunsColumn),
-		)
-		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
-		return fromU, nil
-	}
-	return query
-}
-
-// QueryApprovals chains the current query on the "approvals" edge.
-func (_q *BotQuery) QueryApprovals() *BotApprovalQuery {
-	query := (&BotApprovalClient{config: _q.config}).Query()
-	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
-		if err := _q.prepareQuery(ctx); err != nil {
-			return nil, err
-		}
-		selector := _q.sqlQuery(ctx)
-		if err := selector.Err(); err != nil {
-			return nil, err
-		}
-		step := sqlgraph.NewStep(
-			sqlgraph.From(bot.Table, bot.FieldID, selector),
-			sqlgraph.To(botapproval.Table, botapproval.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, bot.ApprovalsTable, bot.ApprovalsColumn),
-		)
-		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
-		return fromU, nil
-	}
-	return query
-}
-
-// QueryOutbox chains the current query on the "outbox" edge.
-func (_q *BotQuery) QueryOutbox() *BotOutboxQuery {
-	query := (&BotOutboxClient{config: _q.config}).Query()
-	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
-		if err := _q.prepareQuery(ctx); err != nil {
-			return nil, err
-		}
-		selector := _q.sqlQuery(ctx)
-		if err := selector.Err(); err != nil {
-			return nil, err
-		}
-		step := sqlgraph.NewStep(
-			sqlgraph.From(bot.Table, bot.FieldID, selector),
-			sqlgraph.To(botoutbox.Table, botoutbox.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, bot.OutboxTable, bot.OutboxColumn),
-		)
-		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
-		return fromU, nil
-	}
-	return query
 }
 
 // First returns the first Bot entity from the query.
@@ -367,75 +246,15 @@ func (_q *BotQuery) Clone() *BotQuery {
 		return nil
 	}
 	return &BotQuery{
-		config:        _q.config,
-		ctx:           _q.ctx.Clone(),
-		order:         append([]bot.OrderOption{}, _q.order...),
-		inters:        append([]Interceptor{}, _q.inters...),
-		predicates:    append([]predicate.Bot{}, _q.predicates...),
-		withVersions:  _q.withVersions.Clone(),
-		withGoals:     _q.withGoals.Clone(),
-		withRuns:      _q.withRuns.Clone(),
-		withApprovals: _q.withApprovals.Clone(),
-		withOutbox:    _q.withOutbox.Clone(),
+		config:     _q.config,
+		ctx:        _q.ctx.Clone(),
+		order:      append([]bot.OrderOption{}, _q.order...),
+		inters:     append([]Interceptor{}, _q.inters...),
+		predicates: append([]predicate.Bot{}, _q.predicates...),
 		// clone intermediate query.
 		sql:  _q.sql.Clone(),
 		path: _q.path,
 	}
-}
-
-// WithVersions tells the query-builder to eager-load the nodes that are connected to
-// the "versions" edge. The optional arguments are used to configure the query builder of the edge.
-func (_q *BotQuery) WithVersions(opts ...func(*BotVersionQuery)) *BotQuery {
-	query := (&BotVersionClient{config: _q.config}).Query()
-	for _, opt := range opts {
-		opt(query)
-	}
-	_q.withVersions = query
-	return _q
-}
-
-// WithGoals tells the query-builder to eager-load the nodes that are connected to
-// the "goals" edge. The optional arguments are used to configure the query builder of the edge.
-func (_q *BotQuery) WithGoals(opts ...func(*BotGoalQuery)) *BotQuery {
-	query := (&BotGoalClient{config: _q.config}).Query()
-	for _, opt := range opts {
-		opt(query)
-	}
-	_q.withGoals = query
-	return _q
-}
-
-// WithRuns tells the query-builder to eager-load the nodes that are connected to
-// the "runs" edge. The optional arguments are used to configure the query builder of the edge.
-func (_q *BotQuery) WithRuns(opts ...func(*BotRunQuery)) *BotQuery {
-	query := (&BotRunClient{config: _q.config}).Query()
-	for _, opt := range opts {
-		opt(query)
-	}
-	_q.withRuns = query
-	return _q
-}
-
-// WithApprovals tells the query-builder to eager-load the nodes that are connected to
-// the "approvals" edge. The optional arguments are used to configure the query builder of the edge.
-func (_q *BotQuery) WithApprovals(opts ...func(*BotApprovalQuery)) *BotQuery {
-	query := (&BotApprovalClient{config: _q.config}).Query()
-	for _, opt := range opts {
-		opt(query)
-	}
-	_q.withApprovals = query
-	return _q
-}
-
-// WithOutbox tells the query-builder to eager-load the nodes that are connected to
-// the "outbox" edge. The optional arguments are used to configure the query builder of the edge.
-func (_q *BotQuery) WithOutbox(opts ...func(*BotOutboxQuery)) *BotQuery {
-	query := (&BotOutboxClient{config: _q.config}).Query()
-	for _, opt := range opts {
-		opt(query)
-	}
-	_q.withOutbox = query
-	return _q
 }
 
 // GroupBy is used to group vertices by one or more fields/columns.
@@ -444,7 +263,7 @@ func (_q *BotQuery) WithOutbox(opts ...func(*BotOutboxQuery)) *BotQuery {
 // Example:
 //
 //	var v []struct {
-//		OwnerID uuid.UUID `json:"owner_id,omitempty"`
+//		OwnerID string `json:"owner_id,omitempty"`
 //		Count int `json:"count,omitempty"`
 //	}
 //
@@ -467,7 +286,7 @@ func (_q *BotQuery) GroupBy(field string, fields ...string) *BotGroupBy {
 // Example:
 //
 //	var v []struct {
-//		OwnerID uuid.UUID `json:"owner_id,omitempty"`
+//		OwnerID string `json:"owner_id,omitempty"`
 //	}
 //
 //	client.Bot.Query().
@@ -514,15 +333,8 @@ func (_q *BotQuery) prepareQuery(ctx context.Context) error {
 
 func (_q *BotQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Bot, error) {
 	var (
-		nodes       = []*Bot{}
-		_spec       = _q.querySpec()
-		loadedTypes = [5]bool{
-			_q.withVersions != nil,
-			_q.withGoals != nil,
-			_q.withRuns != nil,
-			_q.withApprovals != nil,
-			_q.withOutbox != nil,
-		}
+		nodes = []*Bot{}
+		_spec = _q.querySpec()
 	)
 	_spec.ScanValues = func(columns []string) ([]any, error) {
 		return (*Bot).scanValues(nil, columns)
@@ -530,7 +342,6 @@ func (_q *BotQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Bot, err
 	_spec.Assign = func(columns []string, values []any) error {
 		node := &Bot{config: _q.config}
 		nodes = append(nodes, node)
-		node.Edges.loadedTypes = loadedTypes
 		return node.assignValues(columns, values)
 	}
 	for i := range hooks {
@@ -542,193 +353,7 @@ func (_q *BotQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Bot, err
 	if len(nodes) == 0 {
 		return nodes, nil
 	}
-	if query := _q.withVersions; query != nil {
-		if err := _q.loadVersions(ctx, query, nodes,
-			func(n *Bot) { n.Edges.Versions = []*BotVersion{} },
-			func(n *Bot, e *BotVersion) { n.Edges.Versions = append(n.Edges.Versions, e) }); err != nil {
-			return nil, err
-		}
-	}
-	if query := _q.withGoals; query != nil {
-		if err := _q.loadGoals(ctx, query, nodes,
-			func(n *Bot) { n.Edges.Goals = []*BotGoal{} },
-			func(n *Bot, e *BotGoal) { n.Edges.Goals = append(n.Edges.Goals, e) }); err != nil {
-			return nil, err
-		}
-	}
-	if query := _q.withRuns; query != nil {
-		if err := _q.loadRuns(ctx, query, nodes,
-			func(n *Bot) { n.Edges.Runs = []*BotRun{} },
-			func(n *Bot, e *BotRun) { n.Edges.Runs = append(n.Edges.Runs, e) }); err != nil {
-			return nil, err
-		}
-	}
-	if query := _q.withApprovals; query != nil {
-		if err := _q.loadApprovals(ctx, query, nodes,
-			func(n *Bot) { n.Edges.Approvals = []*BotApproval{} },
-			func(n *Bot, e *BotApproval) { n.Edges.Approvals = append(n.Edges.Approvals, e) }); err != nil {
-			return nil, err
-		}
-	}
-	if query := _q.withOutbox; query != nil {
-		if err := _q.loadOutbox(ctx, query, nodes,
-			func(n *Bot) { n.Edges.Outbox = []*BotOutbox{} },
-			func(n *Bot, e *BotOutbox) { n.Edges.Outbox = append(n.Edges.Outbox, e) }); err != nil {
-			return nil, err
-		}
-	}
 	return nodes, nil
-}
-
-func (_q *BotQuery) loadVersions(ctx context.Context, query *BotVersionQuery, nodes []*Bot, init func(*Bot), assign func(*Bot, *BotVersion)) error {
-	fks := make([]driver.Value, 0, len(nodes))
-	nodeids := make(map[uuid.UUID]*Bot)
-	for i := range nodes {
-		fks = append(fks, nodes[i].ID)
-		nodeids[nodes[i].ID] = nodes[i]
-		if init != nil {
-			init(nodes[i])
-		}
-	}
-	if len(query.ctx.Fields) > 0 {
-		query.ctx.AppendFieldOnce(botversion.FieldBotID)
-	}
-	query.Where(predicate.BotVersion(func(s *sql.Selector) {
-		s.Where(sql.InValues(s.C(bot.VersionsColumn), fks...))
-	}))
-	neighbors, err := query.All(ctx)
-	if err != nil {
-		return err
-	}
-	for _, n := range neighbors {
-		fk := n.BotID
-		node, ok := nodeids[fk]
-		if !ok {
-			return fmt.Errorf(`unexpected referenced foreign-key "bot_id" returned %v for node %v`, fk, n.ID)
-		}
-		assign(node, n)
-	}
-	return nil
-}
-func (_q *BotQuery) loadGoals(ctx context.Context, query *BotGoalQuery, nodes []*Bot, init func(*Bot), assign func(*Bot, *BotGoal)) error {
-	fks := make([]driver.Value, 0, len(nodes))
-	nodeids := make(map[uuid.UUID]*Bot)
-	for i := range nodes {
-		fks = append(fks, nodes[i].ID)
-		nodeids[nodes[i].ID] = nodes[i]
-		if init != nil {
-			init(nodes[i])
-		}
-	}
-	if len(query.ctx.Fields) > 0 {
-		query.ctx.AppendFieldOnce(botgoal.FieldBotID)
-	}
-	query.Where(predicate.BotGoal(func(s *sql.Selector) {
-		s.Where(sql.InValues(s.C(bot.GoalsColumn), fks...))
-	}))
-	neighbors, err := query.All(ctx)
-	if err != nil {
-		return err
-	}
-	for _, n := range neighbors {
-		fk := n.BotID
-		node, ok := nodeids[fk]
-		if !ok {
-			return fmt.Errorf(`unexpected referenced foreign-key "bot_id" returned %v for node %v`, fk, n.ID)
-		}
-		assign(node, n)
-	}
-	return nil
-}
-func (_q *BotQuery) loadRuns(ctx context.Context, query *BotRunQuery, nodes []*Bot, init func(*Bot), assign func(*Bot, *BotRun)) error {
-	fks := make([]driver.Value, 0, len(nodes))
-	nodeids := make(map[uuid.UUID]*Bot)
-	for i := range nodes {
-		fks = append(fks, nodes[i].ID)
-		nodeids[nodes[i].ID] = nodes[i]
-		if init != nil {
-			init(nodes[i])
-		}
-	}
-	if len(query.ctx.Fields) > 0 {
-		query.ctx.AppendFieldOnce(botrun.FieldBotID)
-	}
-	query.Where(predicate.BotRun(func(s *sql.Selector) {
-		s.Where(sql.InValues(s.C(bot.RunsColumn), fks...))
-	}))
-	neighbors, err := query.All(ctx)
-	if err != nil {
-		return err
-	}
-	for _, n := range neighbors {
-		fk := n.BotID
-		node, ok := nodeids[fk]
-		if !ok {
-			return fmt.Errorf(`unexpected referenced foreign-key "bot_id" returned %v for node %v`, fk, n.ID)
-		}
-		assign(node, n)
-	}
-	return nil
-}
-func (_q *BotQuery) loadApprovals(ctx context.Context, query *BotApprovalQuery, nodes []*Bot, init func(*Bot), assign func(*Bot, *BotApproval)) error {
-	fks := make([]driver.Value, 0, len(nodes))
-	nodeids := make(map[uuid.UUID]*Bot)
-	for i := range nodes {
-		fks = append(fks, nodes[i].ID)
-		nodeids[nodes[i].ID] = nodes[i]
-		if init != nil {
-			init(nodes[i])
-		}
-	}
-	if len(query.ctx.Fields) > 0 {
-		query.ctx.AppendFieldOnce(botapproval.FieldBotID)
-	}
-	query.Where(predicate.BotApproval(func(s *sql.Selector) {
-		s.Where(sql.InValues(s.C(bot.ApprovalsColumn), fks...))
-	}))
-	neighbors, err := query.All(ctx)
-	if err != nil {
-		return err
-	}
-	for _, n := range neighbors {
-		fk := n.BotID
-		node, ok := nodeids[fk]
-		if !ok {
-			return fmt.Errorf(`unexpected referenced foreign-key "bot_id" returned %v for node %v`, fk, n.ID)
-		}
-		assign(node, n)
-	}
-	return nil
-}
-func (_q *BotQuery) loadOutbox(ctx context.Context, query *BotOutboxQuery, nodes []*Bot, init func(*Bot), assign func(*Bot, *BotOutbox)) error {
-	fks := make([]driver.Value, 0, len(nodes))
-	nodeids := make(map[uuid.UUID]*Bot)
-	for i := range nodes {
-		fks = append(fks, nodes[i].ID)
-		nodeids[nodes[i].ID] = nodes[i]
-		if init != nil {
-			init(nodes[i])
-		}
-	}
-	if len(query.ctx.Fields) > 0 {
-		query.ctx.AppendFieldOnce(botoutbox.FieldBotID)
-	}
-	query.Where(predicate.BotOutbox(func(s *sql.Selector) {
-		s.Where(sql.InValues(s.C(bot.OutboxColumn), fks...))
-	}))
-	neighbors, err := query.All(ctx)
-	if err != nil {
-		return err
-	}
-	for _, n := range neighbors {
-		fk := n.BotID
-		node, ok := nodeids[fk]
-		if !ok {
-			return fmt.Errorf(`unexpected referenced foreign-key "bot_id" returned %v for node %v`, fk, n.ID)
-		}
-		assign(node, n)
-	}
-	return nil
 }
 
 func (_q *BotQuery) sqlCount(ctx context.Context) (int, error) {

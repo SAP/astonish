@@ -12,13 +12,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SAP/astonish/pkg/bot"
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/provider/llmerror"
 	"github.com/SAP/astonish/pkg/store"
-	"github.com/google/uuid"
 	"google.golang.org/adk/agent"
 	"google.golang.org/adk/agent/llmagent"
 	"google.golang.org/adk/model"
@@ -434,13 +432,7 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 
 		var instruction string
 		var promptStateEvent *session.Event
-		if promptBuilder.applyBotPrompt(turnOverrides) {
-			// Bot metadata is invocation-local system context, never a replayed
-			// user event or a stale session-stable prompt from an earlier version.
-			instruction = promptBuilder.Build()
-		} else {
-			instruction, promptStateEvent = stableSystemPrompt(ctx.Session().State(), promptBuilder.Build)
-		}
+		instruction, promptStateEvent = stableSystemPrompt(ctx.Session().State(), promptBuilder.Build)
 		if promptStateEvent != nil && !yield(promptStateEvent, nil) {
 			finishPromptPersistence(context.Canceled)
 			return
@@ -1031,45 +1023,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 
 		// Build BeforeModelCallbacks
 		var beforeModelCallbacks []llmagent.BeforeModelCallback
-		if BotWorkerBoundaryFromContext(ctx) != nil {
-			beforeModelCallbacks = append(beforeModelCallbacks, func(call agent.CallbackContext, req *model.LLMRequest) (*model.LLMResponse, error) {
-				if c.EndModelPreparation != nil {
-					c.EndModelPreparation()
-				}
-				return nil, runBotWorkerBoundary(call, req)
-			})
-		}
-		if progress := bot.ProgressControllerFromContext(ctx); (BotWorkerBoundaryFromContext(ctx) == nil || !BotWorkerBoundaryFromContext(ctx).WorkerOnly) && progress != nil && turnOverrides != nil && turnOverrides.Bot != nil {
-			beforeModelCallbacks = append(beforeModelCallbacks, func(call agent.CallbackContext, req *model.LLMRequest) (*model.LLMResponse, error) {
-				if c.EndModelPreparation != nil {
-					c.EndModelPreparation()
-				}
-				if hook := BotWorkerBoundaryFromContext(call); hook != nil && hook.ControlOnly {
-					return nil, nil
-				}
-				decision, err := progress.Check(call)
-				if err != nil {
-					return nil, err
-				}
-				if decision != nil && req != nil {
-					if decision.Decision == store.BotProgressAskUser {
-						return &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: uuid.NewString(), Name: "ask_user", Args: map[string]any{"kind": "text", "prompt": decision.Question}}}}}}, nil
-					}
-					if decision.Decision == store.BotProgressSynthesize {
-						req.Tools = nil
-						if req.Config != nil {
-							clone := *req.Config
-							clone.Tools = nil
-							clone.ToolConfig = nil
-							req.Config = &clone
-						}
-					}
-					text := "Employee progress decision: " + string(decision.Decision) + "\n" + decision.Summary + "\n" + strings.Join(decision.NextSteps, "\n")
-					req.Contents = append(req.Contents, genai.NewContentFromText(text, "user"))
-				}
-				return nil, nil
-			})
-		}
 		if !promptBuilder.CodeMode {
 			beforeModelCallbacks = append(beforeModelCallbacks, func(_ agent.CallbackContext, req *model.LLMRequest) (*model.LLMResponse, error) {
 				if req != nil {
@@ -1139,20 +1092,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 		// keys and fail with "state key does not exist".
 		// Same pattern as node_llm.go for flow agents.
 		instr := instruction
-		beforeToolCallbacks = botNativeCallbacks(beforeToolCallbacks, func(ctx tool.Context, called tool.Tool, args map[string]any) (tool.Tool, string, map[string]any, error) {
-			if called.Name() == executeToolName {
-				decoded, err := decodeExecuteToolArgs(args)
-				if err != nil {
-					return nil, "", nil, err
-				}
-				resolved, group, err := (deferredToolResolver{index: c.ToolIndex}).resolve(ctx, decoded.Name)
-				if err != nil {
-					return nil, "", nil, err
-				}
-				return resolved, BotToolIdentity(group, resolved.Name()), decoded.Arguments, nil
-			}
-			return called, botExecutableIdentity(called), args, nil
-		})
 		// The guard never executes or replays a tool. Keep it outside the Bot
 		// callback dispatcher so its specialized discovery paths are bounded too.
 		beforeToolCallbacks = append([]llmagent.BeforeToolCallback{func(call tool.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
@@ -1164,29 +1103,19 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 		}}, beforeToolCallbacks...)
 		codeLoop := newCodePlanLoop(ctx)
 		beforeToolCallbacks = append([]llmagent.BeforeToolCallback{codeLoop.beforeTool}, beforeToolCallbacks...)
-		// Keep cooperative cancellation outside botNativeCallbacks. Sealed Employee
-		// orchestration must control the worker without waiting for its effect lane;
-		// all executable/deferred tools still require the permit and policy checks.
-		beforeToolCallbacks = append([]llmagent.BeforeToolCallback{func(call tool.Context, called tool.Tool, _ map[string]any) (map[string]any, error) {
-			return nil, permitBotWorkerTool(call, called)
-		}}, beforeToolCallbacks...)
 		beforeModelCallbacks = append(beforeModelCallbacks, codeLoop.beforeModel)
 		mainThreadTools := append([]tool.Tool(nil), c.Tools...)
 		llmAgent, err := llmagent.New(llmagent.Config{
 			Name:  "chat",
 			Model: effectiveLLM,
 			InstructionProvider: func(_ agent.ReadonlyContext) (string, error) {
-				preparation := context.Context(ctx)
 				if c.BeginModelPreparation != nil {
-					preparation = c.BeginModelPreparation(ctx)
-				}
-				if turnOverrides != nil && turnOverrides.Bot != nil && !promptBuilder.CodeMode {
-					return promptBuilder.BuildBotPrompt(preparation, turnOverrides), nil
+					c.BeginModelPreparation(ctx)
 				}
 				return instr, nil
 			},
 			Tools:                mainThreadTools,
-			Toolsets:             botGuardToolsets(c.Toolsets),
+			Toolsets:             c.Toolsets,
 			BeforeToolCallbacks:  beforeToolCallbacks,
 			BeforeModelCallbacks: beforeModelCallbacks,
 			AfterToolCallbacks: []llmagent.AfterToolCallback{

@@ -35,18 +35,18 @@ func TestLocalSessionFileStorageImmutable(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if err := s.UpdateSessionMeta(id, func(m *SessionMeta) { m.FileStorage.Generation = uuid.NewString() }); !errors.Is(err, store.ErrBotForbidden) {
+	if err := s.UpdateSessionMeta(id, func(m *SessionMeta) { m.FileStorage.Generation = uuid.NewString() }); !errors.Is(err, store.ErrSessionFileForbidden) {
 		t.Fatal(err)
 	}
-	if err := s.UpdateSessionMeta(id, func(m *SessionMeta) { m.FileStorage = nil }); !errors.Is(err, store.ErrBotForbidden) {
+	if err := s.UpdateSessionMeta(id, func(m *SessionMeta) { m.FileStorage = nil }); !errors.Is(err, store.ErrSessionFileForbidden) {
 		t.Fatal(err)
 	}
-	if err := s.AppendEvent(ctx, created.Session, &adksession.Event{Actions: adksession.EventActions{StateDelta: map[string]any{store.FileStorageMetadataKey: b}}}); !errors.Is(err, store.ErrBotForbidden) {
+	if err := s.AppendEvent(ctx, created.Session, &adksession.Event{Actions: adksession.EventActions{StateDelta: map[string]any{store.FileStorageMetadataKey: b}}}); !errors.Is(err, store.ErrSessionFileForbidden) {
 		t.Fatal(err)
 	}
 	req.SessionID = uuid.NewString()
 	req.State = map[string]any{store.FileStorageMetadataKey: b}
-	if _, err := s.Create(ctx, req); !errors.Is(err, store.ErrBotForbidden) {
+	if _, err := s.Create(ctx, req); !errors.Is(err, store.ErrSessionFileForbidden) {
 		t.Fatal(err)
 	}
 	if err := s.AppendEvent(ctx, created.Session, &adksession.Event{ID: "original"}); err != nil {

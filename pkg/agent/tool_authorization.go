@@ -200,7 +200,7 @@ func (p *SessionAuthPolicy) BindCodePlanExecution(ctx context.Context, sessionID
 		return ctx
 	}
 	po := PromptOverridesFromContext(ctx)
-	if po == nil || !po.ApprovedPlanExecution || po.PlanMode || po.GraphPlanMode || po.AskMode || po.Bot != nil {
+	if po == nil || !po.ApprovedPlanExecution || po.PlanMode || po.GraphPlanMode || po.AskMode {
 		return ctx
 	}
 	s := r.Snapshot()
@@ -227,7 +227,7 @@ func (p *SessionAuthPolicy) CodePlanFullAccessAllowed(ctx context.Context, sessi
 	if !ok || b.lease == nil || b.runtime == nil || b.lease.revoked.Load() || b.lease.sessionID != sessionID {
 		return false
 	}
-	if po := PromptOverridesFromContext(ctx); po == nil || !po.ApprovedPlanExecution || po.PlanMode || po.GraphPlanMode || po.AskMode || po.Bot != nil {
+	if po := PromptOverridesFromContext(ctx); po == nil || !po.ApprovedPlanExecution || po.PlanMode || po.GraphPlanMode || po.AskMode {
 		return false
 	}
 	p.mu.Lock()

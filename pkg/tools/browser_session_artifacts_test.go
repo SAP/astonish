@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/SAP/astonish/pkg/common"
 	"image"
 	"image/png"
 	"io"
@@ -17,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/SAP/astonish/pkg/common"
 
 	"github.com/SAP/astonish/pkg/browser"
 	"github.com/go-rod/rod"

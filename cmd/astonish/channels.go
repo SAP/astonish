@@ -13,13 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/daemon"
 	emailPkg "github.com/SAP/astonish/pkg/email"
 	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/charmbracelet/huh"
-	"charm.land/lipgloss/v2"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	slackPkg "github.com/slack-go/slack"

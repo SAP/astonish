@@ -60,18 +60,13 @@ type Principal struct {
 	Roles          []string
 	Scopes         []string
 	Authenticated  bool
-	mandate        *BotMandate
 }
 
 // Validate rejects incomplete or internally inconsistent identities before they
 // are allowed to access tenant-scoped execution resources.
 func (p Principal) Validate() error {
 	if p.Authentication == AuthMethodBotMandate {
-		if err := p.validateMandate(); err != nil {
-			return err
-		}
-	} else if p.mandate != nil {
-		return fmt.Errorf("mandate authentication method changed")
+		return fmt.Errorf("bot mandate authentication is not supported")
 	}
 	if !p.Authenticated {
 		return fmt.Errorf("principal is not authenticated")

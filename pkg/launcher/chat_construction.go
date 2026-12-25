@@ -26,9 +26,7 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/store"
-	"github.com/SAP/astonish/pkg/store/entstore"
 	"github.com/SAP/astonish/pkg/tools"
-	"github.com/google/uuid"
 	adkagent "google.golang.org/adk/agent"
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/runner"
@@ -69,13 +67,10 @@ type ChatRuntimeDependencies struct {
 	// Missing dependencies disable these capabilities in a scoped runtime.
 	// UseScopedEngines explicitly enables request-owned flow/drill engines using
 	// this runtime's guarded catalog and supplied model. No provider discovery.
-	UseScopedEngines bool
-	flowContinuation *scopedChatFlowContinuation
-	FlowRunnerAccess tools.FlowRunnerAccess
-	DrillExecution   *tools.ScopedDrillExecution
-	// DrillBudget is the same shared run budget used by tool/model dispatch.
-	// Bot composition supplies it explicitly; absent budgets fail closed.
-	DrillBudget        execution.RunBudget
+	UseScopedEngines   bool
+	flowContinuation   *scopedChatFlowContinuation
+	FlowRunnerAccess   tools.FlowRunnerAccess
+	DrillExecution     *tools.ScopedDrillExecution
 	KnowledgeRetrieval agent.KnowledgeRetrievalFunc
 	Reflector          *agent.PlatformReflector
 	MCPGroupResolver   func(context.Context, string) *agent.ToolGroup
@@ -163,8 +158,11 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 		}
 		cfg := base
 		cloud := api.IsCodeCloudApp(req.AppName)
+		bot := api.IsBotApp(req.AppName)
 		cfg.AppConfig, cfg.CodeMode, cfg.PlatformMode = req.AppConfig, false, true
 		cfg.CodeMode, cfg.SandboxedCode = cloud, cloud
+		cfg.RetainedSession = bot
+		cfg.ToolGroups = append([]string(nil), req.ToolGroups...)
 		cfg.DebugMode, cfg.AutoApprove = req.Debug, req.AutoApprove
 		cfg.ProviderName, cfg.ModelName = req.ProviderName, req.ModelName
 		cfg.SessionService = req.SessionService
@@ -174,7 +172,7 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 				cfg.WorkspaceDir = "/sandbox"
 			}
 		}
-		if cloud {
+		if cloud || bot {
 			cfg.WorkspaceDir = api.CodeCloudWorkspaceFor(sandbox.BackendKind(cfg.AppConfig.Sandbox.BackendKind()))
 		}
 		r := resources
@@ -208,8 +206,14 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 			}
 		}()
 		hooks := ChatRuntimeHooks{}
-		if cloud {
+		if cloud || bot {
 			hooks.NativeTools = append(hooks.NativeTools, req.NativeTools...)
+		}
+		if req.ToolGroups != nil {
+			allowed := append([]string(nil), req.ToolGroups...)
+			hooks.FinalizeToolView = func(_ context.Context, v ChatToolView) (ChatToolView, error) {
+				return restrictToolViewToGroups(v, allowed), nil
+			}
 		}
 		if turn != nil {
 			r.Pool, bound, hooks.Context = turn.Pool, turn.Context, turn
@@ -232,21 +236,15 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 		if cloud && r.Pool != nil {
 			notices = prepareCodeCloudSandbox(bound, req, r.Pool, r.Backend, cfg.WorkspaceDir)
 		}
+		if bot && r.Pool != nil {
+			notices = prepareRetainedSandbox(bound, req, r.Pool)
+		}
 		r.Prepared, r.LLM = false, req.LLM
 		r.Groups = nil // request MCP/A2A groups come exclusively from Inputs
 		// Studio Chat is owner-personal (matching the API's ResourceScopePersonal
 		// admission), not the daemon's provider/channel mailbox. Never carry a
 		// bootstrap email client or tools into a tenant request.
 		r.EmailTools = nil
-		if r.Backend != nil && r.Pool != nil {
-			r.EmailTools, err = ScopedChatEmailTools(ScopedChatEmailOptions{
-				Inputs: req.Inputs, Scope: chatruntime.ResourceScopePersonal,
-				Backend: r.Backend, Client: sandbox.GetPoolClientFromContext(bound, r.Pool, req.SessionID), SessionID: req.SessionID,
-			})
-			if err != nil {
-				return nil, err
-			}
-		}
 		d := ChatRuntimeDependencies{
 			PlanInitializer: req.PlanInitializer,
 			Inputs:          req.Inputs, Config: &cfg, Resources: &r, LLM: req.LLM, Sessions: req.SessionService,
@@ -386,6 +384,106 @@ func prepareCodeCloudSandbox(ctx context.Context, req api.StudioChatRuntimeReque
 	return nil
 }
 
+// prepareRetainedSandbox keeps a Bot session's container across daemon
+// restarts and waits until it is ready. Failures become notices.
+func prepareRetainedSandbox(ctx context.Context, req api.StudioChatRuntimeRequest, pool sandbox.ToolNodePool) []string {
+	if req.Inputs != nil {
+		routeMCPToolsetsToPool(req.Inputs.RequestToolGroups(), pool)
+	}
+	readyCtx, cancel := context.WithTimeout(ctx, codeCloudReadyTimeout)
+	defer cancel()
+	sandbox.RetainPoolSession(pool, req.SessionID)
+	client := sandbox.GetPoolClientFromContext(ctx, pool, req.SessionID)
+	if err := sandbox.EnsureToolClientReady(readyCtx, client, req.SessionID); err != nil {
+		return []string{"The Bot's computer is not ready yet: " + err.Error()}
+	}
+	return nil
+}
+
+// agentTeamFileTools and agentTeamShellTools map the files and shell tool
+// groups of a team role onto catalog tools.
+var (
+	agentTeamFileTools = map[string]bool{
+		"read_file": true, "write_file": true, "edit_file": true, "load_file": true, "find_files": true,
+		"grep_search": true, "file_tree": true, "read_pdf": true, "filter_json": true, "git_diff_add_line_numbers": true,
+	}
+	agentTeamShellTools = map[string]bool{"shell_command": true}
+	agentTeamCodeTools  = map[string]bool{"repo_map": true, "code_definition": true, "code_references": true, "codegraph_explore": true}
+	// agentTeamBuiltinGroups are catalog groups that are not MCP servers.
+	agentTeamBuiltinGroups = map[string]bool{
+		"core": true, "web": true, "process": true, "browser": true, "credentials": true, "scheduler": true,
+		"slides": true, "email": true, "distill": true, "skill": true, "fleet": true, "sandbox_templates": true,
+		"drill": true, "flows": true, "runtime_extensions": true,
+	}
+)
+
+// restrictToolViewToGroups keeps only the tools a role's tool groups allow
+// (browser, web, files, shell, mcp, memory). Native tools (role_report) stay.
+func restrictToolViewToGroups(v ChatToolView, groups []string) ChatToolView {
+	allow := map[string]bool{}
+	for _, g := range groups {
+		allow[g] = true
+	}
+	keep := func(group, name string) bool {
+		switch {
+		case agentTeamFileTools[name]:
+			return allow["files"]
+		case agentTeamShellTools[name]:
+			return allow["shell"]
+		case strings.HasPrefix(name, "memory_"):
+			return allow["memory"]
+		case agentTeamCodeTools[name]:
+			return allow["code"] || allow["files"]
+		case group == "browser":
+			return allow["browser"]
+		case group == "web":
+			return allow["web"]
+		case group == "process":
+			return allow["shell"]
+		case group != "" && !agentTeamBuiltinGroups[group]:
+			return allow["mcp"]
+		}
+		return false
+	}
+	toolGroup := map[string]string{}
+	for name, g := range v.Groups {
+		if g != nil {
+			for _, t := range g.Tools {
+				if t != nil {
+					toolGroup[t.Name()] = name
+				}
+			}
+		}
+	}
+	out := ChatToolView{NativeTools: v.NativeTools, Direct: v.Direct, Groups: map[string]*agent.ToolGroup{}}
+	for _, t := range v.Tools {
+		if t != nil && keep(toolGroup[t.Name()], t.Name()) {
+			out.Tools = append(out.Tools, t)
+		}
+	}
+	for name, g := range v.Groups {
+		if g == nil {
+			continue
+		}
+		c := *g
+		c.Tools = nil
+		for _, t := range g.Tools {
+			if t != nil && keep(name, t.Name()) {
+				c.Tools = append(c.Tools, t)
+			}
+		}
+		if !agentTeamBuiltinGroups[name] && allow["mcp"] {
+			c.Toolsets = append([]tool.Toolset(nil), g.Toolsets...)
+		} else {
+			c.Toolsets = nil
+		}
+		if len(c.Tools) > 0 || len(c.Toolsets) > 0 {
+			out.Groups[name] = &c
+		}
+	}
+	return out
+}
+
 // prepareScopedChatBrowser owns only the request's CDP connection and handoff.
 // The supplied backend/pool remain borrowed; construction never starts compute.
 func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessionID string, r *ChatCatalogResources, inputs *chatruntime.Inputs) (func(), error) {
@@ -509,13 +607,6 @@ func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessi
 		mgr.Cleanup()
 		return nil, err
 	}
-	for i, candidate := range browserTools {
-		if candidate.Name() == "browser_wait_for" {
-			if runnable, ok := candidate.(botRunnableTool); ok {
-				browserTools[i] = &botBrowserWaitTool{runnable}
-			}
-		}
-	}
 	r.BrowserManager, r.BrowserTools = mgr, browserTools
 	var once sync.Once
 	return func() {
@@ -607,43 +698,21 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 			// Do not erase transport/process handles through the void adapter
 			// before their error-returning joined closer has observed them.
 			browserCleanup = nil
-		} else if admitted, ok := r.Pool.(sandbox.BotComputeRunContextPool); ok {
-			// Bot runs are admitted by the durable executor bridge, not a Chat
-			// turn. Bind browser launches to that admitted run's context; an
-			// unadmitted (legacy) Bot keeps the managed-pool denial.
+		} else if (cfg.CodeMode && cfg.SandboxedCode) || cfg.RetainedSession {
 			owner := sandbox.CanonicalSessionID(r.Pool.GetOrCreate(d.SessionID), d.SessionID)
-			runCtx, finish, runErr := admitted.BotComputeRunContext(ctx, owner)
-			if runErr == nil {
-				if err := r.BrowserManager.BindRun(runCtx, owner); err != nil {
-					finish()
-					return nil, err
-				}
-				closeBrowser := r.BrowserManager.RunCloser(owner)
-				cleanupBrowser := browserCleanup
-				browserCleanup = func() {
-					call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-					defer cancel()
-					_ = closeBrowser(call)
-					finish()
-					cleanupBrowser()
-				}
-			} else if !errors.Is(runErr, sandbox.ErrComputeContainmentUnsupported) && !errors.Is(runErr, sandbox.ErrComputeLifecycleStale) {
-				return nil, runErr
-			} else if cfg.CodeMode && cfg.SandboxedCode {
-				// Code Cloud sessions are not admitted through a Chat compute
-				// turn (they own their container for the session's lifetime),
-				// so bind browser launches to this runtime's request context.
-				if err := r.BrowserManager.BindRun(ctx, owner); err != nil {
-					return nil, err
-				}
-				closeBrowser := r.BrowserManager.RunCloser(owner)
-				cleanupBrowser := browserCleanup
-				browserCleanup = func() {
-					call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-					defer cancel()
-					_ = closeBrowser(call)
-					cleanupBrowser()
-				}
+			// Code Cloud sessions are not admitted through a Chat compute
+			// turn (they own their container for the session's lifetime),
+			// so bind browser launches to this runtime's request context.
+			if err := r.BrowserManager.BindRun(ctx, owner); err != nil {
+				return nil, err
+			}
+			closeBrowser := r.BrowserManager.RunCloser(owner)
+			cleanupBrowser := browserCleanup
+			browserCleanup = func() {
+				call, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				defer cancel()
+				_ = closeBrowser(call)
+				cleanupBrowser()
 			}
 		}
 		delegates = &scopedChatDelegates{pool: r.Pool, browser: r.BrowserManager}
@@ -861,7 +930,7 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 			d.flowContinuation.sessions = nil
 		}
 		binding.flowRunner = ownedFlow
-		injector := newChatDrillInjector(ctx, binding, d.Resources, d.SessionID, d.DrillBudget, redactor)
+		injector := newChatDrillInjector(ctx, binding, d.Resources, d.SessionID, redactor)
 		binding.drillExecution = &tools.ScopedDrillExecution{
 			InjectCredentials: injector,
 			LLM:               adrill.NewLLMProviderFromModel(d.LLM),
@@ -1398,10 +1467,7 @@ func (f *scopedChatFlowRunner) RunFlowFromYAML(ctx context.Context, yaml, _ stri
 // newChatDrillInjector captures only explicitly supplied transport and identity.
 // Every secret read/write revalidates the current bound principal. It never asks a
 // host singleton or fleet plan for missing resources.
-func newChatDrillInjector(owner context.Context, binding *chatRuntimeBinding, resources *ChatCatalogResources, sessionID string, budget execution.RunBudget, redactor *credentials.Redactor) func(tool.Context, *adrill.LoadedSuite) error {
-	if budget == nil {
-		budget = api.BotChatRunBudgetFromContext(owner)
-	}
+func newChatDrillInjector(owner context.Context, binding *chatRuntimeBinding, resources *ChatCatalogResources, sessionID string, redactor *credentials.Redactor) func(tool.Context, *adrill.LoadedSuite) error {
 	principal, hasPrincipal := execution.PrincipalFromContext(owner)
 	var backend sandbox.Backend
 	var pool sandbox.ToolNodePool
@@ -1432,7 +1498,7 @@ func newChatDrillInjector(owner context.Context, binding *chatRuntimeBinding, re
 			}
 			p, ok := execution.PrincipalFromContext(current)
 			if !hasPrincipal || !ok || !reflect.DeepEqual(p, principal) || principal.Validate() != nil || sessionID == "" || invocation.SessionID() != sessionID {
-				return fmt.Errorf("%w: scoped drill credential principal or session mismatch", store.ErrBotForbidden)
+				return fmt.Errorf("%w: scoped drill credential principal or session mismatch", store.ErrSessionFileForbidden)
 			}
 			fresh, done, err := binding.bind(current)
 			defer done()
@@ -1441,10 +1507,7 @@ func newChatDrillInjector(owner context.Context, binding *chatRuntimeBinding, re
 			}
 			p, ok = execution.PrincipalFromContext(fresh)
 			if !ok || !reflect.DeepEqual(p, principal) {
-				return store.ErrBotForbidden
-			}
-			if budget != nil {
-				return budget.Check(fresh)
+				return store.ErrSessionFileForbidden
 			}
 			return nil
 		}
@@ -1453,17 +1516,6 @@ func newChatDrillInjector(owner context.Context, binding *chatRuntimeBinding, re
 			// does not authorize its payload. Hooks may further restrict Bot policy.
 			if auth := binding.hooks.Authorization; auth != nil {
 				if err := auth.Authorize(current, "inject_drill_credentials", action); err != nil {
-					return err
-				}
-			}
-			if _, botRun := execution.BotRunIdentityFromContext(current); botRun || execution.RunPolicyFromContext(current) != nil {
-				if err := agent.AuthorizeBotTool(current, "inject_drill_credentials", action); err != nil {
-					return err
-				}
-				if budget == nil {
-					return fmt.Errorf("%w: scoped drill injection budget unavailable", store.ErrBotUnsupported)
-				}
-				if err := budget.ReserveTool(current, "inject_drill_credentials"); err != nil {
 					return err
 				}
 			}
@@ -1507,11 +1559,7 @@ func (e *scopedChatDrillExecutor) Execute(ctx context.Context, name string, args
 		if t.Name() == name {
 			// This is a fresh child invocation, not the outer run_drill leaf.
 			// Preserve owner/policy/budget, but never reuse its one-shot approval.
-			child := agent.WithoutBotInvocationHandoff(botDrillStepContext{Context: e.invocation, step: ctx})
-			child, err := api.CapturedDrillChildContext(child, name, args)
-			if err != nil {
-				return nil, err
-			}
+			child := drillStepContext{Context: e.invocation, step: ctx}
 			return t.(chatRuntimeRunnable).Run(chatRuntimeToolContext{Context: e.invocation, bound: child}, args)
 		}
 	}
@@ -1543,7 +1591,6 @@ type scopedChatPlan struct {
 	sessionID, userID, appName, workspace string
 	binding                               *chatRuntimeBinding
 	runtime                               *agent.PlanRuntime
-	prepared                              *scopedPreparedPlan
 	transportOwned                        bool
 	invocation                            tool.Context
 }
@@ -1576,10 +1623,6 @@ func (p *scopedChatPlan) run(ctx tool.Context, executable chatRuntimeRunnable, a
 			return nil, err
 		}
 		options := agent.PlanRuntimeOptions{Workspace: p.workspace, Verify: p.verify, CommitSnapshot: p.commit}
-		if prepared := api.BotPreparedPlanSessionFromContext(ctx); prepared != nil {
-			p.prepared = &scopedPreparedPlan{session: prepared}
-			options.PrepareOperation = p.prepareOperation
-		}
 		p.runtime = agent.NewPlanRuntime(nil, options)
 		if value, err := sess.Session.State().Get(agent.PlanSnapshotStateKey); err == nil && value != nil {
 			raw, err := json.Marshal(value)
@@ -1589,15 +1632,6 @@ func (p *scopedChatPlan) run(ctx tool.Context, executable chatRuntimeRunnable, a
 				return nil, fmt.Errorf("invalid durable plan snapshot")
 			}
 			p.runtime = agent.NewPlanRuntimeFromSnapshot(snapshot, options)
-		}
-		if len(p.runtime.Snapshot().Steps) > 0 {
-			approvalRuntime := agent.NewPlanRuntimeFromSnapshot(p.runtime.Snapshot(), agent.PlanRuntimeOptions{CommitSnapshot: func(next agent.PlanSnapshot) error {
-				return p.sessions.AppendEvent(ctx, sess.Session, &session.Event{ID: fmt.Sprintf("plan-consent-%s-%d", next.PlanID, next.Sequence), Author: "system", Timestamp: time.Now(), Actions: session.EventActions{StateDelta: map[string]any{agent.PlanSnapshotStateKey: next}}})
-			}})
-			if err := api.ApproveBotDefinitionPlan(ctx, approvalRuntime); err != nil {
-				return nil, err
-			}
-			p.runtime = agent.NewPlanRuntimeFromSnapshot(approvalRuntime.Snapshot(), options)
 		}
 	}
 	bound := agent.WithPlanRuntime(ctx, p.runtime)
@@ -1613,11 +1647,6 @@ func (p *scopedChatPlan) run(ctx tool.Context, executable chatRuntimeRunnable, a
 		}
 		out["snapshot"] = p.runtime.Snapshot()
 	}
-	if err == nil && executable.Name() == "announce_plan" && out["status"] == "ok" && p.prepared != nil {
-		if err = p.prepared.session.CaptureDefinition(ctx, p.runtime.Snapshot()); err != nil {
-			return nil, err
-		}
-	}
 	return out, err
 }
 
@@ -1630,26 +1659,10 @@ func (p *scopedChatPlan) call(name string, args map[string]any) (map[string]any,
 	}
 	// Persistence and verification are distinct actions, not replays of the
 	// already-consumed announce/update handoff. Keep policy and all live guards.
-	bound := agent.WithoutBotInvocationHandoff(p.invocation)
-	if p.prepared != nil {
-		_, private := agent.BotPrivateWorkerExecution(p.invocation)
-		if _, interactive := execution.BotTurnAuthorizerFromContext(p.invocation); !interactive || private {
-			bound = context.WithValue(bound, preparedPlanLeafKey{}, p)
-		}
-	}
-	invocation := chatRuntimeToolContext{Context: p.invocation, bound: bound}
+	invocation := chatRuntimeToolContext{Context: p.invocation, bound: p.invocation}
 	return executable.Run(invocation, args)
 }
 func (p *scopedChatPlan) verify(command string) (int, string, error) {
-	if p.prepared != nil {
-		if _, interactive := execution.BotTurnAuthorizerFromContext(p.invocation); interactive {
-			if _, private := agent.BotPrivateWorkerExecution(p.invocation); !private {
-				if err := p.changePrepared(store.BotPreparedPlanChange{Stage: store.BotPlanDispatchStarted, DispatchID: uuid.New()}); err != nil {
-					return -1, "", err
-				}
-			}
-		}
-	}
 	out, err := p.call("shell_command", map[string]any{"command": command, "working_dir": p.workspace, "timeout": 600, "background": false})
 	if err != nil {
 		return -1, "", err
@@ -1676,9 +1689,6 @@ func (p *scopedChatPlan) commit(snapshot agent.PlanSnapshot) error {
 	ctx := p.invocation
 	if ctx == nil {
 		return fmt.Errorf("scoped plan requires live invocation")
-	}
-	if p.prepared != nil {
-		return p.commitPrepared(snapshot)
 	}
 	markdown := agent.NewPlanState(snapshot.Goal, snapshot.Document, snapshot.Steps).RenderMarkdown()
 	out, err := p.call("write_file", map[string]any{"path": path.Join(p.workspace, "PLAN.md"), "content": markdown})
@@ -1855,14 +1865,6 @@ func (b *chatRuntimeBinding) bind(ctx context.Context) (context.Context, func(),
 	// The handlers receive the final guarded catalog on the current invocation.
 	ctx = tools.WithFlowRunnerContext(ctx, b.flowRunner)
 	ctx = tools.WithDrillExecutionContext(ctx, b.drillExecution)
-	if snapshot, err := api.CapturedDrillForInvocation(ctx); err != nil {
-		release()
-		return nil, noop, err
-	} else if snapshot != nil && b.drillExecution != nil {
-		deps := *b.drillExecution
-		deps.CapturedSuite = snapshot.Suite
-		ctx = tools.WithDrillExecutionContext(ctx, &deps)
-	}
 	if planBound {
 		ctx = agent.WithPlanRuntime(ctx, planRuntime)
 	}
@@ -1923,19 +1925,7 @@ func (t *chatRuntimeTool) Run(ctx tool.Context, args any) (result map[string]any
 	if err != nil {
 		return nil, err
 	}
-	if marker := ctx.Value(preparedPlanLeafKey{}); marker != nil {
-		bound = context.WithValue(bound, preparedPlanLeafKey{}, marker)
-	}
 	c := chatRuntimeToolContext{Context: ctx, bound: bound}
-	if t.binding.plan != nil && ctx.Value(preparedPlanLeafKey{}) == nil {
-		if prepared := api.BotPreparedPlanSessionFromContext(c); prepared != nil && prepared.Resume != nil {
-			record, err := prepared.ClaimResume(t.Name(), args)
-			if err != nil {
-				return nil, err
-			}
-			return t.binding.plan.run(c, preparedResumeExecutable{chatRuntimeRunnable: t.chatRuntimeRunnable, p: t.binding.plan, record: record}, args)
-		}
-	}
 	if auth := t.binding.hooks.Authorization; auth != nil {
 		if err = auth.Authorize(c, t.Name(), args); err != nil {
 			return nil, err
@@ -1992,8 +1982,6 @@ type chatRuntimeToolset struct {
 	tool.Toolset
 	binding *chatRuntimeBinding
 }
-
-func (s *chatRuntimeToolset) BotMetadataOnly() bool { return agent.IsBotMetadataOnlyToolset(s.Toolset) }
 
 func (s *chatRuntimeToolset) Tools(ctx adkagent.ReadonlyContext) ([]tool.Tool, error) {
 	if ctx == nil {
@@ -2193,21 +2181,8 @@ type chatConstructionObserverKey struct{}
 func WithChatConstructionObserver(ctx context.Context, observe func()) context.Context {
 	return context.WithValue(ctx, chatConstructionObserverKey{}, observe)
 }
-func copyChatConstructionObserver(dst, src context.Context) context.Context {
-	if f, ok := src.Value(chatDeclarationObserverKey{}).(func(string, bool)); ok {
-		dst = WithChatDeclarationObserver(dst, f)
-	}
-	if f, ok := src.Value(chatConstructionObserverKey{}).(func()); ok {
-		return WithChatConstructionObserver(dst, f)
-	}
-	return dst
-}
-
-// ChatCounterIndexBuild reserves the construction adapter's payload-free counter.
-const ChatCounterIndexBuild entstore.BotExecutionCounter = 7
 
 func observeChatIndexBuild(ctx context.Context) {
-	entstore.ObserveBotExecutionCount(ctx, ChatCounterIndexBuild, 0, 1)
 	if f, ok := ctx.Value(chatConstructionObserverKey{}).(func()); ok {
 		f()
 	}

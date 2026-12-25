@@ -251,9 +251,9 @@ func botDeliverMessage(ctx context.Context, env *codeProcessEnv, run *process.Ru
 }
 
 // botDeliveredFiles lists the files the user receives with a delivery: the
-// artifacts of the latest done report per item (what a role produced for the
-// user), as workspace paths, minus those the Employee's summary already
-// links. Working documents (report docs: QC records, ledgers, notes) stay on
+// artifacts of the latest done report per item finished since the previous
+// delivery (what a role produced for the user), as workspace paths, minus
+// those the Employee's summary already links. Working documents (report docs: QC records, ledgers, notes) stay on
 // disk and in the Files tab; they are not linked.
 func botDeliveredFiles(run *process.Run, summary string) []string {
 	latest := map[string]*process.Report{}
@@ -270,7 +270,7 @@ func botDeliveredFiles(run *process.Run, summary string) []string {
 	seen := map[string]bool{}
 	for _, it := range run.Items {
 		rep := latest[it.ID]
-		if rep == nil {
+		if rep == nil || (it.DoneSeq > 0 && it.DoneSeq <= run.DeliveredSeq) {
 			continue
 		}
 		for _, a := range rep.Artifacts {

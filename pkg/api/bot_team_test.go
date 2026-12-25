@@ -701,3 +701,39 @@ func TestBotDeliveredFilesOnlyUnlinkedArtifacts(t *testing.T) {
 		t.Fatalf("without links in the summary both artifacts are listed: %v", all)
 	}
 }
+
+// A second delivery (Stage 2 after an approval gate) links only what was
+// finished since the first delivery, never Stage 1's files again.
+func TestBotDeliveredFilesSkipAlreadyDelivered(t *testing.T) {
+	p, err := process.Builtin("assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	run := process.NewRun(p, "run-1", "video", "bot", nil, "outputs", now)
+	finish := func(title, artifact string) {
+		it, _ := run.CreateItem("TASK", title, "", "generalist", "", now)
+		h, _ := run.Assign("generalist", []string{it.ID}, "do it", now)
+		_ = run.StartHandoff(h.ID, now)
+		a := run.Handoff(h.ID).Attempt
+		if err := run.SubmitReport(h.ID, a, process.Report{Status: process.ReportDone, Summary: "ok", Artifacts: []process.ArtifactRef{{Name: artifact}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := run.FinishHandoff(h.ID, a, "", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finish("Stage 1", "gpt-ada/gpt-ada.narration.txt")
+	run.DeliverRequested = true
+	if err := run.MarkDelivered("", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Reopen(); err != nil {
+		t.Fatal(err)
+	}
+	run.Status = process.RunRunning
+	finish("Stage 2", "gpt-ada/gpt-ada.script.json")
+	if got := botDeliveredFiles(run, ""); len(got) != 1 || got[0] != "outputs/gpt-ada/gpt-ada.script.json" {
+		t.Fatalf("second delivery files = %v", got)
+	}
+}

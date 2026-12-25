@@ -129,6 +129,9 @@ type Run struct {
 	Prior map[KindID]bool `json:"prior,omitempty"`
 	// DoneSeq orders item completions (for review-after-work checks).
 	DoneSeq int `json:"doneSeq"`
+	// DeliveredSeq is the DoneSeq covered by the last delivery: items done
+	// at or before it were already delivered.
+	DeliveredSeq int `json:"deliveredSeq,omitempty"`
 
 	Delivered        bool        `json:"delivered,omitempty"`
 	DeliverRequested bool        `json:"deliverRequested,omitempty"`
@@ -571,6 +574,7 @@ func (r *Run) MarkDelivered(prURL string, now time.Time) error {
 	}
 	r.Delivered = true
 	r.DeliverRequested = false
+	r.DeliveredSeq = r.DoneSeq
 	r.Status = RunDelivered
 	t := now
 	r.FinishedAt = &t

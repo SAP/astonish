@@ -52,26 +52,6 @@ func TestRestrictToolViewKeepsConfiguredSearchForWeb(t *testing.T) {
 	}
 }
 
-func TestAgentTeamCompactionWindow(t *testing.T) {
-	const big = 1_000_000
-	cases := []struct {
-		name string
-		cfg  ChatFactoryConfig
-		in   int
-		want int
-	}{
-		{"plain chat keeps model window", ChatFactoryConfig{}, big, big},
-		{"bot session capped", ChatFactoryConfig{RetainedSession: true}, big, agentTeamCompactionWindow},
-		{"role turn capped", ChatFactoryConfig{OwnerSessionID: "main"}, big, agentTeamCompactionWindow},
-		{"small window untouched", ChatFactoryConfig{RetainedSession: true}, 128_000, 128_000},
-	}
-	for _, c := range cases {
-		if got := agentTeamCompactionWindowFor(c.cfg, c.in); got != c.want {
-			t.Errorf("%s: got %d, want %d", c.name, got, c.want)
-		}
-	}
-}
-
 func TestHasToolDiscovery(t *testing.T) {
 	if hasToolDiscovery([]tool.Tool{teamTestTool(t, "read_file")}) {
 		t.Fatal("no discovery tool present")

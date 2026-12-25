@@ -16,8 +16,9 @@ import (
 
 // FindFilesArgs defines arguments for the find_files tool
 type FindFilesArgs struct {
-	Pattern    string `json:"pattern" jsonschema:"Filename pattern to match (supports glob: *.go, test_*.py, src/**/*.ts)"`
+	Pattern    string `json:"pattern,omitempty" jsonschema:"Filename pattern to match (supports glob: *.go, test_*.py, src/**/*.ts). Default: * (everything)."`
 	SearchPath string `json:"search_path,omitempty" jsonschema:"Directory to search from (default: current dir)"`
+	Path       string `json:"path,omitempty" jsonschema:"Alias of search_path"`
 	MaxResults int    `json:"max_results,omitempty" jsonschema:"Maximum results to return (default: 100)"`
 	SortBy     string `json:"sort_by,omitempty" jsonschema:"Sort order: 'path' (default) or 'mtime' (newest first)"`
 	Recursive  bool   `json:"recursive,omitempty" jsonschema:"Descend into subdirectories (default false: list only the immediate children of search_path, like 'ls'). A pattern containing '/' or '**' forces recursion regardless of this flag."`
@@ -47,6 +48,12 @@ func FindFiles(ctx tool.Context, args FindFilesArgs) (FindFilesResult, error) {
 		maxResults = 100
 	}
 
+	if strings.TrimSpace(args.Pattern) == "" {
+		args.Pattern = "*"
+	}
+	if strings.TrimSpace(args.SearchPath) == "" {
+		args.SearchPath = args.Path
+	}
 	searchPath := args.SearchPath
 	if searchPath == "" {
 		cwd, err := os.Getwd()

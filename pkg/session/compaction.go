@@ -2,6 +2,9 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -74,7 +77,25 @@ type Compactor struct {
 	// session so the next model step does not rebuild the pre-compaction
 	// transcript (the 8k→190k thrash). Optional; nil = in-memory-only compact.
 	persistCompacted func(ctx context.Context, sessionID string, compacted []*genai.Content) error
+
+	// sticky remembers, per session, the history prefix a model-call
+	// compaction already replaced and the summary that replaced it. Without a
+	// persistence hook the session store keeps the full history, so ADK sends
+	// it again on the next step; reusing the summary keeps every step after a
+	// compaction in full instead of re-summarizing on every model call.
+	sticky map[string]*stickyCompaction
 }
+
+// stickyCompaction is a compacted history prefix: contents[:prefixLen] of the
+// full history (identified by prefixHash) is replaced by head.
+type stickyCompaction struct {
+	prefixLen  int
+	prefixHash string
+	head       []*genai.Content
+}
+
+// maxStickySessions bounds the per-session sticky map of a shared compactor.
+const maxStickySessions = 64
 
 // SetOnCompaction registers a callback invoked after a real compaction, with the
 // before/after estimated token counts. Thread-safe. Pass nil to clear.
@@ -291,8 +312,16 @@ func (c *Compactor) CompactContents(ctx context.Context, contents []*genai.Conte
 }
 
 func (c *Compactor) compactContentsWithReservedTokens(ctx context.Context, contents []*genai.Content, reservedTokens int) ([]*genai.Content, error) {
+	out, _, err := c.compactContentsSplit(ctx, contents, reservedTokens)
+	return out, err
+}
+
+// compactContentsSplit is compactContentsWithReservedTokens that also returns
+// the split index: contents[:split] were summarized, contents[split:] are the
+// unchanged tail of the result. split is 0 when nothing was compacted.
+func (c *Compactor) compactContentsSplit(ctx context.Context, contents []*genai.Content, reservedTokens int) ([]*genai.Content, int, error) {
 	if len(contents) <= c.PreserveRecent {
-		return contents, nil // nothing to compact
+		return contents, 0, nil // nothing to compact
 	}
 
 	preserve := c.PreserveRecent
@@ -401,7 +430,7 @@ func (c *Compactor) compactContentsWithReservedTokens(ctx context.Context, conte
 		hook(beforeTokens, afterTokens)
 	}
 
-	return result, nil
+	return result, splitIdx, nil
 }
 
 // planFilePointer returns a pointer instruction if a per-session plan file is
@@ -726,6 +755,15 @@ func (c *Compactor) BeforeModelCallbackWithReservedTokens(reservedTokens int) ll
 			return nil, nil // proceed normally
 		}
 
+		c.mu.Lock()
+		persist := c.persistCompacted
+		c.mu.Unlock()
+		if persist == nil {
+			// The session store keeps the full history: reuse an earlier
+			// compaction of the same prefix instead of summarizing again.
+			return c.stickyCompact(ctx, req, reservedTokens)
+		}
+
 		if !c.shouldCompactWithReservedTokens(req.Contents, reservedTokens) {
 			return nil, nil // under threshold, proceed normally
 		}
@@ -744,10 +782,7 @@ func (c *Compactor) BeforeModelCallbackWithReservedTokens(reservedTokens int) ll
 		}
 
 		// Persist so the next model step does not rebuild the full history.
-		c.mu.Lock()
-		persist := c.persistCompacted
-		c.mu.Unlock()
-		if persist != nil && ctx != nil {
+		if ctx != nil {
 			if sid := ctx.SessionID(); sid != "" {
 				if pErr := persist(ctx, sid, compacted); pErr != nil {
 					slog.Warn("failed to persist compaction into session",
@@ -760,6 +795,76 @@ func (c *Compactor) BeforeModelCallbackWithReservedTokens(reservedTokens int) ll
 		req.Contents = compacted
 		return nil, nil // proceed with compacted contents
 	}
+}
+
+// stickyCompact applies an earlier compaction of this session's history
+// prefix, then compacts again only when the result is over the threshold.
+// The summarizer therefore runs once per threshold crossing, and the steps
+// after a compaction reach the model in full.
+func (c *Compactor) stickyCompact(ctx adkagent.CallbackContext, req *model.LLMRequest, reservedTokens int) (*model.LLMResponse, error) {
+	key := ""
+	if ctx != nil {
+		key = ctx.SessionID()
+	}
+	full := req.Contents
+	c.mu.Lock()
+	st := c.sticky[key]
+	c.mu.Unlock()
+
+	var head []*genai.Content
+	offset := 0
+	if st != nil && len(full) >= st.prefixLen && contentsHash(full[:st.prefixLen]) == st.prefixHash {
+		head, offset = st.head, st.prefixLen
+	}
+	work := full
+	if head != nil {
+		work = make([]*genai.Content, 0, len(head)+len(full)-offset)
+		work = append(work, head...)
+		work = append(work, full[offset:]...)
+	}
+	if !c.shouldCompactWithReservedTokens(work, reservedTokens) {
+		if head != nil {
+			req.Contents = work
+		}
+		return nil, nil
+	}
+	if c.DebugMode {
+		slog.Debug("compactor threshold exceeded, compacting", "component", "compactor",
+			"tokens", EstimateTokens(work), "window", c.ContextWindow, "reused_prefix", offset)
+	}
+	compacted, split, err := c.compactContentsSplit(ctx, work, reservedTokens)
+	if err != nil || split == 0 {
+		if err != nil {
+			slog.Debug("compaction failed", "component", "compactor", "error", err)
+		}
+		if head != nil {
+			req.Contents = work
+		}
+		return nil, nil
+	}
+	// work[tailStart:] is the unchanged tail of compacted; everything before
+	// it in compacted is the new head, replacing full[:consumed].
+	tailStart := max(split, len(head))
+	newHead := append([]*genai.Content(nil), compacted[:len(compacted)-(len(work)-tailStart)]...)
+	consumed := offset + tailStart - len(head)
+	c.mu.Lock()
+	if c.sticky == nil || len(c.sticky) >= maxStickySessions {
+		c.sticky = map[string]*stickyCompaction{}
+	}
+	c.sticky[key] = &stickyCompaction{prefixLen: consumed, prefixHash: contentsHash(full[:consumed]), head: newHead}
+	c.mu.Unlock()
+	req.Contents = compacted
+	return nil, nil
+}
+
+// contentsHash identifies a history prefix by its serialized contents.
+func contentsHash(contents []*genai.Content) string {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	for _, c := range contents {
+		_ = enc.Encode(c)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // ContentsToSessionEvents converts compacted genai contents into ADK session

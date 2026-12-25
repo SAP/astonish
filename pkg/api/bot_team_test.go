@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -638,5 +639,32 @@ func TestBotOrchestratorMessageShowsUnmetAndFiles(t *testing.T) {
 		if !strings.Contains(msg, want) {
 			t.Errorf("team update missing %q:\n%s", want, msg)
 		}
+	}
+}
+
+func TestBotProposeRoleHintMatchesAskUserSchema(t *testing.T) {
+	src, err := os.ReadFile("bot_team_tools.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	i := strings.Index(s, "ask_user{")
+	if i < 0 {
+		t.Fatal("team_propose_role hint must show the exact ask_user call")
+	}
+	end := strings.Index(s[i:], "`")
+	var call struct {
+		Kind    string `json:"kind"`
+		Prompt  string `json:"prompt"`
+		Options []struct {
+			ID    string `json:"id"`
+			Label string `json:"label"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal([]byte(s[i+len("ask_user"):i+end]), &call); err != nil {
+		t.Fatalf("hint is not valid ask_user JSON: %v", err)
+	}
+	if call.Kind != "select" || call.Prompt == "" || len(call.Options) != 3 || call.Options[0].ID != "approve" || call.Options[0].Label != "Approve" {
+		t.Fatalf("hint does not match the ask_user schema: %+v", call)
 	}
 }

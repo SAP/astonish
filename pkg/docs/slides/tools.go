@@ -1778,7 +1778,8 @@ type AskUserOption struct {
 type AskUserArgs struct {
 	Kind              string             `json:"kind" jsonschema:"'yesno' for Yes/No, 'select' for one choice, or 'text' for free text (1-4096 Unicode code points)."`
 	AllowCustomAnswer *bool              `json:"allow_custom_answer,omitempty" jsonschema:"Only for select: allow custom text in addition to listed choices. Omit to require a listed option."`
-	Prompt            string             `json:"prompt" jsonschema:"The question to show the user (one clear sentence)."`
+	Prompt            string             `json:"prompt,omitempty" jsonschema:"The question to show the user (one clear sentence). Required (or pass it as question)."`
+	Question          string             `json:"question,omitempty" jsonschema:"Alias of prompt."`
 	Options           []AskUserOption    `json:"options,omitempty" jsonschema:"For kind='select': the choices. Omit for 'yesno'. When slidesTemplate is set you may omit options entirely to auto-generate one option per template variant."`
 	Thumbnails        []AskUserThumbnail `json:"thumbnails,omitempty" jsonschema:"Optional per-option thumbnails (match by optionId) for a visual picker. Usually unnecessary for slides — prefer slidesTemplate below, which attaches live variant previews automatically."`
 	// Slides convenience: for a slide-variant picker, set slidesTemplate (and
@@ -1834,6 +1835,9 @@ func askUser(ctx context.Context, args AskUserArgs) (AskUserResult, error) {
 		return AskUserResult{}, fmt.Errorf("allow_custom_answer is only valid for select")
 	}
 	prompt := strings.TrimSpace(args.Prompt)
+	if prompt == "" {
+		prompt = strings.TrimSpace(args.Question)
+	}
 	if prompt == "" {
 		return AskUserResult{}, fmt.Errorf("prompt is required")
 	}

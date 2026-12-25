@@ -89,10 +89,13 @@ func (r *Request) SystemText() string {
 	return ""
 }
 
-// ApplyPromptCache adds at most three Anthropic prompt-cache breakpoints: the
-// last tool definition, the system prompt, and the last block of the last user
-// message. Slices that are modified are copied so the caller's data is not
-// aliased.
+// ApplyPromptCache adds at most four Anthropic prompt-cache breakpoints: the
+// last tool definition, the system prompt, and the last block of each of the
+// last two messages. Marking the second-to-last message keeps the history
+// cacheable when a request ends with a per-call suffix (retrieved knowledge,
+// runtime guidance): the next call finds the previous history breakpoint at
+// the same position. Slices that are modified are copied so the caller's
+// data is not aliased.
 func ApplyPromptCache(r *Request) {
 	if r == nil {
 		return
@@ -114,29 +117,42 @@ func ApplyPromptCache(r *Request) {
 			r.System = blocks
 		}
 	}
-	for i := len(r.Messages) - 1; i >= 0; i-- {
-		if r.Messages[i].Role != "user" {
-			continue
-		}
-		var blocks []ContentBlock
-		switch content := r.Messages[i].Content.(type) {
-		case string:
-			if content == "" {
-				return
-			}
-			blocks = []ContentBlock{{Type: "text", Text: content}}
-		case []ContentBlock:
-			if len(content) == 0 {
-				return
-			}
-			blocks = append([]ContentBlock(nil), content...)
-		default:
-			return
-		}
-		blocks[len(blocks)-1].CacheControl = EphemeralCache
-		r.Messages[i].Content = blocks
+	if len(r.Messages) == 0 {
 		return
 	}
+	msgs := append([]Message(nil), r.Messages...)
+	for i := len(msgs) - 1; i >= 0 && i >= len(msgs)-2; i-- {
+		if blocks, ok := markLastBlock(msgs[i].Content); ok {
+			msgs[i].Content = blocks
+		}
+	}
+	r.Messages = msgs
+}
+
+// markLastBlock returns content as blocks with a cache breakpoint on the last
+// block, or false when the content has no block that can carry one.
+func markLastBlock(content any) ([]ContentBlock, bool) {
+	var blocks []ContentBlock
+	switch c := content.(type) {
+	case string:
+		if c == "" {
+			return nil, false
+		}
+		blocks = []ContentBlock{{Type: "text", Text: c}}
+	case []ContentBlock:
+		if len(c) == 0 {
+			return nil, false
+		}
+		blocks = append([]ContentBlock(nil), c...)
+	default:
+		return nil, false
+	}
+	last := &blocks[len(blocks)-1]
+	if last.Type == "text" && last.Text == "" {
+		return nil, false
+	}
+	last.CacheControl = EphemeralCache
+	return blocks, true
 }
 
 // ImageSource represents the source data for image/document content blocks in Bedrock.

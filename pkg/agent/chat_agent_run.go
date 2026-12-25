@@ -383,6 +383,14 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 				promptBuilder.WebExtractToolName = po.WebExtractToolName
 			}
 		}
+		// Advertise configured web tools only when this turn can reach them:
+		// a role turn without the mcp group cannot call an MCP extract tool.
+		if promptBuilder.WebExtractAvailable && !c.webToolReachable(promptBuilder.WebExtractToolName, promptOverrides) {
+			promptBuilder.WebExtractAvailable = false
+		}
+		if promptBuilder.WebSearchAvailable && !c.webToolReachable(promptBuilder.WebSearchToolName, promptOverrides) {
+			promptBuilder.WebSearchAvailable = false
+		}
 
 		// Live-surface / failed-fix follow-ups: inject even if the model skipped
 		// skill_lookup. Plan-mode SessionContext is preserved and prepended.
@@ -1447,4 +1455,34 @@ func extractRunDrillArtifactPaths(output map[string]any) []string {
 		add(p)
 	}
 	return out
+}
+
+// webToolReachable reports whether a configured web tool can be called this
+// turn: it is a direct or per-request tool, it is in the tool index, or MCP
+// toolsets (which resolve lazily) are attached. Unknown names stay reachable
+// when there is nothing to check them against.
+func (c *ChatAgent) webToolReachable(name string, po *PromptOverrides) bool {
+	if name == "" || len(c.Toolsets) > 0 || (c.ToolIndex == nil && len(c.Tools) == 0) {
+		return true
+	}
+	norm := strings.ReplaceAll(name, "-", "_")
+	match := func(t tool.Tool) bool {
+		return t != nil && (t.Name() == name || t.Name() == norm)
+	}
+	for _, t := range c.Tools {
+		if match(t) {
+			return true
+		}
+	}
+	if po != nil {
+		for _, t := range po.AdditionalTools {
+			if match(t) {
+				return true
+			}
+		}
+	}
+	if c.ToolIndex != nil && (c.ToolIndex.GetToolEntry(name) != nil || c.ToolIndex.GetToolEntry(norm) != nil) {
+		return true
+	}
+	return false
 }

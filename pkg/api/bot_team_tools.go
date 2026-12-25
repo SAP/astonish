@@ -258,7 +258,7 @@ func botManageTools(t *botTeam) []tool.Tool {
 			return map[string]any{"ok": false, "refused": true, "reason": err.Error()}, nil
 		}
 		return map[string]any{"ok": true, "proposal": p.ID, "role": p.Role.ID,
-			"next": "Ask the user now with ask_user (kind select, options Approve, Change, Skip), then end your turn."}, nil
+			"next": `Ask the user now, then end your turn: ask_user{"kind":"select","prompt":"<your question>","options":[{"id":"approve","label":"Approve"},{"id":"change","label":"Change"},{"id":"skip","label":"Skip"}]}`}, nil
 	}))
 	add(functiontool.New(functiontool.Config{
 		Name:        "team_apply_proposal",

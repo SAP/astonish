@@ -435,8 +435,8 @@ func TestApplyPromptCacheMarksToolsSystemLastUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(string(data), `"cache_control"`); got != 3 {
-		t.Fatalf("cache_control count = %d, want 3: %s", got, data)
+	if got := strings.Count(string(data), `"cache_control"`); got != 4 {
+		t.Fatalf("cache_control count = %d, want 4 (tools, system, last two messages): %s", got, data)
 	}
 	var wire struct {
 		System   []map[string]any `json:"system"`
@@ -484,8 +484,8 @@ func TestApplyPromptCacheNoToolsNoSystem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(string(data), `"cache_control"`); got != 1 {
-		t.Fatalf("cache_control count = %d, want 1: %s", got, data)
+	if got := strings.Count(string(data), `"cache_control"`); got != 2 {
+		t.Fatalf("cache_control count = %d, want 2 (last two messages): %s", got, data)
 	}
 	if strings.Contains(string(data), `"system"`) || strings.Contains(string(data), `"tools"`) {
 		t.Fatalf("unexpected system/tools: %s", data)
@@ -493,8 +493,8 @@ func TestApplyPromptCacheNoToolsNoSystem(t *testing.T) {
 	if bedrockReq.SystemText() != "" {
 		t.Fatalf("SystemText = %q", bedrockReq.SystemText())
 	}
-	if bedrockReq.Messages[1].Content != "hi" {
-		t.Fatalf("assistant message changed: %v", bedrockReq.Messages[1].Content)
+	if blocks, ok := bedrockReq.Messages[1].Content.([]ContentBlock); !ok || len(blocks) != 1 || blocks[0].Text != "hi" || blocks[0].CacheControl == nil {
+		t.Fatalf("assistant message = %v", bedrockReq.Messages[1].Content)
 	}
 	ApplyPromptCache(&Request{})
 	ApplyPromptCache(nil)
@@ -504,4 +504,27 @@ func equalJSON(a, b any) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return string(x) == string(y)
+}
+
+// A request whose last message is a per-call suffix (retrieved knowledge)
+// keeps a breakpoint on the history message before it, so the next call,
+// whose history extends this one, reads the history from cache.
+func TestApplyPromptCacheMarksHistoryBeforeSuffix(t *testing.T) {
+	req := &Request{Messages: []Message{
+		{Role: "user", Content: "task"},
+		{Role: "assistant", Content: []ContentBlock{{Type: "tool_use", ID: "t1", Name: "read_file"}}},
+		{Role: "user", Content: []ContentBlock{{Type: "tool_result", ToolUseID: "t1", Content: "data"}}},
+		{Role: "user", Content: "[knowledge suffix]"},
+	}}
+	ApplyPromptCache(req)
+	hist, ok := req.Messages[2].Content.([]ContentBlock)
+	if !ok || hist[len(hist)-1].CacheControl == nil {
+		t.Fatalf("history before the suffix must carry a breakpoint: %+v", req.Messages[2])
+	}
+	if s, ok := req.Messages[0].Content.(string); !ok || s != "task" {
+		t.Fatalf("earlier messages unchanged: %+v", req.Messages[0])
+	}
+	if req.Messages[1].Content.([]ContentBlock)[0].CacheControl != nil {
+		t.Fatal("only the last two messages are marked")
+	}
 }

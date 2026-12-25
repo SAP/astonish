@@ -421,21 +421,6 @@ var (
 	}
 )
 
-// agentTeamCompactionWindow caps the compaction window for agent-team turns
-// (Bot turns and Code Cloud role turns) so long unattended runs compact at
-// about 160k tokens (0.8 threshold) instead of growing to the full model
-// window and re-sending 400k-token prompts on every call.
-const agentTeamCompactionWindow = 200_000
-
-// agentTeamCompactionWindowFor returns the compaction window for cfg: capped
-// for Bot sessions and role turns, the model window otherwise.
-func agentTeamCompactionWindowFor(cfg ChatFactoryConfig, window int) int {
-	if (cfg.RetainedSession || cfg.OwnerSessionID != "") && window > agentTeamCompactionWindow {
-		return agentTeamCompactionWindow
-	}
-	return window
-}
-
 // hasToolDiscovery reports whether any discovery tool (search_tools,
 // describe_tools, execute_tool) is reachable by the model.
 func hasToolDiscovery(lists ...[]tool.Tool) bool {
@@ -1173,7 +1158,7 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 				return makeLLMFunc(d.LLM)(bound, prompt)
 			}
 		}
-		wireChatCompactor(chat, agentTeamCompactionWindowFor(cfg, d.ContextWindow), &cfg.AppConfig.Sessions.Compaction, cfg.DebugMode, cfg.CodeMode, auxiliary)
+		wireChatCompactor(chat, d.ContextWindow, &cfg.AppConfig.Sessions.Compaction, cfg.DebugMode, cfg.CodeMode, auxiliary)
 	}
 	indexingDone := make(chan struct{})
 	close(indexingDone)

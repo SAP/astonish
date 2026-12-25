@@ -15,6 +15,7 @@ import (
 	"google.golang.org/adk/tool"
 
 	"github.com/SAP/astonish/pkg/agentteam"
+	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/process"
 	"github.com/SAP/astonish/pkg/sandbox"
 	persistentsession "github.com/SAP/astonish/pkg/session"
@@ -614,15 +615,33 @@ func agentTurnToolGroups(r *http.Request, botSession bool) []string {
 }
 
 // BotSystemContext is the server-owned per-turn context of every Bot turn.
-func BotSystemContext(workspace string) string {
+func BotSystemContext(workspace, searchTool string) string {
+	research := "- Research the web with the configured search tool when one exists (find it with search_tools); use web_fetch only for URLs you already know, and the browser tools only for interactive pages, logins or media. Verify facts before you report them."
+	if searchTool != "" {
+		research = "- Research the web with `" + searchTool + "` first (if it is not directly callable, find it with search_tools); use web_fetch only for URLs you already know, and the browser tools only for interactive pages, logins or media. Verify facts before you report them."
+	}
 	return strings.Join([]string{
 		"ASTONISH BOT — you run inside an isolated Linux computer (a container) that belongs to this Bot; it is not the user's machine.",
 		"- The Bot's workspace is " + workspace + ". Files the user should get go in " + workspace + "/outputs.",
 		"- When you tell the user about a file in the workspace, link it so they can download it from the chat: [report.pdf](workspace:outputs/report.pdf) (the path is relative to the workspace).",
 		"- Files the user attaches in chat are saved in " + workspace + "/" + BotUploadsDir + " (a .zip is also extracted into a folder next to it); the message lists their paths. Read them from there, and hand an agent the paths it needs.",
-		"- You may install tools with apt-get, npm or pip; the computer is the Bot's own and keeps its files between conversations.",
-		"- Use the browser tools to research the web when the job needs it, and verify facts before you report them.",
+		"- You may install tools with apt-get, npm or pip; the computer is the Bot's own and keeps its files between conversations. `sh` is dash: run bash scripts with `bash -lc`, and install pip packages in a virtual environment (python3 -m venv).",
+		research,
+		"- More tools exist than you see: search_tools finds them (search_tools(\"*\") lists all), describe_tools shows how to call one, and execute_tool runs it. Search before deciding a capability is missing.",
 	}, "\n")
+}
+
+// botSearchToolName returns the model-visible name of the configured web
+// search tool, or "" when none is configured.
+func botSearchToolName(cfg *config.AppConfig) string {
+	ok, server, name := IsWebSearchConfiguredWith(cfg)
+	if !ok {
+		return ""
+	}
+	if server == "perplexity" {
+		return "perplexity_web_search"
+	}
+	return name
 }
 
 // --- recovery ------------------------------------------------------------------

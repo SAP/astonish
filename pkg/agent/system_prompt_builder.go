@@ -70,6 +70,12 @@ type SystemPromptBuilder struct {
 	// investigation hints are injected only when this is true.
 	CodeMode bool
 
+	// ToolDiscoveryAvailable reports that the discovery tools (search_tools,
+	// describe_tools, execute_tool) are reachable even when search_tools is
+	// not in Tools (scoped agent-team turns). It enables the Finding Tools
+	// section.
+	ToolDiscoveryAvailable bool
+
 	// BuildOverride, when non-nil, is called by Build() instead of the default
 	// builder logic. Installed by CodeSystemPromptBuilder to emit code-mode
 	// sections while keeping all per-turn field mutations on this base struct.
@@ -264,9 +270,14 @@ func (b *SystemPromptBuilder) Build() string {
 	if b.SkillIndex != "" {
 		sb.WriteString("- **Skill-first rule:** When a task matches any Available Skill, you MUST call `skill_lookup` to load it — no exceptions. Do this alongside your first batch of tool calls (e.g. parallel with memory_search). When you call `skill_lookup(name)`, the response includes a `files_manifest` of any additional files (scripts/, references/, etc.). Use `skill_lookup(name, file: \"...\")` to load specific files. The skill provides canonical commands and context that may be newer than stored memory. Having prior knowledge of a working method is NOT a reason to skip loading the skill.\n")
 	}
-	if b.hasSearchToolsTool() {
-		sb.WriteString("- When you're unsure which tool or tool group to use for a task, call `search_tools` with a description of what you need. Do NOT guess tool availability — verify via `search_tools`.\n")
+	if b.hasSearchToolsTool() || b.ToolDiscoveryAvailable {
+		sb.WriteString("\n## Finding Tools\n\n")
+		sb.WriteString("- More tools exist than are shown directly. When you're unsure which tool or tool group to use for a task, call `search_tools` with a description of what you need. Do NOT guess tool availability — verify via `search_tools`, and never conclude a capability is missing without searching first.\n")
 		sb.WriteString("- When asked to list available tools, call `search_tools(query=\"*\")` to get the verified complete inventory. Do not reconstruct the list from memory.\n")
+		sb.WriteString("- For a found tool that is not directly callable, inspect it with `describe_tools`, then invoke it through `execute_tool` with the returned reference. Never call a deferred tool by its name directly.\n")
+		if b.WebSearchAvailable && b.WebSearchToolName != "" {
+			sb.WriteString(fmt.Sprintf("- For internet research use `%s` first; use web_fetch only for URLs you already know, and browser tools only for interactive pages, logins or media.\n", b.WebSearchToolName))
+		}
 	}
 
 	// Always-on verification. Browser/process how-tos stay in vector guidance;

@@ -161,12 +161,24 @@ func (cr *ChatRunner) InjectGraphPlanMode(enabled bool) { cr.graphPlanMode = ena
 func (cr *ChatRunner) InjectSessionContext(text string) { cr.extraSessionContext = text }
 
 // turnPromptOverrides builds the per-turn prompt overrides, or nil when the
-// turn needs none. GraphPlanMode and PlanMode are never both set.
+// turn adds nothing. It merges into the overrides already on the runner
+// context (web search, skill index, A2A context installed when the request
+// inputs were bound) instead of replacing them. GraphPlanMode and PlanMode
+// are never both set.
 func (cr *ChatRunner) turnPromptOverrides(systemContext string, pinnedToolGroups []string, planMode bool) *agent.PromptOverrides {
 	if systemContext == "" && len(pinnedToolGroups) == 0 && !planMode && !cr.graphPlanMode && cr.extraSessionContext == "" {
 		return nil
 	}
-	sessionContext := agent.EscapeCurlyPlaceholders(systemContext)
+	var po agent.PromptOverrides
+	if base := agent.PromptOverridesFromContext(cr.ctx); base != nil {
+		po = *base
+		po.AdditionalTools = append([]adktool.Tool(nil), base.AdditionalTools...)
+		po.PinnedToolGroups = append([]string(nil), base.PinnedToolGroups...)
+	}
+	sessionContext := po.SessionContext
+	if systemContext != "" {
+		sessionContext = joinSessionContext(sessionContext, agent.EscapeCurlyPlaceholders(systemContext))
+	}
 	graph := cr.graphPlanMode && !planMode
 	if graph {
 		sessionContext = joinSessionContext(sessionContext, agent.GraphPlanModeSystemContext)
@@ -174,12 +186,17 @@ func (cr *ChatRunner) turnPromptOverrides(systemContext string, pinnedToolGroups
 	if cr.extraSessionContext != "" {
 		sessionContext = joinSessionContext(sessionContext, cr.extraSessionContext)
 	}
-	return &agent.PromptOverrides{
-		SessionContext:   sessionContext,
-		PinnedToolGroups: pinnedToolGroups,
-		PlanMode:         planMode,
-		GraphPlanMode:    graph,
+	po.SessionContext = sessionContext
+	po.PinnedToolGroups = append(po.PinnedToolGroups, pinnedToolGroups...)
+	if len(po.PinnedToolGroups) == 0 {
+		po.PinnedToolGroups = nil
 	}
+	if len(po.AdditionalTools) == 0 {
+		po.AdditionalTools = nil
+	}
+	po.PlanMode = planMode
+	po.GraphPlanMode = graph
+	return &po
 }
 
 func joinSessionContext(base, extra string) string {

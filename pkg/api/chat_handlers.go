@@ -1683,7 +1683,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		if requestConfig != nil {
 			ws = CodeCloudWorkspaceFor(sandbox.BackendKind(requestConfig.Sandbox.BackendKind()))
 		}
-		sessionCtx := BotSystemContext(ws)
+		sessionCtx := BotSystemContext(ws, botSearchToolName(requestConfig))
 		if lead := botTurnContext(r, sessionID, comp.SandboxPool); lead != "" {
 			sessionCtx += "\n\n" + lead
 		}

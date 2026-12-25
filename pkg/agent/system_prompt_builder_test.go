@@ -368,3 +368,26 @@ func TestSystemPromptBuilder_SearchToolsGuidance(t *testing.T) {
 		t.Error("should not contain search_tools guidance when tool is unavailable")
 	}
 }
+
+func TestSystemPromptBuilder_ToolDiscoveryAvailableWithoutSearchToolsInTools(t *testing.T) {
+	builder := &SystemPromptBuilder{
+		Tools:                  mockTools("read_file"),
+		ToolDiscoveryAvailable: true,
+		WebSearchAvailable:     true,
+		WebSearchToolName:      "perplexity_web_search",
+	}
+	prompt := builder.Build()
+	for _, want := range []string{
+		"## Finding Tools",
+		`search_tools(query="*")`,
+		"`describe_tools`",
+		"`execute_tool`",
+		"never conclude a capability is missing without searching",
+		"use `perplexity_web_search` first",
+		"Web search tool:** `perplexity_web_search`",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+}

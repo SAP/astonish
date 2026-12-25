@@ -415,8 +415,43 @@ var (
 		"core": true, "web": true, "process": true, "browser": true, "credentials": true, "scheduler": true,
 		"slides": true, "email": true, "distill": true, "skill": true, "fleet": true, "sandbox_templates": true,
 		"drill": true, "flows": true, "runtime_extensions": true,
+		// configured_search holds the configured web search tool
+		// (perplexity_web_search, tavily-search); it belongs to the web group.
+		"configured_search": true,
 	}
 )
+
+// agentTeamCompactionWindow caps the compaction window for agent-team turns
+// (Bot turns and Code Cloud role turns) so long unattended runs compact at
+// about 160k tokens (0.8 threshold) instead of growing to the full model
+// window and re-sending 400k-token prompts on every call.
+const agentTeamCompactionWindow = 200_000
+
+// agentTeamCompactionWindowFor returns the compaction window for cfg: capped
+// for Bot sessions and role turns, the model window otherwise.
+func agentTeamCompactionWindowFor(cfg ChatFactoryConfig, window int) int {
+	if (cfg.RetainedSession || cfg.OwnerSessionID != "") && window > agentTeamCompactionWindow {
+		return agentTeamCompactionWindow
+	}
+	return window
+}
+
+// hasToolDiscovery reports whether any discovery tool (search_tools,
+// describe_tools, execute_tool) is reachable by the model.
+func hasToolDiscovery(lists ...[]tool.Tool) bool {
+	for _, list := range lists {
+		for _, t := range list {
+			if t == nil {
+				continue
+			}
+			switch t.Name() {
+			case "search_tools", "describe_tools", "execute_tool":
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // restrictToolViewToGroups keeps only the tools a role's tool groups allow
 // (browser, web, files, shell, mcp, memory). Native tools (role_report) stay.
@@ -437,7 +472,7 @@ func restrictToolViewToGroups(v ChatToolView, groups []string) ChatToolView {
 			return allow["code"] || allow["files"]
 		case group == "browser":
 			return allow["browser"]
-		case group == "web":
+		case group == "web", group == "configured_search":
 			return allow["web"]
 		case group == "process":
 			return allow["shell"]
@@ -928,6 +963,7 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 			return nil, err
 		}
 	}
+	prompt.ToolDiscoveryAvailable = hasToolDiscovery(providerTools, all)
 	redactor := d.Redactor
 	if redactor == nil {
 		redactor = credentials.NewRedactor()
@@ -1137,7 +1173,7 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 				return makeLLMFunc(d.LLM)(bound, prompt)
 			}
 		}
-		wireChatCompactor(chat, d.ContextWindow, &cfg.AppConfig.Sessions.Compaction, cfg.DebugMode, cfg.CodeMode, auxiliary)
+		wireChatCompactor(chat, agentTeamCompactionWindowFor(cfg, d.ContextWindow), &cfg.AppConfig.Sessions.Compaction, cfg.DebugMode, cfg.CodeMode, auxiliary)
 	}
 	indexingDone := make(chan struct{})
 	close(indexingDone)

@@ -16,6 +16,7 @@ import (
 	"google.golang.org/adk/session"
 
 	"github.com/SAP/astonish/pkg/agentteam"
+	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/process"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/scheduler"
@@ -578,4 +579,28 @@ type scriptRecorder struct {
 func (b *scriptRecorder) Exec(_ context.Context, _ string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
 	b.fn(spec.Command[len(spec.Command)-1])
 	return &sandbox.ExecResult{}, nil
+}
+
+func TestBotSystemContextNamesSearchTool(t *testing.T) {
+	ctx := BotSystemContext("/root", "perplexity_web_search")
+	for _, want := range []string{"`perplexity_web_search` first", "web_fetch only for URLs you already know", "search_tools(\"*\")", "describe_tools", "execute_tool", "bash -lc", "python3 -m venv"} {
+		if !strings.Contains(ctx, want) {
+			t.Errorf("bot context missing %q:\n%s", want, ctx)
+		}
+	}
+	if strings.Contains(BotSystemContext("/root", ""), "`perplexity_web_search`") {
+		t.Error("no search tool configured: none must be named")
+	}
+	cfg := &config.AppConfig{}
+	cfg.General.WebSearchTool = "perplexity:sonar"
+	if got := botSearchToolName(cfg); got != "perplexity_web_search" {
+		t.Errorf("perplexity search name = %q", got)
+	}
+	cfg.General.WebSearchTool = "tavily:tavily-search"
+	if got := botSearchToolName(cfg); got != "tavily_search" {
+		t.Errorf("tavily search name = %q", got)
+	}
+	if got := botSearchToolName(nil); got != "" {
+		t.Errorf("nil config = %q", got)
+	}
 }

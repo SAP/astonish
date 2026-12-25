@@ -22,6 +22,12 @@ Personal Bots live in the user's personal store; team Bots in the team store (`s
 
 An idle Bot's container pauses like a Code Cloud session (`CodeCloudIdleSweep` includes `astonish_bot` main sessions; a running driver or turn keeps it awake). The next message (a chat turn, a routine run or `POST .../resume`) starts it again; data is kept.
 
+## Files in the chat and the Files tab
+
+- The delivery message lists the produced files as links with the `workspace:` scheme (`[report.pdf](workspace:outputs/report.pdf)`, `botFileLinks`). The Bot context asks the Employee to link files the same way. The transcript (`CodeTranscript` with `onDownloadFile`) renders a link to a workspace file — `workspace:` paths, absolute paths inside the workspace, or bare relative paths — as a card with a Download button. Web links stay links (opened in a new tab).
+- In the Files tab every file has a Download button, and an open text file has one in its header. Opening a file with a known binary extension (zip, pdf, images, office files, archives…) downloads it. Any other file is previewed; when the server finds it is not text (NUL bytes or invalid UTF-8) it answers 415 and the tab shows a download card instead of the bytes.
+- Code Cloud sessions use the same handler (`serveSessionWorkspaceFiles`, `/api/code/sessions/{id}/files/download`) and the same UI.
+
 ## Attached files
 
 The Bot composer accepts files by paste, drag and drop or the paperclip button (at most 20 per message, 100 MB each). On send, each file is uploaded with `POST /api/studio/bots/{id}/files/upload?name=` (raw body, `Content-Type` of the file) before the chat turn starts:
@@ -105,7 +111,7 @@ Example: a support Bot investigates a customer report, then calls `code_request{
 | `GET /api/studio/bots/{id}/team` | The team run in the `CodeProcessView` shape plus `proposals` and `events` |
 | `POST /api/studio/bots/{id}/team/{pause,continue,cancel}` | Team run lifecycle |
 | `GET /api/studio/bots/{id}/team/roles/{role}/history` | The role session id (its transcript is read through the session API) |
-| `GET /api/studio/bots/{id}/files[/content]` | The Bot's workspace (listing, capped text preview) |
+| `GET /api/studio/bots/{id}/files[/content\|/download]` | The Bot's workspace: listing, capped text preview (415 for binary files), download as an attachment (at most 200 MB) |
 | `POST /api/studio/bots/{id}/files/upload?name=[&extract=0]` | Store one attached file in `uploads/` (zip also extracted); returns `{path, relPath, size, extractedTo, extractedRelPath, extractedFiles, extractError}` |
 | `.../routines`, `.../routines/{rid}/{test,pause,resume}` | Routines |
 

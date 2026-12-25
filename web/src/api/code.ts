@@ -191,6 +191,20 @@ export async function readCodeFile(id: string, path: string): Promise<string> {
   return response.text()
 }
 
+/** Downloads a workspace file (any type) and saves it in the browser. */
+export async function downloadCodeFile(id: string, path: string): Promise<void> {
+  const query = new URLSearchParams({ path }).toString()
+  const response = await teamFetch(`${sessionPath(id, '/files/download')}?${query}`)
+  if (!response.ok) throw await errorFrom(response)
+  await saveWorkspaceBlob(await response.blob(), path)
+}
+
+/** Saves a downloaded workspace file under its base name. */
+export async function saveWorkspaceBlob(blob: Blob, path: string): Promise<void> {
+  const { saveAs } = await import('file-saver')
+  saveAs(blob, path.split('/').pop() || 'download')
+}
+
 // ── GitHub connection ───────────────────────────────────────────────
 
 const GITHUB_API = '/api/code/github'

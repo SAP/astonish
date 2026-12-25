@@ -1,0 +1,66 @@
+import { describe, expect, it, vi } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+import FilesPane from '../FilesPane'
+
+const listing = {
+  path: '',
+  entries: [
+    { name: 'outputs', path: 'outputs', dir: true, size: 0 },
+    { name: 'bundle.zip', path: 'bundle.zip', dir: false, size: 2048 },
+    { name: 'notes.md', path: 'notes.md', dir: false, size: 12 },
+    { name: 'blob', path: 'blob', dir: false, size: 9 },
+  ],
+}
+
+function setup(read: (id: string, path: string) => Promise<string>) {
+  const list = vi.fn().mockResolvedValue(listing)
+  const download = vi.fn().mockResolvedValue(undefined)
+  render(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={read} download={download} />)
+  return { list, download }
+}
+
+describe('FilesPane', () => {
+  it('opening a known binary file downloads it instead of showing its bytes', async () => {
+    const read = vi.fn()
+    const { download } = setup(read)
+    await userEvent.click(await screen.findByText('bundle.zip'))
+    expect(download).toHaveBeenCalledWith('s1', 'bundle.zip')
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('every file row has a Download button', async () => {
+    const { download } = setup(vi.fn())
+    await userEvent.click(await screen.findByRole('button', { name: 'Download notes.md' }))
+    expect(download).toHaveBeenCalledWith('s1', 'notes.md')
+    expect(screen.queryByRole('button', { name: 'Download outputs' })).toBeNull()
+  })
+
+  it('a text file shows its content with a Download button in the header', async () => {
+    const { download } = setup(vi.fn().mockResolvedValue('# Notes'))
+    await userEvent.click(await screen.findByText('notes.md'))
+    expect(await screen.findByText('# Notes')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Download notes.md' }))
+    expect(download).toHaveBeenCalledWith('s1', 'notes.md')
+  })
+
+  it('a file the server reports as binary (415) shows a download card', async () => {
+    const err = Object.assign(new Error('This file cannot be shown here; download it instead'), { status: 415 })
+    const { download } = setup(vi.fn().mockRejectedValue(err))
+    await userEvent.click(await screen.findByText('blob'))
+    const card = await screen.findByTestId('files-binary')
+    expect(card).toHaveTextContent("This file can't be shown here.")
+    expect(card).not.toHaveTextContent('download it instead')
+    await userEvent.click(screen.getAllByRole('button', { name: /Download/ }).find(b => b.textContent?.includes('Download'))!)
+    expect(download).toHaveBeenCalledWith('s1', 'blob')
+  })
+
+  it('shows a download error', async () => {
+    const list = vi.fn().mockResolvedValue(listing)
+    const download = vi.fn().mockRejectedValue(new Error('file not found'))
+    render(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={vi.fn()} download={download} />)
+    await userEvent.click(await screen.findByText('bundle.zip'))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Could not download bundle.zip: file not found'))
+  })
+})

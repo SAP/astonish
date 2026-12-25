@@ -678,18 +678,18 @@ func registerBotRoutes(router *mux.Router) {
 	router.HandleFunc("/api/studio/bots/{id}/pause", BotPauseHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/resume", BotResumeHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/files", BotFilesHandler).Methods(http.MethodGet)
-	router.HandleFunc("/api/studio/bots/{id}/files/{action:content}", BotFilesHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/studio/bots/{id}/files/{action:content|download}", BotFilesHandler).Methods(http.MethodGet)
 	router.HandleFunc("/api/studio/bots/{id}/files/upload", BotFileUploadHandler).Methods(http.MethodPost)
 	registerBotTeamRoutes(router)
 	registerBotRoutineRoutes(router)
 }
 
-// BotFilesHandler handles GET /api/studio/bots/{id}/files?path= and
-// .../files/content?path= (the Bot's workspace).
+// BotFilesHandler handles GET /api/studio/bots/{id}/files?path=,
+// .../files/content?path= and .../files/download?path= (the Bot's workspace).
 func BotFilesHandler(w http.ResponseWriter, r *http.Request) {
 	t, ok := botFromRequest(w, r)
 	if !ok {
 		return
 	}
-	serveSessionWorkspaceFiles(w, r, t.bot.SessionID, mux.Vars(r)["action"] == "content")
+	serveSessionWorkspaceFiles(w, r, t.bot.SessionID, mux.Vars(r)["action"])
 }

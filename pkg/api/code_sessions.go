@@ -1,16 +1,21 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"os"
+	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
@@ -720,7 +725,7 @@ func registerCodeRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/ports", CodeSessionPortsHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/browser", CodeSessionBrowserStartHandler).Methods("POST")
 	router.HandleFunc("/api/code/sessions/{id}/files", CodeSessionFilesHandler).Methods("GET")
-	router.HandleFunc("/api/code/sessions/{id}/files/{action:content}", CodeSessionFilesHandler).Methods("GET")
+	router.HandleFunc("/api/code/sessions/{id}/files/{action:content|download}", CodeSessionFilesHandler).Methods("GET")
 	if codeTestRoutesEnabled() {
 		router.HandleFunc("/api/code/sessions/{id}/_tool", CodeSessionTestToolHandler).Methods("POST")
 		router.HandleFunc("/api/code/sessions/{id}/_checklist", CodeSessionTestChecklistHandler).Methods("POST")
@@ -826,19 +831,53 @@ func parseCodeFileListing(raw, base string) []CodeFileEntry {
 }
 
 // CodeSessionFilesHandler handles GET /api/code/sessions/{id}/files?path=
-// (directory listing) and GET .../files/content?path= (read-only text
-// preview, capped). Both read the live container workspace.
+// (directory listing), GET .../files/content?path= (read-only text preview,
+// capped; 415 for binary files) and GET .../files/download?path= (the file
+// as an attachment). All read the live container workspace.
 func CodeSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
 	if !ok {
 		return
 	}
-	serveSessionWorkspaceFiles(w, r, m.ID, mux.Vars(r)["action"] == "content")
+	serveSessionWorkspaceFiles(w, r, m.ID, mux.Vars(r)["action"])
 }
 
-// serveSessionWorkspaceFiles lists a directory of (or previews a file in)
-// the workspace of an already authorized session's container.
-func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionID string, content bool) {
+// Workspace file actions of serveSessionWorkspaceFiles.
+const (
+	codeFilesList     = ""
+	codeFilesContent  = "content"
+	codeFilesDownload = "download"
+)
+
+// codeFileDownloadMax caps one workspace file download (the backend reads
+// it into memory).
+var codeFileDownloadMax int64 = 200 << 20
+
+// codeFileDownloadTimeout bounds reading one download from the container.
+var codeFileDownloadTimeout = 3 * time.Minute
+
+// codeTextPreview reports whether a capped preview is text: valid UTF-8 (a
+// rune cut by the cap at the end is allowed) without NUL bytes.
+func codeTextPreview(b []byte) bool {
+	if bytes.IndexByte(b, 0) >= 0 {
+		return false
+	}
+	for i := 0; i < utf8.UTFMax && len(b) > 0; i++ {
+		if utf8.Valid(b) {
+			return true
+		}
+		if len(b) < codeFilePreviewMax {
+			return false // not cut by the cap: invalid for real
+		}
+		b = b[:len(b)-1]
+	}
+	return utf8.Valid(b)
+}
+
+// serveSessionWorkspaceFiles lists a directory of, previews a text file in
+// (415 for binary files) or downloads a file from the workspace of an
+// already authorized session's container.
+func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionID, action string) {
 	m := &codeSessionMeta{ID: sessionID}
 	rel, valid := codeWorkspacePath(r.URL.Query().Get("path"))
 	if !valid {
@@ -859,17 +898,58 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 	if rel != "" {
 		target += "/" + rel
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), codeExecTimeout)
+	timeout := codeExecTimeout
+	if action == codeFilesDownload {
+		timeout = codeFileDownloadTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	if content {
+	switch action {
+	case codeFilesContent:
 		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", codeConfinedPathScript(codeWorkspace(pool), target, fmt.Sprintf(`test -f "$P" && head -c %d "$P"`, codeFilePreviewMax))}})
 		if err != nil || res == nil || res.ExitCode != 0 {
 			respondError(w, http.StatusNotFound, "file not found")
 			return
 		}
+		if !codeTextPreview(res.Stdout) {
+			respondError(w, http.StatusUnsupportedMediaType, "This file cannot be shown here; download it instead")
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		_, _ = w.Write(res.Stdout)
+		return
+	case codeFilesDownload:
+		if rel == "" {
+			respondError(w, http.StatusBadRequest, "invalid path")
+			return
+		}
+		// Size check and read in one confined script: 4 = not a regular
+		// file, 5 = too large.
+		body := fmt.Sprintf(`test -f "$P" || exit 4; s=$(stat -c %%s -- "$P") || exit 4; [ "$s" -le %d ] || exit 5; cat -- "$P"`, codeFileDownloadMax)
+		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", codeConfinedPathScript(codeWorkspace(pool), target, body)}})
+		switch {
+		case err != nil || res == nil:
+			slog.Warn("workspace file download", "session", m.ID, "error", err)
+			respondError(w, http.StatusBadGateway, "Could not read the file; try again")
+			return
+		case res.ExitCode == 5:
+			respondError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("The file is larger than %d MB", codeFileDownloadMax>>20))
+			return
+		case res.ExitCode != 0:
+			respondError(w, http.StatusNotFound, "file not found")
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(rel)}))
+		w.Header().Set("Content-Length", strconv.Itoa(len(res.Stdout)))
+		_, _ = w.Write(res.Stdout)
+		return
+	case codeFilesList:
+	default:
+		respondError(w, http.StatusNotFound, "unknown files action")
 		return
 	}
 	cmd := codeConfinedPathScript(codeWorkspace(pool), target, `cd "$P" 2>/dev/null && find . -mindepth 1 -maxdepth 1 -not -name .codegraph -printf '%y\t%s\t%P\n' 2>/dev/null | head -n 500`)

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ChevronLeft, File, FileText, Folder, Loader2, RefreshCw } from 'lucide-react'
+import { ChevronLeft, Download, File, FileArchive, FileText, Folder, Loader2, RefreshCw } from 'lucide-react'
 
-import { listCodeFiles, readCodeFile, type CodeFileEntry, type CodeFileListing } from '@/api/code'
+import { downloadCodeFile, listCodeFiles, readCodeFile, type CodeFileEntry, type CodeFileListing } from '@/api/code'
+import { isBinaryFileName } from './fileKinds'
 
 export interface FilesPaneProps {
   sessionId: string
@@ -11,6 +12,13 @@ export interface FilesPaneProps {
   list?: (sessionId: string, path: string) => Promise<CodeFileListing>
   /** Reads a file (defaults to the Code session files API). */
   read?: (sessionId: string, path: string) => Promise<string>
+  /** Downloads a file (defaults to the Code session files API). */
+  download?: (sessionId: string, path: string) => Promise<void>
+}
+
+/** The server answers 415 when a file is not text. */
+function notText(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { status?: unknown }).status === 415
 }
 
 function formatSize(bytes: number): string {
@@ -19,7 +27,7 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export default function FilesPane({ sessionId, visible, refreshSignal, list = listCodeFiles, read = readCodeFile }: FilesPaneProps) {
+export default function FilesPane({ sessionId, visible, refreshSignal, list = listCodeFiles, read = readCodeFile, download = downloadCodeFile }: FilesPaneProps) {
   const [dir, setDir] = useState('')
   const [entries, setEntries] = useState<CodeFileEntry[]>([])
   const [loading, setLoading] = useState(true)
@@ -27,6 +35,22 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
   const [open, setOpen] = useState<CodeFileEntry | null>(null)
   const [content, setContent] = useState('')
   const [contentLoading, setContentLoading] = useState(false)
+  /** The open file is binary: show the download card instead of text. */
+  const [binary, setBinary] = useState(false)
+  const [downloading, setDownloading] = useState<string | null>(null)
+  const [downloadError, setDownloadError] = useState<string | null>(null)
+
+  const save = useCallback(async (entry: CodeFileEntry) => {
+    setDownloading(entry.path)
+    setDownloadError(null)
+    try {
+      await download(sessionId, entry.path)
+    } catch (err) {
+      setDownloadError(`Could not download ${entry.name}: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setDownloading(null)
+    }
+  }, [sessionId, download])
 
   const load = useCallback(async (path: string) => {
     setLoading(true)
@@ -51,12 +75,21 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
       setOpen(null)
       return
     }
+    setDownloadError(null)
+    if (isBinaryFileName(entry.path)) {
+      // Known binary: downloading is the only useful action.
+      void save(entry)
+      return
+    }
     setOpen(entry)
+    setBinary(false)
+    setContent('')
     setContentLoading(true)
     try {
       setContent(await read(sessionId, entry.path))
     } catch (err) {
-      setContent(err instanceof Error ? err.message : String(err))
+      if (notText(err)) setBinary(true)
+      else setContent(err instanceof Error ? err.message : String(err))
     } finally {
       setContentLoading(false)
     }
@@ -79,15 +112,35 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
         <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
           workspace/{open ? open.path : dir}
         </span>
+        {open && (
+          <button type="button" onClick={() => { void save(open) }} disabled={downloading === open.path} aria-label={`Download ${open.name}`} title="Download"
+            className="rounded-md p-1.5 text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground disabled:opacity-50">
+            {downloading === open.path ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Download className="size-3.5" aria-hidden />}
+          </button>
+        )}
         <button type="button" onClick={() => { void load(dir) }} aria-label="Refresh files" title="Refresh"
           className="rounded-md p-1.5 text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground">
           <RefreshCw className="size-3.5" aria-hidden />
         </button>
       </div>
+      {downloadError && (
+        <p role="alert" className="border-b border-border px-3 py-1.5 text-xs text-destructive">{downloadError}</p>
+      )}
       <div className="min-h-0 flex-1 overflow-auto">
         {open ? (
           contentLoading
             ? <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-hidden /></div>
+            : binary ? (
+              <div className="flex flex-col items-center gap-3 py-12 text-center" data-testid="files-binary">
+                <FileArchive className="size-6 text-muted-foreground" aria-hidden />
+                <p className="text-sm font-medium text-foreground">{open.name}</p>
+                <p className="text-xs text-muted-foreground">This file can't be shown here.</p>
+                <button type="button" onClick={() => { void save(open) }} disabled={downloading === open.path}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50">
+                  {downloading === open.path ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Download className="size-3.5" aria-hidden />} Download
+                </button>
+              </div>
+            )
             : <pre className="whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed text-foreground">{content}</pre>
         ) : loading && entries.length === 0 ? (
           <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-label="Loading files" /></div>
@@ -105,15 +158,23 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
         ) : (
           <ul className="py-1">
             {entries.map(entry => (
-              <li key={entry.path}>
+              <li key={entry.path} className="group flex items-center hover:bg-[color:var(--item-hover)]">
                 <button type="button" onClick={() => { void openFile(entry) }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground transition hover:bg-[color:var(--item-hover)]">
+                  title={!entry.dir && isBinaryFileName(entry.path) ? `Download ${entry.name}` : undefined}
+                  className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground">
                   {entry.dir
                     ? <Folder className="size-3.5 shrink-0 text-primary" aria-hidden />
                     : <File className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
                   <span className="min-w-0 flex-1 truncate font-mono">{entry.name}</span>
                   {!entry.dir && <span className="shrink-0 tabular-nums text-[10px] text-muted-foreground">{formatSize(entry.size)}</span>}
                 </button>
+                {!entry.dir && (
+                  <button type="button" onClick={() => { void save(entry) }} disabled={downloading === entry.path}
+                    aria-label={`Download ${entry.name}`} title="Download"
+                    className="mr-2 shrink-0 rounded-md p-1 text-muted-foreground opacity-60 transition hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-50">
+                    {downloading === entry.path ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Download className="size-3.5" aria-hidden />}
+                  </button>
+                )}
               </li>
             ))}
           </ul>

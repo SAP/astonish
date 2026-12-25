@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -252,9 +253,30 @@ func botDeliverMessage(ctx context.Context, env *codeProcessEnv, run *process.Ru
 		}
 	}
 	if len(files) > 0 {
-		b.WriteString("\n\nFiles: " + strings.Join(files, ", "))
+		b.WriteString("\n\n" + botFileLinks(files))
 	}
 	env.persist(ctx, env.sessionID, "model", b.String())
+}
+
+// botFileLinks renders workspace files as markdown links with the
+// workspace: scheme, which the Bot transcript shows as download cards.
+func botFileLinks(files []string) string {
+	var b strings.Builder
+	b.WriteString("Files:")
+	for _, f := range files {
+		name := f[strings.LastIndex(f, "/")+1:]
+		fmt.Fprintf(&b, "\n- [%s](%s%s)", botMarkdownLabel(name), BotWorkspaceLinkScheme, (&url.URL{Path: f}).EscapedPath())
+	}
+	return b.String()
+}
+
+// BotWorkspaceLinkScheme prefixes workspace-relative file links in Bot
+// messages ([report.md](workspace:outputs/report.md)).
+const BotWorkspaceLinkScheme = "workspace:"
+
+// botMarkdownLabel escapes the characters that would end a link label.
+func botMarkdownLabel(s string) string {
+	return strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`).Replace(s)
 }
 
 // botStartDriver takes the run's lease for this process and starts the
@@ -596,6 +618,7 @@ func BotSystemContext(workspace string) string {
 	return strings.Join([]string{
 		"ASTONISH BOT — you run inside an isolated Linux computer (a container) that belongs to this Bot; it is not the user's machine.",
 		"- The Bot's workspace is " + workspace + ". Files the user should get go in " + workspace + "/outputs.",
+		"- When you tell the user about a file in the workspace, link it so they can download it from the chat: [report.pdf](workspace:outputs/report.pdf) (the path is relative to the workspace).",
 		"- Files the user attaches in chat are saved in " + workspace + "/" + BotUploadsDir + " (a .zip is also extracted into a folder next to it); the message lists their paths. Read them from there, and hand an agent the paths it needs.",
 		"- You may install tools with apt-get, npm or pip; the computer is the Bot's own and keeps its files between conversations.",
 		"- Use the browser tools to research the web when the job needs it, and verify facts before you report them.",

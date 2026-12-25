@@ -135,6 +135,16 @@ func uploadStage(h *harness) error {
 	}
 	h.pass("upload-zip-extracted")
 
+	// Downloads return the exact bytes as an attachment; a binary file is
+	// refused by the text preview (the UI downloads it instead).
+	if code, body, err := h.request(http.MethodGet, "/api/studio/bots/"+b.ID+"/files/download?path="+url.QueryEscape("uploads/q3.zip"), nil); err != nil || code != http.StatusOK || !bytes.Equal(body, zipData) {
+		return h.fail("download-file", fmt.Errorf("HTTP %d, %d bytes (want %d) %v", code, len(body), len(zipData), err))
+	}
+	if code, _, _ := h.request(http.MethodGet, "/api/studio/bots/"+b.ID+"/files/content?path="+url.QueryEscape("uploads/q3.zip"), nil); code != http.StatusUnsupportedMediaType {
+		return h.fail("binary-preview-refused", fmt.Errorf("HTTP %d, want 415", code))
+	}
+	h.pass("download-exact-bytes-binary-preview-refused")
+
 	// A zip bomb (about 1 MB that unpacks to 1.2 GB) is stored packed.
 	bomb, err := smokeZipBomb(1200 << 20)
 	if err != nil {
@@ -221,5 +231,25 @@ func uploadStage(h *harness) error {
 		return h.fail("files-tab-uploads", fmt.Errorf("%w; page=%q", err, bodyText(page, 1500)))
 	}
 	h.pass("files-tab-uploads")
+
+	// Clicking a zip in the Files tab downloads it (no binary text dump).
+	wait := page.Browser().WaitDownload(dir)
+	openDir := `(()=>{const p=document.querySelector('[role="tabpanel"][aria-label="Files"]');const b=p&&[...p.querySelectorAll('button')].find(x=>x.textContent.trim().startsWith('uploads'));if(!b)return '';b.click();return 'ok'})()`
+	if _, err := waitJS(page, 20*time.Second, openDir); err != nil {
+		return h.fail("files-tab-binary-downloads", err)
+	}
+	clickZip := `(()=>{const p=document.querySelector('[role="tabpanel"][aria-label="Files"]');const b=p&&[...p.querySelectorAll('button')].find(x=>x.textContent.trim().startsWith('q3.zip'));if(!b)return '';b.click();return 'ok'})()`
+	if _, err := waitJS(page, 20*time.Second, clickZip); err != nil {
+		return h.fail("files-tab-binary-downloads", fmt.Errorf("%w; page=%q", err, bodyText(page, 1500)))
+	}
+	info := wait()
+	got, err := os.ReadFile(filepath.Join(dir, info.GUID))
+	if err != nil || !bytes.Equal(got, zipData) {
+		return h.fail("files-tab-binary-downloads", fmt.Errorf("downloaded %d bytes (want %d) %v", len(got), len(zipData), err))
+	}
+	if txt, _ := waitJS(page, 2*time.Second, `(()=>document.body.innerText.includes('PK')?'dump':'')()`); txt != "" {
+		return h.fail("files-tab-binary-downloads", fmt.Errorf("the zip bytes were shown as text"))
+	}
+	h.pass("files-tab-binary-downloads")
 	return nil
 }

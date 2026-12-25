@@ -6,7 +6,7 @@
  * the conversation. Chat with the Employee uses ordinary Studio chat turns
  * with app `astonish_bot` and the Bot's `sessionId`.
  */
-import type { CodeFileEntry, CodeFileListing, CodeProcessRun, CodeSession } from './code'
+import { saveWorkspaceBlob, type CodeFileEntry, type CodeFileListing, type CodeProcessRun, type CodeSession } from './code'
 import { teamFetch } from './teamContext'
 
 /** Studio chat app name of every Bot turn and history read. */
@@ -262,6 +262,14 @@ export async function readBotFile(id: string, path: string): Promise<string> {
   const response = await teamFetch(`${botPath(id, '/files/content')}?${query}`)
   if (!response.ok) throw await errorFrom(response)
   return response.text()
+}
+
+/** Downloads a Bot workspace file (any type) and saves it in the browser. */
+export async function downloadBotFile(id: string, path: string): Promise<void> {
+  const query = new URLSearchParams({ path }).toString()
+  const response = await teamFetch(`${botPath(id, '/files/download')}?${query}`)
+  if (!response.ok) throw await errorFrom(response)
+  await saveWorkspaceBlob(await response.blob(), path)
 }
 
 export type BotDotState = 'working' | 'waiting' | 'interrupted' | 'idle' | 'paused' | 'starting'

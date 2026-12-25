@@ -122,7 +122,8 @@ All routes use the standard API middleware, the tenant-scoped sandbox registry a
 | `GET /api/code/sessions/{id}/terminal` | WebSocket PTY (`/bin/bash -l` in the workspace); `409` unless running. Shares `bridgeTerminal` with the team terminal |
 | `GET /api/code/sessions/{id}/ports` | Scan listening ports and return preview URLs |
 | `GET /api/code/sessions/{id}/files?path=` | List one workspace directory (dirs first, `.codegraph` hidden, ≤500 entries) |
-| `GET /api/code/sessions/{id}/files/content?path=` | Read a workspace file as text (≤256 KiB). Paths are workspace-relative; `..`/empty segments → `400` |
+| `GET /api/code/sessions/{id}/files/content?path=` | Read a workspace file as text (≤256 KiB). Paths are workspace-relative; `..`/empty segments → `400`; a binary file (NUL bytes or invalid UTF-8) → `415` |
+| `GET /api/code/sessions/{id}/files/download?path=` | Download a workspace file as an attachment (`application/octet-stream`, ≤200 MiB → else `413`), confined to the workspace like `content` |
 | `GET /api/code/github/status?host=` | `{configured, connected, host, label, default, kind?, login?, avatarUrl?}` for one GitHub host (default: the server's default host). `configured` means the OAuth device flow is available — only on the default host; a personal access token can always be used. A 401 from GitHub clears that host's stored connection |
 | `POST /api/code/github/device/start` | Starts the device flow; returns only `{userCode, verificationUri, expiresIn, interval}` (the device code stays server-side); `412` only for a GitHub Enterprise host without `ASTONISH_GITHUB_CLIENT_ID` |
 | `POST /api/code/github/device/poll` | One paced poll: `pending` / `connected` (token saved) / `expired` / `denied` / `failed` (`{status, error}`: GitHub returned an unrecoverable OAuth error such as `device_flow_disabled`; the flow is dropped). `409` when none in progress; a failed token save responds `500` and also drops the flow |

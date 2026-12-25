@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
-import { BOT_APP, botAttachmentMessage, deleteBot, listBotFiles, pauseBot, readBotFile, resumeBot, type BotView } from '@/api/bots'
+import { BOT_APP, botAttachmentMessage, deleteBot, downloadBotFile, listBotFiles, pauseBot, readBotFile, resumeBot, type BotView } from '@/api/bots'
 import AgentTabs, { LEAD_TAB } from '@/agents/AgentTabs'
 import AgentWorkspaceLayout, { type AgentPanelTab } from '@/agents/AgentWorkspaceLayout'
 import { tabRolesFromRun } from '@/agents/types'
@@ -129,7 +129,7 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
       <BotTeamPanel botId={bot.id} run={run} proposals={team?.proposals ?? []} onOpenRole={setTab} onEditInChat={prefill} onTeamView={live.setTeam} />
     ) },
     { id: BotPanelTab.Files, label: 'Files', render: () => (
-      <FilesPane sessionId={bot.id} visible={panelTab === BotPanelTab.Files} refreshSignal={filesRefresh} list={listBotFiles} read={readBotFile} />
+      <FilesPane sessionId={bot.id} visible={panelTab === BotPanelTab.Files} refreshSignal={filesRefresh} list={listBotFiles} read={readBotFile} download={downloadBotFile} />
     ) },
     { id: BotPanelTab.Routines, label: 'Routines', render: () => (
       <BotRoutinesPanel botId={bot.id} botName={bot.name} visible={panelTab === BotPanelTab.Routines} />
@@ -177,8 +177,10 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
     </header>
   )
 
+  const downloadFile = useCallback((path: string) => downloadBotFile(bot.id, path), [bot.id])
+  const workspace = bot.session?.workspace
   const transcript = viewingRole ? (
-    <CodeTranscript key={roleSessionId} emptyText="This agent has not been given work yet." messages={roleChat.messages} isStreaming={roleChat.isStreaming} loading={roleChat.loading} container={bot.session?.container} />
+    <CodeTranscript key={roleSessionId} emptyText="This agent has not been given work yet." messages={roleChat.messages} isStreaming={roleChat.isStreaming} loading={roleChat.loading} container={bot.session?.container} onDownloadFile={downloadFile} workspace={workspace} />
   ) : (
     <CodeTranscript
       emptyText={`Tell ${bot.name} what you need.`}
@@ -186,6 +188,8 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
       isStreaming={chat.isStreaming}
       loading={chat.loading}
       container={bot.session?.container}
+      onDownloadFile={downloadFile}
+      workspace={workspace}
       onAnswerQuestion={(id, answer) => chat.answerQuestion(id, answer, NO_OPTS)}
       onRetry={chat.lastUserText ? () => chat.send(chat.lastUserText!, NO_OPTS) : undefined}
     />

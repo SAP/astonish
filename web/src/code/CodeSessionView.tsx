@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Camera, Check, FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, Workflow, X } from 'lucide-react'
 
-import { deleteCodeSession, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, startCodeProcess, getCodeProcess, pendingGates, processActive, type CodeProcessView, type CodeSession, type CodeSessionStatus } from '@/api/code'
+import { deleteCodeSession, downloadCodeFile, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, startCodeProcess, getCodeProcess, pendingGates, processActive, type CodeProcessView, type CodeSession, type CodeSessionStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { buildPath } from '@/hooks/useHashRouter'
 import { cn } from '@/lib/utils'
@@ -146,6 +146,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     return null
   }, [chat.messages])
   const [panelFocus, setPanelFocus] = useState<{ tab: SandboxTabId; seq: number } | undefined>(() => (plan ? { tab: SandboxTab.Plan, seq: 0 } : undefined))
+  const downloadFile = useCallback((path: string) => downloadCodeFile(session.id, path), [session.id])
   const showPlan = useCallback(() => {
     setPanelOpen(true)
     setPanelFocus(f => ({ tab: SandboxTab.Plan, seq: (f?.seq ?? 0) + 1 }))
@@ -429,6 +430,8 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               loading={roleChat.loading}
               container={session.container}
               source={containerSource}
+              onDownloadFile={downloadFile}
+              workspace={session.workspace}
             />
           ) : (
             <CodeTranscript
@@ -438,6 +441,8 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               starting={session.status === 'starting'}
               container={session.container}
               source={containerSource}
+              onDownloadFile={downloadFile}
+              workspace={session.workspace}
               onApprovePlan={() => chat.approvePlan(autoApprove)}
               onShowPlan={showPlan}
               onApproval={opt => chat.respondApproval(opt, autoApprove)}

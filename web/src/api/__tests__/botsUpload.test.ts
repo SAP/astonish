@@ -31,3 +31,25 @@ describe('Bot uploads', () => {
     expect(msg).toBe('Please take a look at the attached files.\n\nI attached a file. It is saved in your computer at:\n- /w/uploads/x.zip (zip kept packed: bad zip)')
   })
 })
+
+describe('Bot file download', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('fetches the download endpoint and saves the file under its name', async () => {
+    const saveAs = vi.fn()
+    vi.doMock('file-saver', () => ({ saveAs }))
+    const fetchMock = vi.fn().mockResolvedValue(new Response(new Blob(['PK']), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { downloadBotFile } = await import('../bots')
+    await downloadBotFile('b1', 'outputs/data set.zip')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/studio/bots/b1/files/download?path=outputs%2Fdata+set.zip')
+    expect(saveAs).toHaveBeenCalledWith(expect.any(Blob), 'data set.zip')
+    vi.doUnmock('file-saver')
+  })
+
+  it('reports a server error', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'file not found' }), { status: 404 })))
+    const { downloadBotFile } = await import('../bots')
+    await expect(downloadBotFile('b1', 'x.zip')).rejects.toThrow('file not found')
+  })
+})

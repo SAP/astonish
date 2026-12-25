@@ -114,6 +114,9 @@ func CoreToolInstallCommands() [][]string {
 		{"apt-get", "install", "-y",
 			"git", "curl", "wget", "jq", "unzip", "build-essential",
 			"python3", "python3-pip", "python3-venv",
+			// poppler-utils (pdftotext) and python3-jsonschema — PDF text and
+			// JSON-schema validation for Bot and Code Cloud agents
+			"poppler-utils", "python3-jsonschema",
 			"ca-certificates", "gnupg",
 			// socat — required for exec-based TCP tunneling to container services
 			// (browser CDP, VNC proxy, sandbox HTTP proxy)

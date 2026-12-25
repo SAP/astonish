@@ -74,7 +74,7 @@ A user can have several Bots, each with one job (Grok-style roster). `bot_handof
 - **Effect.** `**From <source>** <request>` is queued for the target's Employee (`botInputWith`, which reopens a delivered run and starts its driver) and the source is recorded on the target's run (`Run.Requesters`, with the hop count).
 - **Tracking.** With `reply_expected` (default) the source's board gets an **external item** (`process.Item.External{type:"bot", botId, scope, name}`): active, ownerless, never assignable; the source cannot deliver while it is open (`CheckDeliver`). Cancelling it is allowed.
 - **Reply.** When the target delivers, `botNotifyRequesters` queues `**<target> replied** <summary>` for each requester and closes its item (`Run.CloseExternal`) in the same write; requesters are then cleared so a follow-up delivery or a repeated delivery after a restart does not reply twice.
-- **Guards.** At most three hops (`botHandoffMaxHops`); the same (source, target, normalized request) is refused for ten minutes.
+- **Guards.** At most three hops (`botHandoffMaxHops`); the same (source, target, normalized request) is refused for ten minutes. The repeat window is kept in memory per process, so on a multi-pod deployment it applies per pod; the hop limit travels with the request (`ExternalRef.Hop`) and bounds loops across pods.
 
 ## Code Cloud bridge
 
@@ -112,7 +112,9 @@ Test routes only (`ASTONISH_CODE_TEST_ROUTES=1`): scripted Bots (`scripted`, `sc
 
 ## Safety boundaries
 
-- Every Bot lookup is scoped to the owner; team Bots are the owner's too. Cross-Bot messages go only between Bots of the same owner.
+- Every Bot lookup is scoped to the owner; team Bots are the owner's too. A lookup without a user identity resolves nothing, and a routine runs only when its recorded owner is the Bot's owner (a routine without an owner is refused).
+- The model-facing scheduler tools (`schedule_job`, `update_scheduled_job`, `remove_scheduled_job`) cannot create, change or remove Bot routines (`pkg/tools/bot_schedule_guard.go`, `store.ErrBotForbidden`); routines are managed only from their Bot. Routine channel notification accepts only `telegram`, `slack` and `email`.
+- Unexpected server errors on Bot routes are logged and answered with a generic message. Cross-Bot messages go only between Bots of the same owner.
 - `code_request` acts as the Bot's owner (their project store, secrets and GitHub token); the requester reaches a Code run only through a server-side context value.
 - No new SSE event types: replies and Code Cloud results are ordinary queued messages and board items.
 

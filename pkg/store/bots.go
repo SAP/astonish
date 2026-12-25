@@ -38,6 +38,9 @@ var (
 	ErrBotNotFound = errors.New("bot: not found")
 	// ErrBotConflict is returned on a duplicate name or a stale update.
 	ErrBotConflict = errors.New("bot: conflict")
+	// ErrBotForbidden is returned when a generic path (the model-facing
+	// scheduler tools) tries to change a Bot-owned record.
+	ErrBotForbidden = errors.New("this schedule is a Bot routine; manage it from its Bot")
 	// ErrAgentRunConflict is returned when a CAS write lost a race.
 	ErrAgentRunConflict = errors.New("agent run: revision conflict")
 	// ErrAgentRunLeased is returned when another owner holds the lease.

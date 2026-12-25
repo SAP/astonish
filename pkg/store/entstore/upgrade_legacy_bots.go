@@ -13,7 +13,8 @@ import (
 // table (bot_owner_id, ...) collide with the index names of the new
 // agent_bots table, so Schema.Create fails on such a database until they are
 // gone. Everything removed belongs to the legacy Bots only:
-//   - the bots table and every bot_* table;
+//   - the legacy tables in legacyBotTableNames (an explicit list: a future
+//     table named bot_* is never dropped by this step);
 //   - legacy Bot sessions (purpose bot_home / bot_run, retention bot) with the
 //     rows that reference them, and bot_trigger scheduled jobs;
 //   - the columns sessions.bot_id, sessions.bot_run_id,
@@ -35,9 +36,29 @@ var legacyBotColumns = [][2]string{
 	{"personal_settings", "bot_email"},
 }
 
-func isLegacyBotTable(name string) bool {
-	return name == "bots" || strings.HasPrefix(name, "bot_")
+// legacyBotTableNames is every table the legacy Bots created (the Ent
+// schemas of ent/{personal,team}/schema/bot*.go up to v3.9.7, plus the
+// bot_schema_version table of their hand-written migrator).
+var legacyBotTableNames = map[string]bool{
+	"bots":                      true,
+	"bot_approvals":             true,
+	"bot_goals":                 true,
+	"bot_intakes":               true,
+	"bot_knowledge_extractions": true,
+	"bot_knowledge_file_heads":  true,
+	"bot_outbox":                true,
+	"bot_runs":                  true,
+	"bot_schema_version":        true,
+	"bot_skill_revisions":       true,
+	"bot_skills":                true,
+	"bot_task_revisions":        true,
+	"bot_tasks":                 true,
+	"bot_templates":             true,
+	"bot_tracked_items":         true,
+	"bot_versions":              true,
 }
+
+func isLegacyBotTable(name string) bool { return legacyBotTableNames[strings.ToLower(name)] }
 
 func legacyBotTables(ctx context.Context, tx *sql.Tx, d Dialect) ([]string, error) {
 	q := `SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`
@@ -96,7 +117,7 @@ func removeLegacyBots(ctx context.Context, tx *sql.Tx, d Dialect) (string, error
 					continue
 				}
 			}
-			// t comes from the catalog (bots / bot_* names) and is quoted.
+			// t comes from the catalog (a legacyBotTableNames entry) and is quoted.
 			stmt := `DROP TABLE IF EXISTS ` + quoteIdent(d, t) // #nosec G202 -- catalog identifier, quoted
 			if d == DialectPostgres {
 				stmt += ` CASCADE`

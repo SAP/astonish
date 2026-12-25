@@ -151,20 +151,34 @@ func botRoutineNotifies(d store.JobDelivery) bool {
 	return d.Mode == string(scheduler.DeliveryModeOwner)
 }
 
-// botRoutineDelivery is the delivery setting of a routine.
-func botRoutineDelivery(notify bool, channels []string) store.JobDelivery {
+// botRoutineChannels are the channel types a routine may notify (the
+// channels that support owner linking).
+var botRoutineChannels = map[string]bool{"telegram": true, "slack": true, "email": true}
+
+// errBotRoutineChannel reports an unknown channel in a notify request.
+var errBotRoutineChannel = errors.New("unknown channel")
+
+// botRoutineDelivery is the delivery setting of a routine. Channels are
+// normalized and must be known channel types ("all" or none = every linked
+// channel).
+func botRoutineDelivery(notify bool, channels []string) (store.JobDelivery, error) {
 	if !notify {
-		return store.JobDelivery{}
+		return store.JobDelivery{}, nil
 	}
 	var cs []string
 	seen := map[string]bool{}
 	for _, c := range channels {
-		if c = strings.ToLower(strings.TrimSpace(c)); c != "" && c != "all" && !seen[c] {
-			seen[c] = true
-			cs = append(cs, c)
+		c = strings.ToLower(strings.TrimSpace(c))
+		if c == "" || c == "all" || seen[c] {
+			continue
 		}
+		if !botRoutineChannels[c] {
+			return store.JobDelivery{}, fmt.Errorf("%w %q (use telegram, slack or email)", errBotRoutineChannel, c)
+		}
+		seen[c] = true
+		cs = append(cs, c)
 	}
-	return store.JobDelivery{Mode: string(scheduler.DeliveryModeOwner), ChannelFilter: cs}
+	return store.JobDelivery{Mode: string(scheduler.DeliveryModeOwner), ChannelFilter: cs}, nil
 }
 
 // botRoutineTargets describes where a routine's result goes.
@@ -184,7 +198,11 @@ func botSetRoutineNotify(ctx context.Context, t *botTeam, id string, notify bool
 	if j == nil {
 		return nil, errors.New("routine not found")
 	}
-	j.Delivery = botRoutineDelivery(notify, channels)
+	d, err := botRoutineDelivery(notify, channels)
+	if err != nil {
+		return nil, err
+	}
+	j.Delivery = d
 	if err := botScheduler(ctx, t.stores.Scope).Update(ctx, j); err != nil {
 		return nil, err
 	}
@@ -327,7 +345,8 @@ func BotRoutineRun(ctx context.Context, job *scheduler.Job) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("bot routine %q: %w", job.Name, err)
 	}
-	if job.OwnerID != "" && b.OwnerID != job.OwnerID {
+	// Fail closed: every routine records its Bot's owner at creation.
+	if job.OwnerID == "" || b.OwnerID != job.OwnerID {
 		return "", errors.New("the routine does not belong to the Bot's owner")
 	}
 	t := &botTeam{bot: b, stores: st}
@@ -425,8 +444,12 @@ func BotRoutineNotifyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j, err := botSetRoutineNotify(r.Context(), t, mux.Vars(r)["rid"], body.Notify, body.Channels)
+	if errors.Is(err, errBotRoutineChannel) {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
-		respondError(w, http.StatusNotFound, err.Error())
+		respondError(w, http.StatusNotFound, "routine not found")
 		return
 	}
 	respondJSON(w, http.StatusOK, botRoutineView(j, botRoutineRun(r.Context(), t)))
@@ -490,6 +513,11 @@ func botRoutineTools(t *botTeam) []tool.Tool {
 		Description: "Create a routine: an instruction you get on a schedule (you then do it with your team). " +
 			"Its result is posted here, in your conversation with the user. Confirm the schedule with the user (ask_user) before you create it.",
 	}, func(ctx tool.Context, args BotRoutineArgs) (map[string]any, error) {
+		if args.Notify != nil && *args.Notify {
+			if _, err := botRoutineDelivery(true, args.NotifyChannels); err != nil {
+				return map[string]any{"ok": false, "refused": true, "reason": err.Error()}, nil
+			}
+		}
 		j, err := botCreateRoutine(ctx, t, args.Name, args.Cron, args.TZ, args.Instruction)
 		if err != nil {
 			return map[string]any{"ok": false, "refused": true, "reason": err.Error()}, nil
@@ -526,7 +554,11 @@ func botRoutineTools(t *botTeam) []tool.Tool {
 			j.Payload.Instructions = strings.TrimSpace(args.Instruction)
 		}
 		if args.Notify != nil {
-			j.Delivery = botRoutineDelivery(*args.Notify, args.NotifyChannels)
+			d, err := botRoutineDelivery(*args.Notify, args.NotifyChannels)
+			if err != nil {
+				return map[string]any{"ok": false, "refused": true, "reason": err.Error()}, nil
+			}
+			j.Delivery = d
 		}
 		j.NextRun = scheduler.ComputeNextRun(j.Schedule.Cron, j.Schedule.Timezone)
 		if err := botScheduler(ctx, t.stores.Scope).Update(ctx, j); err != nil {

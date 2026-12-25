@@ -36,6 +36,7 @@ INSERT INTO sessions (id, user_id, title, message_count, purpose, retention, cre
 INSERT INTO session_events (session_id, event_data, created_at) VALUES ('chat-1', '{}', CURRENT_TIMESTAMP), ('home-1', '{}', CURRENT_TIMESTAMP);
 INSERT INTO bots (id, owner_id) VALUES ('b1', 'u1');
 INSERT INTO bot_runs (id, bot_id, session_id) VALUES ('r1', 'b1', 'home-1');
+CREATE TABLE bot_future_feature (id TEXT PRIMARY KEY);
 `
 
 // legacyTeamSQLite is a team database as left by v3.9.7.
@@ -159,8 +160,12 @@ func TestUpgradeRemovesLegacyBotsSQLite(t *testing.T) {
 	if err := client.Schema.Create(ctx); err != nil {
 		t.Fatalf("schema create after upgrade: %v", err)
 	}
-	if n := countRows(t, db, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND (name = 'bots' OR name LIKE 'bot\_%' ESCAPE '\')`); n != 0 {
+	if n := countRows(t, db, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND (name = 'bots' OR name LIKE 'bot\_%' ESCAPE '\') AND name <> 'bot_future_feature'`); n != 0 {
 		t.Fatalf("%d legacy tables left", n)
+	}
+	// Only the listed legacy tables are dropped, never any other bot_* table.
+	if n := countRows(t, db, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'bot_future_feature'`); n != 1 {
+		t.Fatal("an unlisted bot_* table was dropped")
 	}
 	if n := countRows(t, db, `SELECT count(*) FROM pragma_table_info('sessions') WHERE name IN ('bot_id', 'bot_run_id')`); n != 0 {
 		t.Fatal("legacy session columns left")
@@ -248,7 +253,7 @@ func TestUpgradeRemovesLegacyBotsPostgres(t *testing.T) {
 	if err := client.Schema.Create(ctx, entschema.WithSkipChanges(entschema.ModifyColumn|entschema.DropIndex|entschema.DropColumn)); err != nil {
 		t.Fatalf("schema create after upgrade: %v", err)
 	}
-	if n := countRows(t, db, `SELECT count(*) FROM pg_tables WHERE schemaname = 'team_t' AND (tablename = 'bots' OR tablename LIKE 'bot\_%')`); n != 0 {
+	if n := countRows(t, db, `SELECT count(*) FROM pg_tables WHERE schemaname = 'team_t' AND (tablename = 'bots' OR tablename LIKE 'bot\_%') AND tablename <> 'bot_future_feature'`); n != 0 {
 		t.Fatalf("%d legacy tables left", n)
 	}
 	if n := countRows(t, db, `SELECT count(*) FROM team_t.sessions`); n != 1 {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -117,6 +118,13 @@ func TestBotRoutineNotifyChannelsOnDelivery(t *testing.T) {
 	}
 	if len(f.run(bt).Requesters) != 0 {
 		t.Fatal("the routine requester was not cleared")
+	}
+	// Unknown channels are refused and leave the routine unchanged.
+	if _, err := botSetRoutineNotify(ctx, bt, j.Payload.BotRoutineID, true, []string{"telegram", "pager"}); !errors.Is(err, errBotRoutineChannel) {
+		t.Fatalf("unknown channel accepted: %v", err)
+	}
+	if cur := botFindRoutine(ctx, bt, j.Payload.BotRoutineID); len(cur.Delivery.ChannelFilter) != 1 || cur.Delivery.ChannelFilter[0] != "telegram" {
+		t.Fatalf("refused change altered the routine: %+v", cur.Delivery)
 	}
 	// Turning notify off restores session-only delivery.
 	if j, err = botSetRoutineNotify(ctx, bt, j.Payload.BotRoutineID, false, nil); err != nil || botRoutineNotifies(j.Delivery) {

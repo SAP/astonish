@@ -7,11 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -157,23 +155,4 @@ func TestFileServiceLinuxReceiptRestart(t *testing.T) {
 			t.Fatal("foreign receipt reconciled", r, e)
 		}
 	}
-}
-
-// Drop just terminal delivery, after the real engine and receipt publication.
-type purgeLostTerminalWriter struct {
-	http.ResponseWriter
-	dropping  bool
-	terminals *atomic.Int32
-}
-
-func (w *purgeLostTerminalWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-func (w *purgeLostTerminalWriter) Write(p []byte) (int, error) {
-	if len(p) == 5 && p[0] == byte(fileServiceTerminal) {
-		w.terminals.Add(1)
-		w.dropping = true
-	}
-	if w.dropping {
-		return len(p), nil
-	}
-	return w.ResponseWriter.Write(p)
 }

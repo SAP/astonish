@@ -449,6 +449,10 @@ func TestBotTeamScopeIsolation(t *testing.T) {
 	if botTeamForSession(other.Context(), mine.bot.SessionID) != nil || botTeamForSession(other.Context(), teamBot.bot.SessionID) != nil {
 		t.Fatal("a Bot resolved from another user's session lookup")
 	}
+	// Without a user identity nothing resolves.
+	if botTeamForSession(context.Background(), mine.bot.SessionID) != nil {
+		t.Fatal("a Bot resolved without a user")
+	}
 	// The owner resolves each in its own scope only.
 	r := f.request(f.user)
 	if got, err := botResolve(r, mine.bot.ID); err != nil || got.stores.Scope != store.BotScopePersonal {
@@ -522,6 +526,11 @@ func TestBotRoutineWakesOrchestrator(t *testing.T) {
 	job.OwnerID = f.other
 	if _, err := BotRoutineRun(r.Context(), job); err == nil {
 		t.Fatal("a routine of another owner reached the Bot")
+	}
+	// A routine without a recorded owner fails closed.
+	job.OwnerID = ""
+	if _, err := BotRoutineRun(r.Context(), job); err == nil {
+		t.Fatal("a routine without an owner reached the Bot")
 	}
 	if _, err := botSetRoutinePaused(r.Context(), bt, views[0].ID, true); err != nil {
 		t.Fatal(err)

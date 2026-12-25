@@ -80,7 +80,7 @@ func BotTeamGetHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	view, err := botTeamView(r.Context(), t)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		botInternalError(w, "bot request", err)
 		return
 	}
 	respondJSON(w, http.StatusOK, view)
@@ -89,7 +89,7 @@ func BotTeamGetHandler(w http.ResponseWriter, r *http.Request) {
 func botRespondTeam(w http.ResponseWriter, r *http.Request, t *botTeam) {
 	view, err := botTeamView(r.Context(), t)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		botInternalError(w, "bot request", err)
 		return
 	}
 	respondJSON(w, http.StatusOK, view)
@@ -103,7 +103,7 @@ func BotTeamPauseHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	paused, err := botPauseRun(r.Context(), t)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		botInternalError(w, "bot request", err)
 		return
 	}
 	if !paused {
@@ -128,7 +128,7 @@ func BotTeamContinueHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := botResumeRun(r, t)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		botInternalError(w, "bot request", err)
 		return
 	}
 	if run == nil || run.Status != process.RunRunning {
@@ -151,7 +151,7 @@ func BotTeamCancelHandler(w http.ResponseWriter, r *http.Request) {
 		return cancelled, nil
 	})
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		botInternalError(w, "bot request", err)
 		return
 	}
 	if !cancelled {

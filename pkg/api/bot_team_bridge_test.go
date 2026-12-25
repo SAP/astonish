@@ -31,12 +31,26 @@ func TestBotHandoffScopeRefusal(t *testing.T) {
 	// Another user's team Bot named Expenses is not a target.
 	other := f.request(f.other)
 	ost := botStoresFor(other, store.BotScopeTeam)
-	if _, err := ost.Bots.Create(f.ctx, &store.BotRecord{OwnerID: f.other, Name: "Expenses", SessionID: "bot-foreign", PackID: botPackID}); err != nil {
+	foreign, err := ost.Bots.Create(f.ctx, &store.BotRecord{OwnerID: f.other, Name: "Expenses", SessionID: "bot-foreign", PackID: botPackID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nor is another user's personal Bot.
+	ops := botStoresFor(other, store.BotScopePersonal)
+	foreignPersonal, err := ops.Bots.Create(f.ctx, &store.BotRecord{OwnerID: f.other, Name: "Diary", SessionID: "bot-foreign-p", PackID: botPackID})
+	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := f.request(f.user).Context()
-	if _, _, err := botHandoff(ctx, src, "Expenses", "File my receipt", true); err == nil || !strings.Contains(err.Error(), "no Bot named") {
-		t.Fatalf("foreign Bot accepted: %v", err)
+	for _, ref := range []string{"Expenses", foreign.ID, "Diary", foreignPersonal.ID} {
+		if _, _, err := botHandoff(ctx, src, ref, "File my receipt", true); err == nil || !strings.Contains(err.Error(), "no Bot named") {
+			t.Fatalf("foreign Bot %q accepted: %v", ref, err)
+		}
+	}
+	// Even from the other user's request context, user A's Bot cannot
+	// reach user B's Bots: targets are filtered by the source Bot's owner.
+	if _, _, err := botHandoff(other.Context(), src, foreign.ID, "File my receipt", true); err == nil {
+		t.Fatal("a Bot reached another owner's Bot through a foreign context")
 	}
 	if _, _, err := botHandoff(ctx, src, "Scout", "do it", true); err == nil || !strings.Contains(err.Error(), "itself") {
 		t.Fatalf("self handoff accepted: %v", err)

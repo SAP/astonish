@@ -111,10 +111,14 @@ func botResolve(r *http.Request, id string) (*botTeam, error) {
 }
 
 // botTeamForSession resolves the owned Bot whose main session is sessionID.
+// Without a user identity in ctx nothing resolves (fail closed).
 func botTeamForSession(ctx context.Context, sessionID string) *botTeam {
 	uid := store.UserIDFromContext(ctx)
 	if pu := PlatformUserFromContext(ctx); pu != nil {
 		uid = pu.ID
+	}
+	if uid == "" || sessionID == "" {
+		return nil
 	}
 	for _, scope := range []store.BotScope{store.BotScopePersonal, store.BotScopeTeam} {
 		st := botStoresCtx(ctx, scope)
@@ -125,7 +129,7 @@ func botTeamForSession(ctx context.Context, sessionID string) *botTeam {
 		if err != nil || b == nil {
 			continue
 		}
-		if uid != "" && b.OwnerID != uid {
+		if b.OwnerID != uid {
 			return nil
 		}
 		return &botTeam{bot: b, stores: st}
@@ -253,7 +257,7 @@ func BotCreateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	pack, err := process.Builtin(botPackID)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		botInternalError(w, "bot request", err)
 		return
 	}
 	var script json.RawMessage
@@ -279,13 +283,13 @@ func BotCreateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		botInternalError(w, "bot request", err)
 		return
 	}
 	created, err := svc.Create(r.Context(), &session.CreateRequest{AppName: BotAppName, UserID: uid})
 	if err != nil {
 		_ = st.Bots.Delete(context.WithoutCancel(r.Context()), bot.ID)
-		respondError(w, http.StatusInternalServerError, "create session: "+err.Error())
+		botInternalError(w, "create session", err)
 		return
 	}
 	sid := created.Session.ID()
@@ -294,12 +298,12 @@ func BotCreateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	bot, err = st.Bots.Update(r.Context(), bot.ID, time.Time{}, func(b *store.BotRecord) { b.SessionID = sid })
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		botInternalError(w, "bot request", err)
 		return
 	}
 	team := &botTeam{bot: bot, stores: st}
 	if err := botInitTeam(r.Context(), team, pack, req.Message, botRunOwner(r), scripted, script); err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		botInternalError(w, "bot request", err)
 		return
 	}
 	botStartAsync(r, pool, team, req.Message)
@@ -437,7 +441,7 @@ func BotListHandler(w http.ResponseWriter, r *http.Request) {
 		// and act with the team's resources, but only the owner opens them).
 		bots, err := st.Bots.List(r.Context(), uid)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, err.Error())
+			botInternalError(w, "bot request", err)
 			return
 		}
 		for _, b := range bots {
@@ -453,6 +457,13 @@ func BotListHandler(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, out)
 }
 
+// botInternalError logs an unexpected failure and answers 500 without the
+// internal cause (store and driver errors can carry paths and SQL).
+func botInternalError(w http.ResponseWriter, op string, err error) {
+	slog.Warn("bot: "+op+" failed", "error", err)
+	respondError(w, http.StatusInternalServerError, "The Bot request failed; try again")
+}
+
 // botFromRequest resolves {id} or writes 404.
 func botFromRequest(w http.ResponseWriter, r *http.Request) (*botTeam, bool) {
 	t, err := botResolve(r, mux.Vars(r)["id"])
@@ -461,7 +472,7 @@ func botFromRequest(w http.ResponseWriter, r *http.Request) (*botTeam, bool) {
 		return nil, false
 	}
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		botInternalError(w, "bot request", err)
 		return nil, false
 	}
 	if pool, err := codeSandboxPool(r); err == nil && t.bot.SessionID != "" {
@@ -519,7 +530,7 @@ func BotPatchHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		botInternalError(w, "bot request", err)
 		return
 	}
 	t.bot = b
@@ -607,7 +618,7 @@ func BotDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := botDelete(r, t); err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		botInternalError(w, "bot request", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

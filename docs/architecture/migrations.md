@@ -66,6 +66,18 @@ During a rolling upgrade from v3.9.7, the old pods still serving traffic read
 session requests fail until they are replaced. This short window is accepted;
 use `strategy: Recreate` or scale to 0 first to avoid it.
 
+The step deletes data that cannot be restored by the application (legacy Bot
+tables, legacy Bot sessions with their events, `bot_trigger` jobs). The feature
+was never released, but back up the databases before upgrading a deployment
+that enabled `bots_ui`. Only tables in the step's explicit list
+(`legacyBotTableNames`) are dropped; any other `bot_*` table is left alone.
+
+`@opened` always records the version of the binary that opened the database
+last, also on a downgrade. A step's gate therefore uses the most recent
+opener: after a newer binary opened a database, an older ledger-aware binary
+overwrites `@opened` with its own version, and steps already in the ledger are
+never re-applied. Steps must stay idempotent so this ordering is harmless.
+
 ## Historical Atlas workflow (not the active Ent implementation)
 
 The remainder documents the former sqlitestore/pgstore workflow. Its paths and

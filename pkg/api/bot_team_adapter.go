@@ -596,7 +596,7 @@ func BotSystemContext(workspace string) string {
 	return strings.Join([]string{
 		"ASTONISH BOT — you run inside an isolated Linux computer (a container) that belongs to this Bot; it is not the user's machine.",
 		"- The Bot's workspace is " + workspace + ". Files the user should get go in " + workspace + "/outputs.",
-		"- Files the user attaches in chat are saved in "+workspace+"/"+BotUploadsDir+" (a .zip is also extracted into a folder next to it); the message lists their paths. Read them from there, and hand an agent the paths it needs.",
+		"- Files the user attaches in chat are saved in " + workspace + "/" + BotUploadsDir + " (a .zip is also extracted into a folder next to it); the message lists their paths. Read them from there, and hand an agent the paths it needs.",
 		"- You may install tools with apt-get, npm or pip; the computer is the Bot's own and keeps its files between conversations.",
 		"- Use the browser tools to research the web when the job needs it, and verify facts before you report them.",
 	}, "\n")

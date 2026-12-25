@@ -64,14 +64,11 @@ func TestWorkspaceFileDownload(t *testing.T) {
 	if w.Header().Get("Content-Type") != "application/octet-stream" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("headers %v", w.Header())
 	}
-	// The read is confined to the workspace (realpath check) and size-capped.
-	for _, want := range []string{"realpath -e", "'/root/workspace/outputs/report final.zip'", "exit 5", `cat -- "$P"`} {
+	// The read is confined to the workspace (realpath check).
+	for _, want := range []string{"realpath -e", "'/root/workspace/outputs/report final.zip'", `cat -- "$P"`} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("script %q missing %q", script, want)
 		}
-	}
-	if w := botFilesRequest(t, "download", "big.bin", func(string) *sandbox.ExecResult { return &sandbox.ExecResult{ExitCode: 5} }); w.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("too large %d", w.Code)
 	}
 	if w := botFilesRequest(t, "download", "missing.txt", func(string) *sandbox.ExecResult { return &sandbox.ExecResult{ExitCode: 4} }); w.Code != http.StatusNotFound {
 		t.Fatalf("missing %d", w.Code)

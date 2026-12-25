@@ -849,10 +849,6 @@ const (
 	codeFilesDownload = "download"
 )
 
-// codeFileDownloadMax caps one workspace file download (the backend reads
-// it into memory).
-var codeFileDownloadMax int64 = 200 << 20
-
 // codeFileDownloadTimeout bounds reading one download from the container.
 var codeFileDownloadTimeout = 3 * time.Minute
 
@@ -924,17 +920,13 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 			respondError(w, http.StatusBadRequest, "invalid path")
 			return
 		}
-		// Size check and read in one confined script: 4 = not a regular
-		// file, 5 = too large.
-		body := fmt.Sprintf(`test -f "$P" || exit 4; s=$(stat -c %%s -- "$P") || exit 4; [ "$s" -le %d ] || exit 5; cat -- "$P"`, codeFileDownloadMax)
+		// Confined read: 4 = not a regular file.
+		body := `test -f "$P" || exit 4; cat -- "$P"`
 		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", codeConfinedPathScript(codeWorkspace(pool), target, body)}})
 		switch {
 		case err != nil || res == nil:
 			slog.Warn("workspace file download", "session", m.ID, "error", err)
 			respondError(w, http.StatusBadGateway, "Could not read the file; try again")
-			return
-		case res.ExitCode == 5:
-			respondError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("The file is larger than %d MB", codeFileDownloadMax>>20))
 			return
 		case res.ExitCode != 0:
 			respondError(w, http.StatusNotFound, "file not found")

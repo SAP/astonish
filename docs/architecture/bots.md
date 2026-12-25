@@ -111,7 +111,7 @@ Example: a support Bot investigates a customer report, then calls `code_request{
 | `GET /api/studio/bots/{id}/team` | The team run in the `CodeProcessView` shape plus `proposals` and `events` |
 | `POST /api/studio/bots/{id}/team/{pause,continue,cancel}` | Team run lifecycle |
 | `GET /api/studio/bots/{id}/team/roles/{role}/history` | The role session id (its transcript is read through the session API) |
-| `GET /api/studio/bots/{id}/files[/content\|/download]` | The Bot's workspace: listing, capped text preview (415 for binary files), download as an attachment (at most 200 MB) |
+| `GET /api/studio/bots/{id}/files[/content\|/download]` | The Bot's workspace: listing, capped text preview (415 for binary files), download as an attachment |
 | `POST /api/studio/bots/{id}/files/upload?name=[&extract=0]` | Store one attached file in `uploads/` (zip also extracted); returns `{path, relPath, size, extractedTo, extractedRelPath, extractedFiles, extractError}` |
 | `.../routines`, `.../routines/{rid}/{test,pause,resume}` | Routines |
 

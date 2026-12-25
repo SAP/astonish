@@ -39,6 +39,24 @@ func smokeZip(files map[string]string) ([]byte, error) {
 	return buf.Bytes(), err
 }
 
+// smokeZipBomb is a small zip with one file of n zero bytes.
+func smokeZipBomb(n int64) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	f, err := zw.Create("zeros.bin")
+	if err != nil {
+		return nil, err
+	}
+	chunk := make([]byte, 1<<20)
+	for written := int64(0); written < n; written += int64(len(chunk)) {
+		if _, err := f.Write(chunk); err != nil {
+			return nil, err
+		}
+	}
+	err = zw.Close()
+	return buf.Bytes(), err
+}
+
 // upload posts a raw file to the Bot upload endpoint.
 func (h *harness) upload(id, name string, data []byte, contentType string) (int, map[string]any, error) {
 	if err := h.ensureLogin(); err != nil {
@@ -116,6 +134,23 @@ func uploadStage(h *harness) error {
 		return h.fail("upload-zip", fmt.Errorf("extracted content %q %v", got, err))
 	}
 	h.pass("upload-zip-extracted")
+
+	// A zip bomb (about 1 MB that unpacks to 1.2 GB) is stored packed.
+	bomb, err := smokeZipBomb(1200 << 20)
+	if err != nil {
+		return h.fail("upload-zip-bomb", err)
+	}
+	code, res, err = h.upload(b.ID, "bomb.zip", bomb, "application/zip")
+	reason, _ := res["extractError"].(string)
+	if err != nil || code != http.StatusOK || res["relPath"] != "uploads/bomb.zip" || res["extractedTo"] != nil || !strings.Contains(reason, "unpacks to more than") {
+		return h.fail("upload-zip-bomb", fmt.Errorf("HTTP %d %v %v", code, res, err))
+	}
+	if code, _, _ := h.request(http.MethodGet, "/api/studio/bots/"+b.ID+"/files?path="+url.QueryEscape("uploads/bomb"), nil); code == http.StatusOK {
+		if listing, _ := h.botFile(b.ID, "uploads/bomb/zeros.bin"); listing != "" {
+			return h.fail("upload-zip-bomb", fmt.Errorf("the bomb was extracted"))
+		}
+	}
+	h.pass("upload-zip-bomb-kept-packed")
 
 	// Survives a pause and resume of the Bot's computer.
 	if code, data, err := h.request(http.MethodPost, "/api/studio/bots/"+b.ID+"/pause", nil); err != nil || code != http.StatusOK {

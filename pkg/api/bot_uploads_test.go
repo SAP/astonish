@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -119,15 +121,17 @@ func TestBotUploadScriptStoresAndExtracts(t *testing.T) {
 	}
 }
 
-func TestBotFileUploadHandler(t *testing.T) {
+// botUploadEnv is a Bot with a running mock container.
+func botUploadEnv(t *testing.T, stdout string) (*botFixture, *botTeam, *mock.MockBackend, *[]string) {
+	t.Helper()
 	f := newBotFixture(t)
 	bt := f.newBot(store.BotScopePersonal, "Analyst", false, nil)
 	backend := mock.New()
 	backend.SeedSession(&sandbox.Session{SessionID: bt.bot.SessionID, State: sandbox.SessionStateRunning})
-	var script string
+	var scripts []string
 	backend.ExecResultFn = func(_ string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
-		script = strings.Join(spec.Command, " ")
-		return &sandbox.ExecResult{Stdout: []byte("/root/workspace/uploads/data.zip\t/root/workspace/uploads/data\t3\t\n")}, nil
+		scripts = append(scripts, strings.Join(spec.Command, " "))
+		return &sandbox.ExecResult{Stdout: []byte(stdout)}, nil
 	}
 	cm := GetChatManager()
 	cm.mu.Lock()
@@ -135,17 +139,22 @@ func TestBotFileUploadHandler(t *testing.T) {
 	cm.components = &StudioChatComponents{ChatAgent: &agent.ChatAgent{}, SandboxPool: sandbox.NewBackendPool(backend, sandbox.ResourceLimits{})}
 	cm.mu.Unlock()
 	t.Cleanup(func() { cm.mu.Lock(); cm.components = old; cm.mu.Unlock() })
+	return f, bt, backend, &scripts
+}
 
-	upload := func(user, name string, body []byte) *httptest.ResponseRecorder {
-		base := f.request(user)
-		r := httptest.NewRequest(http.MethodPost, "/api/studio/bots/"+bt.bot.ID+"/files/upload?name="+name, bytes.NewReader(body)).WithContext(base.Context())
-		r = mux.SetURLVars(r, map[string]string{"id": bt.bot.ID})
-		w := httptest.NewRecorder()
-		BotFileUploadHandler(w, r)
-		return w
-	}
+func botUpload(f *botFixture, bt *botTeam, user, name string, body []byte) *httptest.ResponseRecorder {
+	base := f.request(user)
+	r := httptest.NewRequest(http.MethodPost, "/api/studio/bots/"+bt.bot.ID+"/files/upload?name="+name, bytes.NewReader(body)).WithContext(base.Context())
+	r = mux.SetURLVars(r, map[string]string{"id": bt.bot.ID})
+	w := httptest.NewRecorder()
+	BotFileUploadHandler(w, r)
+	return w
+}
+
+func TestBotFileUploadHandler(t *testing.T) {
+	f, bt, backend, scripts := botUploadEnv(t, "/root/workspace/uploads/data.zip\t/root/workspace/uploads/data\t3\t\n")
 	data := testZip(t, map[string]string{"a.txt": "a"})
-	w := upload(f.user, "data.zip", data)
+	w := botUpload(f, bt, f.user, "data.zip", data)
 	if w.Code != http.StatusOK {
 		t.Fatalf("upload %d %s", w.Code, w.Body.String())
 	}
@@ -153,21 +162,99 @@ func TestBotFileUploadHandler(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
 		t.Fatal(err)
 	}
-	if res.RelPath != "uploads/data.zip" || res.ExtractedRelPath != "uploads/data" || res.ExtractedFiles != 3 || res.Size != int64(len(data)) {
+	if res.RelPath != "uploads/data.zip" || res.ExtractedRelPath != "uploads/data" || res.ExtractedFiles != 3 || res.Size != int64(len(data)) || res.ExtractError != "" {
 		t.Fatalf("result %+v", res)
 	}
 	calls := backend.PushFileCalls()
 	if len(calls) != 1 || calls[0].SessionID != bt.bot.SessionID || !strings.HasPrefix(calls[0].Path, "/tmp/astonish-upload-") || !bytes.Equal(calls[0].Content, data) {
 		t.Fatalf("push %+v", calls)
 	}
-	if !strings.Contains(script, "X=1") || !strings.Contains(script, "'data.zip'") {
+	if script := (*scripts)[len(*scripts)-1]; !strings.Contains(script, "X=1") || !strings.Contains(script, "'data.zip'") || !strings.Contains(script, "ulimit -f") {
 		t.Fatalf("script %q", script)
 	}
 	// Another user cannot upload into this Bot.
-	if w := upload(f.other, "x.txt", []byte("x")); w.Code != http.StatusNotFound {
+	if w := botUpload(f, bt, f.other, "x.txt", []byte("x")); w.Code != http.StatusNotFound {
 		t.Fatalf("other user %d", w.Code)
 	}
-	if w := upload(f.user, "..", []byte("x")); w.Code != http.StatusBadRequest {
+	if w := botUpload(f, bt, f.user, "..", []byte("x")); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad name %d", w.Code)
+	}
+}
+
+// A zip that would unpack beyond the limits is stored packed, with the reason.
+func TestBotFileUploadRefusesZipBomb(t *testing.T) {
+	f, bt, _, scripts := botUploadEnv(t, "/root/workspace/uploads/bomb.zip\t\t0\t\n")
+	oldMax := botUnzipMaxBytes
+	botUnzipMaxBytes = 1 << 20
+	t.Cleanup(func() { botUnzipMaxBytes = oldMax })
+	big := testZip(t, map[string]string{"zeros.bin": strings.Repeat("0", 2<<20)})
+	w := botUpload(f, bt, f.user, "bomb.zip", big)
+	if w.Code != http.StatusOK {
+		t.Fatalf("upload %d %s", w.Code, w.Body.String())
+	}
+	var res BotUploadResult
+	_ = json.Unmarshal(w.Body.Bytes(), &res)
+	if res.ExtractedTo != "" || !strings.Contains(res.ExtractError, "not extracted") || !strings.Contains(res.ExtractError, "unpacks to more than") {
+		t.Fatalf("result %+v", res)
+	}
+	if script := (*scripts)[len(*scripts)-1]; !strings.Contains(script, "X=0") {
+		t.Fatalf("a refused zip was extracted: %q", script)
+	}
+}
+
+func TestBotZipCheck(t *testing.T) {
+	check := func(build func(*zip.Writer)) string {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		build(zw)
+		_ = zw.Close()
+		return botZipCheck(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	}
+	if got := check(func(zw *zip.Writer) { w, _ := zw.Create("ok/a.txt"); _, _ = w.Write([]byte("a")) }); got != "" {
+		t.Fatalf("plain zip refused: %q", got)
+	}
+	if got := check(func(zw *zip.Writer) {
+		h := &zip.FileHeader{Name: "link"}
+		h.SetMode(os.ModeSymlink | 0o777)
+		w, _ := zw.CreateHeader(h)
+		_, _ = w.Write([]byte("/etc/passwd"))
+	}); !strings.Contains(got, "symbolic links") {
+		t.Fatalf("symlink: %q", got)
+	}
+	for _, name := range []string{"../escape.txt", "a/../../escape", "/abs.txt"} {
+		if got := check(func(zw *zip.Writer) { _, _ = zw.Create(name) }); !strings.Contains(got, "outside") {
+			t.Fatalf("%s: %q", name, got)
+		}
+	}
+	oldEntries := botUnzipMaxEntries
+	botUnzipMaxEntries = 3
+	t.Cleanup(func() { botUnzipMaxEntries = oldEntries })
+	if got := check(func(zw *zip.Writer) {
+		for i := 0; i < 4; i++ {
+			_, _ = zw.Create(fmt.Sprintf("f%d", i))
+		}
+	}); !strings.Contains(got, "more than 3 entries") {
+		t.Fatalf("entries: %q", got)
+	}
+	if got := botZipCheck(bytes.NewReader([]byte("nope")), 4); got != "not a valid zip file" {
+		t.Fatalf("invalid: %q", got)
+	}
+}
+
+// A failed push removes the temp file and the client gets no internal detail.
+func TestBotFileUploadPushFailureCleansUp(t *testing.T) {
+	f, bt, backend, scripts := botUploadEnv(t, "")
+	backend.ErrForMethod = func(m string) error {
+		if m == "PushFile" {
+			return errors.New("exec: /var/lib/secret-path: broken pipe")
+		}
+		return nil
+	}
+	w := botUpload(f, bt, f.user, "notes.txt", []byte("hello"))
+	if w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "secret-path") || !strings.Contains(w.Body.String(), "Could not save notes.txt") {
+		t.Fatalf("response %d %s", w.Code, w.Body.String())
+	}
+	if len(*scripts) == 0 || !strings.HasPrefix((*scripts)[len(*scripts)-1], "rm -f -- /tmp/astonish-upload-") {
+		t.Fatalf("temp file not removed: %v", *scripts)
 	}
 }

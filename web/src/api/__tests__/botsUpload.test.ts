@@ -28,6 +28,6 @@ describe('Bot uploads', () => {
     const msg = botAttachmentMessage('', [
       { name: 'x.zip', path: '/w/uploads/x.zip', relPath: 'uploads/x.zip', size: 1, extractError: 'bad zip' },
     ])
-    expect(msg).toBe('Please take a look at the attached files.\n\nI attached a file. It is saved in your computer at:\n- /w/uploads/x.zip (could not extract: bad zip)')
+    expect(msg).toBe('Please take a look at the attached files.\n\nI attached a file. It is saved in your computer at:\n- /w/uploads/x.zip (zip kept packed: bad zip)')
   })
 })

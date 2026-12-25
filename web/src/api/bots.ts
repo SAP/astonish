@@ -331,7 +331,7 @@ export function botAttachmentMessage(text: string, uploads: BotUploadResult[]): 
   const lines = uploads.map(u => {
     let line = `- ${u.path}`
     if (u.extractedTo) line += ` (zip extracted to ${u.extractedTo}, ${u.extractedFiles ?? 0} files)`
-    else if (u.extractError) line += ` (could not extract: ${u.extractError})`
+    else if (u.extractError) line += ` (zip kept packed: ${u.extractError})`
     return line
   })
   const head = uploads.length === 1 ? 'I attached a file. It is saved in your computer at:' : `I attached ${uploads.length} files. They are saved in your computer at:`

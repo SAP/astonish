@@ -1,10 +1,14 @@
 package api
 
 import (
+	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -24,6 +28,14 @@ import (
 
 // botUploadMaxBytes caps one uploaded file.
 const botUploadMaxBytes int64 = 100 << 20
+
+// Zip extraction limits: an archive over either is stored, not extracted
+// (zip bombs would otherwise fill the Bot's disk, which is shared with the
+// host on Docker).
+var (
+	botUnzipMaxBytes   int64 = 1 << 30 // total uncompressed size
+	botUnzipMaxEntries       = 10000
+)
 
 // BotUploadsDir is the workspace folder uploads land in.
 const BotUploadsDir = "uploads"
@@ -84,12 +96,14 @@ func botUploadIsZip(name, contentType string) bool {
 // botUploadScript moves the pushed temp file to a unique name in the uploads
 // folder and, when extract is set, extracts it into a unique sibling folder.
 // It prints "dest\textractDir\tfileCount\textractError".
+// Extraction runs with a file-size limit (ulimit -f) as a second guard on top
+// of the checked declared sizes.
 func botUploadScript(workspace, tmp, name string, extract bool) string {
 	x := "0"
 	if extract {
 		x = "1"
 	}
-	return fmt.Sprintf(`W=%s; T=%s; N=%s; X=%s
+	return fmt.Sprintf(`W=%s; T=%s; N=%s; X=%s; L=%d
 U="$W/%s"
 mkdir -p "$U" || exit 4
 case "$N" in
@@ -106,18 +120,71 @@ if [ "$X" = 1 ]; then
   while [ -e "$E" ]; do E="$U/$base ($i)"; i=$((i+1)); done
   mkdir -p -- "$E"
   if command -v unzip >/dev/null 2>&1; then
-    OUT=$(unzip -q -o -- "$D" -d "$E" 2>&1); RC=$?
+    OUT=$( (ulimit -f "$L" 2>/dev/null; unzip -q -o -- "$D" -d "$E") 2>&1); RC=$?
     [ "$RC" -le 1 ] || ERR="unzip: $(printf '%%s' "$OUT" | head -c 300 | tr '\n\t' '  ')"
   elif command -v python3 >/dev/null 2>&1; then
-    OUT=$(python3 -m zipfile -e "$D" "$E" 2>&1) || ERR="unzip: $(printf '%%s' "$OUT" | tail -c 300 | tr '\n\t' '  ')"
+    OUT=$( (ulimit -f "$L" 2>/dev/null; python3 -m zipfile -e "$D" "$E") 2>&1) || ERR="unzip: $(printf '%%s' "$OUT" | tail -c 300 | tr '\n\t' '  ')"
   else
     ERR="no unzip tool in the container"
   fi
   if [ -n "$ERR" ]; then rm -rf -- "$E"; E=""; else C=$(find "$E" -type f | wc -l | tr -d ' '); fi
 fi
 printf '%%s\t%%s\t%%s\t%%s\n' "$D" "$E" "$C" "$ERR"
-`, shellQuote(workspace), shellQuote(tmp), shellQuote(name), x, BotUploadsDir)
+`, shellQuote(workspace), shellQuote(tmp), shellQuote(name), x, botUnzipMaxBytes/512, BotUploadsDir)
 }
+
+// botZipCheck inspects a zip's central directory and reports why it must not
+// be extracted ("" = safe): too large uncompressed, too many entries, symlink
+// entries, or entry names that leave the target folder.
+func botZipCheck(f io.ReaderAt, size int64) string {
+	zr, err := zip.NewReader(f, size)
+	if err != nil {
+		return "not a valid zip file"
+	}
+	if len(zr.File) > botUnzipMaxEntries {
+		return fmt.Sprintf("it has more than %d entries", botUnzipMaxEntries)
+	}
+	var total uint64
+	for _, e := range zr.File {
+		total += e.UncompressedSize64
+		if total > uint64(botUnzipMaxBytes) {
+			return fmt.Sprintf("it unpacks to more than %d MB", botUnzipMaxBytes>>20)
+		}
+		if e.Mode()&os.ModeSymlink != 0 {
+			return "it contains symbolic links"
+		}
+		n := strings.ReplaceAll(e.Name, "\\", "/")
+		if strings.HasPrefix(n, "/") || n == ".." || strings.HasPrefix(n, "../") || strings.Contains(n, "/../") || strings.HasSuffix(n, "/..") {
+			return "it contains paths outside its folder"
+		}
+	}
+	return ""
+}
+
+// botSpoolZip copies the upload body to a local temp file (at most
+// botUploadMaxBytes) so its central directory can be checked before it is
+// pushed. The caller removes the file.
+func botSpoolZip(body io.Reader) (*os.File, int64, error) {
+	f, err := os.CreateTemp("", "astonish-bot-upload-*.zip")
+	if err != nil {
+		return nil, 0, err
+	}
+	n, err := io.Copy(f, io.LimitReader(body, botUploadMaxBytes+1))
+	if err == nil && n > botUploadMaxBytes {
+		err = errBotUploadTooLarge
+	}
+	if err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return nil, 0, err
+	}
+	return f, n, nil
+}
+
+var errBotUploadTooLarge = errors.New("upload too large")
 
 // BotFileUploadHandler handles POST /api/studio/bots/{id}/files/upload?name=
 // with the raw file as the body. extract=0 keeps a zip packed. An
@@ -146,18 +213,24 @@ func BotFileUploadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	pool, err := codeSandboxPool(r)
 	if err != nil {
-		respondError(w, http.StatusServiceUnavailable, err.Error())
+		slog.Warn("bot upload: sandbox", "bot", t.bot.ID, "error", err)
+		respondError(w, http.StatusServiceUnavailable, "The Bot's computer is not available")
 		return
 	}
 	if err := botEnsureContainer(r, pool, t.bot.SessionID); err != nil {
-		respondError(w, http.StatusBadGateway, "start the Bot's computer: "+err.Error())
+		slog.Warn("bot upload: start container", "bot", t.bot.ID, "error", err)
+		respondError(w, http.StatusBadGateway, "Could not start the Bot's computer; try again")
 		return
 	}
 	extract := botUploadIsZip(name, r.Header.Get("Content-Type")) && r.URL.Query().Get("extract") != "0"
-	res, status, err := botStoreUpload(r.Context(), pool, t.bot.SessionID, name, r, extract)
+	res, err := botStoreUpload(r.Context(), pool, t.bot.SessionID, name, r, extract)
+	if errors.Is(err, errBotUploadTooLarge) {
+		respondError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("%s is larger than %d MB", name, botUploadMaxBytes>>20))
+		return
+	}
 	if err != nil {
 		slog.Warn("bot upload", "bot", t.bot.ID, "name", name, "error", err)
-		respondError(w, status, err.Error())
+		respondError(w, http.StatusBadGateway, fmt.Sprintf("Could not save %s in the Bot's computer; try again", name))
 		return
 	}
 	codeTouchActivity(r, t.bot.SessionID)
@@ -165,24 +238,45 @@ func BotFileUploadHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // botStoreUpload pushes the body to a temp path in the container, then moves
-// (and optionally extracts) it into the uploads folder.
-func botStoreUpload(ctx context.Context, pool sandbox.ToolNodePool, sessionID, name string, r *http.Request, extract bool) (*BotUploadResult, int, error) {
+// (and optionally extracts) it into the uploads folder. A zip to extract is
+// checked first (botZipCheck); one that fails the check is stored packed and
+// the reason is returned in ExtractError.
+func botStoreUpload(ctx context.Context, pool sandbox.ToolNodePool, sessionID, name string, r *http.Request, extract bool) (*BotUploadResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, botUploadTimeout)
 	defer cancel()
 	backend := pool.GetBackend()
 	ws := codeWorkspace(pool)
+	var body io.Reader = http.MaxBytesReader(nil, r.Body, botUploadMaxBytes)
+	refused := ""
+	if extract {
+		f, n, err := botSpoolZip(body)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
+		if refused = botZipCheck(f, n); refused != "" {
+			extract = false
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		body = f
+	}
 	tmp := "/tmp/astonish-upload-" + uuid.NewString()
-	body := http.MaxBytesReader(nil, r.Body, botUploadMaxBytes)
+	cleanup := func() {
+		_, _ = backend.Exec(context.WithoutCancel(ctx), sessionID, sandbox.ExecSpec{Command: []string{"rm", "-f", "--", tmp}})
+	}
 	if err := backend.PushFile(ctx, sessionID, tmp, body, 0o644); err != nil {
-		return nil, http.StatusBadGateway, fmt.Errorf("copy %s into the Bot's computer: %w", name, err)
+		cleanup() // a partial push may have left the temp file
+		return nil, fmt.Errorf("copy %s into the Bot's computer: %w", name, err)
 	}
 	out, err := backend.Exec(ctx, sessionID, sandbox.ExecSpec{Command: []string{"sh", "-c", botUploadScript(ws, tmp, name, extract)}})
 	if err != nil || out == nil || out.ExitCode != 0 {
-		_, _ = backend.Exec(context.WithoutCancel(ctx), sessionID, sandbox.ExecSpec{Command: []string{"rm", "-f", "--", tmp}})
+		cleanup()
 		if err == nil && out != nil {
 			err = fmt.Errorf("exit %d: %s", out.ExitCode, strings.TrimSpace(string(out.Stderr)))
 		}
-		return nil, http.StatusBadGateway, fmt.Errorf("save %s in the uploads folder: %w", name, err)
+		return nil, fmt.Errorf("save %s in the uploads folder: %w", name, err)
 	}
 	fields := strings.SplitN(strings.TrimRight(string(out.Stdout), "\r\n"), "\t", 4)
 	for len(fields) < 4 {
@@ -197,7 +291,10 @@ func botStoreUpload(ctx context.Context, pool sandbox.ToolNodePool, sessionID, n
 		res.ExtractedTo, res.ExtractedRelPath = fields[1], botWorkspaceRel(ws, fields[1])
 		res.ExtractedFiles, _ = strconv.Atoi(strings.TrimSpace(fields[2]))
 	}
-	return res, http.StatusOK, nil
+	if refused != "" {
+		res.ExtractError = "not extracted because " + refused
+	}
+	return res, nil
 }
 
 // botWorkspaceRel returns p relative to the workspace (p when outside it).

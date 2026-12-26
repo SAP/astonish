@@ -245,13 +245,21 @@ func (r *Run) CreateItem(kind KindID, title, detail string, owner RoleID, parent
 	default:
 		owner = k.Owner
 	}
-	if parent != "" && r.Item(parent) == nil {
-		return nil, fmt.Errorf("unknown parent item %q", parent)
+	work := ""
+	if parent != "" {
+		p := r.Item(parent)
+		if p == nil {
+			return nil, fmt.Errorf("unknown parent item %q", parent)
+		}
+		// A child belongs to its parent's work, whoever creates it (the
+		// Orchestrator's tools or a report's findings), so it runs in that
+		// work's role session.
+		work = p.Work
 	}
 	r.Seq[kind]++
 	it := Item{
 		ID: fmt.Sprintf("%s-%d", k.Prefix, r.Seq[kind]), Kind: kind, Title: title, Detail: strings.TrimSpace(detail),
-		Owner: owner, Status: ItemOpen, Parent: parent, CreatedAt: now, UpdatedAt: now,
+		Owner: owner, Status: ItemOpen, Parent: parent, Work: work, CreatedAt: now, UpdatedAt: now,
 	}
 	r.Items = append(r.Items, it)
 	r.UpdatedAt = now

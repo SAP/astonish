@@ -59,6 +59,9 @@ func TestReflectBotMemoryAddsCorrection(t *testing.T) {
 			t.Fatalf("reflection input lacks %q:\n%s", want, in)
 		}
 	}
+	if llm.reqs[0].Config.Temperature != nil {
+		t.Fatal("the review sets temperature; some models reject it")
+	}
 	if sys := llm.reqs[0].Config.SystemInstruction.Parts[0].Text; !strings.Contains(sys, "Anything a skill covers") {
 		t.Fatalf("prompt does not keep skill content out of memory")
 	}

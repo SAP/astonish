@@ -948,10 +948,18 @@ func TestBotEmployeeOwnsDecisionsAndQuality(t *testing.T) {
 		"never fake evidence",
 		"without the user's permission",
 		"take precedence over any playbook line",
+		// Review follows the Bot's own requirements: lean by default, extra
+		// review only when the process or the user asks for it.
+		"The agent that does the work checks it as part of the same handoff",
+		"add a separate review (another agent, another pass, another work item) only when the process or the user asks for one",
+		"keep a lean process lean",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("Employee context lacks %q", want)
 		}
+	}
+	if strings.Contains(got, "an independent check is done by an agent other than the author") {
+		t.Fatal("the Employee is still told to add a second-agent review to every check")
 	}
 	// The playbook no longer sends blocked or unmet work to the user by default.
 	for _, gone := range []string{"otherwise ask the user, then hand the item back", "deliver only after they\n    accept it"} {

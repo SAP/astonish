@@ -120,3 +120,43 @@ func TestRoleStateSessionFor(t *testing.T) {
 		t.Fatal("legacy set")
 	}
 }
+
+// TestChildItemsInheritParentWork: an item created with a parent belongs to
+// the parent's work, also when the engine creates it — a review's findings
+// (TK-2, TK-3 in a live Bot) used to have no work and ran in the role's
+// legacy session instead of the work's conversation.
+func TestChildItemsInheritParentWork(t *testing.T) {
+	r := workRun(t)
+	parent := workItem(t, r, "draft", "duplex-test")
+	child, err := r.CreateItem("TASK", "fix", "", "generalist", parent, time.Now())
+	if err != nil || child.Work != "duplex-test" {
+		t.Fatalf("child work %q, %v", child.Work, err)
+	}
+	rv, err := r.CreateItem("REVIEW", "review", "", "generalist", parent, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := r.Assign("generalist", []string{rv.ID}, "review it", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.StartHandoff(h.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	created, err := r.ApplyReport(h.ID, Report{Status: ReportFindings, Summary: "two issues",
+		Findings: []Finding{{Title: "baseline", Detail: "d"}, {Title: "frame rate", Detail: "d"}}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(created) != 2 {
+		t.Fatalf("findings created %d items", len(created))
+	}
+	for _, it := range created {
+		if it.Work != "duplex-test" || it.Parent != parent {
+			t.Fatalf("finding %s: work %q parent %q", it.ID, it.Work, it.Parent)
+		}
+	}
+	if h2, err := r.Assign("generalist", []string{created[0].ID, created[1].ID}, "fix both", time.Now()); err != nil || h2.Work != "duplex-test" {
+		t.Fatalf("findings handoff work %v, %v", h2, err)
+	}
+}

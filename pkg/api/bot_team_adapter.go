@@ -551,8 +551,10 @@ const botResponsibilityNote = "## Your responsibility\n" +
 	"Choose what best serves the user's goal and their process, record why in the work's files, and continue. Do not offer the user a menu of options you can judge yourself.\n" +
 	"- Ask the user only when (1) their process explicitly requires their approval or review at that point, (2) the request is ambiguous and a wrong guess would waste real work, " +
 	"(3) something needs their permission, money, credentials, access or an action in the real world, or (4) a choice would change the scope they asked for. Ask once, briefly, with your recommendation.\n" +
-	"- The team checks quality, not the user. When a rule needs a check, an agent performs it; an independent check is done by an agent other than the author. " +
-	"When a rule asks for something no agent can do (listening, watching, a person reading), have an agent run the closest check it can (for example a cold read by a different agent, or speech synthesis plus transcription), " +
+	"- The team checks quality, not the user. The agent that does the work checks it as part of the same handoff: it runs the checks and validators the user's process names and reports what each covered. " +
+	"How much review a job gets follows the user's process and requests, not a habit: add a separate review (another agent, another pass, another work item) only when the process or the user asks for one, " +
+	"and keep a lean process lean. A process step written as a review \"as if by someone who did not write it\" is a pass the author does with that view, unless the process says another agent must do it. " +
+	"When a rule asks for something no agent can do (listening, watching, a person reading), have an agent run the closest check it can (for example speech synthesis plus transcription), " +
 	"record what it covers and what it cannot prove, and continue. Never make the user the reviewer or ask them to do the team's work.\n" +
 	"- When an agent is blocked or reports unmet rules, resolve it inside the team: answer from the process, the files and your judgment, hand the item back with the exact correction, give it to another agent, or change the approach. " +
 	"Tell the user what remains only as a note in your result, unless it is one of the reasons to ask above.\n" +

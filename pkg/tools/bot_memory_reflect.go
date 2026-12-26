@@ -159,8 +159,9 @@ func parseBotMemoryUpdates(text string) ([]botMemoryUpdate, error) {
 func generateText(ctx context.Context, llm model.LLM, system, user string) (string, error) {
 	req := &model.LLMRequest{
 		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: user}}}},
+		// No sampling settings: some models reject temperature (as the main
+		// agent loop, use the model's defaults).
 		Config: &genai.GenerateContentConfig{
-			Temperature:       genai.Ptr(float32(0)),
 			SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: system}}},
 		},
 	}

@@ -189,7 +189,7 @@ func uiStage(h *harness) error {
 		h.pass("panel-" + strings.ToLower(tc.tab))
 	}
 
-	// Computer: Code Cloud's Compute pane on the Bot's container. Launching
+	// Computer: Code Cloud's Computer pane on the Bot's container. Launching
 	// starts the Bot computer's browser and shows the live viewer.
 	computer := `(()=>{const t=[...document.querySelectorAll('[role="tablist"][aria-label="Bot panel"] [role="tab"]')].find(x=>x.textContent.trim().startsWith('Computer'));if(!t)return '';t.click();` +
 		`if(document.querySelector('iframe[title="Container browser"]'))return 'ok';const b=[...document.querySelectorAll('button')].find(x=>/Launch browser|Show browser/.test(x.textContent));if(b&&!b.disabled)b.click();return ''})()`

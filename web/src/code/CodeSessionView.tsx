@@ -165,7 +165,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   }, [currentKey, chat.loading, showPlan])
 
   // The agent's browser tools drive the container browser: a new browser
-  // tool call opens the Compute tab and shows that browser live.
+  // tool call opens the Computer tab and shows that browser live.
   const browserCalls = useMemo(() => chat.messages.filter(m => m.type === 'tool_call' && isBrowserTool(m.toolName)).length, [chat.messages])
   const seenBrowserCalls = useRef<number | null>(null)
   const [browserSignal, setBrowserSignal] = useState(0)

@@ -68,7 +68,7 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
   })
   const roleChat = useAgentChat<BotTurnOpts>(roleSessionId, { appName: BOT_APP, readOnly: true, watch: true, reloadKey: run?.updatedAt })
 
-  // Computer: the Code Cloud Compute pane on the Bot's container. A human
+  // Computer: the Code Cloud Computer pane on the Bot's container. A human
   // step opens it with its reason and Done.
   const compute = useBotCompute(chat.messages, run, chat.loading)
   const computeApi = useMemo(() => ({ status: fetchCodeBrowserStatus, start: () => startBotBrowser(initial.id) }), [initial.id])

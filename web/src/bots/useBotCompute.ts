@@ -80,7 +80,7 @@ export interface BotCompute {
 }
 
 /**
- * Drives the Bot's Compute view from what the page already has: the
+ * Drives the Bot's Computer view from what the page already has: the
  * Employee's tool calls and the specialists' progress samples. New activity
  * after the first load bumps `signal`; history alone does not.
  */

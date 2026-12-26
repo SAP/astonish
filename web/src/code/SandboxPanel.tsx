@@ -26,7 +26,7 @@ const TABS: { id: SandboxTabId; label: string; Icon: LucideIcon }[] = [
   { id: SandboxTab.Terminal, label: 'Terminal', Icon: SquareTerminal },
   { id: SandboxTab.Files, label: 'Files', Icon: FolderTree },
   { id: SandboxTab.Git, label: 'Git', Icon: GitBranch },
-  { id: SandboxTab.Compute, label: 'Compute', Icon: Cpu },
+  { id: SandboxTab.Compute, label: 'Computer', Icon: Cpu },
 ]
 
 export interface SandboxPanelProps {
@@ -50,7 +50,7 @@ export interface SandboxPanelProps {
   streaming?: boolean
   /** Selects a tab from outside; `seq` changes on every request. */
   focus?: { tab: SandboxTabId; seq: number }
-  /** Bumped when the agent uses a browser tool (Compute tab shows the browser). */
+  /** Bumped when the agent uses a browser tool (Computer tab shows the browser). */
   browserSignal?: number
   /** The container is still starting (tabs wait for it). */
   starting?: boolean

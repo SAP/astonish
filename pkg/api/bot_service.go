@@ -695,7 +695,7 @@ func registerBotRoutes(router *mux.Router) {
 }
 
 // BotBrowserStartHandler handles POST /api/studio/bots/{id}/browser: the
-// Compute view starts (or reuses) the Bot computer's browser, the same one
+// Computer view starts (or reuses) the Bot computer's browser, the same one
 // the Employee's and the specialists' browser tools drive. It shares Code
 // Cloud's implementation; status is the per-session GET
 // /api/sessions/{sessionId}/browser.

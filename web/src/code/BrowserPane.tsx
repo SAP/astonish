@@ -33,7 +33,7 @@ const POLL_MS = 5000
 const isRunning = (s: CodeBrowserStatus | null) => !!s && s.state === 'running' && s.view_available
 
 /**
- * Compute pane: the session container's desktop. The browser in it is the
+ * Computer pane: the session container's desktop. The browser in it is the
  * same one the agent's browser tools drive, so their actions show here live.
  * The user can launch it without a tool call to test inside the container.
  */

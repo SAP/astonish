@@ -975,7 +975,7 @@ func CodeSessionBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
 
 // startSessionComputeBrowser starts (or reuses) the container browser of an
 // already authorized agent-workspace session (Code Cloud or Bot) and writes
-// its status: the one implementation behind both products' Compute view.
+// its status: the one implementation behind both products' Computer view.
 func startSessionComputeBrowser(w http.ResponseWriter, r *http.Request, sessionID string) {
 	pool, err := codeSandboxPool(r)
 	if err != nil {

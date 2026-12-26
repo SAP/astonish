@@ -217,7 +217,7 @@ func botTeamTools(ctx context.Context, sessionID string) []tool.Tool {
 	}
 	var out []tool.Tool
 	if cur.Status.Open() {
-		out = append(out, teamOrchestratorTools(t.runStore(), sessionID, &cur.Pack,
+		out = append(out, teamOrchestratorTools(t.runStore(), sessionID, &cur.Pack, true,
 			"Deliver the result to the user: your summary becomes your final message, with the files the agents produced. Refused until the team's work is finished.",
 			func(ctx context.Context) map[string]any {
 				run, _, err := t.runStore().Load(ctx, sessionID)
@@ -247,7 +247,8 @@ func botManageTools(t *botTeam) []tool.Tool {
 	add(functiontool.New(functiontool.Config{
 		Name: "team_propose_role",
 		Description: "Propose a new specialist agent for your team. The user decides: after this call, ask them with ask_user " +
-			"(kind select, options Approve / Change / Skip) and then call team_apply_proposal with their decision. Never add a role without asking.",
+			"(kind select, options Approve / Change / Skip) and then call team_apply_proposal with their decision. Never add a role without asking. " +
+			"You choose the agent's tool groups yourself; when you ask, describe what the agent is for and how it will work, not its tools or model.",
 	}, func(ctx tool.Context, args BotRoleArgs) (map[string]any, error) {
 		spec, err := args.spec()
 		if err != nil {

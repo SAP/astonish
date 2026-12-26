@@ -143,6 +143,19 @@ func TestSystemPromptBuilder_HasHandoffTool(t *testing.T) {
 	}
 }
 
+func TestSystemPromptBuilder_ViewImageGuidance(t *testing.T) {
+	const line = "use view_image (up to 4 at once)"
+	if got := (&SystemPromptBuilder{Tools: mockTools("read_file", "view_image")}).Build(); !strings.Contains(got, line) {
+		t.Errorf("prompt with view_image lacks guidance:\n%s", got)
+	}
+	if got := (&SystemPromptBuilder{ToolDiscoveryAvailable: true}).Build(); !strings.Contains(got, line) {
+		t.Error("prompt with tool discovery lacks view_image guidance")
+	}
+	if got := (&SystemPromptBuilder{Tools: mockTools("read_file")}).Build(); strings.Contains(got, line) {
+		t.Error("prompt without view_image must not mention it")
+	}
+}
+
 func TestSystemPromptBuilder_SlimPrompt(t *testing.T) {
 	// A fully-loaded builder should produce a compact prompt
 	builder := &SystemPromptBuilder{

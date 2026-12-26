@@ -60,3 +60,28 @@ func TestHasToolDiscovery(t *testing.T) {
 		t.Fatal("execute_tool means discovery is available")
 	}
 }
+
+func TestRestrictToolViewKeepsViewImageForFiles(t *testing.T) {
+	view := ChatToolView{Groups: map[string]*agent.ToolGroup{
+		"core": {Name: "core", Tools: []tool.Tool{teamTestTool(t, "view_image")}},
+	}}
+	if files := viewToolNames(restrictToolViewToGroups(view, []string{"files"})); !files["view_image"] {
+		t.Fatalf("files role must keep view_image: %v", files)
+	}
+	if web := viewToolNames(restrictToolViewToGroups(view, []string{"web"})); web["view_image"] {
+		t.Fatalf("web-only role must not get view_image: %v", web)
+	}
+}
+
+// TestRestrictToolViewAlwaysKeepsSkillLookup: every Bot role can load the
+// skills it must follow, whatever its tool groups.
+func TestRestrictToolViewAlwaysKeepsSkillLookup(t *testing.T) {
+	view := ChatToolView{Groups: map[string]*agent.ToolGroup{
+		"skill": {Name: "skill", Tools: []tool.Tool{teamTestTool(t, "skill_lookup")}},
+	}}
+	for _, groups := range [][]string{{"files"}, {"web"}, {"browser"}, {"files", "shell"}} {
+		if got := viewToolNames(restrictToolViewToGroups(view, groups)); !got["skill_lookup"] {
+			t.Fatalf("groups %v lost skill_lookup: %v", groups, got)
+		}
+	}
+}

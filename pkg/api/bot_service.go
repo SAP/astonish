@@ -636,12 +636,15 @@ func botDelete(r *http.Request, t *botTeam) error {
 	uid := effectiveUserID(r)
 	if run != nil && svc != nil {
 		for _, rs := range run.Roles {
-			if rs == nil || rs.SessionID == "" {
+			if rs == nil {
 				continue
 			}
-			if err := svc.Delete(ctx, &session.DeleteRequest{AppName: BotAppName, UserID: uid, SessionID: rs.SessionID}); err != nil &&
-				!strings.Contains(strings.ToLower(err.Error()), "not found") {
-				return fmt.Errorf("delete agent session: %w", err)
+			// Every session of the role: the no-work one and one per work.
+			for _, sid := range rs.AllSessions() {
+				if err := svc.Delete(ctx, &session.DeleteRequest{AppName: BotAppName, UserID: uid, SessionID: sid}); err != nil &&
+					!strings.Contains(strings.ToLower(err.Error()), "not found") {
+					return fmt.Errorf("delete agent session: %w", err)
+				}
 			}
 		}
 	}

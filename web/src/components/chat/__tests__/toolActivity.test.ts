@@ -511,14 +511,14 @@ describe('activitySummary', () => {
     expect(s.text).toContain('ls -la')
   })
 
-  it('appends error suffix', () => {
+  it('keeps the group header neutral when a step failed', () => {
     const steps = [
       { toolName: 'http_request', status: 'error' as const, callIndex: 0 },
       { toolName: 'read_file', status: 'complete' as const, callIndex: 1 },
     ]
     const s = activitySummary(steps)
-    expect(s.variant).toBe('error')
-    expect(s.text).toMatch(/http_request failed/)
+    expect(s.variant).toBe('complete')
+    expect(s.text).not.toMatch(/failed/)
   })
 })
 
@@ -540,6 +540,16 @@ describe('liveActivityHint', () => {
         args: { path: '/tmp/x' },
       }),
     ).toContain('/tmp/x')
+  })
+
+  it('labels view_image by image count', () => {
+    expect(categorizeTool('view_image')).toBe('explore')
+    expect(
+      liveActivityHint({ toolName: 'view_image', status: 'running', callIndex: 0, args: { paths: ['a.png', 'b.jpg'] } }),
+    ).toBe('Viewing 2 images with view_image')
+    expect(
+      liveActivityHint({ toolName: 'view_image', status: 'running', callIndex: 0, args: { paths: ['frames/a.png'] } }),
+    ).toBe('Viewing image frames/a.png with view_image')
   })
 })
 

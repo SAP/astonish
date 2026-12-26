@@ -33,17 +33,20 @@ const (
 
 // Item is one work item on the board.
 type Item struct {
-	ID      string     `json:"id"`
-	Kind    KindID     `json:"kind"`
-	Title   string     `json:"title"`
-	Detail  string     `json:"detail,omitempty"`
-	Owner   RoleID     `json:"owner"`
-	Status  ItemStatus `json:"status"`
-	Parent  string     `json:"parent,omitempty"`
-	Docs    []string   `json:"docs,omitempty"`
-	Loops   int        `json:"loops,omitempty"`
-	Answer  string     `json:"answer,omitempty"`
-	Verdict Verdict    `json:"verdict,omitempty"`
+	ID     string     `json:"id"`
+	Kind   KindID     `json:"kind"`
+	Title  string     `json:"title"`
+	Detail string     `json:"detail,omitempty"`
+	Owner  RoleID     `json:"owner"`
+	Status ItemStatus `json:"status"`
+	Parent string     `json:"parent,omitempty"`
+	// Work groups related items; a Bot's specialists get one session per
+	// work (optional; see NormalizeWork).
+	Work    string   `json:"work,omitempty"`
+	Docs    []string `json:"docs,omitempty"`
+	Loops   int      `json:"loops,omitempty"`
+	Answer  string   `json:"answer,omitempty"`
+	Verdict Verdict  `json:"verdict,omitempty"`
 	// Risk is the risk the latest report on this item gave (risk gates).
 	Risk RiskLevel `json:"risk,omitempty"`
 	// Interrupts counts how often the Orchestrator interrupted this item's
@@ -147,9 +150,11 @@ type ArtifactRef struct {
 
 // Handoff is one assignment of items to a role, and its result.
 type Handoff struct {
-	ID        string        `json:"id"`
-	Role      RoleID        `json:"role"`
-	Items     []string      `json:"items"`
+	ID    string   `json:"id"`
+	Role  RoleID   `json:"role"`
+	Items []string `json:"items"`
+	// Work is the common work of the items (empty: none).
+	Work      string        `json:"work,omitempty"`
 	Text      string        `json:"text"`
 	Status    HandoffStatus `json:"status"`
 	At        time.Time     `json:"at"`
@@ -253,6 +258,59 @@ func (r *Run) CreateItem(kind KindID, title, detail string, owner RoleID, parent
 	return &r.Items[len(r.Items)-1], nil
 }
 
+// MaxWorkLen bounds a work label.
+const MaxWorkLen = 48
+
+// NormalizeWork turns a work label into its slug form ("" stays ""): lower
+// case, spaces become '-', only letters, digits, '-', '_' and '.'.
+func NormalizeWork(s string) (string, error) {
+	w := strings.ToLower(strings.TrimSpace(s))
+	w = strings.Join(strings.Fields(w), "-")
+	if w == "" {
+		return "", nil
+	}
+	bad := len(w) > MaxWorkLen
+	for i, c := range w {
+		alnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if !alnum && (i == 0 || (c != '-' && c != '_' && c != '.')) {
+			bad = true
+			break
+		}
+	}
+	if bad {
+		return "", fmt.Errorf("work %q: use up to %d letters, digits, '-', '_' or '.'", s, MaxWorkLen)
+	}
+	return w, nil
+}
+
+// SetItemWork sets the work of an item that has not started yet.
+func (r *Run) SetItemWork(id, work string) error {
+	w, err := NormalizeWork(work)
+	if err != nil {
+		return err
+	}
+	it := r.Item(id)
+	if it == nil {
+		return fmt.Errorf("unknown item %q", id)
+	}
+	if it.Work == w {
+		return nil
+	}
+	if it.Status != ItemOpen {
+		return fmt.Errorf("%s already started; its work cannot change", id)
+	}
+	it.Work = w
+	it.UpdatedAt = time.Now()
+	return nil
+}
+
+func workLabel(w string) string {
+	if w == "" {
+		return "none"
+	}
+	return w
+}
+
 // Assign hands items to role. Every pack rule is checked first; a refusal
 // is returned as a *RuleError and recorded as LastRefusal.
 func (r *Run) Assign(role RoleID, ids []string, text string, now time.Time) (Handoff, error) {
@@ -261,10 +319,24 @@ func (r *Run) Assign(role RoleID, ids []string, text string, now time.Time) (Han
 		r.refused(rerr)
 		return Handoff{}, rerr
 	}
+	work := ""
+	for i, id := range ids {
+		it := r.Item(id)
+		if i == 0 {
+			work = it.Work
+			continue
+		}
+		if it.Work != work {
+			rerr := &RuleError{Rule: "work", Reason: fmt.Sprintf("%s and %s belong to different works (%s, %s); hand off one work at a time",
+				ids[0], id, workLabel(work), workLabel(it.Work))}
+			r.refused(rerr)
+			return Handoff{}, rerr
+		}
+	}
 	r.LastRefusal = nil
 	h := Handoff{
 		ID: fmt.Sprintf("H-%d", len(r.Handoffs)+1), Role: role, Items: append([]string(nil), ids...),
-		Text: strings.TrimSpace(text), Status: HandoffPending, At: now,
+		Work: work, Text: strings.TrimSpace(text), Status: HandoffPending, At: now,
 	}
 	for _, id := range ids {
 		it := r.Item(id)
@@ -623,8 +695,18 @@ func (r *Run) ApplyReport(handoffID string, rep Report, now time.Time) ([]Item, 
 				root.Loops++
 				root.UpdatedAt = now
 			}
+			// A finding is work on the reviewed item: it goes to that item's
+			// owner (packs whose findings kind needs an explicit owner would
+			// otherwise reject the whole review report).
+			findingOwner := RoleID("")
+			if fk := r.Pack.Kind(r.Pack.FindingsKind); fk != nil && (fk.Clarification || fk.AnyOwner) {
+				findingOwner = target.Owner
+				if r.Pack.Role(findingOwner) == nil {
+					findingOwner = h.Role
+				}
+			}
 			for _, f := range rep.Findings {
-				if err := add(r.Pack.FindingsKind, f.Title, f.Detail, "", target.ID); err != nil {
+				if err := add(r.Pack.FindingsKind, f.Title, f.Detail, findingOwner, target.ID); err != nil {
 					return nil, err
 				}
 			}

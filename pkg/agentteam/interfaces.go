@@ -79,8 +79,9 @@ type TurnResult struct {
 // SessionHost runs turns in sessions the adapter owns.
 type SessionHost interface {
 	// EnsureRoleSession returns the role's hidden session id, creating it
-	// when existing is empty or gone.
-	EnsureRoleSession(ctx context.Context, mainID string, role *process.RoleSpec, existing string) (string, error)
+	// when existing is empty or gone. work is the handoff's work label when
+	// Config.SessionPerWork is on, else "" (one session per role).
+	EnsureRoleSession(ctx context.Context, mainID string, role *process.RoleSpec, work, existing string) (string, error)
 	// RunTurn runs one turn and returns when it ends. A busy session yields
 	// an error that matches ErrTurnBusy.
 	RunTurn(ctx context.Context, spec TurnSpec) TurnResult

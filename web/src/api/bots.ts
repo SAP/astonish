@@ -308,6 +308,8 @@ export interface BotUploadResult {
   extractedRelPath?: string
   extractedFiles?: number
   extractError?: string
+  /** Bot skills installed from the zip (skills/<name>). */
+  skills?: string[]
 }
 
 /** Largest file the Bot upload accepts (matches the server cap). */
@@ -339,6 +341,7 @@ export function botAttachmentMessage(text: string, uploads: BotUploadResult[]): 
   const lines = uploads.map(u => {
     let line = `- ${u.path}`
     if (u.extractedTo) line += ` (zip extracted to ${u.extractedTo}, ${u.extractedFiles ?? 0} files)`
+    if (u.skills?.length) line += `; saved as the Bot's own skill${u.skills.length > 1 ? 's' : ''} (used instead of any platform skill with the same name): ${u.skills.join(', ')}`
     else if (u.extractError) line += ` (zip kept packed: ${u.extractError})`
     return line
   })

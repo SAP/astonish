@@ -1064,6 +1064,8 @@ export interface CodeProcessRole {
   id: string
   name: string
   description?: string
+  /** The agent's brief: what it does and how (Markdown). */
+  instructions?: string
 }
 
 export interface CodeProcessKind {
@@ -1149,13 +1151,25 @@ export interface CodeProcessItem {
   interrupts?: number
   /** Bot items handled outside the team (another Bot, a Code Cloud run). */
   external?: AgentExternalRef
+  /** Bot work this item belongs to (unset: no work). */
+  work?: string
 }
 
 export interface CodeProcessRoleState {
+  /** Session for tasks with no work (Code Cloud: the role's only session). */
   sessionId?: string
+  /** Bot only: session per work. */
+  sessions?: Record<string, string>
+  /** Bot only: the work the role last ran. */
+  work?: string
   status: 'idle' | 'running' | 'failed'
   usage: CodeProcessUsage
   turns: number
+}
+
+/** The session to open for a role: its current work's session, else its single session. */
+export function roleSessionId(st?: Pick<CodeProcessRoleState, 'sessionId' | 'sessions' | 'work'>): string {
+  return (st?.work && st.sessions?.[st.work]) || st?.sessionId || ''
 }
 
 export interface CodeProcessHandoff {

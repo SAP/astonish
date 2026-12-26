@@ -37,6 +37,10 @@ type Config struct {
 	// works). Off by default: the Orchestrator then runs only between role
 	// turns.
 	OrchWhileWorking bool
+	// SessionPerWork gives a role a fresh session per work (Handoff.Work):
+	// Bots, whose long life spans unrelated requests. Off: one session per
+	// role for the whole run (Code Cloud).
+	SessionPerWork bool
 }
 
 // DefaultConfig is the production timing.
@@ -409,22 +413,29 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 		finish("unknown role "+string(h.Role), process.Usage{}, nil)
 		return
 	}
+	work := ""
+	if t.cfg().SessionPerWork {
+		work = h.Work
+	}
 	existing := ""
 	if rs := run.Roles[h.Role]; rs != nil {
-		existing = rs.SessionID
+		existing = rs.SessionFor(work)
 	}
-	sid, err := t.Host.EnsureRoleSession(ctx, t.MainID, role, existing)
+	sid, err := t.Host.EnsureRoleSession(ctx, t.MainID, role, work, existing)
 	if err != nil {
 		finish("could not open the "+role.Name+" session: "+err.Error(), process.Usage{}, nil)
 		return
 	}
-	if sid != existing {
+	if rs := run.Roles[h.Role]; sid != existing || (work != "" && (rs == nil || rs.Work != work)) {
 		_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
 			rs := cur.Role(h.Role)
-			if rs == nil || rs.SessionID == sid {
+			if rs == nil || (rs.SessionFor(work) == sid && (work == "" || rs.Work == work)) {
 				return false, nil
 			}
-			rs.SessionID = sid
+			rs.SetSession(work, sid)
+			if work != "" {
+				rs.Work = work
+			}
 			return true, nil
 		})
 	}

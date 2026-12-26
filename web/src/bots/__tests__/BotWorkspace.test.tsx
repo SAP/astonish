@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import type { ChatMsg } from '@/components/chat/chatTypes'
@@ -115,6 +115,32 @@ describe('BotWorkspace', () => {
     const role = chatCalls.filter(c => c.opts.readOnly).pop()
     expect(role).toMatchObject({ sessionId: 'role-sess', opts: { appName: 'astonish_bot', readOnly: true } })
     expect(window.sessionStorage.getItem('astonish-bot-tab:b1')).toBe('researcher')
+  })
+
+  it('opens the role session of its current work and shows the work', async () => {
+    const run = makeRun({ roles: { researcher: {
+      sessionId: 'role-sess', sessions: { trip: 'role-trip' }, work: 'trip',
+      status: 'idle', usage: { inputTokens: 10, outputTokens: 5, seconds: 1 }, turns: 1,
+    } } })
+    getBotTeam.mockResolvedValue(makeTeam({ run }))
+    renderWs()
+    await userEvent.click(await screen.findByRole('tab', { name: /^Team/ }))
+    expect(await screen.findByTestId('bot-team-role-status-researcher')).toHaveTextContent(/work trip/)
+    await userEvent.click(await screen.findByRole('tab', { name: /Researcher/ }))
+    const role = chatCalls.filter(c => c.opts.readOnly).pop()
+    expect(role).toMatchObject({ sessionId: 'role-trip', opts: { appName: 'astonish_bot', readOnly: true } })
+  })
+
+  it("shows the agent's brief above its conversation", async () => {
+    const run = makeRun()
+    run.pack.roles = [{ id: 'researcher', name: 'Researcher', description: 'Finds sources', instructions: 'Search primary sources first.' }]
+    getBotTeam.mockResolvedValue(makeTeam({ run }))
+    renderWs()
+    await userEvent.click(await screen.findByRole('tab', { name: /Researcher/ }))
+    const header = await screen.findByTestId('bot-role-header')
+    expect(header).toHaveTextContent('Finds sources')
+    await userEvent.click(within(header).getByRole('button', { name: /How it works/ }))
+    expect(within(header).getByText('Search primary sources first.')).toBeInTheDocument()
   })
 
   it('shows Paused with Resume when the Bot is paused', async () => {

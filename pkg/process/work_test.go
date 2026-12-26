@@ -1,0 +1,122 @@
+package process
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func workRun(t *testing.T) *Run {
+	t.Helper()
+	p, err := Builtin("assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewRun(p, "r1", "help", "request", nil, "f", time.Now())
+}
+
+func workItem(t *testing.T, r *Run, title, work string) string {
+	t.Helper()
+	it, err := r.CreateItem("TASK", title, "", "generalist", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetItemWork(it.ID, work); err != nil {
+		t.Fatal(err)
+	}
+	return it.ID
+}
+
+func TestNormalizeWork(t *testing.T) {
+	for _, c := range []struct {
+		in, want string
+		bad      bool
+	}{
+		{"", "", false},
+		{"  ", "", false},
+		{"market-report", "market-report", false},
+		{"Market Report", "market-report", false},
+		{"trip_plan.v2", "trip_plan.v2", false},
+		{"-x", "", true},
+		{"a/b", "", true},
+		{"ünïcode", "", true},
+		{strings.Repeat("a", MaxWorkLen), strings.Repeat("a", MaxWorkLen), false},
+		{strings.Repeat("a", MaxWorkLen+1), "", true},
+	} {
+		got, err := NormalizeWork(c.in)
+		if (err != nil) != c.bad || got != c.want {
+			t.Errorf("NormalizeWork(%q) = %q, %v", c.in, got, err)
+		}
+	}
+}
+
+func TestAssignCarriesWork(t *testing.T) {
+	r := workRun(t)
+	a := workItem(t, r, "one", "report")
+	b := workItem(t, r, "two", "Report")
+	h, err := r.Assign("generalist", []string{a, b}, "go", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Work != "report" || r.Handoff(h.ID).Work != "report" {
+		t.Fatalf("handoff work %q", h.Work)
+	}
+}
+
+func TestAssignRefusesMixedWorks(t *testing.T) {
+	for _, works := range [][2]string{{"a", "b"}, {"", "a"}} {
+		r := workRun(t)
+		x := workItem(t, r, "one", works[0])
+		y := workItem(t, r, "two", works[1])
+		_, err := r.Assign("generalist", []string{x, y}, "go", time.Now())
+		var rerr *RuleError
+		if !errors.As(err, &rerr) || rerr.Rule != "work" {
+			t.Fatalf("%v: err %v", works, err)
+		}
+		if r.LastRefusal == nil || r.LastRefusal.Rule != "work" || len(r.Handoffs) != 0 {
+			t.Fatalf("%v: refusal %+v handoffs %d", works, r.LastRefusal, len(r.Handoffs))
+		}
+	}
+}
+
+func TestSetItemWorkOnlyWhileOpen(t *testing.T) {
+	r := workRun(t)
+	id := workItem(t, r, "one", "a")
+	if err := r.SetItemWork(id, "bad/label"); err == nil {
+		t.Fatal("bad label accepted")
+	}
+	if err := r.SetItemWork("TK-99", "a"); err == nil {
+		t.Fatal("unknown item accepted")
+	}
+	if _, err := r.Assign("generalist", []string{id}, "go", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetItemWork(id, "a"); err != nil {
+		t.Fatalf("same work refused: %v", err)
+	}
+	if err := r.SetItemWork(id, "b"); err == nil {
+		t.Fatal("changed the work of an assigned item")
+	}
+}
+
+func TestRoleStateSessionFor(t *testing.T) {
+	s := &RoleState{SessionID: "legacy"}
+	if s.SessionFor("") != "legacy" || s.SessionFor("a") != "" {
+		t.Fatal("lookup before set")
+	}
+	s.SetSession("a", "s-a")
+	s.SetSession("b", "s-b")
+	s.SetSession("c", "legacy")
+	if s.SessionFor("a") != "s-a" || s.SessionFor("") != "legacy" {
+		t.Fatalf("sessions %+v", s)
+	}
+	if got := s.AllSessions(); !reflect.DeepEqual(got, []string{"legacy", "s-a", "s-b"}) {
+		t.Fatalf("all %v", got)
+	}
+	s.SetSession("", "new")
+	if s.SessionID != "new" {
+		t.Fatal("legacy set")
+	}
+}

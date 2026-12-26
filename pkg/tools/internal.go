@@ -174,6 +174,11 @@ const readFileSoftCapLines = 400
 // the last guard before tool output is persisted to the session JSONL.
 const readFileSoftCapBytes = 256 * 1024
 
+// readFilePageBytes bounds one read_file page (whole lines). It stays under
+// the agent's 50 KB tool-result limit (agent.maxToolResponseBytes) with room
+// for the JSON envelope, so a page reaches the model complete.
+const readFilePageBytes = 40 * 1024
+
 type ReadFileResult struct {
 	Content    string `json:"content"`
 	TotalLines int    `json:"total_lines"`
@@ -293,18 +298,24 @@ func ReadFile(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error) {
 		}
 	}
 
-	selectedLines := lines[startIdx:endIdx]
-
-	// Add line numbers
+	// Add line numbers. A page ends on a whole line within readFilePageBytes,
+	// so it always fits the model's tool-result limit and is never cut in the
+	// middle; the range tells the model exactly where to continue.
 	var sb strings.Builder
-	for i, line := range selectedLines {
-		lineNum := startIdx + i + 1 // 1-indexed
-		if i > 0 {
-			sb.WriteByte('\n')
+	pageCut := false
+	for i := startIdx; i < endIdx; i++ {
+		var line strings.Builder
+		if i > startIdx {
+			line.WriteByte('\n')
 		}
-		sb.WriteString(strconv.Itoa(lineNum))
-		sb.WriteString(": ")
-		sb.WriteString(line)
+		line.WriteString(strconv.Itoa(i + 1)) // 1-indexed
+		line.WriteString(": ")
+		line.WriteString(lines[i])
+		if i > startIdx && sb.Len()+line.Len() > readFilePageBytes {
+			endIdx, pageCut = i, true
+			break
+		}
+		sb.WriteString(line.String())
 	}
 
 	// Build range string
@@ -312,11 +323,10 @@ func ReadFile(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error) {
 	if limit > 0 || offset > 1 {
 		rangeStr = fmt.Sprintf("lines %d-%d of %d", startIdx+1, endIdx, totalLines)
 	}
-	// When we auto-capped an unbounded read, tell the model how to get more so
-	// it pages or jumps instead of re-requesting the whole file.
-	if softCapped && endIdx < totalLines {
-		rangeStr = fmt.Sprintf("lines %d-%d of %d (auto-capped; this file is large. Read more with offset=%d, or use grep_search/code_definition to jump to the relevant lines instead of reading the whole file)",
-			startIdx+1, endIdx, totalLines, endIdx+1)
+	// When the read stopped before the end, tell the model how to get the rest.
+	if (softCapped || pageCut) && endIdx < totalLines {
+		rangeStr = fmt.Sprintf("lines %d-%d of %d (NOT the whole file: %d more lines. Continue with offset=%d until line %d to read all of it, or use grep_search to jump to one section)",
+			startIdx+1, endIdx, totalLines, totalLines-endIdx, endIdx+1, totalLines)
 	}
 
 	// Update cache
@@ -387,6 +397,10 @@ func refuseBinaryFile(path string) error {
 		return nil
 	}
 	ext := filepath.Ext(path)
+	switch strings.ToLower(ext) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return fmt.Errorf("%s is an image (%s, %d bytes); read_file only returns text. Use view_image to look at it", path, ext, info.Size())
+	}
 	if ext == "" {
 		ext = "no extension"
 	}
@@ -1119,6 +1133,14 @@ func getInternalTools(loadHostConfig bool) ([]tool.Tool, error) {
 		return nil, err
 	}
 
+	viewImageTool, err := functiontool.New(functiontool.Config{
+		Name:        "view_image",
+		Description: "Look at image files (png, jpg, gif, webp): returns them to you as images, resized to at most 1568 px. Use it to check what a picture, screenshot, chart or video frame shows (extract frames with ffmpeg first). Pass up to 4 paths at once. Use OCR only to extract exact text.",
+	}, ViewImage)
+	if err != nil {
+		return nil, err
+	}
+
 	httpRequestTool, err := functiontool.New(functiontool.Config{
 		Name:        "http_request",
 		Description: `Make an HTTP request (GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS). Set 'credential' to a stored credential name for automatic auth header injection. JSON Content-Type is set automatically when body starts with { or [.`,
@@ -1138,7 +1160,7 @@ func getInternalTools(loadHostConfig bool) ([]tool.Tool, error) {
 		}
 	}
 	out = append(out, codeIntelTools...)
-	out = append(out, webFetchTool, readPDFTool, httpRequestTool)
+	out = append(out, webFetchTool, readPDFTool, viewImageTool, httpRequestTool)
 	return out, nil
 }
 
@@ -1274,6 +1296,13 @@ func ExecuteTool(ctx context.Context, name string, args map[string]interface{}, 
 			return nil, fmt.Errorf("invalid args for read_pdf: %w", err)
 		}
 		return ReadPDF(nil, toolArgs)
+
+	case "view_image":
+		var toolArgs ViewImageArgs
+		if err := toStruct(args, &toolArgs); err != nil {
+			return nil, fmt.Errorf("invalid args for view_image: %w", err)
+		}
+		return ViewImage(nil, toolArgs)
 
 	case "process_read":
 		var toolArgs ProcessReadArgs

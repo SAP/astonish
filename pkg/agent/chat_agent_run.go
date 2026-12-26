@@ -465,6 +465,9 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 		// other's restore closures.
 		var restoreFuncs sync.Map // map[string]func() — one entry per in-flight call
 
+		// Newest tool-result images, attached to the next model call only.
+		imageRing := &modelImageRing{}
+
 		// ADK owns the model→tool→model loop. Every next provider request must
 		// pass the BeforeModelCallback below, where the persisted turn history is
 		// checked before more tokens can be spent.
@@ -480,6 +483,10 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 			if fn, ok := restoreFuncs.LoadAndDelete(callID); ok {
 				fn.(func())()
 			}
+
+			// Keep model images out of the stored result; the ring attaches
+			// them to this call's FunctionResponse in the next model request.
+			output = stripModelImages(callID, imageRing, output)
 
 			// Redact credential values from all tool outputs before the LLM sees them.
 			// resolve_credential now returns {{CREDENTIAL:...}} placeholders instead
@@ -1055,6 +1062,9 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 
 		// Truncate oversized tool responses before they reach the model.
 		beforeModelCallbacks = append(beforeModelCallbacks, TruncateToolResponsesCallback())
+
+		// Attach the newest tool-result images to copies of their responses.
+		beforeModelCallbacks = append(beforeModelCallbacks, attachToolImagesCallback(imageRing))
 
 		if c.Compactor != nil {
 			compact := c.Compactor.BeforeModelCallback()

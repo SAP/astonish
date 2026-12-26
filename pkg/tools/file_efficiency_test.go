@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -338,7 +339,7 @@ func TestReadFile_SoftCapsLargeUnboundedRead(t *testing.T) {
 		t.Errorf("returned %d lines, want soft cap %d", got, readFileSoftCapLines)
 	}
 	// The range notice must guide paging.
-	if !strings.Contains(result.Range, "auto-capped") || !strings.Contains(result.Range, "offset=") {
+	if !strings.Contains(result.Range, "NOT the whole file") || !strings.Contains(result.Range, "offset=401") {
 		t.Errorf("expected paging guidance in range, got %q", result.Range)
 	}
 }
@@ -353,18 +354,32 @@ func TestReadFile_ExplicitLimitOverridesSoftCap(t *testing.T) {
 	path := filepath.Join(dir, "large.go")
 	os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0644)
 
-	// An explicit large limit must win — the caller can still get everything.
+	// An explicit large limit lifts the line cap; the page still ends on a
+	// whole line within readFilePageBytes (what the model can receive whole)
+	// and says where to continue, and paging reaches the last line.
 	limit := 1000
-	result, err := ReadFile(nil, ReadFileArgs{Path: path, Limit: &limit})
-	if err != nil {
-		t.Fatalf("ReadFile() error = %v", err)
+	seen, offset := 0, 1
+	for pages := 0; pages < 10 && seen < 1000; pages++ {
+		off := offset
+		result, err := ReadFile(nil, ReadFileArgs{Path: path, Offset: &off, Limit: &limit})
+		if err != nil {
+			t.Fatalf("ReadFile() error = %v", err)
+		}
+		if len(result.Content) > readFilePageBytes {
+			t.Fatalf("page of %d bytes exceeds %d", len(result.Content), readFilePageBytes)
+		}
+		got := strings.Count(result.Content, "\n") + 1
+		if !strings.HasPrefix(result.Content, strconv.Itoa(offset)+": line ") {
+			t.Fatalf("page does not start at line %d", offset)
+		}
+		seen += got
+		offset += got
+		if seen < 1000 && !strings.Contains(result.Range, "offset="+strconv.Itoa(offset)) {
+			t.Fatalf("range must say where to continue, got %q", result.Range)
+		}
 	}
-	got := strings.Count(result.Content, "\n") + 1
-	if got != 1000 {
-		t.Errorf("explicit limit=1000 returned %d lines, want 1000", got)
-	}
-	if strings.Contains(result.Range, "auto-capped") {
-		t.Errorf("explicit limit must not be auto-capped, got range %q", result.Range)
+	if seen != 1000 {
+		t.Fatalf("paging returned %d lines, want 1000", seen)
 	}
 }
 
@@ -1260,5 +1275,44 @@ func TestReadFile_ByteCapRuneBoundary(t *testing.T) {
 	}
 	if !utf8.ValidString(res.Content) {
 		t.Error("truncated content is not valid UTF-8")
+	}
+}
+
+// TestReadFile_LargeProcessFilePagesWithoutLoss: a 350 KB, 2,751-line
+// workflow file (the Bot's real case) is read in pages that each fit the
+// model's tool-result limit, and paging covers every line exactly once.
+func TestReadFile_LargeProcessFilePagesWithoutLoss(t *testing.T) {
+	resetTestCache(t)
+	path := filepath.Join(t.TempDir(), "workflow.md")
+	var b strings.Builder
+	for i := 1; i <= 2751; i++ {
+		b.WriteString("rule " + strconv.Itoa(i) + " " + strings.Repeat("w", 120) + "\n")
+	}
+	os.WriteFile(path, []byte(b.String()), 0644)
+	next, pages := 1, 0
+	for next <= 2751 {
+		pages++
+		if pages > 200 {
+			t.Fatal("paging does not progress")
+		}
+		off := next
+		res, err := ReadFile(nil, ReadFileArgs{Path: path, Offset: &off})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Content) > readFilePageBytes || res.Truncated {
+			t.Fatalf("page at %d: %d bytes, truncated=%v", off, len(res.Content), res.Truncated)
+		}
+		n := strings.Count(res.Content, "\n") + 1
+		if !strings.HasPrefix(res.Content, strconv.Itoa(off)+": rule "+strconv.Itoa(off)+" ") {
+			t.Fatalf("page at %d starts with %.30q", off, res.Content)
+		}
+		next = off + n
+		if next <= 2751 && !strings.Contains(res.Range, "NOT the whole file") {
+			t.Fatalf("partial page at %d without the continue notice: %q", off, res.Range)
+		}
+	}
+	if next != 2752 {
+		t.Fatalf("paging ended at %d", next)
 	}
 }

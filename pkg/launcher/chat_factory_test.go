@@ -118,12 +118,12 @@ func TestSubAgentCredentialStoreWiring(t *testing.T) {
 
 func TestMainThreadToolAllowlistByMode(t *testing.T) {
 	platformAllow := mainThreadToolAllowlist(false)
-	if len(platformAllow) != 5 || !platformAllow["delegate_tasks"] {
-		t.Fatalf("platform/chat main-thread allowlist = %#v, want delegate_tasks and four basic file tools", platformAllow)
+	if len(platformAllow) != 6 || !platformAllow["delegate_tasks"] || !platformAllow["view_image"] {
+		t.Fatalf("platform/chat main-thread allowlist = %#v, want delegate_tasks, four basic file tools and view_image", platformAllow)
 	}
 
 	allow := mainThreadToolAllowlist(true)
-	for _, name := range []string{"read_file", "write_file", "shell_command", "announce_plan", "announce_completion", "codegraph_explore", "delegate_tasks"} {
+	for _, name := range []string{"read_file", "write_file", "shell_command", "announce_plan", "announce_completion", "codegraph_explore", "delegate_tasks", "view_image"} {
 		if !allow[name] {
 			t.Errorf("code-mode main-thread allowlist is missing %q", name)
 		}

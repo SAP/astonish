@@ -74,7 +74,11 @@ func runUploadScript(t *testing.T, ws, name string, data []byte, extract bool) [
 	if err != nil {
 		t.Fatalf("script: %v: %s", err, out)
 	}
-	return strings.SplitN(strings.TrimRight(string(out), "\n"), "\t", 4)
+	f := strings.SplitN(strings.TrimRight(string(out), "\n"), "\t", 5)
+	for len(f) < 5 {
+		f = append(f, "")
+	}
+	return f
 }
 
 func TestBotUploadScriptStoresAndExtracts(t *testing.T) {
@@ -310,5 +314,40 @@ func TestBotFileUploadPushFailureCleansUp(t *testing.T) {
 	}
 	if len(*scripts) == 0 || !strings.HasPrefix((*scripts)[len(*scripts)-1], "rm -f -- /tmp/astonish-upload-") {
 		t.Fatalf("temp file not removed: %v", *scripts)
+	}
+}
+
+// TestBotUploadScriptInstallsSkills covers a zip that carries a skill: the
+// folder holding SKILL.md becomes skills/<frontmatter name>/ in the workspace.
+func TestBotUploadScriptInstallsSkills(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
+	}
+	ws := t.TempDir()
+	data := testZip(t, map[string]string{
+		"cinematic-explainer/SKILL.md":               "---\nname: cinematic-explainer\ndescription: Rafael's workflow\n---\n# Body\n",
+		"cinematic-explainer/references/workflow.md": "workflow",
+		"cinematic-explainer/scripts/validate.py":    "print(1)",
+		"notes/readme.md":                            "not a skill",
+	})
+	f := runUploadScript(t, ws, "cinematic-explainer.zip", data, true)
+	if f[3] != "" || f[4] != "skills/cinematic-explainer" {
+		t.Fatalf("skills field %q", f)
+	}
+	for _, rel := range []string{"SKILL.md", "references/workflow.md", "scripts/validate.py"} {
+		if _, err := os.Stat(filepath.Join(ws, "skills/cinematic-explainer", rel)); err != nil {
+			t.Fatalf("missing %s: %v", rel, err)
+		}
+	}
+	// A re-upload replaces the installed copy.
+	data = testZip(t, map[string]string{"cinematic-explainer/SKILL.md": "---\nname: cinematic-explainer\ndescription: v2\n---\n"})
+	runUploadScript(t, ws, "cinematic-explainer.zip", data, true)
+	if _, err := os.Stat(filepath.Join(ws, "skills/cinematic-explainer/references")); !os.IsNotExist(err) {
+		t.Fatal("old skill files must be replaced")
+	}
+	// No SKILL.md: nothing is installed.
+	f = runUploadScript(t, ws, "data.zip", testZip(t, map[string]string{"a.csv": "1"}), true)
+	if f[4] != "" {
+		t.Fatalf("plain zip installed skills: %q", f)
 	}
 }

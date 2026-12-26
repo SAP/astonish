@@ -80,8 +80,8 @@ func (e codeBusyErr) Unwrap() error        { return e.error }
 // codeTeam adapts one codeProcessEnv to the engine.
 type codeTeam struct{ e *codeProcessEnv }
 
-func (c codeTeam) EnsureRoleSession(_ context.Context, _ string, role *process.RoleSpec, existing string) (string, error) {
-	return c.e.roleSession(role, existing)
+func (c codeTeam) EnsureRoleSession(_ context.Context, _ string, role *process.RoleSpec, work, existing string) (string, error) {
+	return c.e.roleSession(role, work, existing)
 }
 
 func (c codeTeam) RunTurn(_ context.Context, spec agentteam.TurnSpec) agentteam.TurnResult {
@@ -188,6 +188,7 @@ func (e *codeProcessEnv) team() *agentteam.Team {
 		t.Log = e.log
 	}
 	t.Config.OrchWhileWorking = e.orchWhileWorking
+	t.Config.SessionPerWork = e.sessionPerWork
 	if e.progress != nil {
 		t.Workspace = c
 	}

@@ -60,9 +60,27 @@ type ContentBlock struct {
 	Name         string                  `json:"name,omitempty"`
 	Input        *map[string]interface{} `json:"input,omitempty"` // Pointer so we can control when it's included
 	ToolUseID    string                  `json:"tool_use_id,omitempty"`
-	Content      string                  `json:"content,omitempty"`
-	Source       *ImageSource            `json:"source,omitempty"` // For image/document attachments
+	Content      any                     `json:"content,omitempty"` // string, or []ContentBlock for tool results carrying images
+	Source       *ImageSource            `json:"source,omitempty"`  // For image/document attachments
 	CacheControl *CacheControl           `json:"cache_control,omitempty"`
+}
+
+// functionResponseImages returns the image parts attached to a tool result
+// (genai FunctionResponse.Parts). Non-image and empty parts are ignored.
+func functionResponseImages(fr *genai.FunctionResponse) []*genai.FunctionResponseBlob {
+	if fr == nil {
+		return nil
+	}
+	var images []*genai.FunctionResponseBlob
+	for _, p := range fr.Parts {
+		if p == nil || p.InlineData == nil {
+			continue
+		}
+		if strings.HasPrefix(p.InlineData.MIMEType, "image/") && len(p.InlineData.Data) > 0 {
+			images = append(images, p.InlineData)
+		}
+	}
+	return images
 }
 
 // CacheControl marks an Anthropic prompt-cache breakpoint.
@@ -250,10 +268,25 @@ func ConvertRequest(req *model.LLMRequest, maxTokens int, skipTemperature bool) 
 			for _, part := range content.Parts {
 				if part.FunctionResponse != nil {
 					resultJSON, _ := json.Marshal(part.FunctionResponse.Response)
+					var resultContent any = string(resultJSON)
+					if images := functionResponseImages(part.FunctionResponse); len(images) > 0 {
+						blocks := []ContentBlock{{Type: "text", Text: string(resultJSON)}}
+						for _, img := range images {
+							blocks = append(blocks, ContentBlock{
+								Type: "image",
+								Source: &ImageSource{
+									Type:      "base64",
+									MediaType: img.MIMEType,
+									Data:      base64.StdEncoding.EncodeToString(img.Data),
+								},
+							})
+						}
+						resultContent = blocks
+					}
 					contentBlocks = append(contentBlocks, ContentBlock{
 						Type:      "tool_result",
 						ToolUseID: part.FunctionResponse.ID,
-						Content:   string(resultJSON),
+						Content:   resultContent,
 					})
 				}
 			}

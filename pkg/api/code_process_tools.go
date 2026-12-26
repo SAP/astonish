@@ -37,6 +37,7 @@ type CodeProcessItemArg struct {
 	Detail string `json:"detail,omitempty" jsonschema:"What exactly is needed."`
 	Owner  string `json:"owner,omitempty" jsonschema:"Role id; required only for clarification kinds (whoever must answer)."`
 	Parent string `json:"parent,omitempty" jsonschema:"Id of a related item (e.g. the work item a review checks)."`
+	Work   string `json:"work,omitempty" jsonschema:"Optional work label: related tasks share one; a task with a parent inherits its work."`
 }
 
 type CodeProcessCreateArgs struct {
@@ -92,7 +93,7 @@ var errCodeNoOpenRun = agentteam.ErrNoOpenRun
 func codeItemArgs(items []CodeProcessItemArg) []agentteam.ItemArg {
 	out := make([]agentteam.ItemArg, len(items))
 	for i, a := range items {
-		out[i] = agentteam.ItemArg{Kind: a.Kind, Title: a.Title, Detail: a.Detail, Owner: a.Owner, Parent: a.Parent}
+		out[i] = agentteam.ItemArg{Kind: a.Kind, Title: a.Title, Detail: a.Detail, Owner: a.Owner, Parent: a.Parent, Work: a.Work}
 	}
 	return out
 }
@@ -231,7 +232,8 @@ func codePackKindList(p *process.Pack) string {
 }
 
 func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.Pack) []tool.Tool {
-	return teamOrchestratorTools(codeRunStore{ps: ps}, mainID, p,
+	// Code roles keep one session for the run: work labels are dropped.
+	return teamOrchestratorTools(codeRunStore{ps: ps}, mainID, p, false,
 		"Deliver the work (commit and open the pull request for project sessions). Refused until the pack's delivery rule passes.",
 		func(ctx context.Context) map[string]any {
 			run, rec, err := codeLoadRun(ctx, ps, mainID)
@@ -243,7 +245,8 @@ func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.
 }
 
 // teamOrchestratorTools builds the Orchestrator tools over any run store.
-func teamOrchestratorTools(rs agentteam.RunStore, mainID string, p *process.Pack, deliverDesc string, status func(context.Context) map[string]any) []tool.Tool {
+// works keeps the items' work labels (Bots); without it they are dropped.
+func teamOrchestratorTools(rs agentteam.RunStore, mainID string, p *process.Pack, works bool, deliverDesc string, status func(context.Context) map[string]any) []tool.Tool {
 	var out []tool.Tool
 	add := func(t tool.Tool, err error) {
 		if err != nil {
@@ -256,7 +259,7 @@ func teamOrchestratorTools(rs agentteam.RunStore, mainID string, p *process.Pack
 		Name:        "process_create_items",
 		Description: "Add work items to the process board. Kinds: " + codePackKindList(p) + ". Returns the new item ids.",
 	}, func(ctx tool.Context, args CodeProcessCreateArgs) (map[string]any, error) {
-		created, err := agentteam.CreateItems(ctx, rs, mainID, codeItemArgs(args.Items))
+		created, err := agentteam.CreateItemsWithWork(ctx, rs, mainID, codeItemArgs(args.Items), works)
 		if err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}, nil
 		}

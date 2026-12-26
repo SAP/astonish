@@ -52,6 +52,14 @@ A `Team` is built per driver pass (it carries request-scoped services): `MainID`
 - **Reports.** `Report.Unmet` (optional) lists requirements the role could not meet; `Report.Docs` and `Report.Artifacts[].Name` are relative paths inside the pack's artifacts folder (1 to 4 segments, mixed case allowed). The pack-level `Produces` names keep the stricter bare-name rule.
 - **Limits.** At most 100 Orchestrator turns per pass and 400 per run (then the run fails); 3 passes with pending handoffs that cannot start before the run waits for the user; a busy main session (the user's own turn) is retried every 5 s, 12 times.
 
+## Works and role sessions
+
+An item may carry an optional **work** label (`Item.Work`, a slug of at most `process.MaxWorkLen` letters, digits, `-`, `_`, `.`; `process.NormalizeWork`) that groups related items; tasks stay independent, so one work holds many items. `CreateItemsWithWork(..., works=true)` sets it from the tool argument, and an item created with a parent and no label inherits the parent's work; `CreateItems` (works=false) drops it. `Run.Assign` copies the items' common work onto `Handoff.Work` and refuses a handoff mixing works (including no work and a named work) with rule `work`.
+
+`RoleState.SessionID` is the role's session for items without a work: the only session of a Code Cloud role and of Bot runs created before works. `RoleState.Sessions[work]` holds one session per work and `RoleState.Work` the work of the role's last turn (`SessionFor`, `SetSession`, `AllSessions`).
+
+With `Config.SessionPerWork` the driver runs a handoff in the role's session for `Handoff.Work` and passes the work to `SessionHost.EnsureRoleSession(ctx, mainID, role, work, existing)`, which opens a new session for a new work. Bots turn it on: a Bot lives long and takes many unrelated requests, so each specialist starts fresh per work and keeps long-term knowledge in memory (`MEMORY.md`) and files, not in a conversation. Code Cloud leaves it off and strips the label: a Code session is one job, and its roles must remember the whole run in one session.
+
 ## Bot persistence (`pkg/store/bots.go`)
 
 Bots are stored per scope: personal Bots in the user's personal database, team Bots in the team database. Each scope has three Ent tables (schemas in `ent/{personal,team}/schema/{bot,agent_run,agent_pack}.go`):

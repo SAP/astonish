@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/tools"
 )
 
 // Bot uploads: files the user pastes, drops or attaches in the Bot composer
@@ -61,6 +62,8 @@ type BotUploadResult struct {
 	ExtractedRelPath string `json:"extractedRelPath,omitempty"`
 	ExtractedFiles   int    `json:"extractedFiles,omitempty"`
 	ExtractError     string `json:"extractError,omitempty"`
+	// Skills lists the Bot skills installed from the zip (skills/<name>).
+	Skills []string `json:"skills,omitempty"`
 }
 
 // botUploadName reduces a client file name to one safe path element.
@@ -179,8 +182,23 @@ if [ "$X" = 1 ]; then
   fi
   if [ -n "$ERR" ]; then rm -rf -- "$E"; E=""; else C=$(find "$E" -type f | wc -l | tr -d ' '); fi
 fi
-printf '%%s\t%%s\t%%s\t%%s\n' "$D" "$E" "$C" "$ERR"
-`, shellQuote(workspace), shellQuote(tmp), shellQuote(name), x, botUnzipMaxBytes, botUnzipMaxEntries, BotUploadsDir)
+S=""
+if [ -n "$E" ]; then
+  # Install every skill (a folder with SKILL.md, at most two levels deep) as
+  # a Bot skill: skills/<name>/ where <name> is the frontmatter name.
+  find "$E" -maxdepth 3 -name SKILL.md -type f 2>/dev/null | head -n 20 > "$E.skills" || true
+  while IFS= read -r SK; do
+    SRC=$(dirname -- "$SK")
+    SN=$(sed -n '1,30{s/^name:[[:space:]]*//p;}' "$SK" | head -n 1 | tr -d '"\r' | tr -c 'A-Za-z0-9._\n-' '-' | sed 's/^[-.]*//; s/-*$//')
+    [ -n "$SN" ] || SN=$(basename -- "$SRC" | tr -c 'A-Za-z0-9._\n-' '-' | sed 's/^[-.]*//; s/-*$//')
+    [ -n "$SN" ] || continue
+    DST="$W/%s/$SN"
+    mkdir -p -- "$W/%s" && rm -rf -- "$DST" && cp -R -- "$SRC" "$DST" && S="$S${S:+,}%s/$SN"
+  done < "$E.skills"
+  rm -f -- "$E.skills"
+fi
+printf '%%s\t%%s\t%%s\t%%s\t%%s\n' "$D" "$E" "$C" "$ERR" "$S"
+`, shellQuote(workspace), shellQuote(tmp), shellQuote(name), x, botUnzipMaxBytes, botUnzipMaxEntries, BotUploadsDir, tools.BotSkillsDir, tools.BotSkillsDir, tools.BotSkillsDir)
 }
 
 // botZipCheck inspects a zip's central directory and reports why it must not
@@ -335,8 +353,8 @@ func botStoreUpload(ctx context.Context, pool sandbox.ToolNodePool, sessionID, n
 		}
 		return nil, fmt.Errorf("save %s in the uploads folder: %w", name, err)
 	}
-	fields := strings.SplitN(strings.TrimRight(string(out.Stdout), "\r\n"), "\t", 4)
-	for len(fields) < 4 {
+	fields := strings.SplitN(strings.TrimRight(string(out.Stdout), "\r\n"), "\t", 5)
+	for len(fields) < 5 {
 		fields = append(fields, "")
 	}
 	res := &BotUploadResult{Name: path.Base(fields[0]), Path: fields[0], RelPath: botWorkspaceRel(ws, fields[0]), Size: r.ContentLength, ExtractError: fields[3]}
@@ -347,6 +365,9 @@ func botStoreUpload(ctx context.Context, pool sandbox.ToolNodePool, sessionID, n
 	if fields[1] != "" {
 		res.ExtractedTo, res.ExtractedRelPath = fields[1], botWorkspaceRel(ws, fields[1])
 		res.ExtractedFiles, _ = strconv.Atoi(strings.TrimSpace(fields[2]))
+	}
+	if fields[4] != "" {
+		res.Skills = strings.Split(fields[4], ",")
 	}
 	if refused != "" {
 		res.ExtractError = "not extracted because " + refused

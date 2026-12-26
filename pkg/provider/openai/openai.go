@@ -404,6 +404,8 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 
 		if role == openai.ChatMessageRoleTool {
 			// Handle tool outputs
+			var imageTools []string
+			var imageParts []openai.ChatMessagePart
 			for _, part := range c.Parts {
 				if part.FunctionResponse != nil {
 					var content string
@@ -444,7 +446,31 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 						Content:    content,
 						ToolCallID: id,
 					})
+					if images := functionResponseImages(part.FunctionResponse); len(images) > 0 {
+						imageTools = append(imageTools, part.FunctionResponse.Name)
+						for _, img := range images {
+							imageParts = append(imageParts, openai.ChatMessagePart{
+								Type: openai.ChatMessagePartTypeImageURL,
+								ImageURL: &openai.ChatMessageImageURL{
+									URL:    "data:" + img.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(img.Data),
+									Detail: openai.ImageURLDetailAuto,
+								},
+							})
+						}
+					}
 				}
+			}
+			// OpenAI tool messages cannot carry images: deliver them in one
+			// user message right after this content's tool results.
+			if len(imageParts) > 0 {
+				multi := []openai.ChatMessagePart{{
+					Type: openai.ChatMessagePartTypeText,
+					Text: "Image(s) returned by tool " + strings.Join(imageTools, ", ") + ":",
+				}}
+				messages = append(messages, openai.ChatCompletionMessage{
+					Role:         openai.ChatMessageRoleUser,
+					MultiContent: append(multi, imageParts...),
+				})
 			}
 		} else {
 			// User or Assistant
@@ -582,6 +608,24 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 	}
 
 	return messages
+}
+
+// functionResponseImages returns the image parts attached to a tool result
+// (genai FunctionResponse.Parts). Non-image and empty parts are ignored.
+func functionResponseImages(fr *genai.FunctionResponse) []*genai.FunctionResponseBlob {
+	if fr == nil {
+		return nil
+	}
+	var images []*genai.FunctionResponseBlob
+	for _, p := range fr.Parts {
+		if p == nil || p.InlineData == nil {
+			continue
+		}
+		if strings.HasPrefix(p.InlineData.MIMEType, "image/") && len(p.InlineData.Data) > 0 {
+			images = append(images, p.InlineData)
+		}
+	}
+	return images
 }
 
 // mergeConsecutiveSameRole collapses adjacent messages that share the same role

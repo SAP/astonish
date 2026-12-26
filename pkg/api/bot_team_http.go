@@ -175,11 +175,18 @@ func BotRoleHistoryHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rs := run.Roles[process.RoleID(mux.Vars(r)["role"])]
-	if rs == nil || rs.SessionID == "" {
+	sid := ""
+	if rs != nil {
+		// A Bot role's current work session, else its single session.
+		if sid = rs.SessionFor(rs.Work); sid == "" {
+			sid = rs.SessionID
+		}
+	}
+	if sid == "" {
 		respondJSON(w, http.StatusOK, map[string]any{"sessionId": "", "messages": []any{}})
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"sessionId": rs.SessionID})
+	respondJSON(w, http.StatusOK, map[string]any{"sessionId": sid})
 }
 
 // BotProposalDecisionHandler handles POST .../team/proposals/{pid}/{approve|reject}:

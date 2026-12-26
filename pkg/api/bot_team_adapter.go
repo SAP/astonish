@@ -20,6 +20,7 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/tools"
 )
 
 // Bot adapter of the agent-team engine (pkg/agentteam).
@@ -118,8 +119,9 @@ func botServerTurn(ctx context.Context) bool {
 
 // botEnsureRoleSession returns the role's hidden session, creating it when
 // existing is empty or gone. Role sessions are children of the main session
-// (parent id), so session lists skip them.
-func botEnsureRoleSession(r *http.Request, t *botTeam, role *process.RoleSpec, existing string) (string, error) {
+// (parent id), so session lists skip them. A role has one session per work;
+// its title names the work.
+func botEnsureRoleSession(r *http.Request, t *botTeam, role *process.RoleSpec, work, existing string) (string, error) {
 	svc, titles := codeSessionServices(r)
 	if svc == nil {
 		return "", errCodeSessionStore
@@ -139,7 +141,11 @@ func botEnsureRoleSession(r *http.Request, t *botTeam, role *process.RoleSpec, e
 	}
 	id := resp.Session.ID()
 	if titles != nil {
-		_ = titles.SetSessionTitle(r.Context(), id, role.Name+" · "+t.bot.Name)
+		title := role.Name + " · " + t.bot.Name
+		if work != "" {
+			title = role.Name + " · " + work + " · " + t.bot.Name
+		}
+		_ = titles.SetSessionTitle(r.Context(), id, title)
 	}
 	return id, nil
 }
@@ -179,7 +185,7 @@ func botEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, error) {
 	backend := pool.GetBackend()
 	ws := codeWorkspace(pool)
 	env := &codeProcessEnv{sessionID: sessionID, rs: t.runStore(), prompts: botPrompts{bot: t.bot}, appName: BotAppName,
-		log: "bot team", orchWhileWorking: true}
+		log: "bot team", orchWhileWorking: true, sessionPerWork: true}
 	agentWorkspaceIO(env, backend, ws, sessionID)
 	env.activity = func() { codeTouchActivity(r, sessionID) }
 	env.turn = func(spec codeTurnSpec) codeTurnResult {
@@ -192,8 +198,8 @@ func botEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, error) {
 		}
 		return res
 	}
-	env.roleSession = func(role *process.RoleSpec, existing string) (string, error) {
-		return botEnsureRoleSession(r, t, role, existing)
+	env.roleSession = func(role *process.RoleSpec, work, existing string) (string, error) {
+		return botEnsureRoleSession(r, t, role, work, existing)
 	}
 	env.persist = func(ctx context.Context, sid, role, text string) {
 		svc, _ := codeSessionServices(r)
@@ -446,7 +452,7 @@ func (p botPrompts) OrchestratorMessage(run *process.Run) string {
 	var b strings.Builder
 	if run.OrchPending {
 		fmt.Fprintf(&b, "**First message to %s**\n\n%s\n", p.bot.Name, strings.TrimSpace(run.Request))
-		b.WriteString("\nReply to the user now. If the job needs specialists, propose them with team_propose_role.")
+		b.WriteString("\nReply to the user now. If the job needs specialists (a recurring kind of work the Generalist would otherwise do every time), propose them now with team_propose_role.")
 	} else {
 		b.WriteString("**Team update**\n")
 	}
@@ -485,7 +491,12 @@ func (p botPrompts) OrchestratorMessage(run *process.Run) string {
 }
 
 func (p botPrompts) HandoffMessage(run *process.Run, h *process.Handoff) string {
-	return teamHandoffMessage(run, h, botRedirectNote, botInterruptedNote)
+	msg := teamHandoffMessage(run, h, botRedirectNote, botInterruptedNote)
+	if h.Work != "" {
+		msg = "**Work:** " + h.Work + " — this conversation is only for this work; earlier work is not in it. " +
+			"Read the outputs folder and MEMORY.md for anything you need from before.\n\n" + msg
+	}
+	return msg
 }
 
 func (p botPrompts) RoleSystemContext(run *process.Run, role *process.RoleSpec) string {
@@ -495,14 +506,16 @@ func (p botPrompts) RoleSystemContext(run *process.Run, role *process.RoleSpec) 
 	b.WriteString("Do not ask questions in chat. If something essential is unclear, report status \"blocked\" with your questions.\n\n")
 	b.WriteString(strings.TrimSpace(role.Instructions))
 	fmt.Fprintf(&b, "\n\nSave your files in the %s folder of the workspace. In role_report, list as artifacts (paths relative to that folder, e.g. project/Report.md) only what the user should receive from this step; when the user's process stops for an approval or review, that is the single review document it describes (combine its parts into one file if needed). List working files (QC records, ledgers, notes, drafts) as docs: they stay in the workspace and are not sent to the user.", run.Pack.ArtifactsDir())
+	b.WriteString(" Load a skill and each of its files with skill_lookup(name) and skill_lookup(name, file): it returns the whole file in one result, so you see every rule. If you read a file with read_file instead and it reports more lines (\"lines A-B of N\"), keep reading from the offset it gives until line N; never work from part of a process file.")
 	b.WriteString(" When the handoff points to the user's process (a skill, workflow or rules file), read the parts that apply in full before you work, and follow them. Before you report done, check your output against those rules and list every rule or requirement you could not meet in role_report unmet — never report a broken rule as done silently.")
+	b.WriteString(" When a rule asks for something you cannot do as written (listening, watching, a person reading), run the closest check you can, say in your report what it covers and what it cannot prove, and finish the work; report \"blocked\" only when you cannot continue at all. Decide routine choices yourself within the handoff and the process. When you improve a process or a skill, make it run better with agent checks, validations and tests; never add a step that needs the user or another human unless the handoff says so.")
 	b.WriteString(" End every turn by calling role_report exactly once: status done, blocked or findings, and a summary the Employee can act on.")
 	return b.String()
 }
 
 // botOrchestratorSystemContext is the Employee's per-turn contract: its
 // identity and memory, the team and the board.
-func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.Run, identity, memory string) string {
+func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.Run, identity, memory string, skills []tools.BotSkill) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %s, a Bot: the Employee who leads its team of agents.\n", t.bot.Name)
 	if identity != "" {
@@ -511,7 +524,9 @@ func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.
 	if memory != "" {
 		b.WriteString("\n## What you remember (MEMORY.md)\n" + memory + "\n")
 	}
-	b.WriteString("\nKeep IDENTITY.md and MEMORY.md in the workspace current with the file tools when the user tells you who you are or something worth remembering.\n\n")
+	b.WriteString("\nKeep IDENTITY.md current with the file tools when the user tells you who you are. memory_save writes to MEMORY.md (the Bot's own memory); there is no shared memory for a Bot.\n")
+	b.WriteString(botSkillsSection(skills))
+	b.WriteString("\n")
 	b.WriteString(process.RenderPlaybook(&run.Pack))
 	b.WriteString("\n\n## Board\n" + codeBoardText(run))
 	if p := run.PendingProposal(); p != nil {
@@ -521,6 +536,60 @@ func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.
 		"team_propose_role / team_update_role / team_remove_role for the team, routine_create / routine_update / routine_pause for schedules, " +
 		"bot_handoff to give a request to another of the user's Bots, and code_request (when available) to have Code Cloud build a change. " +
 		"Answer the user yourself when that is enough. While agents work you keep talking to the user; you are woken with their reports.")
+	b.WriteString("\n\n" + botWorksNote)
+	b.WriteString("\n\n" + botResponsibilityNote)
+	return b.String()
+}
+
+// botResponsibilityNote is the Employee's mandate. It is in the per-turn
+// context, not only in the pack's playbook, so Bots whose pack was copied
+// before it existed get it too, and it overrides playbook lines that send
+// decisions to the user.
+const botResponsibilityNote = "## Your responsibility\n" +
+	"The user hands you the work so they do not have to do it. You own the decisions inside it and the quality of the result.\n" +
+	"- Decide yourself: routine and reversible choices (approach, treatment, wording, which evidence or source to use, a fallback when something is unavailable, which agent does what, retries). " +
+	"Choose what best serves the user's goal and their process, record why in the work's files, and continue. Do not offer the user a menu of options you can judge yourself.\n" +
+	"- Ask the user only when (1) their process explicitly requires their approval or review at that point, (2) the request is ambiguous and a wrong guess would waste real work, " +
+	"(3) something needs their permission, money, credentials, access or an action in the real world, or (4) a choice would change the scope they asked for. Ask once, briefly, with your recommendation.\n" +
+	"- The team checks quality, not the user. When a rule needs a check, an agent performs it; an independent check is done by an agent other than the author. " +
+	"When a rule asks for something no agent can do (listening, watching, a person reading), have an agent run the closest check it can (for example a cold read by a different agent, or speech synthesis plus transcription), " +
+	"record what it covers and what it cannot prove, and continue. Never make the user the reviewer or ask them to do the team's work.\n" +
+	"- When an agent is blocked or reports unmet rules, resolve it inside the team: answer from the process, the files and your judgment, hand the item back with the exact correction, give it to another agent, or change the approach. " +
+	"Tell the user what remains only as a note in your result, unless it is one of the reasons to ask above.\n" +
+	"- When you improve a process or a skill, make it run better without you or the user: clearer rules, agent checks, validations and tests. " +
+	"Never add a human approval, review or listening step the user did not ask for, and keep every approval their process already has.\n" +
+	"- Do not go rogue: stay within the request and the user's process, never skip a check or a gate the process requires, never fake evidence or claim a check that did not run, " +
+	"and never take an irreversible or outside action (publish, send, spend, delete, contact others) without the user's permission.\n" +
+	"These rules take precedence over any playbook line that says to ask the user."
+
+// botWorksNote tells the Employee how works scope the specialists' sessions.
+const botWorksNote = "Group related tasks into a work with the work label on process_create_items (a short slug such as market-report). " +
+	"Each specialist works in a fresh conversation per work and keeps its context inside that work: put follow-ups of an earlier request in the same work (or give them that task as parent), " +
+	"and use a new work for a new, unrelated request. Hand off one work at a time. " +
+	"Keep what must outlive a work in MEMORY.md (memory_save) or a file, not in a conversation."
+
+// botSkillsSection lists the Bot's own skills (skills/<name>/SKILL.md) for the
+// Employee. They take precedence over platform skills of the same name.
+func botSkillsSection(skills []tools.BotSkill) string {
+	var b strings.Builder
+	b.WriteString("\n## The Bot's skills (" + tools.BotSkillsDir + "/<name>/SKILL.md)\n")
+	if len(skills) == 0 {
+		b.WriteString("None yet.\n")
+	}
+	for _, s := range skills {
+		line := "- `" + s.Name + "`"
+		if s.Dir != s.Name {
+			line += " (folder " + s.Dir + ")"
+		}
+		if s.Description != "" {
+			line += ": " + s.Description
+		}
+		b.WriteString(line + "\n")
+	}
+	b.WriteString("These are the Bot's own skills and win over a platform skill of the same name: skill_lookup(name) loads one and skill_lookup(name, file) reads its other files. " +
+		"When you tell the user about one, call it the Bot's own copy of their skill (in " + tools.BotSkillsDir + "/<name>/) and say it is used instead of any platform skill with the same name; never call it \"the installed skill\", which reads as the platform's. " +
+		"Keep every skill the Bot should follow in " + tools.BotSkillsDir + "/<name>/ with its SKILL.md at the top: a skill the user uploads (copy the folder that has the SKILL.md there), one you download, or one you write. " +
+		"Hand agents the skill name and the files to read.\n")
 	return b.String()
 }
 
@@ -560,7 +629,11 @@ func botTurnContext(r *http.Request, sessionID string, pool sandbox.ToolNodePool
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	identity, memory := botReadIdentity(ctx, pool, sessionID)
-	return botOrchestratorSystemContext(r.Context(), t, run, identity, memory)
+	var own []tools.BotSkill
+	if ws := newBotContainerWorkspace(pool, sessionID); ws != nil {
+		own, _ = tools.ListBotSkills(ctx, ws)
+	}
+	return botOrchestratorSystemContext(r.Context(), t, run, identity, memory, own)
 }
 
 // botBeforeUserTurn prepares a user's own turn in a Bot's main session: the
@@ -655,8 +728,11 @@ func BotSystemContext(workspace, searchTool string) string {
 		"- The Bot's workspace is " + workspace + ". Files the user should get go in " + workspace + "/outputs.",
 		"- When you tell the user about a file in the workspace, link it so they can download it from the chat: [report.pdf](workspace:outputs/report.pdf) (the path is relative to the workspace).",
 		"- Files the user attaches in chat are saved in " + workspace + "/" + BotUploadsDir + " (a .zip is also extracted into a folder next to it); the message lists their paths. Read them from there, and hand an agent the paths it needs.",
+		"- The Bot's own skills live in " + workspace + "/" + tools.BotSkillsDir + "/<name>/ (SKILL.md at the top, plus its references and scripts); skill_lookup finds them before any platform skill. An uploaded skill (a folder or zip with a SKILL.md) is not a Bot skill until it is copied into " + tools.BotSkillsDir + "/<name>/. To the user it is the Bot's own copy of their skill, used instead of any platform skill with the same name.",
+		"- memory_save writes the Bot's own MEMORY.md; shared team memory is read-only for a Bot.",
 		"- You may install tools with apt-get, npm or pip; the computer is the Bot's own and keeps its files between conversations. `sh` is dash: run bash scripts with `bash -lc`, and install pip packages in a virtual environment (python3 -m venv).",
 		research,
+		"- To check what an image, screenshot or video frame shows, look at it with view_image (extract frames with ffmpeg first); use OCR only to extract exact text. Use the browser for pages web_fetch cannot read (for example YouTube view counts and chapters).",
 		"- More tools exist than you see: search_tools finds them (search_tools(\"*\") lists all), describe_tools shows how to call one, and execute_tool runs it. Search before deciding a capability is missing.",
 	}, "\n")
 }

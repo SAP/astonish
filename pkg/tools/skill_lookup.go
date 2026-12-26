@@ -15,7 +15,12 @@ import (
 	"google.golang.org/adk/tool/functiontool"
 )
 
-const maxSkillFileBytes = 256 * 1024
+// maxSkillFileBytes bounds one skill file (SKILL.md or a reference) that
+// skill_lookup returns. Real skills can carry long workflows; the bound only
+// refuses accidental binaries and dumps. The agent's general tool-response
+// cap exempts skill_lookup (agent.toolResponseLimitFor), so a file within
+// this bound reaches the model whole.
+const maxSkillFileBytes = skills.MaxSkillFileBytes
 
 // SkillLookupMode controls which skill sources the lookup is allowed to use.
 type SkillLookupMode string
@@ -79,6 +84,13 @@ func SkillLookup(allSkills []skills.Skill, modes ...SkillLookupMode) func(ctx to
 			return SkillLookupResult{Error: "name is required"}, nil
 		}
 		name := strings.ToLower(strings.TrimSpace(args.Name))
+
+		// A Bot's own skills (skills/<name>/ in its workspace) come first.
+		if ws := botWorkspaceOf(ctx); ws != nil {
+			if result, found := botSkillLookup(ctx, ws, name, args); found {
+				return result, nil
+			}
+		}
 
 		if mode == SkillLookupModePlatform && ctx != nil {
 			if ss := store.SkillStoresFromContext(ctx); ss != nil {
@@ -216,7 +228,7 @@ func readContainedSkillFile(root, relative string) ([]byte, error) {
 		return nil, fmt.Errorf("file is not readable")
 	}
 	if len(data) > maxSkillFileBytes {
-		return nil, fmt.Errorf("file exceeds 256KiB limit")
+		return nil, fmt.Errorf("file exceeds the %dKiB skill file limit", maxSkillFileBytes/1024)
 	}
 	return data, nil
 }
@@ -283,6 +295,13 @@ func storeSkillToResult(s *store.Skill) SkillLookupResult {
 
 func collectAllSkillNames(staticIndex map[string]*skills.Skill, ctx tool.Context, mode SkillLookupMode) []string {
 	nameSet := make(map[string]struct{}, len(staticIndex))
+	if ws := botWorkspaceOf(ctx); ws != nil {
+		if own, err := ListBotSkills(ctx, ws); err == nil {
+			for _, s := range own {
+				nameSet[s.Name+" (Bot)"] = struct{}{}
+			}
+		}
+	}
 	for _, skill := range staticIndex {
 		nameSet[skill.Name] = struct{}{}
 	}
@@ -341,7 +360,7 @@ func handlePlatformSkillLookup(ctx tool.Context, skillStore store.SkillStore, sk
 			return SkillLookupResult{Name: skill.Name, Error: fmt.Sprintf("file %q not found in skill %q", cleaned, skill.Name)}
 		}
 		if len(f.Content) > maxSkillFileBytes {
-			return SkillLookupResult{Name: skill.Name, Error: fmt.Sprintf("file %q exceeds 256KiB limit", cleaned)}
+			return SkillLookupResult{Name: skill.Name, Error: fmt.Sprintf("file %q exceeds the %dKiB skill file limit", cleaned, maxSkillFileBytes/1024)}
 		}
 		return SkillLookupResult{Name: skill.Name, File: cleaned, Content: f.Content}
 	}
@@ -363,4 +382,12 @@ func handlePlatformSkillLookup(ctx tool.Context, skillStore store.SkillStore, sk
 		}
 	}
 	return result
+}
+
+// botWorkspaceOf is BotWorkspaceFromContext for a possibly nil tool context.
+func botWorkspaceOf(ctx tool.Context) BotWorkspace {
+	if ctx == nil {
+		return nil
+	}
+	return BotWorkspaceFromContext(ctx)
 }

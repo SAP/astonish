@@ -30,6 +30,13 @@ describe('Bot uploads', () => {
     ])
     expect(msg).toBe('Please take a look at the attached files.\n\nI attached a file. It is saved in your computer at:\n- /w/uploads/x.zip (zip kept packed: bad zip)')
   })
+
+  it('names the Bot skills a zip installed', () => {
+    const msg = botAttachmentMessage('use this', [
+      { name: 'k.zip', path: '/w/uploads/k.zip', relPath: 'uploads/k.zip', size: 1, extractedTo: '/w/uploads/k', extractedFiles: 3, skills: ['skills/cinematic-explainer'] },
+    ])
+    expect(msg).toContain('(zip extracted to /w/uploads/k, 3 files); saved as the Bot\'s own skill (used instead of any platform skill with the same name): skills/cinematic-explainer')
+  })
 })
 
 describe('Bot file download', () => {

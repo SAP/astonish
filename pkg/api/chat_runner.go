@@ -26,6 +26,7 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox/netpolicy"
 	"github.com/SAP/astonish/pkg/sandbox/openshell"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/tools"
 	"github.com/google/uuid"
 	adkagent "google.golang.org/adk/agent"
 	"google.golang.org/adk/model"
@@ -159,6 +160,12 @@ func (cr *ChatRunner) InjectGraphPlanMode(enabled bool) { cr.graphPlanMode = ena
 // Cloud container description) after the caller's systemContext. Must be
 // called before Run().
 func (cr *ChatRunner) InjectSessionContext(text string) { cr.extraSessionContext = text }
+
+// InjectBotWorkspace marks the turn as a Bot turn: memory_save writes the
+// Bot's MEMORY.md and skill_lookup resolves the Bot's own skills first.
+func (cr *ChatRunner) InjectBotWorkspace(ws tools.BotWorkspace) {
+	cr.ctx = tools.WithBotWorkspace(cr.ctx, ws)
+}
 
 // turnPromptOverrides builds the per-turn prompt overrides, or nil when the
 // turn adds nothing. It merges into the overrides already on the runner

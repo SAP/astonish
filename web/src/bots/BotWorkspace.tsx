@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import { Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
 import { BOT_APP, botAttachmentMessage, deleteBot, downloadBotFile, listBotFiles, pauseBot, readBotFile, resumeBot, type BotView } from '@/api/bots'
+import { roleSessionId as roleSessionIdOf } from '@/api/code'
 import AgentTabs, { LEAD_TAB } from '@/agents/AgentTabs'
 import AgentWorkspaceLayout, { type AgentPanelTab } from '@/agents/AgentWorkspaceLayout'
 import { tabRolesFromRun } from '@/agents/types'
@@ -16,6 +17,7 @@ import BotComposer from './BotComposer'
 import BotIdentityPanel from './BotIdentityPanel'
 import BotRoutinesPanel from './BotRoutinesPanel'
 import BotTeamPanel from './BotTeamPanel'
+import RoleBrief from './RoleBrief'
 import { BOT_LEAD_LABEL, BotPanelTab, fromBotTeam, openItemCount } from './agentView'
 import useBotAttachments from './useBotAttachments'
 import useBotLive from './useBotLive'
@@ -53,8 +55,9 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
     setTabState(id)
     try { window.sessionStorage.setItem(TAB_KEY + bot.id, id) } catch { /* storage unavailable */ }
   }, [bot.id])
-  const roleSessionId = tab !== LEAD_TAB ? roles.find(r => r.id === tab)?.sessionId ?? '' : ''
+  const roleSessionId = tab !== LEAD_TAB ? roleSessionIdOf(run?.roles[tab]) : ''
   const viewingRole = tab !== LEAD_TAB && !!roleSessionId
+  const viewedRole = viewingRole ? run?.pack.roles.find(r => r.id === tab) : undefined
 
   const sessionStatus = bot.session?.status
   const chat = useAgentChat<BotTurnOpts>(bot.sessionId, {
@@ -180,7 +183,16 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
   const downloadFile = useCallback((path: string) => downloadBotFile(bot.id, path), [bot.id])
   const workspace = bot.session?.workspace
   const transcript = viewingRole ? (
-    <CodeTranscript key={roleSessionId} emptyText="This agent has not been given work yet." messages={roleChat.messages} isStreaming={roleChat.isStreaming} loading={roleChat.loading} container={bot.session?.container} onDownloadFile={downloadFile} workspace={workspace} />
+    <div className="flex h-full min-h-0 flex-col">
+      {viewedRole && (viewedRole.description || viewedRole.instructions) && (
+        <div className="shrink-0 border-b border-border px-4 py-2 text-xs" data-testid="bot-role-header">
+          <RoleBrief roleId={`tab-${viewedRole.id}`} description={viewedRole.description} instructions={viewedRole.instructions} />
+        </div>
+      )}
+      <div className="min-h-0 flex-1">
+        <CodeTranscript key={roleSessionId} emptyText="This agent has not been given work yet." messages={roleChat.messages} isStreaming={roleChat.isStreaming} loading={roleChat.loading} container={bot.session?.container} onDownloadFile={downloadFile} workspace={workspace} />
+      </div>
+    </div>
   ) : (
     <CodeTranscript
       emptyText={`Tell ${bot.name} what you need.`}

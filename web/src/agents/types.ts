@@ -67,6 +67,8 @@ export interface AgentPackRole {
   id: string
   name: string
   description?: string
+  /** The agent's brief: what it does and how (Markdown). */
+  instructions?: string
 }
 
 export interface AgentPackKind {
@@ -125,6 +127,10 @@ export interface AgentItemView {
 /** Runtime state of one pack role. */
 export interface AgentRoleView {
   sessionId?: string
+  /** Bot only: session per work. */
+  sessions?: Record<string, string>
+  /** Bot only: the work the role last ran. */
+  work?: string
   status: 'idle' | 'running' | 'failed'
   usage: AgentUsage
   turns: number
@@ -244,11 +250,15 @@ export interface AgentTabRole {
 
 /** The run's pack roles as tabs, in pack order. */
 export function tabRolesFromRun(run: Pick<AgentRunView, 'pack' | 'roles'>): AgentTabRole[] {
-  return run.pack.roles.map(r => ({
-    id: r.id,
-    name: r.name || r.id,
-    sessionId: run.roles[r.id]?.sessionId,
-    running: run.roles[r.id]?.status === 'running',
-    description: r.description,
-  }))
+  return run.pack.roles.map(r => {
+    const st = run.roles[r.id]
+    return {
+      id: r.id,
+      name: r.name || r.id,
+      // A Bot role opens its current work's session; others their single session.
+      sessionId: (st?.work && st.sessions?.[st.work]) || st?.sessionId,
+      running: st?.status === 'running',
+      description: r.description,
+    }
+  })
 }

@@ -93,9 +93,12 @@ type fakeHost struct {
 	maxPar  int
 }
 
-func (h *fakeHost) EnsureRoleSession(_ context.Context, _ string, role *process.RoleSpec, existing string) (string, error) {
+func (h *fakeHost) EnsureRoleSession(_ context.Context, _ string, role *process.RoleSpec, work, existing string) (string, error) {
 	if existing != "" {
 		return existing, nil
+	}
+	if work != "" {
+		return "s-" + string(role.ID) + "-" + work, nil
 	}
 	return "s-" + string(role.ID), nil
 }

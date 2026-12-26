@@ -135,6 +135,24 @@ func uploadStage(h *harness) error {
 	}
 	h.pass("upload-zip-extracted")
 
+	// A zip carrying a skill installs it as a Bot skill: skills/<name>/.
+	skillZip, err := smokeZip(map[string]string{
+		"kit/my-workflow/SKILL.md":           "---\nname: my-workflow\ndescription: smoke skill\n---\n# My workflow\n",
+		"kit/my-workflow/references/rule.md": "rule one",
+	})
+	if err != nil {
+		return h.fail("upload-skill", err)
+	}
+	code, res, err = h.upload(b.ID, "kit.zip", skillZip, "application/zip")
+	installed, _ := res["skills"].([]any)
+	if err != nil || code != http.StatusOK || len(installed) != 1 || installed[0] != "skills/my-workflow" {
+		return h.fail("upload-skill", fmt.Errorf("HTTP %d %v %v", code, res, err))
+	}
+	if got, err := h.botFile(b.ID, "skills/my-workflow/references/rule.md"); err != nil || got != "rule one" {
+		return h.fail("upload-skill", fmt.Errorf("installed skill file %q %v", got, err))
+	}
+	h.pass("upload-zip-installs-bot-skill")
+
 	// Downloads return the exact bytes as an attachment; a binary file is
 	// refused by the text preview (the UI downloads it instead).
 	if code, body, err := h.request(http.MethodGet, "/api/studio/bots/"+b.ID+"/files/download?path="+url.QueryEscape("uploads/q3.zip"), nil); err != nil || code != http.StatusOK || !bytes.Equal(body, zipData) {

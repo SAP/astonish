@@ -23,6 +23,7 @@ import (
 	"github.com/SAP/astonish/pkg/scheduler"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
+	"github.com/SAP/astonish/pkg/tools"
 )
 
 // botFixture is a SQLite platform store with one org, team "general", a
@@ -142,7 +143,7 @@ type botTestEnv struct {
 
 func newBotTestEnv(t *botTeam) *botTestEnv {
 	e := &botTestEnv{messages: map[string][]string{}, files: map[string]string{}}
-	env := &codeProcessEnv{sessionID: t.bot.SessionID, rs: t.runStore(), prompts: botPrompts{bot: t.bot}, appName: BotAppName, log: "bot team", orchWhileWorking: true}
+	env := &codeProcessEnv{sessionID: t.bot.SessionID, rs: t.runStore(), prompts: botPrompts{bot: t.bot}, appName: BotAppName, log: "bot team", orchWhileWorking: true, sessionPerWork: true}
 	env.read = func(_ context.Context, rel string) (string, bool) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -170,9 +171,12 @@ func newBotTestEnv(t *botTeam) *botTestEnv {
 		}
 		return codeTurnResult{}
 	}
-	env.roleSession = func(role *process.RoleSpec, existing string) (string, error) {
+	env.roleSession = func(role *process.RoleSpec, work, existing string) (string, error) {
 		if existing != "" {
 			return existing, nil
+		}
+		if work != "" {
+			return t.bot.SessionID + "-" + string(role.ID) + "-" + work, nil
 		}
 		return t.bot.SessionID + "-" + string(role.ID), nil
 	}
@@ -415,7 +419,7 @@ func TestBotTeamRoleSessionForbidden(t *testing.T) {
 	}
 	_, _ = bt.stores.Bots.Update(f.ctx, bt.bot.ID, time.Time{}, func(b *store.BotRecord) { b.SessionID = main.Session.ID() })
 	bt.bot.SessionID = main.Session.ID()
-	role, err := botEnsureRoleSession(r, bt, &process.RoleSpec{ID: "researcher", Name: "Researcher"}, "")
+	role, err := botEnsureRoleSession(r, bt, &process.RoleSpec{ID: "researcher", Name: "Researcher"}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +588,7 @@ func (b *scriptRecorder) Exec(_ context.Context, _ string, spec sandbox.ExecSpec
 
 func TestBotSystemContextNamesSearchTool(t *testing.T) {
 	ctx := BotSystemContext("/root", "perplexity_web_search")
-	for _, want := range []string{"`perplexity_web_search` first", "web_fetch only for URLs you already know", "search_tools(\"*\")", "describe_tools", "execute_tool", "bash -lc", "python3 -m venv"} {
+	for _, want := range []string{"`perplexity_web_search` first", "web_fetch only for URLs you already know", "search_tools(\"*\")", "describe_tools", "execute_tool", "bash -lc", "python3 -m venv", "view_image", "OCR only", "/root/skills/<name>/", "memory_save writes the Bot's own MEMORY.md"} {
 		if !strings.Contains(ctx, want) {
 			t.Errorf("bot context missing %q:\n%s", want, ctx)
 		}
@@ -735,5 +739,219 @@ func TestBotDeliveredFilesSkipAlreadyDelivered(t *testing.T) {
 	finish("Stage 2", "gpt-ada/gpt-ada.script.json")
 	if got := botDeliveredFiles(run, ""); len(got) != 1 || got[0] != "outputs/gpt-ada/gpt-ada.script.json" {
 		t.Fatalf("second delivery files = %v", got)
+	}
+}
+
+func TestBotSkillsSectionListsOwnSkills(t *testing.T) {
+	got := botSkillsSection([]tools.BotSkill{{Name: "cinematic-explainer", Dir: "cinematic-explainer", Description: "Rafael's workflow"}, {Name: "notes", Dir: "my-notes"}})
+	for _, want := range []string{"`cinematic-explainer`: Rafael's workflow", "`notes` (folder my-notes)", "win over a platform skill", "skills/<name>/", "never call it \"the installed skill\""} {
+		if !strings.Contains(got, want) {
+			t.Errorf("skills section missing %q:\n%s", want, got)
+		}
+	}
+	if !strings.Contains(botSkillsSection(nil), "None yet.") {
+		t.Error("empty skills section must say none")
+	}
+}
+
+// botWorkTurns makes role turns report done and records each role turn's
+// session and message.
+func botWorkTurns(ctx context.Context, bt *botTeam, e *botTestEnv) (*sync.Mutex, map[string][]string) {
+	var mu sync.Mutex
+	seen := map[string][]string{}
+	e.onTurn = func(spec codeTurnSpec) codeTurnResult {
+		if spec.Role == "" {
+			return codeTurnResult{}
+		}
+		mu.Lock()
+		seen[spec.SessionID] = append(seen[spec.SessionID], spec.Message)
+		mu.Unlock()
+		_ = agentteam.SubmitReport(ctx, bt.runStore(), bt.bot.SessionID, spec.Handoff, spec.Attempt, process.Report{Status: process.ReportDone, Summary: "ok"})
+		return codeTurnResult{}
+	}
+	return &mu, seen
+}
+
+func TestBotTeamSessionPerWork(t *testing.T) {
+	botFastTimers(t)
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Helper", false, nil)
+	ctx := f.request(f.user).Context()
+	_, _ = agentteam.Update(ctx, bt.runStore(), bt.bot.SessionID, func(r *process.Run) (bool, error) { r.OrchPending = false; return true, nil })
+	e := newBotTestEnv(bt)
+	mu, seen := botWorkTurns(ctx, bt, e)
+	main := bt.bot.SessionID
+	step := func(arg agentteam.ItemArg) string {
+		t.Helper()
+		items, err := agentteam.CreateItemsWithWork(ctx, bt.runStore(), main, []agentteam.ItemArg{arg}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ref, err := agentteam.Assign(ctx, bt.runStore(), main, "generalist", []string{items[0].ID}, "Do "+items[0].ID+"."); err != nil || ref != nil {
+			t.Fatalf("assign %s: %v %v", items[0].ID, err, ref)
+		}
+		// The run rested after the last handoff; the Employee's turn wakes it.
+		_, _ = agentteam.Update(ctx, bt.runStore(), main, func(r *process.Run) (bool, error) { return r.Wake() == nil, nil })
+		e.env.drive(ctx)
+		return items[0].ID
+	}
+	tk1 := step(agentteam.ItemArg{Kind: "TASK", Title: "Market report", Owner: "generalist", Work: "report"})
+	tk2 := step(agentteam.ItemArg{Kind: "TASK", Title: "Trip plan", Owner: "generalist", Work: "trip"})
+	tk3 := step(agentteam.ItemArg{Kind: "TASK", Title: "Report follow-up", Owner: "generalist", Parent: tk1})
+	run := f.run(bt)
+	for _, h := range run.Handoffs {
+		if h.Status != process.HandoffDone {
+			t.Fatalf("handoff %s %s", h.ID, h.Status)
+		}
+	}
+	if it := run.Item(tk3); it == nil || it.Work != "report" {
+		t.Fatalf("follow-up did not inherit the work: %+v", it)
+	}
+	rs := run.Roles["generalist"]
+	reportSID, tripSID := main+"-generalist-report", main+"-generalist-trip"
+	if rs == nil || len(rs.Sessions) != 2 || rs.Sessions["report"] != reportSID || rs.Sessions["trip"] != tripSID || rs.Work != "report" {
+		t.Fatalf("role state %+v", rs)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	report := seen[reportSID]
+	if len(report) != 2 || !strings.Contains(report[0], tk1) || !strings.Contains(report[1], tk3) {
+		t.Fatalf("report session turns %q", report)
+	}
+	for _, m := range report {
+		if !strings.HasPrefix(m, "**Work:** report") {
+			t.Fatalf("handoff message lacks the work note: %q", m)
+		}
+	}
+	if trip := seen[tripSID]; len(trip) != 1 || !strings.Contains(trip[0], tk2) || strings.Contains(trip[0], tk1) {
+		t.Fatalf("trip session turns %q", trip)
+	}
+	if len(seen[main+"-generalist"]) != 0 {
+		t.Fatal("a work turn ran in the no-work session")
+	}
+}
+
+func TestBotAssignMixedWorksRefused(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Helper", false, nil)
+	ctx := f.request(f.user).Context()
+	main := bt.bot.SessionID
+	items, err := agentteam.CreateItemsWithWork(ctx, bt.runStore(), main, []agentteam.ItemArg{
+		{Kind: "TASK", Title: "a", Owner: "generalist", Work: "report"},
+		{Kind: "TASK", Title: "b", Owner: "generalist", Work: "trip"},
+		{Kind: "TASK", Title: "c", Owner: "generalist"},
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ids := range [][]string{{items[0].ID, items[1].ID}, {items[0].ID, items[2].ID}} {
+		h, ref, err := agentteam.Assign(ctx, bt.runStore(), main, "generalist", ids, "go")
+		if err != nil || h != nil || ref == nil || ref.Rule != "work" {
+			t.Fatalf("mixed handoff %v: h=%v ref=%+v err=%v", ids, h, ref, err)
+		}
+	}
+	if len(f.run(bt).Handoffs) != 0 {
+		t.Fatal("a mixed handoff was recorded")
+	}
+}
+
+func TestBotDeleteRemovesWorkSessions(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Travel", false, nil)
+	r := f.request(f.user)
+	svc := store.FromRequest(r)
+	// The Bot's main session (role sessions are its children).
+	if _, err := svc.PersonalSessions.Create(r.Context(), &session.CreateRequest{AppName: BotAppName, UserID: f.user, SessionID: bt.bot.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	role := &process.RoleSpec{ID: "generalist", Name: "Generalist"}
+	var sids []string
+	for _, w := range []string{"", "report", "trip"} {
+		sid, err := botEnsureRoleSession(r, bt, role, w, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sids = append(sids, sid)
+	}
+	for _, sid := range sids {
+		if resp, err := svc.PersonalSessions.Get(r.Context(), &session.GetRequest{AppName: BotAppName, UserID: f.user, SessionID: sid}); err != nil || resp == nil || resp.Session == nil {
+			t.Fatalf("role session %s was not created: %v", sid, err)
+		}
+	}
+	if sids[1] == sids[2] || sids[0] == sids[1] {
+		t.Fatalf("works share a session: %v", sids)
+	}
+	if _, err := agentteam.Update(r.Context(), bt.runStore(), bt.bot.SessionID, func(run *process.Run) (bool, error) {
+		rs := run.Role("generalist")
+		rs.SetSession("", sids[0])
+		rs.SetSession("report", sids[1])
+		rs.SetSession("trip", sids[2])
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := botDelete(r, bt); err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range sids {
+		if resp, err := svc.PersonalSessions.Get(r.Context(), &session.GetRequest{AppName: BotAppName, UserID: f.user, SessionID: sid}); err == nil && resp != nil && resp.Session != nil {
+			t.Fatalf("role session %s survived the Bot's deletion", sid)
+		}
+	}
+}
+
+func TestBotOrchestratorContextExplainsWorks(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Helper", false, nil)
+	ctx := f.request(f.user).Context()
+	if _, err := agentteam.CreateItemsWithWork(ctx, bt.runStore(), bt.bot.SessionID, []agentteam.ItemArg{{Kind: "TASK", Title: "a", Owner: "generalist", Work: "market-report"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	got := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", nil)
+	for _, want := range []string{"work label on process_create_items", "fresh conversation per work", "Hand off one work at a time", "MEMORY.md", "· work market-report"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("context lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+// TestBotEmployeeOwnsDecisionsAndQuality: the Employee decides routine
+// choices, keeps quality checks inside the team, asks the user only for
+// the listed reasons, never adds human steps when improving a process, and
+// still keeps the user's gates and safety limits.
+func TestBotEmployeeOwnsDecisionsAndQuality(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Helper", false, nil)
+	ctx := f.request(f.user).Context()
+	got := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", nil)
+	for _, want := range []string{
+		"## Your responsibility",
+		"Decide yourself",
+		"Do not offer the user a menu of options",
+		"their process explicitly requires their approval or review",
+		"The team checks quality, not the user",
+		"Never make the user the reviewer",
+		"Never add a human approval, review or listening step the user did not ask for",
+		"keep every approval their process already has",
+		"never skip a check or a gate the process requires",
+		"never fake evidence",
+		"without the user's permission",
+		"take precedence over any playbook line",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("Employee context lacks %q", want)
+		}
+	}
+	// The playbook no longer sends blocked or unmet work to the user by default.
+	for _, gone := range []string{"otherwise ask the user, then hand the item back", "deliver only after they\n    accept it"} {
+		if strings.Contains(got, gone) {
+			t.Fatalf("Employee context still says %q", gone)
+		}
+	}
+	role := botPrompts{bot: bt.bot}.RoleSystemContext(f.run(bt), f.run(bt).Pack.Role("generalist"))
+	for _, want := range []string{"run the closest check you can", "report \"blocked\" only when you cannot continue at all", "never add a step that needs the user or another human"} {
+		if !strings.Contains(role, want) {
+			t.Fatalf("specialist context lacks %q", want)
+		}
 	}
 }

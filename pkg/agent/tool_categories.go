@@ -467,6 +467,7 @@ var SafeTools = map[string]bool{
 	"web_fetch":                 true,
 	"perplexity_web_search":     true,
 	"read_pdf":                  true,
+	"view_image":                true,
 	"memory_search":             true,
 	"memory_get":                true,
 	"skill_lookup":              true,

@@ -266,6 +266,9 @@ func (b *SystemPromptBuilder) Build() string {
 	sb.WriteString("- Prefer read_file/edit_file/write_file over shell sed/awk/echo/cat for file operations.\n")
 	sb.WriteString("- Use file_tree (structure), find_files (glob/discovery), grep_search (text/regex search), read_file (contents). Do NOT use shell_command with ls/find/grep/rg/cat/head/tail for inspection; reserve it for builds, tests, git, CLIs and scripts.\n")
 	sb.WriteString("- Avoid re-reading unchanged files; batch needed regions in one read_file call.\n")
+	if b.hasTool("view_image") || b.ToolDiscoveryAvailable {
+		sb.WriteString("- To see an image file or video frame, use view_image (up to 4 at once); read_file only returns text.\n")
+	}
 	sb.WriteString("- http_request CANNOT reach private/RFC1918 IPs (192.168.x.x, 10.x.x.x, 172.16-31.x.x) or localhost. Use curl via shell_command for private network endpoints.\n")
 	if b.SkillIndex != "" {
 		sb.WriteString("- **Skill-first rule:** When a task matches any Available Skill, you MUST call `skill_lookup` to load it — no exceptions. Do this alongside your first batch of tool calls (e.g. parallel with memory_search). When you call `skill_lookup(name)`, the response includes a `files_manifest` of any additional files (scripts/, references/, etc.). Use `skill_lookup(name, file: \"...\")` to load specific files. The skill provides canonical commands and context that may be newer than stored memory. Having prior knowledge of a working method is NOT a reason to skip loading the skill.\n")
@@ -640,6 +643,15 @@ func (b *SystemPromptBuilder) hasSlideTools() bool {
 }
 
 // hasSearchToolsTool returns true if search_tools is among the available tools.
+func (b *SystemPromptBuilder) hasTool(name string) bool {
+	for _, t := range b.Tools {
+		if t.Name() == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *SystemPromptBuilder) hasSearchToolsTool() bool {
 	for _, t := range b.Tools {
 		if t.Name() == "search_tools" {

@@ -9,7 +9,7 @@ import (
 
 func TestReadFileRefusesBinary(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "image.png")
+	path := filepath.Join(dir, "blob.bin")
 	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R'}
 	if err := os.WriteFile(path, png, 0o644); err != nil {
 		t.Fatal(err)
@@ -18,7 +18,7 @@ func TestReadFileRefusesBinary(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected binary refusal error")
 	}
-	if !strings.Contains(err.Error(), "binary file") || !strings.Contains(err.Error(), ".png") {
+	if !strings.Contains(err.Error(), "binary file") || !strings.Contains(err.Error(), ".bin") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -59,5 +59,27 @@ func TestReadFileEmptyIsText(t *testing.T) {
 	}
 	if _, err := ReadFile(nil, ReadFileArgs{Path: path, Force: true}); err != nil {
 		t.Fatalf("empty file refused: %v", err)
+	}
+}
+
+func TestReadFileImageSuggestsViewImage(t *testing.T) {
+	dir := t.TempDir()
+	pngPath := filepath.Join(dir, "frame.png")
+	header := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R'}
+	if err := os.WriteFile(pngPath, header, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ReadFile(nil, ReadFileArgs{Path: pngPath, Force: true})
+	if err == nil || !strings.Contains(err.Error(), "view_image") || !strings.Contains(err.Error(), "is an image") {
+		t.Fatalf("image read must point to view_image, got %v", err)
+	}
+
+	zipPath := filepath.Join(dir, "bundle.zip")
+	if err := os.WriteFile(zipPath, []byte{'P', 'K', 0x03, 0x04, 0x00, 0x00, 0x00}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = ReadFile(nil, ReadFileArgs{Path: zipPath, Force: true})
+	if err == nil || !strings.Contains(err.Error(), "binary file") || strings.Contains(err.Error(), "view_image") {
+		t.Fatalf("non-image binary must keep the binary refusal, got %v", err)
 	}
 }

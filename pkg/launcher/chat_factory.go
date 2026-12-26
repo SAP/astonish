@@ -458,6 +458,9 @@ func mainThreadToolAllowlist(codeMode bool) map[string]bool {
 		"write_file":     true,
 		"edit_file":      true,
 		"load_file":      true,
+		// The prompts tell agents to look at images with view_image, so it
+		// must be callable directly, not only through execute_tool.
+		"view_image": true,
 	}
 	if !codeMode {
 		return allow

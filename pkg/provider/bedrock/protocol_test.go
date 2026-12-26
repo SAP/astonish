@@ -528,3 +528,78 @@ func TestApplyPromptCacheMarksHistoryBeforeSuffix(t *testing.T) {
 		t.Fatal("only the last two messages are marked")
 	}
 }
+
+func TestConvertRequestToolResultImage(t *testing.T) {
+	req := &model.LLMRequest{Contents: []*genai.Content{
+		{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "t1", Name: "view_image", Args: map[string]any{"paths": []any{"a.jpg"}}}}}},
+		{Role: "user", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{
+			ID: "t1", Name: "view_image",
+			Response: map[string]any{"images": 1},
+			Parts: []*genai.FunctionResponsePart{
+				{InlineData: &genai.FunctionResponseBlob{MIMEType: "image/jpeg", Data: []byte{1, 2, 3}}},
+				{InlineData: &genai.FunctionResponseBlob{MIMEType: "text/plain", Data: []byte("ignored")}},
+			},
+		}}}},
+	}}
+	bedrockReq, err := ConvertRequest(req, 1024, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(bedrockReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	var blocks []struct {
+		Type      string `json:"type"`
+		ToolUseID string `json:"tool_use_id"`
+		Content   []struct {
+			Type   string `json:"type"`
+			Text   string `json:"text"`
+			Source *struct {
+				Type      string `json:"type"`
+				MediaType string `json:"media_type"`
+				Data      string `json:"data"`
+			} `json:"source"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(decoded.Messages[1].Content, &blocks); err != nil {
+		t.Fatalf("tool_result content must be an array: %v (%s)", err, data)
+	}
+	if len(blocks) != 1 || blocks[0].Type != "tool_result" || blocks[0].ToolUseID != "t1" {
+		t.Fatalf("unexpected tool_result: %s", data)
+	}
+	inner := blocks[0].Content
+	if len(inner) != 2 || inner[0].Type != "text" || inner[0].Text != `{"images":1}` {
+		t.Fatalf("expected text then image block: %s", data)
+	}
+	img := inner[1]
+	if img.Type != "image" || img.Source == nil || img.Source.Type != "base64" || img.Source.MediaType != "image/jpeg" || img.Source.Data != "AQID" {
+		t.Fatalf("unexpected image block: %s", data)
+	}
+}
+
+func TestConvertRequestToolResultWithoutImageIsString(t *testing.T) {
+	req := &model.LLMRequest{Contents: []*genai.Content{
+		{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "t1", Name: "read_file"}}}},
+		{Role: "user", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "t1", Name: "read_file", Response: map[string]any{"ok": true}}}}},
+	}}
+	bedrockReq, err := ConvertRequest(req, 1024, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(bedrockReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"type":"tool_result","tool_use_id":"t1","content":"{\"ok\":true}"`) {
+		t.Fatalf("tool_result content must stay a JSON string: %s", data)
+	}
+}

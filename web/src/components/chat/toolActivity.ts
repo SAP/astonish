@@ -718,6 +718,7 @@ const EXACT_CATEGORY: Record<string, ToolActivityCategory> = {
   code_definition: 'explore',
   code_references: 'explore',
   read_pdf: 'explore',
+  view_image: 'explore',
   grep_search: 'search',
   search_tools: 'search',
   search_flows: 'search',
@@ -861,6 +862,16 @@ export function liveActivityHint(step: ToolActivityStep): string {
   if (key === 'write_file' || key === 'edit_file') {
     if (path) return withTool('Editing', truncateDetail(path))
     return withTool('Editing')
+  }
+  if (key === 'view_image') {
+    const paths = Array.isArray((args as Record<string, unknown> | undefined)?.paths)
+      ? ((args as Record<string, unknown>).paths as unknown[]).filter((p) => typeof p === 'string')
+      : []
+    const count = paths.length || (path ? 1 : 0)
+    if (count > 1) return withTool(`Viewing ${count} images`)
+    const one = (paths[0] as string | undefined) || path
+    if (one) return withTool('Viewing image', truncateDetail(one))
+    return withTool('Viewing image')
   }
   if (key === 'read_file' || key === 'read_pdf') {
     if (path) return withTool('Reading', truncateDetail(path))
@@ -1108,7 +1119,6 @@ export function activitySummary(
     return withSplit('No tools', 'complete')
   }
 
-  const failed = steps.filter(s => s.status === 'error')
   const running = steps.find(s => s.status === 'running')
 
   if (opts.streaming && running) {
@@ -1120,13 +1130,9 @@ export function activitySummary(
     body = `${body} · ${opts.noteCount} ${opts.noteCount === 1 ? 'note' : 'notes'}`
   }
 
-  if (failed.length > 0) {
-    if (failed.length === 1) {
-      return withSplit(`${body} · ${failed[0].toolName} failed`, 'error')
-    }
-    return withSplit(`${body} · ${failed.length} failed`, 'error')
-  }
-
+  // A failed step inside the group is usually a bad argument the agent then
+  // corrects; the group header stays neutral. The failed step keeps its own
+  // error mark in the expanded list.
   return withSplit(body, 'complete')
 }
 

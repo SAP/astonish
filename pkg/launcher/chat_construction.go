@@ -406,7 +406,7 @@ func prepareRetainedSandbox(ctx context.Context, req api.StudioChatRuntimeReques
 var (
 	agentTeamFileTools = map[string]bool{
 		"read_file": true, "write_file": true, "edit_file": true, "load_file": true, "find_files": true,
-		"grep_search": true, "file_tree": true, "read_pdf": true, "filter_json": true, "git_diff_add_line_numbers": true,
+		"grep_search": true, "file_tree": true, "read_pdf": true, "view_image": true, "filter_json": true, "git_diff_add_line_numbers": true,
 	}
 	agentTeamShellTools = map[string]bool{"shell_command": true}
 	agentTeamCodeTools  = map[string]bool{"repo_map": true, "code_definition": true, "code_references": true, "codegraph_explore": true}
@@ -447,6 +447,10 @@ func restrictToolViewToGroups(v ChatToolView, groups []string) ChatToolView {
 	}
 	keep := func(group, name string) bool {
 		switch {
+		case name == "skill_lookup":
+			// Reading the skills a role must follow is never restricted:
+			// without it a role falls back to paged read_file reads.
+			return true
 		case agentTeamFileTools[name]:
 			return allow["files"]
 		case agentTeamShellTools[name]:

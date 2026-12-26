@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 )
 
@@ -59,10 +60,54 @@ const (
 
 // RoleState is one role's persistent session and its cost.
 type RoleState struct {
-	SessionID string     `json:"sessionId,omitempty"`
-	Status    RoleStatus `json:"status"`
-	Usage     Usage      `json:"usage"`
-	Turns     int        `json:"turns"`
+	// SessionID is the role's session for items without a work (legacy runs,
+	// Code Cloud: the only session).
+	SessionID string `json:"sessionId,omitempty"`
+	// Sessions maps a work to the role's session for it (Bots).
+	Sessions map[string]string `json:"sessions,omitempty"`
+	// Work is the work of the role's last started turn.
+	Work   string     `json:"work,omitempty"`
+	Status RoleStatus `json:"status"`
+	Usage  Usage      `json:"usage"`
+	Turns  int        `json:"turns"`
+}
+
+// SessionFor returns the role's session for work ("" = SessionID).
+func (s *RoleState) SessionFor(work string) string {
+	if work == "" {
+		return s.SessionID
+	}
+	return s.Sessions[work]
+}
+
+// SetSession records the role's session for work.
+func (s *RoleState) SetSession(work, id string) {
+	if work == "" {
+		s.SessionID = id
+		return
+	}
+	if s.Sessions == nil {
+		s.Sessions = map[string]string{}
+	}
+	s.Sessions[work] = id
+}
+
+// AllSessions lists every session of the role, deduplicated and sorted.
+func (s *RoleState) AllSessions() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	add(s.SessionID)
+	for _, id := range s.Sessions {
+		add(id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // RunOwner is the user a run acts for, and the tenant it belongs to.

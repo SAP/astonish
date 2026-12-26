@@ -1679,6 +1679,8 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if botSession {
 		codeTurnActivity(r, sessionID, runner.IsDone)
+		// Employee and roles share the Bot's computer (the main session's).
+		runner.InjectBotWorkspace(newBotContainerWorkspace(comp.SandboxPool, codeToolSessionID(r, sessionID)))
 		ws := CodeCloudWorkspaceFor("")
 		if requestConfig != nil {
 			ws = CodeCloudWorkspaceFor(sandbox.BackendKind(requestConfig.Sandbox.BackendKind()))

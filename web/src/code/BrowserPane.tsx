@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink, Loader2, Monitor, MonitorOff, Play, RotateCcw } from 'lucide-react'
 
-import { CodeApiError, fetchCodeBrowserStatus, startCodeBrowser, type CodeBrowserStatus } from '@/api/code'
+import { fetchCodeBrowserStatus, startCodeBrowser, type CodeBrowserStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { persistentStatusError, viewerUrlFor } from './browserView'
 
 export interface BrowserPaneProps {
   sessionId: string
@@ -15,6 +16,13 @@ export interface BrowserPaneProps {
    * (if needed) and shows it, so the agent's actions are visible live.
    */
   activitySignal?: number
+  /**
+   * Set while an agent asks the user to act in the browser (browser_request_human):
+   * the reason shows above the viewer, which opens, and Done reports back.
+   */
+  humanRequest?: string
+  /** The user finished the requested step. */
+  onHumanDone?: () => void
   /** Injectable for tests. */
   api?: { status: (id: string) => Promise<CodeBrowserStatus>; start: (id: string) => Promise<CodeBrowserStatus> }
 }
@@ -22,43 +30,14 @@ export interface BrowserPaneProps {
 const DEFAULT_API = { status: fetchCodeBrowserStatus, start: startCodeBrowser }
 const POLL_MS = 5000
 
-/**
- * KasmVNC viewer URL for a proxy URL. KasmVNC builds its WebSocket URL from
- * the `path` query parameter; without it the client dials `/websockify` at
- * the site root and never connects (only its background renders). Remote
- * resize is rejected by the fixed sandbox display, so scale locally.
- */
-export function viewerUrlFor(proxyUrl: string, origin = window.location.origin): string {
-  const url = new URL(proxyUrl, origin)
-  if (!url.searchParams.has('path')) {
-    const base = url.pathname.replace(/^\/+/, '').replace(/\/?$/, '/')
-    url.searchParams.set('path', `${base}websockify`)
-  }
-  const settings = new URLSearchParams(url.hash.slice(1))
-  settings.set('resize', 'scale')
-  url.hash = settings.toString()
-  return url.toString()
-}
-
 const isRunning = (s: CodeBrowserStatus | null) => !!s && s.state === 'running' && s.view_available
-
-/**
- * Message for a status failure that retrying will not fix (the caller may not
- * view this session's browser, or the endpoint rejects the request), or null
- * for a transient failure (network, 5xx) that the poll keeps retrying.
- */
-export function persistentStatusError(err: unknown): string | null {
-  if (!(err instanceof CodeApiError) || err.status < 400 || err.status >= 500) return null
-  if (err.status === 401 || err.status === 403) return "You can't view this browser."
-  return err.message || `The browser status is unavailable (HTTP ${err.status}).`
-}
 
 /**
  * Compute pane: the session container's desktop. The browser in it is the
  * same one the agent's browser tools drive, so their actions show here live.
  * The user can launch it without a tool call to test inside the container.
  */
-export default function BrowserPane({ sessionId, visible, running = true, activitySignal = 0, api = DEFAULT_API }: BrowserPaneProps) {
+export default function BrowserPane({ sessionId, visible, running = true, activitySignal = 0, humanRequest, onHumanDone, api = DEFAULT_API }: BrowserPaneProps) {
   const [status, setStatus] = useState<CodeBrowserStatus | null>(null)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -137,6 +116,11 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
     if (activitySignal > 0 && running) void launch()
   }, [activitySignal]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // An agent asks for a human step: show its browser.
+  useEffect(() => {
+    if (humanRequest && running) void launch()
+  }, [humanRequest]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // Follow the browser while the pane is visible (idle release, agent restarts).
   useEffect(() => {
     if (!visible || !running) return
@@ -145,7 +129,8 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
   }, [api, sessionId, visible, running])
 
   const live = isRunning(status)
-  const viewer = useMemo(() => (live && status?.proxy_url ? viewerUrlFor(status.proxy_url) : ''), [live, status?.proxy_url])
+  const proxyUrl = live ? status?.proxy_url ?? '' : ''
+  const viewer = useMemo(() => (proxyUrl ? viewerUrlFor(proxyUrl) : ''), [proxyUrl])
   const stateLabel = !running ? 'paused' : starting ? 'starting' : live ? 'running' : statusError ? 'unavailable' : (status?.state && status.state !== 'running' ? status.state : 'not started')
 
   return (
@@ -176,6 +161,13 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
           )}
         </div>
       </div>
+
+      {humanRequest && running && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border bg-[color:var(--warning-soft,var(--item-hover))] px-3 py-2 text-xs" role="status" data-testid="browser-human-request">
+          <span className="min-w-0 flex-1 text-foreground"><span className="font-medium">Your turn:</span> {humanRequest}</span>
+          {onHumanDone && <Button size="sm" onClick={onHumanDone}>Done</Button>}
+        </div>
+      )}
 
       {viewer && shown ? (
         <iframe key={reload} title="Container browser" src={viewer} className="min-h-0 w-full flex-1 border-0 bg-black" />

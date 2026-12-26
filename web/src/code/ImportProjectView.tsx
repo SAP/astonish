@@ -72,7 +72,7 @@ export default function ImportProjectView({ onNavigate, onChanged }: ImportProje
       .then(list => { if (!cancelled) setRepos({ kind: 'ready', repos: list }) })
       .catch(err => { if (!cancelled) setRepos({ kind: 'error', message: messageOf(err) }) })
     return () => { cancelled = true }
-  }, [login, owner])
+  }, [login, owner, host])
 
   const visible = useMemo(() => {
     if (repos.kind !== 'ready') return []

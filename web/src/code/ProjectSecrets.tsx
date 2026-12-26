@@ -11,7 +11,8 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
-import ProjectSecretEditor, { SECRET_TYPE_LABELS } from './ProjectSecretEditor'
+import ProjectSecretEditor from './ProjectSecretEditor'
+import { SECRET_TYPE_LABELS } from './secretTypes'
 
 export interface ProjectSecretsProps {
   projectId: string

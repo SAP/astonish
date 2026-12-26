@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import type { ChatMsg } from '@/components/chat/chatTypes'
@@ -149,6 +149,23 @@ describe('BotWorkspace', () => {
     const buttons = screen.getAllByRole('button', { name: /Resume/ })
     await userEvent.click(buttons[buttons.length - 1])
     expect(resumeBot).toHaveBeenCalledWith('b1')
+  })
+
+  it('a working specialist that does not use the browser leaves the panel on Activity', async () => {
+    const run = (actions: string[]) => makeRun({ handoffs: [{ id: 'H-1', role: 'researcher', items: ['T-1'], status: 'running', attempt: 1, progress: { actions, updatedAt: '' } }] as never })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      getBotTeam.mockResolvedValue(makeTeam({ run: run(['shell_command: ls']) }))
+      renderWs()
+      await screen.findByRole('tab', { name: /Activity/ })
+      getBotTeam.mockResolvedValue(makeTeam({ run: run(['shell_command: ls', 'edit_file: notes.md']) }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(3500) })
+      await waitFor(() => expect(getBotTeam.mock.calls.length).toBeGreaterThan(1))
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(screen.getByRole('tab', { name: /Activity/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /Computer/ })).toHaveAttribute('aria-selected', 'false')
   })
 
   it('Activity: empty state', async () => {

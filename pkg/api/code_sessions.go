@@ -970,13 +970,20 @@ func CodeSessionBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	startSessionComputeBrowser(w, r, m.ID)
+}
+
+// startSessionComputeBrowser starts (or reuses) the container browser of an
+// already authorized agent-workspace session (Code Cloud or Bot) and writes
+// its status: the one implementation behind both products' Compute view.
+func startSessionComputeBrowser(w http.ResponseWriter, r *http.Request, sessionID string) {
 	pool, err := codeSandboxPool(r)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	backend := pool.GetBackend()
-	if state, _ := backend.SessionState(r.Context(), m.ID); state != sandbox.SessionStateRunning {
+	if state, _ := backend.SessionState(r.Context(), sessionID); state != sandbox.SessionStateRunning {
 		respondError(w, http.StatusConflict, "Resume the session to use its browser")
 		return
 	}
@@ -987,7 +994,7 @@ func CodeSessionBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
 	} else {
 		sandbox.SetSessionDialBackend(backend)
 	}
-	sb := sandbox.GetSessionBrowser(backend, m.ID, sandbox.Viewport{W: 1920, H: 1080}, 0)
+	sb := sandbox.GetSessionBrowser(backend, sessionID, sandbox.Viewport{W: 1920, H: 1080}, 0)
 	if sb == nil {
 		respondError(w, http.StatusNotImplemented, "this sandbox backend has no container browser")
 		return
@@ -1002,6 +1009,6 @@ func CodeSessionBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, SessionBrowserStatusResponse{
 		State: string(st.State), ViewAvailable: st.ViewAvailable,
 		IdleTimeoutSeconds: int(st.IdleTimeout / time.Second),
-		ProxyURL:           "/api/browser/vnc/" + m.ID + "/",
+		ProxyURL:           "/api/browser/vnc/" + sessionID + "/",
 	})
 }

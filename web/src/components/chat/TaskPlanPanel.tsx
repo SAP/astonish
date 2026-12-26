@@ -47,7 +47,8 @@ export default function TaskPlanPanel({ data, sessionId }: { data: SubTaskExecut
   useEffect(() => {
     setLoadingTasks(new Set())
     setSelectedAttempts({})
-    return () => { requests.current.forEach(c => c.abort()); requests.current.clear() }
+    const pending = requests.current
+    return () => { pending.forEach(c => c.abort()); pending.clear() }
   }, [sessionId, data.batch_id])
   const [selectedAttempts, setSelectedAttempts] = useState<Record<string, number>>({})
   const taskStates = useMemo(() => deriveDelegationTasks(data), [data])
@@ -55,7 +56,7 @@ export default function TaskPlanPanel({ data, sessionId }: { data: SubTaskExecut
     const selected = task.attempts.find(a => a.attempt === (selectedAttempts[task.id] ?? task.attempt))
     return selected ? { ...task, ...selected } : task
   })
-  const detailKey = (task: TaskState) => JSON.stringify([sessionId, data.batch_id, task.id, task.attempt, task.child_session_id])
+  const detailKey = useCallback((task: TaskState) => JSON.stringify([sessionId, data.batch_id, task.id, task.attempt, task.child_session_id]), [sessionId, data.batch_id])
   const visibleDetailKeys = JSON.stringify(visibleTaskStates.map(detailKey))
   useEffect(() => {
     const visible = new Set<string>(JSON.parse(visibleDetailKeys))
@@ -109,7 +110,7 @@ export default function TaskPlanPanel({ data, sessionId }: { data: SubTaskExecut
         if (expandedTasks[key]) void loadTaskEvents(task)
       }
     })
-  }, [visibleTaskStates, expandedTasks, loadTaskEvents])
+  }, [visibleTaskStates, expandedTasks, loadTaskEvents, detailKey])
 
   const completedCount = taskStates.filter(t => t.status === 'complete').length
   const totalCount = taskStates.length

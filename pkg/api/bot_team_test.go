@@ -890,6 +890,10 @@ func TestBotDeleteRemovesWorkSessions(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	other := f.newBot(store.BotScopePersonal, "Other", false, nil)
+	if ids, err := bt.stores.Packs.ListPacks(r.Context(), botPackScope(bt.bot.ID)); err != nil || len(ids) == 0 {
+		t.Fatalf("the Bot has no team pack before deletion: %v %v", ids, err)
+	}
 	if err := botDelete(r, bt); err != nil {
 		t.Fatal(err)
 	}
@@ -897,6 +901,13 @@ func TestBotDeleteRemovesWorkSessions(t *testing.T) {
 		if resp, err := svc.PersonalSessions.Get(r.Context(), &session.GetRequest{AppName: BotAppName, UserID: f.user, SessionID: sid}); err == nil && resp != nil && resp.Session != nil {
 			t.Fatalf("role session %s survived the Bot's deletion", sid)
 		}
+	}
+	// Nothing of the Bot stays behind: its team pack goes too, and only its.
+	if ids, _ := bt.stores.Packs.ListPacks(r.Context(), botPackScope(bt.bot.ID)); len(ids) != 0 {
+		t.Fatalf("the deleted Bot's team pack survived: %v", ids)
+	}
+	if ids, _ := other.stores.Packs.ListPacks(r.Context(), botPackScope(other.bot.ID)); len(ids) == 0 {
+		t.Fatal("deleting one Bot removed another Bot's team pack")
 	}
 }
 

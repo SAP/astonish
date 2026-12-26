@@ -22,6 +22,14 @@ Personal Bots live in the user's personal store; team Bots in the team store (`s
 
 An idle Bot's container pauses like a Code Cloud session (`CodeCloudIdleSweep` includes `astonish_bot` main sessions; a running driver or turn keeps it awake). The next message (a chat turn, a routine run or `POST .../resume`) starts it again; data is kept.
 
+## Computer view
+
+The Bot panel's Computer tab is Code Cloud's Compute pane (`web/src/code/BrowserPane.tsx`) on the Bot's container, not a separate viewer. It shows the container browser that the Employee's and the specialists' browser tools drive (role sessions are aliased to the main session, so every agent uses the one browser). `POST /api/studio/bots/{id}/browser` starts or reuses it through the same function as Code Cloud's `POST /api/code/sessions/{id}/browser` (`startSessionComputeBrowser`); its status is the shared `GET /api/sessions/{sessionId}/browser`, and the viewer is the shared KasmVNC proxy.
+
+- New browser activity opens the tab and launches the viewer (`useBotCompute`): the Employee's browser tool calls in its chat, and running specialists' browser actions in the handoff progress samples the team view already carries. Loaded history does not.
+- A human step uses the existing `browser_request_human`. While the Employee's call has no user reply after it, or a running specialist's latest progress shows the call, the tab opens with a badge and a "Your turn" bar with the agent's reason and Done. Done ends the visual share (`POST /api/browser/handoff-done`, as in Studio Chat); for the Employee it also sends a short message so its turn continues, while a specialist sees the result itself (the Bot context tells agents to poll with `browser_pause` and `browser_snapshot` after the request).
+- The Bot context limits the tool to steps that need a person (login, CAPTCHA, MFA, consent, payment), never to work or checks an agent can do.
+
 ## Files in the chat and the Files tab
 
 - The delivery message lists the produced files as links with the `workspace:` scheme (`[report.pdf](workspace:outputs/report.pdf)`, `botFileLinks`). The Bot context asks the Employee to link files the same way. The transcript (`CodeTranscript` with `onDownloadFile`) renders a link to a workspace file — `workspace:` paths, absolute paths inside the workspace, or bare relative paths — as a card with a Download button. Web links stay links (opened in a new tab).
@@ -76,6 +84,11 @@ Everything a Bot learns lives in its own workspace; nothing it writes reaches th
   - `memory_delete` is refused: facts are removed by editing `MEMORY.md`.
   - `memory_search` still reads team memory, read-only.
   - Before this change, Bot saves went to the team memory store and could surface in other chats and Bots.
+  - **Memory review after each user turn.** Remembering is not the Bot's task, so `MEMORY.md` is not left to the model calling `memory_save` (in practice it rarely does). After each of the user's own turns with the Employee ends, the server reviews that exchange and updates `MEMORY.md` (`botReflectMemory` → `tools.ReflectBotMemory`), in the background, after the team is woken:
+    - Only the user's own Employee turns are reviewed: lasting preferences and corrections come from the user, who talks only to the Employee; specialists' results reach the Employee as team updates. Role turns, team updates, routines and other server-started turns, slash commands, failed or empty turns and scripted Bots are not reviewed, so there is one writer per Bot (reviews of one Bot are serialized).
+    - The review model gets the current `MEMORY.md`, the Bot's own skills (name and description), the user's message and the Employee's reply. It keeps lasting preferences, corrections of how the Bot or its team works, decisions that still apply and standing facts about the user, and skips what a Bot skill covers (process rules belong in the skill), work state and results, one-off details, what memory already holds and secrets. It answers JSON `{"updates":[{"section","content","replace"}]}`; most turns change nothing.
+    - Updates merge like `memory_save` (append to or replace `## <section>`), credential values become placeholders, and a result over 12 KiB is not written. Any failure (model error, non-JSON reply) is logged and leaves `MEMORY.md` unchanged; the user's turn is never affected.
+    - The shared platform reflector stays off for Bot turns (they have no team memory store); its skip is logged at debug level.
 - **Skills.** A Bot skill is `skills/<name>/SKILL.md` in the workspace, plus its references and scripts. In a Bot turn, `skill_lookup(name)` resolves the Bot's own skills before team, org, platform and built-in skills, by frontmatter name or folder name, case-insensitive. `skill_lookup(name, file)` reads a file of that folder; `..`, absolute paths and symbolic links are refused. Files up to 512 KiB load whole (a 350 KB `workflow.md` is a real case); a larger file is refused with the path to read it in parts with `read_file`. No skill content is ever cut silently:
   - `skill_lookup` is in every role's tool view, whatever its tool groups (`restrictToolViewToGroups`).
   - The agent's 50 KiB tool-result cap exempts `skill_lookup`, also when it is called through `execute_tool`: the cap resolves the inner tool from the matching call (`executeToolTargets`).
@@ -145,12 +158,13 @@ Example: a support Bot investigates a customer report, then calls `code_request{
 | Route | Purpose |
 |---|---|
 | `GET/POST /api/studio/bots` | Roster (the caller's personal and team Bots, with a team summary) / create |
-| `GET/PATCH/DELETE /api/studio/bots/{id}` | One Bot; delete cancels the run, stops every turn, deletes role and main sessions, routines, the container and the record |
+| `GET/PATCH/DELETE /api/studio/bots/{id}` | One Bot; delete cancels the run, stops every turn, deletes role and main sessions, routines, the container (and its workspace), the team run, the Bot's team pack (`bot:<id>`, `AgentPackDeleter`) and the record |
 | `POST /api/studio/bots/{id}/{pause,resume}` | Container and team run |
 | `GET /api/studio/bots/{id}/team` | The team run in the `CodeProcessView` shape plus `proposals` and `events` |
 | `POST /api/studio/bots/{id}/team/{pause,continue,cancel}` | Team run lifecycle |
 | `GET /api/studio/bots/{id}/team/roles/{role}/history` | The role session id (its transcript is read through the session API) |
 | `GET /api/studio/bots/{id}/files[/content\|/download]` | The Bot's workspace: listing, capped text preview (415 for binary files), download as an attachment |
+| `POST /api/studio/bots/{id}/browser` | Start or reuse the Bot computer's browser for the Computer tab (shared with Code Cloud's Compute start) |
 | `POST /api/studio/bots/{id}/files/upload?name=[&extract=0]` | Store one attached file in `uploads/` (zip also extracted); returns `{path, relPath, size, extractedTo, extractedRelPath, extractedFiles, extractError}` |
 | `.../routines`, `.../routines/{rid}/{test,pause,resume}` | Routines |
 

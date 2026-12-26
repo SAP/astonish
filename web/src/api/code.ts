@@ -1033,6 +1033,7 @@ export const CodeProcessRunStatus = {
   Delivered: 'delivered',
   Cancelled: 'cancelled',
 } as const
+// eslint-disable-next-line no-redeclare -- const + type pair
 export type CodeProcessRunStatus = typeof CodeProcessRunStatus[keyof typeof CodeProcessRunStatus]
 
 export const CodeProcessItemStatus = {
@@ -1043,6 +1044,7 @@ export const CodeProcessItemStatus = {
   Done: 'done',
   Cancelled: 'cancelled',
 } as const
+// eslint-disable-next-line no-redeclare -- const + type pair
 export type CodeProcessItemStatus = typeof CodeProcessItemStatus[keyof typeof CodeProcessItemStatus]
 
 /** A track id declared by the run's pack ('' = let the server classify). */

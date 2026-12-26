@@ -15,7 +15,8 @@ import {
   type SlidesExportFormat,
 } from '@/api/slides'
 import type { SelectionMetadata } from '@/components/docs/slides/runtime/EditController'
-import ShapeToolbar, { SHAPE_DEFAULTS } from '@/components/slides/ShapeToolbar'
+import ShapeToolbar from '@/components/slides/ShapeToolbar'
+import { SHAPE_DEFAULTS } from '@/components/slides/shapeTools'
 import ElementPropertiesPanel from '@/components/slides/ElementPropertiesPanel'
 import TextFormatBar from '@/components/slides/TextFormatBar'
 import { cn } from '@/lib/utils'

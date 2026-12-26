@@ -19,7 +19,9 @@ vi.mock('@/api/code', async (orig) => ({
   listCodeProcessPacks: vi.fn().mockResolvedValue({ defaultPackId: 'desk', packs: [{ id: 'desk', name: 'Desk', version: '1', digest: 'd', tracks: [{ id: 'piece', description: '' }] }] }),
 }))
 
-import ProcessPane, { PROCESS_POLL_ACTIVE_MS, PROCESS_POLL_IDLE_MS, fmtElapsed } from '../ProcessPane'
+import { fmtElapsed } from '@/agents/format'
+import ProcessPane from '../ProcessPane'
+import { PROCESS_POLL_ACTIVE_MS, PROCESS_POLL_IDLE_MS } from '../processPoll'
 
 const usage = { inputTokens: 12000, outputTokens: 3400, seconds: 180 }
 // A pack the UI has never heard of: every label must come from it.

@@ -5,18 +5,17 @@ import {
   cancelCodeProcess, continueCodeProcess, getCodeProcess, pauseCodeProcess, pendingGates, startCodeProcess,
   type CodeProcessGate, type CodeProcessTrack, type CodeProcessView,
 } from '@/api/code'
-import ActivityBoard, { AGENT_RECOVERED_SHOW_MS } from '@/agents/ActivityBoard'
+import ActivityBoard from '@/agents/ActivityBoard'
 import RunStatusBar from '@/agents/RunStatusBar'
 import TeamStrip from '@/agents/TeamStrip'
-import { fmtElapsed, fmtTokens } from '@/agents/format'
+import { fmtTokens } from '@/agents/format'
 import { Button } from '@/components/ui/button'
 import { TrackSelect } from './CodeComposer'
 import { CODE_LEAD_LABEL, fromCodeRun } from './agentView'
 import ProcessGateCard from './ProcessGateCard'
+import { PROCESS_POLL_ACTIVE_MS, PROCESS_POLL_IDLE_MS } from './processPoll'
 import { safeHttpUrl } from './safeUrl'
 
-export const PROCESS_POLL_ACTIVE_MS = 3000
-export const PROCESS_POLL_IDLE_MS = 15000
 
 export interface ProcessPaneProps {
   sessionId: string
@@ -34,10 +33,6 @@ export interface ProcessPaneProps {
   onOpenRole?: (roleId: string) => void
 }
 
-/** How long after a recovery the "recovered" row stays. */
-export const PROCESS_RECOVERED_SHOW_MS = AGENT_RECOVERED_SHOW_MS
-
-export { fmtElapsed }
 
 /** Decided gates, newest last: "G-1 Requirements · approved". */
 function GateHistory({ gates }: { gates: CodeProcessGate[] }) {

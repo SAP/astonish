@@ -1,16 +1,18 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
-import { BOT_APP, botAttachmentMessage, deleteBot, downloadBotFile, listBotFiles, pauseBot, readBotFile, resumeBot, type BotView } from '@/api/bots'
-import { roleSessionId as roleSessionIdOf } from '@/api/code'
+import { BOT_APP, botAttachmentMessage, startBotBrowser, finishBotHumanStep, deleteBot, downloadBotFile, listBotFiles, pauseBot, readBotFile, resumeBot, type BotView } from '@/api/bots'
+import { fetchCodeBrowserStatus, roleSessionId as roleSessionIdOf } from '@/api/code'
 import AgentTabs, { LEAD_TAB } from '@/agents/AgentTabs'
 import AgentWorkspaceLayout, { type AgentPanelTab } from '@/agents/AgentWorkspaceLayout'
 import { tabRolesFromRun } from '@/agents/types'
 import useAgentChat from '@/agents/useAgentChat'
 import { Button } from '@/components/ui/button'
+import BrowserPane from '@/code/BrowserPane'
 import CodeTranscript from '@/code/CodeTranscript'
 import FilesPane from '@/code/FilesPane'
-import SessionStartupOverlay, { startupVisible } from '@/code/SessionStartupOverlay'
+import SessionStartupOverlay from '@/code/SessionStartupOverlay'
+import { startupVisible } from '@/code/sessionStartup'
 import { cn } from '@/lib/utils'
 import BotActivityPanel from './BotActivityPanel'
 import BotComposer from './BotComposer'
@@ -20,6 +22,7 @@ import BotTeamPanel from './BotTeamPanel'
 import RoleBrief from './RoleBrief'
 import { BOT_LEAD_LABEL, BotPanelTab, fromBotTeam, openItemCount } from './agentView'
 import useBotAttachments from './useBotAttachments'
+import useBotCompute from './useBotCompute'
 import useBotLive from './useBotLive'
 
 export interface BotWorkspaceProps {
@@ -64,6 +67,20 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
     appName: BOT_APP, watch: true, ready: sessionStatus !== 'starting', onTurnDone: live.reloadTeam, reloadKey: run?.updatedAt,
   })
   const roleChat = useAgentChat<BotTurnOpts>(roleSessionId, { appName: BOT_APP, readOnly: true, watch: true, reloadKey: run?.updatedAt })
+
+  // Computer: the Code Cloud Compute pane on the Bot's container. A human
+  // step opens it with its reason and Done.
+  const compute = useBotCompute(chat.messages, run, chat.loading)
+  const computeApi = useMemo(() => ({ status: fetchCodeBrowserStatus, start: () => startBotBrowser(initial.id) }), [initial.id])
+  // Browser activity only marks the tab (the user's panel is not taken over);
+  // a human step opens it.
+  const browserLive = compute.signal > 0 && panelTab !== BotPanelTab.Computer
+  const requestKey = compute.request?.key ?? null
+  const [seenRequest, setSeenRequest] = useState<string | null>(null)
+  if (requestKey !== seenRequest) {
+    setSeenRequest(requestKey)
+    if (requestKey) { setPanelOpen(true); setPanelTab(BotPanelTab.Computer) }
+  }
 
   const [input, setInput] = useState('')
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -123,6 +140,16 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
     if (paused) window.setTimeout(live.reloadBot, 500)
   }
 
+  // The user finished the requested step: end the visual share (as the chat
+  // browser panel's Done does) and tell the Employee so the work continues.
+  const humanDone = () => {
+    const req = compute.request
+    compute.dismiss()
+    void finishBotHumanStep()
+    // A specialist watches the page itself; the Employee is told in chat.
+    if (req?.from === 'lead') chat.send(`Done: I finished the step in the browser (${req.reason}).`, NO_OPTS)
+  }
+
   const open = openItemCount(run)
   const panelTabs: AgentPanelTab[] = panelOpen ? [
     { id: BotPanelTab.Activity, label: 'Activity', badge: open > 0 ? open : undefined, render: () => (
@@ -133,6 +160,17 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
     ) },
     { id: BotPanelTab.Files, label: 'Files', render: () => (
       <FilesPane sessionId={bot.id} visible={panelTab === BotPanelTab.Files} refreshSignal={filesRefresh} list={listBotFiles} read={readBotFile} download={downloadBotFile} />
+    ) },
+    { id: BotPanelTab.Computer, label: 'Computer', badge: compute.request ? '!' : browserLive ? '●' : undefined, render: () => (
+      <BrowserPane
+        sessionId={bot.sessionId}
+        visible={panelTab === BotPanelTab.Computer}
+        running={!paused && sessionStatus === 'running'}
+        activitySignal={compute.signal}
+        humanRequest={compute.request?.reason}
+        onHumanDone={humanDone}
+        api={computeApi}
+      />
     ) },
     { id: BotPanelTab.Routines, label: 'Routines', render: () => (
       <BotRoutinesPanel botId={bot.id} botName={bot.name} visible={panelTab === BotPanelTab.Routines} />
@@ -189,7 +227,7 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
           <RoleBrief roleId={`tab-${viewedRole.id}`} description={viewedRole.description} instructions={viewedRole.instructions} />
         </div>
       )}
-      <div className="min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col">
         <CodeTranscript key={roleSessionId} emptyText="This agent has not been given work yet." messages={roleChat.messages} isStreaming={roleChat.isStreaming} loading={roleChat.loading} container={bot.session?.container} onDownloadFile={downloadFile} workspace={workspace} />
       </div>
     </div>

@@ -3,7 +3,8 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { CodeApiError, type CodeBrowserStatus } from '@/api/code'
-import BrowserPane, { viewerUrlFor } from '../BrowserPane'
+import BrowserPane from '../BrowserPane'
+import { viewerUrlFor } from '../browserView'
 
 const ready = { state: 'running', view_available: true, proxy_url: '/api/browser/vnc/s1/' }
 const stopped = { state: 'stopped', view_available: false, proxy_url: '/api/browser/vnc/s1/' }
@@ -51,6 +52,16 @@ describe('BrowserPane', () => {
     rerender(<BrowserPane sessionId="s1" visible activitySignal={1} api={api} />)
     expect(await screen.findByTitle('Container browser')).toBeInTheDocument()
     expect(api.start).toHaveBeenCalledWith('s1')
+  })
+
+  it('shows a human step with its reason, opens the browser, and reports Done', async () => {
+    const api = { start: vi.fn().mockResolvedValue(ready), status: vi.fn().mockResolvedValue(stopped) }
+    const onHumanDone = vi.fn()
+    render(<BrowserPane sessionId="s1" visible humanRequest="Log in to YouTube" onHumanDone={onHumanDone} api={api} />)
+    expect(screen.getByTestId('browser-human-request')).toHaveTextContent('Log in to YouTube')
+    expect(await screen.findByTitle('Container browser')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onHumanDone).toHaveBeenCalledTimes(1)
   })
 
   it('does not start while paused', () => {

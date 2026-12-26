@@ -6,7 +6,7 @@
  * the conversation. Chat with the Employee uses ordinary Studio chat turns
  * with app `astonish_bot` and the Bot's `sessionId`.
  */
-import { saveWorkspaceBlob, type CodeFileEntry, type CodeFileListing, type CodeProcessRun, type CodeSession } from './code'
+import { saveWorkspaceBlob, type CodeBrowserStatus, type CodeFileEntry, type CodeFileListing, type CodeProcessRun, type CodeSession } from './code'
 import { teamFetch } from './teamContext'
 
 /** Studio chat app name of every Bot turn and history read. */
@@ -319,6 +319,19 @@ export const BOT_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
  * Uploads one file into the Bot's computer (`uploads/` in its workspace).
  * A .zip is also extracted into a folder next to it unless extract is false.
  */
+/** Starts (or reuses) the Bot computer's browser for the Computer view (Code Cloud's implementation). */
+export async function startBotBrowser(id: string): Promise<CodeBrowserStatus> {
+  return json<CodeBrowserStatus>(await teamFetch(botPath(id, '/browser'), post))
+}
+
+/**
+ * Ends the visual share an agent opened with browser_request_human (the same
+ * Done as the chat browser panel). Best effort: the share may have expired.
+ */
+export async function finishBotHumanStep(): Promise<void> {
+  try { await teamFetch('/api/browser/handoff-done', { method: 'POST' }) } catch { /* expired or already done */ }
+}
+
 export async function uploadBotFile(id: string, file: File, opts: { extract?: boolean; signal?: AbortSignal } = {}): Promise<BotUploadResult> {
   const query = new URLSearchParams({ name: file.name || 'pasted-file' })
   if (opts.extract === false) query.set('extract', '0')

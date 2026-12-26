@@ -62,7 +62,7 @@ describe('redesigned app shell', () => {
     expect(onLogout).toHaveBeenCalledOnce()
   })
 
-  it('shows a Code nav item after Slides that navigates to /code', async () => {
+  it('shows the Code nav item between Bots and Apps and navigates to /code', async () => {
     const onNavigate = vi.fn()
     render(
       <TopBar
@@ -78,8 +78,10 @@ describe('redesigned app shell', () => {
     )
 
     const code = screen.getByRole('button', { name: 'Code' })
-    const slides = screen.getByRole('button', { name: 'Slides' })
-    expect(slides.compareDocumentPosition(code) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const bots = screen.getByRole('button', { name: 'Bots' })
+    const apps = screen.getByRole('button', { name: 'Apps' })
+    expect(bots.compareDocumentPosition(code) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(code.compareDocumentPosition(apps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(code.className).toContain('bg-[color:var(--item-active)]')
 
     await userEvent.click(code)

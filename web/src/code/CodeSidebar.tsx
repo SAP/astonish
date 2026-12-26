@@ -72,7 +72,7 @@ const ROW_ACTIVE = 'border-[color:var(--border-soft)] bg-[color:var(--item-activ
 const ROW_IDLE = 'border-transparent text-foreground/90 hover:bg-[color:var(--item-hover)]'
 
 /** Optimistic rows shown while the create request is in flight. */
-export function isPendingSession(s: CodeSession): boolean {
+function isPendingSession(s: CodeSession): boolean {
   return s.id.startsWith('pending-')
 }
 

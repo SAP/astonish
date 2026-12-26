@@ -136,7 +136,7 @@ func uiStage(h *harness) error {
 	if _, err := waitJS(page, 30*time.Second, selectRole); err != nil {
 		return h.fail("agent-tab-read-only", err)
 	}
-	readOnly := `(()=>{const r=document.querySelector('[data-testid="bot-agent-read-only"]');return r&&r.textContent.includes('Talk to the Employee')&&document.body.innerText.includes('Find cheap flights to Lisbon')?'ok':''})()`
+	readOnly := `(()=>{const r=document.querySelector('[data-testid="bot-agent-read-only"]');const t=[...document.querySelectorAll('[data-testid="code-transcript"]')].find(x=>x.innerText.includes('Find cheap flights to Lisbon'));return r&&r.textContent.includes('Talk to the Employee')&&t&&t.clientHeight>100?'ok':''})()`
 	if _, err := waitJS(page, 60*time.Second, readOnly); err != nil {
 		return h.fail("agent-tab-read-only", fmt.Errorf("%w; page=%q", err, bodyText(page, 800)))
 	}
@@ -188,6 +188,15 @@ func uiStage(h *harness) error {
 		}
 		h.pass("panel-" + strings.ToLower(tc.tab))
 	}
+
+	// Computer: Code Cloud's Compute pane on the Bot's container. Launching
+	// starts the Bot computer's browser and shows the live viewer.
+	computer := `(()=>{const t=[...document.querySelectorAll('[role="tablist"][aria-label="Bot panel"] [role="tab"]')].find(x=>x.textContent.trim().startsWith('Computer'));if(!t)return '';t.click();` +
+		`if(document.querySelector('iframe[title="Container browser"]'))return 'ok';const b=[...document.querySelectorAll('button')].find(x=>/Launch browser|Show browser/.test(x.textContent));if(b&&!b.disabled)b.click();return ''})()`
+	if _, err := waitJS(page, 150*time.Second, computer); err != nil {
+		return h.fail("panel-computer", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	h.pass("panel-computer")
 
 	// Plain Studio Chat still sends: the user's message shows in the
 	// transcript (the reply needs a model; checked with a real model only).

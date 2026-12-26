@@ -1868,7 +1868,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		codeProcessAfterUserTurn(r, sessionID, runner)
 	}
 	if botSession {
-		botAfterUserTurn(r, sessionID, runner)
+		botAfterUserTurn(r, sessionID, runner, msg)
 	}
 	unlockAdmission()
 	unlockAdmission = func() {}

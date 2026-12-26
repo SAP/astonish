@@ -132,6 +132,13 @@ type AgentPackStore interface {
 	ListPacks(ctx context.Context, scopeKey string) ([]string, error)
 }
 
+// AgentPackDeleter is implemented by pack stores that can remove every pack
+// of a scope key (a deleted Bot's team pack). It is optional so test doubles
+// of AgentPackStore need not implement it.
+type AgentPackDeleter interface {
+	DeletePacks(ctx context.Context, scopeKey string) error
+}
+
 // AgentTeamDataStore is implemented by personal and team data stores that
 // hold Bots. It is optional so test doubles of the data store interfaces
 // need not implement it.

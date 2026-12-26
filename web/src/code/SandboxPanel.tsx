@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import CodePlanPane from './CodePlanPane'
 import { planProgress } from './planProgress'
 import BrowserPane from './BrowserPane'
+import { processBadge } from './processBadge'
 import FilesPane from './FilesPane'
 import GitPane from './GitPane'
 import PreviewPane from './PreviewPane'
@@ -69,18 +70,6 @@ export interface SandboxPanelProps {
 
 /** Tabs that render while the container is stopped (they read stored state). */
 const STOPPED_TABS: readonly SandboxTabId[] = [SandboxTab.Plan, SandboxTab.Process]
-
-/** Process tab badge: done/total items while active, ✓ delivered, ! failed. */
-export function processBadge(view: CodeProcessView | null | undefined): { text: string; tone: 'active' | 'done' | 'failed' | 'idle' } | null {
-  const run = view?.run
-  if (!run) return null
-  if (run.status === 'delivered') return { text: '✓', tone: 'done' }
-  if (run.status === 'failed') return { text: '!', tone: 'failed' }
-  if (run.status === 'cancelled') return null
-  const counted = run.items.filter(it => it.status !== 'cancelled')
-  const done = counted.filter(it => it.status === 'done').length
-  return { text: `${done}/${counted.length}`, tone: run.status === 'running' || run.status === 'waiting_user' ? 'active' : 'idle' }
-}
 
 export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus, browserSignal = 0, starting = false, projectId, onPinsChanged, process = null, processSignal = 0, onProcessView, onOpenRole }: SandboxPanelProps) {
   const initial = focus?.tab ?? SandboxTab.Preview

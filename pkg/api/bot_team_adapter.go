@@ -664,8 +664,8 @@ func botBeforeUserTurn(r *http.Request, sessionID string) {
 }
 
 // botAfterUserTurn wakes the team once the user's own turn ends, with this
-// request's context.
-func botAfterUserTurn(r *http.Request, sessionID string, runner *ChatRunner) {
+// request's context, and reviews the exchange for the Bot's memory.
+func botAfterUserTurn(r *http.Request, sessionID string, runner *ChatRunner, userText string) {
 	if botServerTurn(r.Context()) || runner == nil {
 		return
 	}
@@ -681,10 +681,10 @@ func botAfterUserTurn(r *http.Request, sessionID string, runner *ChatRunner) {
 		run, err := agentteam.Update(r2.Context(), t.runStore(), sessionID, func(cur *process.Run) (bool, error) {
 			return cur.Wake() == nil, nil
 		})
-		if err != nil || run == nil || run.Status != process.RunRunning {
-			return
+		if err == nil && run != nil && run.Status == process.RunRunning {
+			botStartDriver(r2, t)
 		}
-		botStartDriver(r2, t)
+		botReflectMemory(runner, t, sessionID, userText, run != nil && run.Scripted)
 	}()
 }
 
@@ -733,6 +733,7 @@ func BotSystemContext(workspace, searchTool string) string {
 		"- You may install tools with apt-get, npm or pip; the computer is the Bot's own and keeps its files between conversations. `sh` is dash: run bash scripts with `bash -lc`, and install pip packages in a virtual environment (python3 -m venv).",
 		research,
 		"- To check what an image, screenshot or video frame shows, look at it with view_image (extract frames with ffmpeg first); use OCR only to extract exact text. Use the browser for pages web_fetch cannot read (for example YouTube view counts and chapters).",
+		"- When a browser step truly needs a person (a login, CAPTCHA, MFA, consent or payment), call browser_request_human with a short reason: the user sees the Bot's computer and your reason in its Computer view. Then wait for it: browser_pause, then browser_snapshot, repeated for up to about 10 minutes, and continue as soon as the page shows the step is done. Never use it for work or checks an agent can do.",
 		"- More tools exist than you see: search_tools finds them (search_tools(\"*\") lists all), describe_tools shows how to call one, and execute_tool runs it. Search before deciding a capability is missing.",
 	}, "\n")
 }

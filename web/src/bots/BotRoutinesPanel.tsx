@@ -25,7 +25,7 @@ const CHANNEL_LABEL: Record<string, string> = { telegram: 'Telegram', slack: 'Sl
 const channelLabel = (c: string) => CHANNEL_LABEL[c] ?? c
 
 /** Where a routine's result goes, in plain words. */
-export function routineTargetText(r: BotRoutine, botName: string): string {
+function routineTargetText(r: BotRoutine, botName: string): string {
   if (!r.notify) return `Results: this conversation with ${botName}`
   const chans = r.notifyChannels.length ? r.notifyChannels.map(channelLabel).join(', ') : 'your linked channels'
   return `Results: this conversation and ${chans}`

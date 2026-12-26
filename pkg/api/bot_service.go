@@ -668,6 +668,12 @@ func botDelete(r *http.Request, t *botTeam) error {
 	if main != "" {
 		_ = t.stores.Runs.Delete(ctx, main)
 	}
+	// The Bot's own team pack (scope bot:<id>) goes with it.
+	if d, ok := t.stores.Packs.(store.AgentPackDeleter); ok {
+		if err := d.DeletePacks(ctx, botPackScope(t.bot.ID)); err != nil {
+			slog.Warn("bot delete: team pack", "bot", t.bot.ID, "error", err)
+		}
+	}
 	return t.stores.Bots.Delete(ctx, t.bot.ID)
 }
 
@@ -683,8 +689,26 @@ func registerBotRoutes(router *mux.Router) {
 	router.HandleFunc("/api/studio/bots/{id}/files", BotFilesHandler).Methods(http.MethodGet)
 	router.HandleFunc("/api/studio/bots/{id}/files/{action:content|download}", BotFilesHandler).Methods(http.MethodGet)
 	router.HandleFunc("/api/studio/bots/{id}/files/upload", BotFileUploadHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/studio/bots/{id}/browser", BotBrowserStartHandler).Methods(http.MethodPost)
 	registerBotTeamRoutes(router)
 	registerBotRoutineRoutes(router)
+}
+
+// BotBrowserStartHandler handles POST /api/studio/bots/{id}/browser: the
+// Compute view starts (or reuses) the Bot computer's browser, the same one
+// the Employee's and the specialists' browser tools drive. It shares Code
+// Cloud's implementation; status is the per-session GET
+// /api/sessions/{sessionId}/browser.
+func BotBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	if t.bot.SessionID == "" {
+		respondError(w, http.StatusConflict, "the Bot has no computer yet")
+		return
+	}
+	startSessionComputeBrowser(w, r, t.bot.SessionID)
 }
 
 // BotFilesHandler handles GET /api/studio/bots/{id}/files?path=,

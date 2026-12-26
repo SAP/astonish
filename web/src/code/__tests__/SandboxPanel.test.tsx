@@ -18,7 +18,8 @@ vi.mock('@/components/SandboxTerminal', () => ({
   default: ({ wsUrl }: { wsUrl: string }) => { terminalMounts(wsUrl); return <div data-testid="terminal">{wsUrl}</div> },
 }))
 
-import SandboxPanel, { processBadge } from '../SandboxPanel'
+import SandboxPanel from '../SandboxPanel'
+import { processBadge } from '../processBadge'
 import type { CodeProcessView } from '@/api/code'
 
 const base = { sessionId: 's1', container: 'astn-sess-s1', theme: 'dark' as const, refreshSignal: 0, onResume: vi.fn() }

@@ -39,7 +39,7 @@ export interface CodeComposerProps {
 }
 
 /** Tracks of the default process pack ([] while loading or unavailable). */
-export function useProcessTracks(): CodeProcessTrackInfo[] {
+function useProcessTracks(): CodeProcessTrackInfo[] {
   const [tracks, setTracks] = useState<CodeProcessTrackInfo[]>([])
   useEffect(() => {
     let cancelled = false

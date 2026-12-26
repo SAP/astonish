@@ -953,6 +953,8 @@ func TestBotEmployeeOwnsDecisionsAndQuality(t *testing.T) {
 		"The agent that does the work checks it as part of the same handoff",
 		"add a separate review (another agent, another pass, another work item) only when the process or the user asks for one",
 		"keep a lean process lean",
+		"the absence of a second reviewer the process does not require, is not work to hand on",
+		"never add a review the process does not have",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("Employee context lacks %q", want)
@@ -968,7 +970,8 @@ func TestBotEmployeeOwnsDecisionsAndQuality(t *testing.T) {
 		}
 	}
 	role := botPrompts{bot: bt.bot}.RoleSystemContext(f.run(bt), f.run(bt).Pack.Role("generalist"))
-	for _, want := range []string{"run the closest check you can", "report \"blocked\" only when you cannot continue at all", "never add a step that needs the user or another human"} {
+	for _, want := range []string{"run the closest check you can", "report \"blocked\" only when you cannot continue at all", "never add a step that needs the user or another human",
+		"That limit goes in your summary, not in unmet", "is a pass you do yourself; never list a missing second reviewer as unmet unless the process explicitly requires a different agent or person"} {
 		if !strings.Contains(role, want) {
 			t.Fatalf("specialist context lacks %q", want)
 		}

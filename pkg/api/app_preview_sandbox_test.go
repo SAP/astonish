@@ -58,4 +58,3 @@ func TestSandboxHTML_AppCanvasNeutralDark(t *testing.T) {
 		t.Error("theme handler should apply msg.tokens from parent")
 	}
 }
-

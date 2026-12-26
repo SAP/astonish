@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"sort"
 
-	"github.com/gorilla/mux"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/gorilla/mux"
 )
 
 // NetworkPolicyListItem represents a network policy rule in listing responses.

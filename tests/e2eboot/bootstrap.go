@@ -40,9 +40,9 @@ const (
 type Harness struct {
 	BaseURL     string
 	Token       string
-	Store       *entstore.Store          // unified store (PG or SQLite)
-	DataDir     string                   // SQLite data directory (empty in PG mode)
-	PlatformDSN string                   // PG platform DSN (empty in SQLite mode)
+	Store       *entstore.Store // unified store (PG or SQLite)
+	DataDir     string          // SQLite data directory (empty in PG mode)
+	PlatformDSN string          // PG platform DSN (empty in SQLite mode)
 	Suffix      string
 	BaseDSN     string
 
@@ -173,12 +173,12 @@ func Bootstrap(t *testing.T) *Harness {
 		JWTSecret: defaultJWTSecret,
 	}
 	storageCfg := config.StorageConfig{
-		Backend:  "postgres",
+		Backend: "postgres",
 		Postgres: config.PostgresConfig{
 			PlatformDSN:    platformDSN,
 			InstanceSuffix: suffix,
 		},
-		Auth:     authCfg,
+		Auth: authCfg,
 	}
 	platformAuth := api.NewPlatformAuth(authCfg, esStore, storageCfg)
 

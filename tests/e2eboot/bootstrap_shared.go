@@ -134,9 +134,10 @@ func pingInspector(baseURL string) error {
 // (lowercase, alnum only, max 16 chars) to produce a stable suffix.
 //
 // Examples:
-//   tests/e2e/chat_auth/chat_auth_test.go      → "chatauth"
-//   tests/e2e/chat_core/chat_core_test.go      → "chatcore"
-//   tests/e2e/flow_assistant/flow_assistant.go → "flowassistant"
+//
+//	tests/e2e/chat_auth/chat_auth_test.go      → "chatauth"
+//	tests/e2e/chat_core/chat_core_test.go      → "chatcore"
+//	tests/e2e/flow_assistant/flow_assistant.go → "flowassistant"
 //
 // Falls back to "shared" if the caller cannot be identified.
 func callerPackageSuffix() string {

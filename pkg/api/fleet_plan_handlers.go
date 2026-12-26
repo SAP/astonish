@@ -8,9 +8,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/gorilla/mux"
 	"github.com/SAP/astonish/pkg/fleet"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/gorilla/mux"
 	"gopkg.in/yaml.v3"
 )
 

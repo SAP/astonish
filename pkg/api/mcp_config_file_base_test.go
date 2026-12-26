@@ -100,7 +100,7 @@ func TestLoadMCPConfigForRequest_FileBaseMergedInPlatformMode(t *testing.T) {
 	})
 
 	svc := &store.Services{
-		Mode:      store.ModePlatform,
+		Mode:       store.ModePlatform,
 		MCPServers: orgStore,
 	}
 

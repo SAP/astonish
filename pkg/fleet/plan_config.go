@@ -19,11 +19,11 @@ import (
 // and stored as YAML files in ~/.config/astonish/fleet_plans/.
 // They can be launched exactly like regular fleets.
 type FleetPlan struct {
-	Name        string `yaml:"name" json:"name"`
-	Key         string `yaml:"key" json:"key"`
-	Description string `yaml:"description,omitempty" json:"description,omitempty"`
-	CreatedFrom      string `yaml:"created_from,omitempty" json:"created_from,omitempty"`           // base fleet key (informational)
-	SetupProfileKey  string `yaml:"setup_profile,omitempty" json:"setup_profile,omitempty"`         // setup profile used at creation
+	Name            string `yaml:"name" json:"name"`
+	Key             string `yaml:"key" json:"key"`
+	Description     string `yaml:"description,omitempty" json:"description,omitempty"`
+	CreatedFrom     string `yaml:"created_from,omitempty" json:"created_from,omitempty"`   // base fleet key (informational)
+	SetupProfileKey string `yaml:"setup_profile,omitempty" json:"setup_profile,omitempty"` // setup profile used at creation
 
 	// Full fleet config snapshot (agents, communication, settings).
 	// Note: uses yaml:"-" because MarshalYAML/UnmarshalYAML handle serialization
@@ -93,9 +93,9 @@ type FleetPlan struct {
 // alongside FleetPlan fields, avoiding the duplicate 'name'/'description'
 // keys that yaml:",inline" would produce.
 type fleetPlanYAML struct {
-	Name        string `yaml:"name"`
-	Key         string `yaml:"key"`
-	Description string `yaml:"description,omitempty"`
+	Name            string `yaml:"name"`
+	Key             string `yaml:"key"`
+	Description     string `yaml:"description,omitempty"`
 	CreatedFrom     string `yaml:"created_from,omitempty"`
 	SetupProfileKey string `yaml:"setup_profile,omitempty"`
 

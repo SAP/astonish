@@ -42,7 +42,9 @@ func (h *harness) pass(step string) { fmt.Printf("PASS %s/%s\n", h.stage, step) 
 func (h *harness) skip(step, why string) {
 	fmt.Printf("SKIP %s/%s (%s)\n", h.stage, step, why)
 }
-func (h *harness) fail(step string, err error) error { return fmt.Errorf("%s/%s: %w", h.stage, step, err) }
+func (h *harness) fail(step string, err error) error {
+	return fmt.Errorf("%s/%s: %w", h.stage, step, err)
+}
 
 func (h *harness) ensureLogin() error {
 	if h.email == "" || time.Since(h.loggedInAt) < 10*time.Minute {

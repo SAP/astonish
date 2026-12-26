@@ -263,8 +263,8 @@ func TestTokenValidator_ActClaimWithMatchingAgent(t *testing.T) {
 		},
 		Agents: []AllowedAgent{
 			{
-				ID:       "agent-1",
-				Name:     "Test Agent",
+				ID:        "agent-1",
+				Name:      "Test Agent",
 				ActorSub:  "service-abc",
 				IssuerID:  "issuer-1",
 				OrgID:     "org-1",
@@ -754,5 +754,3 @@ func TestTokenValidator_ES256ValidToken(t *testing.T) {
 	}
 	t.Logf("ES256 token validated successfully: user=%s", result.UserIdentifier)
 }
-
-

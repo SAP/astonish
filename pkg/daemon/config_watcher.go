@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
 	"github.com/SAP/astonish/pkg/channels"
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/fsnotify/fsnotify"
 )
 
 // ConfigWatcherOpts holds the options for the config file watcher.
@@ -35,17 +35,17 @@ type channelSnapshot struct {
 	ChannelsEnabled bool
 
 	// Email structural fields
-	EmailEnabled      bool
-	EmailProvider     string
-	EmailIMAPServer   string
-	EmailSMTPServer   string
-	EmailAddress      string
-	EmailUsername     string
-	EmailPollInterval int
-	EmailFolder       string
-	EmailMarkRead     bool
-	EmailMaxBodyChars int
-	EmailSenderAuthMode string
+	EmailEnabled           bool
+	EmailProvider          string
+	EmailIMAPServer        string
+	EmailSMTPServer        string
+	EmailAddress           string
+	EmailUsername          string
+	EmailPollInterval      int
+	EmailFolder            string
+	EmailMarkRead          bool
+	EmailMaxBodyChars      int
+	EmailSenderAuthMode    string
 	EmailTrustedAuthservID string
 
 	// Email allowlist (hot-reloadable)
@@ -61,22 +61,22 @@ type channelSnapshot struct {
 // takeSnapshot extracts channel-relevant fields from an AppConfig.
 func takeSnapshot(cfg *config.AppConfig) channelSnapshot {
 	s := channelSnapshot{
-		ChannelsEnabled:   cfg.Channels.IsChannelsEnabled(),
-		EmailEnabled:      cfg.Channels.Email.IsEmailEnabled(),
-		EmailProvider:     cfg.Channels.Email.Provider,
-		EmailIMAPServer:   cfg.Channels.Email.IMAPServer,
-		EmailSMTPServer:   cfg.Channels.Email.SMTPServer,
-		EmailAddress:      cfg.Channels.Email.Address,
-		EmailUsername:     cfg.Channels.Email.Username,
-		EmailPollInterval: cfg.Channels.Email.PollInterval,
-		EmailFolder:       cfg.Channels.Email.Folder,
-		EmailMarkRead:     cfg.Channels.Email.IsMarkRead(),
+		ChannelsEnabled:        cfg.Channels.IsChannelsEnabled(),
+		EmailEnabled:           cfg.Channels.Email.IsEmailEnabled(),
+		EmailProvider:          cfg.Channels.Email.Provider,
+		EmailIMAPServer:        cfg.Channels.Email.IMAPServer,
+		EmailSMTPServer:        cfg.Channels.Email.SMTPServer,
+		EmailAddress:           cfg.Channels.Email.Address,
+		EmailUsername:          cfg.Channels.Email.Username,
+		EmailPollInterval:      cfg.Channels.Email.PollInterval,
+		EmailFolder:            cfg.Channels.Email.Folder,
+		EmailMarkRead:          cfg.Channels.Email.IsMarkRead(),
 		EmailMaxBodyChars:      cfg.Channels.Email.MaxBodyChars,
 		EmailSenderAuthMode:    cfg.Channels.Email.GetSenderAuthMode(),
 		EmailTrustedAuthservID: cfg.Channels.Email.TrustedAuthservID,
 		EmailAllowFrom:         cfg.Channels.Email.AllowFrom,
-		TelegramEnabled:   cfg.Channels.Telegram.IsTelegramEnabled(),
-		TelegramAllowFrom: cfg.Channels.Telegram.AllowFrom,
+		TelegramEnabled:        cfg.Channels.Telegram.IsTelegramEnabled(),
+		TelegramAllowFrom:      cfg.Channels.Telegram.AllowFrom,
 	}
 	return s
 }

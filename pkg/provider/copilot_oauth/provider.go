@@ -5,8 +5,8 @@ import (
 	"iter"
 	"net/http"
 
-	"github.com/sashabaranov/go-openai"
 	openai_provider "github.com/SAP/astonish/pkg/provider/openai"
+	"github.com/sashabaranov/go-openai"
 	"google.golang.org/adk/model"
 )
 

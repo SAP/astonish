@@ -349,13 +349,24 @@ func (p *Provider) GenerateContent(ctx context.Context, req *model.LLMRequest, s
 }
 
 // validatedFunctionCall rejects incomplete identities and anything other than a JSON object.
-// Errors deliberately omit argument payloads and tool names.
+// Empty or null arguments mean "no arguments": OpenAI-compatible gateways (for
+// example Claude via Bedrock) stream "" for zero-argument calls such as
+// browser_snapshot, so they normalize to an empty object. Malformed JSON and
+// non-object values are still rejected. This checks argument shape only, for
+// every tool: a blank payload for a tool with required parameters becomes {}
+// here and is rejected downstream by that tool's schema/required-field
+// validation, not by the provider. Errors deliberately omit argument
+// payloads and tool names.
 func validatedFunctionCall(id, name, arguments string) (*genai.FunctionCall, error) {
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("OpenAI function call is missing its ID or name")
 	}
+	trimmed := strings.TrimSpace(arguments)
+	if trimmed == "" || trimmed == "null" {
+		return &genai.FunctionCall{ID: id, Name: name, Args: map[string]any{}}, nil
+	}
 	var args map[string]any
-	if err := json.Unmarshal([]byte(arguments), &args); err != nil || args == nil {
+	if err := json.Unmarshal([]byte(trimmed), &args); err != nil || args == nil {
 		return nil, fmt.Errorf("OpenAI function arguments must be a valid JSON object")
 	}
 	return &genai.FunctionCall{ID: id, Name: name, Args: args}, nil
@@ -925,19 +936,20 @@ func (p *Provider) toLLMResponse(resp openai.ChatCompletionResponse) *model.LLMR
 		parts = append(parts, &genai.Part{Text: choice.Message.Content})
 	}
 
+	// Use the validated, normalized calls so "" / null arguments become an empty
+	// map exactly as on the streaming and Responses paths. The batch is
+	// all-or-none: one invalid call publishes no calls (chatCompletionError
+	// reports the failure to the caller).
+	calls := make([]*genai.Part, 0, len(choice.Message.ToolCalls))
 	for _, tc := range choice.Message.ToolCalls {
-		var args map[string]any
-		if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
-			args = make(map[string]any)
+		call, err := validatedFunctionCall(tc.ID, tc.Function.Name, tc.Function.Arguments)
+		if err != nil {
+			calls = nil
+			break
 		}
-		parts = append(parts, &genai.Part{
-			FunctionCall: &genai.FunctionCall{
-				Name: tc.Function.Name,
-				Args: args,
-				ID:   tc.ID,
-			},
-		})
+		calls = append(calls, &genai.Part{FunctionCall: call})
 	}
+	parts = append(parts, calls...)
 
 	return &model.LLMResponse{
 		Content: &genai.Content{

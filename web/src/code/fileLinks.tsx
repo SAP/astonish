@@ -3,31 +3,18 @@ import type { Components } from 'react-markdown'
 
 import { markdownComponents } from '@/components/chat/markdownComponents'
 import { languageFor } from './codeHighlight'
-import { isBinaryFileName, WORKSPACE_LINK_SCHEME, workspaceFilePath } from './fileKinds'
+import { EXTENSIONLESS_FILE_NAMES, hrefPathPortion, isBinaryFileName, stripFileLineRef, WORKSPACE_LINK_SCHEME, workspaceFilePath } from './fileKinds'
 import WorkspaceFileLink from './WorkspaceFileLink'
 
 const WORKSPACE_PREFIXES = ['/root/workspace/', '/sandbox/workspace/', 'workspace/', './']
-
-/** Removes a trailing line (and column) reference: `src/app.ts:12:4` → `src/app.ts`. */
-function stripLineRef(p: string): string {
-  return p.replace(/:\d+(:\d+)?$/, '')
-}
-
-/** `name.ext:12[:4]` at the end of an href: a file with a line reference. */
-const FILE_LINE_RE = /(\.[A-Za-z][A-Za-z0-9]{0,9}):\d+(?::\d+)?$/
-
-/** Removes a line reference that follows a file extension (only a literal colon). */
-export function stripFileLineRef(href: string): string {
-  return href.replace(FILE_LINE_RE, '$1')
-}
 
 /** Whether a workspace-relative path names a file worth opening (a document or known source type). */
 function openablePath(p: string): boolean {
   if (!p || p.startsWith('/') || p.split('/').includes('..')) return false
   const name = p.split('/').pop() || ''
-  if (!/^[^/]+\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(name) && !/^(Makefile|Dockerfile|README|LICENSE)$/.test(name)) return false
+  if (!/^[^/]+\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(name) && !EXTENSIONLESS_FILE_NAMES.includes(name)) return false
   // A bare "name.ext" counts only for known document/source types (not "e.g." or "v1.2").
-  return p.includes('/') || /\.(md|markdown|txt)$/i.test(name) || !!languageFor(name)
+  return p.includes('/') || EXTENSIONLESS_FILE_NAMES.includes(name) || /\.(md|markdown|txt)$/i.test(name) || !!languageFor(name)
 }
 
 /**
@@ -36,9 +23,10 @@ function openablePath(p: string): boolean {
  * container workspace; URLs, anchors and bare words are not files.
  */
 export function workspaceFileRef(raw: string): string | null {
-  let p = raw.trim()
-  if (!p || p.length > 300 || /\s/.test(p) || /^[a-z][a-z0-9+.-]*:/i.test(p) || p.startsWith('#') || p.startsWith('//')) return null
-  p = stripLineRef(p.replace(/[#?].*$/, ''))
+  // The line reference goes first: `main.go:12` is a file and line, not a
+  // "main.go:" scheme.
+  let p = stripFileLineRef(hrefPathPortion(raw))
+  if (!p || raw.trim().length > 300 || /\s/.test(raw.trim()) || /^[a-z][a-z0-9+.-]*:/i.test(p) || raw.trim().startsWith('#') || p.startsWith('//')) return null
   for (const prefix of WORKSPACE_PREFIXES) {
     if (p.startsWith(prefix)) { p = p.slice(prefix.length); break }
   }
@@ -57,7 +45,7 @@ export function linkedWorkspaceFile(href: string | undefined, workspace?: string
   // The line reference is cut from the raw (still encoded) href, before the
   // scheme check: `main.go:12` is a file and line, not a "main.go:" URL, and
   // an encoded literal colon (`report.md%3A12`) stays part of the name.
-  const path = workspaceFilePath(stripFileLineRef(raw.split(/[?#]/)[0]), workspace)
+  const path = workspaceFilePath(stripFileLineRef(hrefPathPortion(raw)), workspace)
   return path ? { path, explicit: raw.startsWith(WORKSPACE_LINK_SCHEME) } : null
 }
 

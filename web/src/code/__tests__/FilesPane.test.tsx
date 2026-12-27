@@ -114,4 +114,32 @@ describe('FilesPane', () => {
     expect(await screen.findByText('ux.md')).toBeInTheDocument()
     expect(screen.queryByText('root-only.txt')).toBeNull()
   })
+
+  it('while a folder loads, the previous folder\'s entries are not shown under its breadcrumb', async () => {
+    let resolveSub: (v: CodeFileListing) => void = () => {}
+    const list = vi.fn((_: string, path: string): Promise<CodeFileListing> => (path === ''
+      ? Promise.resolve({ path: '', entries: [{ name: 'src', path: 'src', dir: true, size: 0 }, { name: 'root.txt', path: 'root.txt', dir: false, size: 1 }] })
+      : new Promise<CodeFileListing>(r => { resolveSub = r })))
+    render(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={vi.fn()} download={vi.fn()} />)
+    await userEvent.click(await screen.findByText('src'))
+    expect(screen.getByTestId('files-path')).toHaveTextContent('workspace/src')
+    expect(screen.queryByText('root.txt')).toBeNull()
+    expect(screen.getByLabelText('Loading files')).toBeInTheDocument()
+    resolveSub({ path: 'src', entries: [{ name: 'app.ts', path: 'src/app.ts', dir: false, size: 1 }] })
+    expect(await screen.findByText('app.ts')).toBeInTheDocument()
+  })
+
+  it('a refresh of the same folder keeps its entries while it reloads', async () => {
+    let calls = 0
+    let resolveSecond: (v: CodeFileListing) => void = () => {}
+    const list = vi.fn((): Promise<CodeFileListing> => (++calls === 1
+      ? Promise.resolve({ path: '', entries: [{ name: 'a.txt', path: 'a.txt', dir: false, size: 1 }] })
+      : new Promise<CodeFileListing>(r => { resolveSecond = r })))
+    render(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={vi.fn()} download={vi.fn()} />)
+    expect(await screen.findByText('a.txt')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh files' }))
+    expect(screen.getByText('a.txt')).toBeInTheDocument()
+    resolveSecond({ path: '', entries: [{ name: 'b.txt', path: 'b.txt', dir: false, size: 1 }] })
+    expect(await screen.findByText('b.txt')).toBeInTheDocument()
+  })
 })

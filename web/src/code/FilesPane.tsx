@@ -36,9 +36,15 @@ function parentDir(path: string): string {
 
 export default function FilesPane({ sessionId, visible, refreshSignal, list = listCodeFiles, read = readCodeFileContent, download = downloadCodeFile, openPath }: FilesPaneProps) {
   const [dir, setDir] = useState(() => (openPath ? parentDir(openPath.path) : ''))
-  const [entries, setEntries] = useState<CodeFileEntry[]>([])
+  // The listed entries remember their folder: while another folder loads,
+  // the old folder's entries are not shown under the new breadcrumb.
+  const [listing, setListing] = useState<{ dir: string; entries: CodeFileEntry[] }>({ dir: '', entries: [] })
+  const entries = listing.dir === dir ? listing.entries : []
+  // Not listed yet: a folder whose listing has not arrived shows the spinner.
+  const listed = listing.dir === dir
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [listError, setListError] = useState<{ dir: string; message: string } | null>(null)
+  const error = listError && listError.dir === dir ? listError.message : null
   const [open, setOpen] = useState<CodeFileEntry | null>(null)
   const [content, setContent] = useState('')
   const [truncated, setTruncated] = useState(false)
@@ -68,13 +74,13 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
     const seq = ++listSeq.current
     setLoading(true)
     try {
-      const listing = await list(sessionId, path)
+      const result = await list(sessionId, path)
       if (seq !== listSeq.current) return
-      setEntries(listing.entries)
-      setError(null)
+      setListing({ dir: path, entries: result.entries })
+      setListError(null)
     } catch (err) {
       if (seq !== listSeq.current) return
-      setError(err instanceof Error ? err.message : String(err))
+      setListError({ dir: path, message: err instanceof Error ? err.message : String(err) })
     } finally {
       if (seq === listSeq.current) setLoading(false)
     }
@@ -193,7 +199,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
                 <FileContentView key={open.path} path={open.path} content={content} />
               </>
             )
-        ) : loading && entries.length === 0 ? (
+        ) : (loading || !listed) && entries.length === 0 && !error ? (
           <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-label="Loading files" /></div>
         ) : error ? (
           <div className="flex flex-col items-center gap-2 py-10 text-center text-xs text-muted-foreground">

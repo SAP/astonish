@@ -1048,21 +1048,41 @@ func TestCodeSessionRefusesLegacyPublicPreviewAlias(t *testing.T) {
 		}
 	}
 
-	// Classification unavailable: no alias is created or restored.
-	codeProjectStoreOverride = newMemCodeProjects()
-	req, reg := withApp("", errors.New("store down"))
-	// (The ownership check already fails closed here; either way no route.)
-	if got := expose(req); got == http.StatusOK {
+	// Classification unavailable for an authorized caller (the ownership
+	// check passes; the Code binding lookup fails): no alias is created, and
+	// an alias already in memory is suspended while the stored base domain
+	// is kept for a later restore.
+	req, reg := withApp("astonish", nil)
+	codeProjectStoreOverride = failingBindingStore{newMemCodeProjects()}
+	if got := expose(req); got != http.StatusServiceUnavailable {
 		t.Fatalf("unclassified expose %d", got)
 	}
 	if _, ok := GetSubdomainRouter().LookupTarget(legacy); ok {
 		t.Fatal("unclassified sandbox got an alias")
 	}
+	if err := reg.SetBaseDomain(container, "studio.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	GetSubdomainRouter().RegisterHost(legacy, container, "chat-owner", 3000)
 	if restorableSubdomainRoute(req, reg, "chat-owner", container) {
 		t.Fatal("unclassified sandbox would get its alias back")
 	}
+	if _, ok := GetSubdomainRouter().LookupTarget(legacy); ok {
+		t.Fatal("existing alias of an unclassified sandbox still served")
+	}
+	if reg.GetBaseDomain(container) != "studio.example.com" {
+		t.Fatal("stored base domain dropped for an unclassified sandbox")
+	}
+	// A sandbox without a registry row is never restored.
+	if restorableSubdomainRoute(req, reg, "no-such-session", "astonish-session-none") {
+		t.Fatal("unknown sandbox restorable")
+	}
+	codeProjectStoreOverride = newMemCodeProjects()
 
-	// An ordinary sandbox keeps its public route.
+	// Once it can be classified, an ordinary sandbox keeps its public route.
+	if !restorableSubdomainRoute(req, reg, "chat-owner", container) {
+		t.Fatal("ordinary sandbox not restorable after classification recovered")
+	}
 	req, reg = withApp("astonish", nil)
 	if got := expose(req); got != http.StatusOK {
 		t.Fatalf("plain sandbox alias: %d", got)
@@ -1073,4 +1093,11 @@ func TestCodeSessionRefusesLegacyPublicPreviewAlias(t *testing.T) {
 	if !restorableSubdomainRoute(req, reg, "chat-owner", container) {
 		t.Fatal("plain sandbox alias would not be restored")
 	}
+}
+
+// failingBindingStore fails Code binding lookups (classification unavailable).
+type failingBindingStore struct{ *memCodeProjects }
+
+func (failingBindingStore) GetBinding(context.Context, string) (*store.CodeSessionBinding, error) {
+	return nil, errors.New("store down")
 }

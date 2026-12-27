@@ -147,6 +147,9 @@ describe('workspace file links', () => {
     expect(workspaceFileRef('/root/workspace/src/app.ts:12')).toBe('src/app.ts')
     expect(workspaceFileRef('requirements.md')).toBe('requirements.md')
     expect(workspaceFileRef('main.go')).toBe('main.go')
+    expect(workspaceFileRef('main.go:12')).toBe('main.go')
+    expect(workspaceFileRef('scripts/Makefile:12')).toBe('scripts/Makefile')
+    expect(workspaceFileRef('Makefile:3')).toBe('Makefile')
     for (const bad of ['https://example.com/a.md', 'e.g.', 'v1.2', '/etc/passwd', '../x.md', 'two words.md', '#anchor', 'npm']) {
       expect(workspaceFileRef(bad)).toBeNull()
     }
@@ -162,6 +165,11 @@ describe('workspace file links', () => {
     expect(linkedWorkspaceFile('src/a.ts:3:1')).toEqual({ path: 'src/a.ts', explicit: false })
     expect(linkedWorkspaceFile('workspace:outputs/report.md%3A12')).toEqual({ path: 'outputs/report.md:12', explicit: true })
     expect(linkedWorkspaceFile('https://example.com:8080')).toBeNull()
+    expect(linkedWorkspaceFile('scripts/Makefile:12')).toEqual({ path: 'scripts/Makefile', explicit: false })
+    expect(linkedWorkspaceFile('Makefile:3:1')).toEqual({ path: 'Makefile', explicit: false })
+    expect(linkedWorkspaceFile('main.go:12#details')).toEqual({ path: 'main.go', explicit: false })
+    expect(linkedWorkspaceFile('workspace:scripts/Makefile:7')).toEqual({ path: 'scripts/Makefile', explicit: true })
+    expect(linkedWorkspaceFile('my%20file.ts:4')).toEqual({ path: 'my file.ts', explicit: false })
   })
 
   it('a link with a line reference opens the file without it', async () => {
@@ -174,22 +182,31 @@ describe('workspace file links', () => {
   it('a root-level file:line link survives URL sanitizing and opens the file', async () => {
     const open = vi.fn()
     render(<ReactMarkdown components={fileLinkComponents({ onOpenFile: open })} urlTransform={u => keepWorkspaceLinks(u, defaultUrlTransform)}>
-      {'See [main](main.go:12) and [bad](javascript:alert(1)).'}
+      {'See [main](main.go:12), [mk](scripts/Makefile:12), [det](main.go:12#details) and [bad](javascript:alert(1)).'}
     </ReactMarkdown>)
     await userEvent.click(screen.getByText('main'))
     expect(open).toHaveBeenCalledWith('main.go')
+    await userEvent.click(screen.getByText('mk'))
+    expect(open).toHaveBeenCalledWith('scripts/Makefile')
+    open.mockClear()
+    await userEvent.click(screen.getByText('det'))
+    expect(open).toHaveBeenCalledWith('main.go')
     expect(screen.getByText('bad').getAttribute('href') ?? '').not.toContain('javascript')
     expect(isFileLineHref('main.go:12')).toBe(true)
-    for (const u of ['javascript:alert(1)', 'mailto:a@b.c', 'https://x.io:443', 'data:text/html,1']) expect(isFileLineHref(u)).toBe(false)
+    expect(isFileLineHref('main.go:12#details')).toBe(true)
+    expect(isFileLineHref('scripts/Makefile:12')).toBe(true)
+    for (const u of ['javascript:alert(1)', 'mailto:a@b.c', 'https://x.io:443', 'data:text/html,1', 'javascript:x.js:1', 'vbscript:a.go:1#x']) expect(isFileLineHref(u)).toBe(false)
   })
 
   it('makes links and inline paths open the file', async () => {
     const open = vi.fn()
-    render(<ReactMarkdown components={fileLinkComponents({ onOpenFile: open })}>{'See [the spec](docs/x/requirements.md), `src/app.ts`, `npm test` and [site](https://example.com).'}</ReactMarkdown>)
+    render(<ReactMarkdown components={fileLinkComponents({ onOpenFile: open })}>{'See [the spec](docs/x/requirements.md), `src/app.ts`, `main.go:12`, `npm test` and [site](https://example.com).'}</ReactMarkdown>)
     await userEvent.click(screen.getByText('the spec'))
     expect(open).toHaveBeenCalledWith('docs/x/requirements.md')
     await userEvent.click(screen.getByRole('button', { name: 'src/app.ts' }))
     expect(open).toHaveBeenCalledWith('src/app.ts')
+    await userEvent.click(screen.getByRole('button', { name: 'main.go:12' }))
+    expect(open).toHaveBeenCalledWith('main.go')
     expect(screen.queryByRole('button', { name: 'npm test' })).toBeNull()
     expect(screen.getByText('site')).toHaveAttribute('target', '_blank')
   })

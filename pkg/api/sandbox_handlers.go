@@ -1299,21 +1299,32 @@ func sandboxOpenShellHealth(appCfg *config.AppConfig) *sandbox.BackendHealth {
 	return health
 }
 
-// restorableSubdomainRoute reports whether the listing may re-register the
+// restorableSubdomainRoute reports whether the listing may (re-)register the
 // stored untokened subdomain route of a sandbox. Code Cloud sessions (with or
-// without a project) never get one: their old aliases are retired instead.
-// A sandbox that cannot be classified gets none either (fail closed).
+// without a project) never get one: their old aliases are retired (routes
+// and stored base domain). When the sandbox cannot be classified (its
+// registry row or chat record cannot be read), any existing untokened route
+// of the container is suspended — the Studio launcher serves such routes
+// before any preview token check — but the stored base domain is kept, so
+// an ordinary sandbox gets its route back once it can be classified.
 func restorableSubdomainRoute(r *http.Request, reg *sandbox.SessionRegistry, sessionID, container string) bool {
-	rec, _ := lookupSandboxSession(reg, sessionID)
-	if rec == nil {
-		rec = &store.SandboxSession{SessionID: sessionID}
+	rec, ok := lookupSandboxSession(reg, sessionID)
+	var code bool
+	err := errSandboxKindUnknown
+	if ok && rec != nil {
+		code, err = sandboxIsCodeCloud(r, rec)
 	}
-	code, err := sandboxIsCodeCloud(r, rec)
-	if code {
+	switch {
+	case code:
 		retireLegacyCodePreviewRoutes(reg, container)
+		return false
+	case err != nil:
+		if n := GetSubdomainRouter().UnregisterUntokenedForContainer(container); n > 0 {
+			slog.Warn("sandbox listing: suspended untokened subdomain routes of an unclassified sandbox", "session", sessionID, "routes", n, "error", err)
+		} else {
+			slog.Warn("sandbox listing: not restoring a subdomain route", "session", sessionID, "error", err)
+		}
+		return false
 	}
-	if err != nil {
-		slog.Warn("sandbox listing: not restoring a subdomain route", "session", sessionID, "error", err)
-	}
-	return !code && err == nil
+	return true
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -210,14 +211,55 @@ func TestWorkspaceFileDownloadMissingWaitsForExit(t *testing.T) {
 	}
 }
 
+// requireOpenat2 skips unless python3 can call openat2 here (Linux >= 5.6,
+// as in the Bot's container); the download program has no weaker opener.
+func requireOpenat2(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
+	}
+	cmd := codeDownloadCommand(t.TempDir(), "missing")
+	err := exec.Command(cmd[0], cmd[1:]...).Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 4 {
+		t.Skip("openat2 is not available here (needs Linux >= 5.6)")
+	}
+}
+
+// TestCodeDownloadRefusesWithoutKernelConfinement: where the confined open
+// is not available, the program refuses (exit 7) and sends no bytes; it
+// never resolves the path some weaker way.
+func TestCodeDownloadRefusesWithoutKernelConfinement(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
+	}
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Force the openat2 call to fail with ENOSYS (as a pre-5.6 kernel or a
+	// seccomp policy would), whatever the host.
+	prog := strings.Replace(codeDownloadPy, "fd = libc.syscall(ctypes.c_long(437)", "raise OSError(errno.ENOSYS, 'no openat2'); fd = libc.syscall(ctypes.c_long(437)", 1)
+	if prog == codeDownloadPy {
+		t.Fatal("test hook did not apply")
+	}
+	if !strings.HasPrefix(runtime.GOOS, "linux") {
+		prog = strings.Replace(prog, `if not sys.platform.startswith("linux"):
+    sys.exit(7)`, "", 1)
+	}
+	out, err := exec.Command("python3", "-c", prog, ws, "a.txt").Output()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 7 || len(out) != 0 {
+		t.Fatalf("without openat2: %q %v, want exit 7 and no output", out, err)
+	}
+}
+
 // TestCodeDownloadConfinedOpen runs the real download program: a regular
 // file streams with its size line; a symlink anywhere on the path (file or
 // folder, even one pointing back inside), "..", a FIFO and a missing file
 // are refused during the open itself, and a FIFO never blocks it.
 func TestCodeDownloadConfinedOpen(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("no python3")
-	}
+	requireOpenat2(t)
 	root := t.TempDir()
 	ws := filepath.Join(root, "ws")
 	for _, d := range []string{"ws/sub", "outside"} {
@@ -281,9 +323,7 @@ func TestCodeDownloadConfinedOpen(t *testing.T) {
 // never yields a byte of the outside file (openat2 RESOLVE_BENEATH on
 // Linux; the per-component O_NOFOLLOW walk elsewhere).
 func TestCodeDownloadConfinedAgainstRelocation(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("no python3")
-	}
+	requireOpenat2(t)
 	root := t.TempDir()
 	ws := filepath.Join(root, "ws")
 	outside := filepath.Join(root, "outside")

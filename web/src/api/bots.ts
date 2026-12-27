@@ -360,8 +360,8 @@ export async function listBotHandoffsState(id: string): Promise<BotHandoffsState
  * the server does not acknowledge it, e.g. it was replaced (the list then
  * shows the current one).
  */
-export async function finishBotHandoff(id: string, handoff: Pick<BotHandoff, 'id' | 'sessionId'>): Promise<void> {
-  const response = await teamFetch(`${botPath(id, '/handoffs/done')}?${new URLSearchParams({ session_id: handoff.sessionId, handoff_id: handoff.id }).toString()}`, post)
+export async function finishBotHandoff(id: string, handoff: Pick<BotHandoff, 'id' | 'sessionId'>, opts: { signal?: AbortSignal } = {}): Promise<void> {
+  const response = await teamFetch(`${botPath(id, '/handoffs/done')}?${new URLSearchParams({ session_id: handoff.sessionId, handoff_id: handoff.id }).toString()}`, { ...post, signal: opts.signal })
   if (!response.ok) throw await errorFrom(response)
 }
 

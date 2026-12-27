@@ -845,3 +845,97 @@ func TestDriverOrchFailureWhileWorkingKeepsRunRunning(t *testing.T) {
 		t.Fatalf("the role's handoff was left running: %+v", got.Handoffs[0])
 	}
 }
+
+// stallStore blocks lease renewals (after the first acquire) while stall
+// is set, like a store whose request hangs.
+type stallStore struct {
+	*memStore
+	stall   atomic.Bool
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (s *stallStore) AcquireLease(ctx context.Context, id, owner string, until time.Time) error {
+	if s.calls.Add(1) > 1 && s.stall.Load() {
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+		}
+		return ctx.Err()
+	}
+	return s.memStore.AcquireLease(ctx, id, owner, until)
+}
+
+// TestDriverStalledRenewalStopsSpecialistBeforeExpiry: a lease renewal that
+// hangs in the store never lets a specialist run past the lease's last
+// confirmed expiry: the pass is cancelled and the runner stopped before
+// another replica could take the run over.
+func TestDriverStalledRenewalStopsSpecialistBeforeExpiry(t *testing.T) {
+	mem, ctx := oneHandoffRun(t)
+	st := &stallStore{memStore: mem, release: make(chan struct{})}
+	defer close(st.release)
+	started := make(chan struct{})
+	var stoppedAt atomic.Int64
+	h := &fakeHost{store: mem}
+	ch := &ctxRoleHost{fakeHost: h, run: func(tctx context.Context, spec TurnSpec) TurnResult {
+		close(started)
+		<-tctx.Done() // works until stopped
+		stoppedAt.Store(time.Now().UnixNano())
+		return TurnResult{Err: tctx.Err()}
+	}}
+	team := newTeam(mem, h)
+	team.Store, team.Host = st, ch
+	team.Config.LeaseTTL, team.Config.LeaseRenew = 600*time.Millisecond, 50*time.Millisecond
+	done := make(chan struct{})
+	go func() { team.Drive(ctx); close(done) }()
+	<-started
+	// From now on renewals hang; the last confirmed expiry is at most
+	// LeaseTTL from now.
+	st.stall.Store(true)
+	expiry := time.Now().Add(team.Config.LeaseTTL)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the specialist kept working while the lease renewal hung")
+	}
+	if at := time.Unix(0, stoppedAt.Load()); stoppedAt.Load() == 0 || !at.Before(expiry) {
+		t.Fatalf("specialist stopped at %v, after the lease expiry %v", at, expiry)
+	}
+}
+
+// TestDriverCompletionWriteFailureNeverParksRun: when the write that
+// completes a role's handoff fails, the driver's idle path does not move
+// the run to WaitingUser (recovery would never select it); once the store
+// works again, recovery re-runs the attempt.
+func TestDriverCompletionWriteFailureNeverParksRun(t *testing.T) {
+	mem, ctx := oneHandoffRun(t)
+	cs := &casFailStore{flakyStore: &flakyStore{memStore: mem}}
+	var ran atomic.Int32
+	fh := &fakeHost{store: mem}
+	fh.role = func(spec TurnSpec) TurnResult {
+		ran.Add(1)
+		// The role's own report is lost too, and every later write fails
+		// (the completion write included).
+		cs.failCAS.Store(true)
+		return TurnResult{}
+	}
+	team := newTeam(mem, fh)
+	team.Store = cs
+	done := make(chan struct{})
+	go func() { team.Drive(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("driver did not finish")
+	}
+	got := mem.run(t)
+	if got.Status != process.RunRunning || got.Handoffs[0].Status != process.HandoffRunning {
+		t.Fatalf("run %s handoff %s: a failed completion write must leave the run Running for recovery", got.Status, got.Handoffs[0].Status)
+	}
+	cs.failCAS.Store(false)
+	fh.role = func(spec TurnSpec) TurnResult { ran.Add(1); return doneReport(mem, spec) }
+	newTeam(mem, fh).Drive(ctx)
+	if h := mem.run(t).Handoffs[0]; h.Status != process.HandoffDone || ran.Load() != 2 {
+		t.Fatalf("after recovery: %+v (ran %d)", h, ran.Load())
+	}
+}

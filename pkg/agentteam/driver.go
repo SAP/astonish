@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -169,7 +170,8 @@ func (t *Team) Drive(parent context.Context) {
 		_ = t.Store.ReleaseLease(context.WithoutCancel(parent), t.MainID, t.Owner)
 		return
 	}
-	if err := t.Store.AcquireLease(parent, t.MainID, t.Owner, time.Now().Add(c.LeaseTTL)); err != nil {
+	asked := time.Now()
+	if err := t.Store.AcquireLease(parent, t.MainID, t.Owner, asked.Add(c.LeaseTTL)); err != nil {
 		return // another driver holds the run
 	}
 	// The pass stops as soon as the lease is lost (another process took it)
@@ -181,28 +183,47 @@ func (t *Team) Drive(parent context.Context) {
 		stopOnShutdown := context.AfterFunc(t.Shutdown, cancel)
 		defer stopOnShutdown()
 	}
+	// The lease is only as good as its last confirmed expiry. A deadline
+	// timer, independent of the renewal call, cancels the pass (and so its
+	// specialists) before that expiry, even while a renewal is blocked in
+	// the store: another replica may take the run over once it expires.
+	// The expiry counts from when the renewal was asked for (the store may
+	// have written it at any point after), with a safety margin.
+	margin := min(c.LeaseRenew, c.LeaseTTL/4)
+	var expiryMu sync.Mutex
+	expiry := asked.Add(c.LeaseTTL)
+	deadline := time.AfterFunc(time.Until(expiry.Add(-margin)), func() {
+		slog.Warn(t.tag()+": lease not renewed before it expires; stopping", "session", t.MainID)
+		cancel()
+	})
+	defer deadline.Stop()
 	stop := make(chan struct{})
 	go func() {
 		tk := time.NewTicker(c.LeaseRenew)
 		defer tk.Stop()
-		held := time.Now()
 		for {
 			select {
 			case <-stop:
 				return
 			case <-tk.C:
-				err := t.Store.AcquireLease(ctx, t.MainID, t.Owner, time.Now().Add(c.LeaseTTL))
+				asked := time.Now()
+				err := t.Store.AcquireLease(ctx, t.MainID, t.Owner, asked.Add(c.LeaseTTL))
 				switch {
+				case ctx.Err() != nil:
+					return
 				case err == nil:
-					held = time.Now()
+					expiryMu.Lock()
+					expiry = asked.Add(c.LeaseTTL)
+					deadline.Reset(time.Until(expiry.Add(-margin)))
+					expiryMu.Unlock()
 				case errors.Is(err, ErrLeased):
 					slog.Warn(t.tag()+": lease taken over; stopping", "session", t.MainID)
 					cancel()
 					return
-				case time.Since(held)+c.LeaseRenew >= c.LeaseTTL:
-					slog.Warn(t.tag()+": lease renewal failing; stopping", "session", t.MainID, "error", err)
-					cancel()
-					return
+				default:
+					// A failed renewal leaves the deadline as it is: the
+					// pass stops before the last confirmed expiry.
+					slog.Warn(t.tag()+": lease renewal failed", "session", t.MainID, "error", err)
 				}
 			}
 		}
@@ -744,6 +765,10 @@ func (t *Team) finishHandoff(ctx context.Context, id string, roleID process.Role
 		return true, nil
 	})
 	if err != nil {
+		// The attempt's result is not recorded and nothing runs it now: the
+		// pass ends without resting, so the run stays Running and the
+		// recovery sweep re-runs the attempt once the store answers.
+		t.unresolved.Store(true)
 		slog.Error(t.tag()+": finish handoff", "session", t.MainID, "handoff", id, "error", err)
 	}
 }

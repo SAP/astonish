@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { BotHandoff } from '@/api/bots'
 import type { AgentRunView } from '@/agents/types'
 import type { ChatMsg } from '@/components/chat/chatTypes'
-import useBotCompute from '../useBotCompute'
+import useBotCompute, { BOT_HANDOFF_DONE_TIMEOUT_MS } from '../useBotCompute'
 
 const call = (toolName: string) => ({ type: 'tool_call', toolName, toolArgs: {} }) as unknown as ChatMsg
 
@@ -41,7 +41,7 @@ describe('useBotCompute', () => {
     expect(result.current.request?.sessionId).toBe('role-sess')
     api.list.mockResolvedValue([handoff('main', 'older')])
     await act(async () => { await result.current.finish() })
-    expect(api.finish).toHaveBeenCalledWith('b1', { id: 'role-sess-h', sessionId: 'role-sess' })
+    expect(api.finish).toHaveBeenCalledWith('b1', { id: 'role-sess-h', sessionId: 'role-sess' }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
     await waitFor(() => expect(result.current.request?.sessionId).toBe('main'))
   })
 
@@ -68,7 +68,7 @@ describe('useBotCompute', () => {
     // The agent replaced its handoff; the next read shows the new one.
     api.list.mockResolvedValue([handoff('role-sess', 'Solve the CAPTCHA', 'h2')])
     await act(async () => { await result.current.finish() })
-    expect(api.finish).toHaveBeenCalledWith('b1', { id: 'h1', sessionId: 'role-sess' })
+    expect(api.finish).toHaveBeenCalledWith('b1', { id: 'h1', sessionId: 'role-sess' }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
     rerender({ s: 1 })
     await waitFor(() => expect(result.current.request?.id).toBe('h2'))
     expect(result.current.request?.reason).toBe('Solve the CAPTCHA')
@@ -152,5 +152,33 @@ describe('useBotCompute', () => {
     const api = { list: vi.fn().mockResolvedValue({ handoffs: [], processLocal: true }), finish: vi.fn() }
     const { result } = renderHook(() => useBotCompute('b1', [], null, false, true, api))
     await waitFor(() => expect(result.current.processLocal).toBe(true))
+  })
+
+  it('a Done that never answers is aborted at its deadline and polling resumes', async () => {
+    vi.useFakeTimers()
+    try {
+      let signal: AbortSignal | undefined
+      const api = {
+        list: vi.fn().mockResolvedValue([handoff('role-sess', 'Log in', 'h1')]),
+        finish: vi.fn((_b: string, _h: unknown, opts?: { signal?: AbortSignal }) => {
+          signal = opts?.signal
+          return new Promise<void>((_res, rej) => { opts?.signal?.addEventListener('abort', () => rej(new Error('aborted'))) })
+        }),
+      }
+      const { result } = renderHook(() => useBotCompute('b1', [], null, false, true, api))
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+      expect(result.current.request?.id).toBe('h1')
+      let finishing: Promise<void> = Promise.resolve()
+      act(() => { finishing = result.current.finish() })
+      const callsBefore = api.list.mock.calls.length
+      api.list.mockResolvedValue([handoff('role-sess', 'Solve the CAPTCHA', 'h2')])
+      await act(async () => { await vi.advanceTimersByTimeAsync(BOT_HANDOFF_DONE_TIMEOUT_MS + 10); await finishing })
+      expect(signal?.aborted).toBe(true)
+      expect(result.current.finishing).toBe(false)
+      expect(api.list.mock.calls.length).toBeGreaterThan(callsBefore)
+      expect(result.current.request?.id).toBe('h2')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

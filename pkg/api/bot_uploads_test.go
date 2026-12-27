@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/gorilla/mux"
 
 	"github.com/SAP/astonish/pkg/agent"
@@ -67,7 +69,7 @@ func testZip(t *testing.T, files map[string]string) []byte {
 // workspace and returns its output fields.
 func runUploadScript(t *testing.T, ws, name string, data []byte, extract bool) []string {
 	t.Helper()
-	tmp := filepath.Join(t.TempDir(), "upload")
+	tmp := filepath.Join(t.TempDir(), "astonish-upload-"+uuid.NewString())
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +88,7 @@ func TestBotUploadScriptStoresAndExtracts(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}
+	requireGNUMv(t)
 	ws := t.TempDir()
 	f := runUploadScript(t, ws, "notes.txt", []byte("hello"), false)
 	if f[0] != ws+"/uploads/notes.txt" || f[1] != "" {
@@ -313,8 +316,16 @@ func TestBotFileUploadPushFailureCleansUp(t *testing.T) {
 	if w.Code != http.StatusBadGateway || strings.Contains(w.Body.String(), "secret-path") || !strings.Contains(w.Body.String(), "Could not save notes.txt") {
 		t.Fatalf("response %d %s", w.Code, w.Body.String())
 	}
-	if len(*scripts) == 0 || !strings.HasPrefix((*scripts)[len(*scripts)-1], "rm -f -- /tmp/astonish-upload-") {
-		t.Fatalf("temp file not removed: %v", *scripts)
+	// Cleanup removes the temp file and this upload's staging folder and
+	// claims (botUploadCleanupScript).
+	if len(*scripts) == 0 {
+		t.Fatal("no cleanup ran")
+	}
+	last := (*scripts)[len(*scripts)-1]
+	for _, want := range []string{"rm -f -- '/tmp/astonish-upload-", "/.upload-", ".claim-"} {
+		if !strings.Contains(last, want) {
+			t.Fatalf("cleanup %q missing %q", last, want)
+		}
 	}
 }
 
@@ -324,8 +335,8 @@ func TestBotFileUploadPushFailureCleansUp(t *testing.T) {
 // Linux container has GNU coreutils.
 func requireGNUMv(t *testing.T) {
 	t.Helper()
-	if err := exec.Command("sh", "-c", "d=$(mktemp -d) && mkdir \"$d/a\" \"$d/b\" && mv -T -- \"$d/a\" \"$d/b\"; r=$?; rm -rf \"$d\"; exit $r").Run(); err != nil {
-		t.Skip("mv -T (GNU coreutils, as in the Bot's container) is not available")
+	if err := exec.Command("sh", "-c", "d=$(mktemp -d) && mkdir \"$d/a\" \"$d/b\" && mv -T -- \"$d/a\" \"$d/b\" && touch \"$d/f\" && ln -T -- \"$d/f\" \"$d/g\"; r=$?; rm -rf \"$d\"; exit $r").Run(); err != nil {
+		t.Skip("mv -T / ln -T (GNU coreutils, as in the Bot's container) are not available")
 	}
 }
 
@@ -426,6 +437,7 @@ func TestBotUploadScriptNeverOpensWhatIsInTheWay(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}
+	requireGNUMv(t)
 	ws := t.TempDir()
 	up := filepath.Join(ws, "uploads")
 	if err := os.MkdirAll(up, 0o755); err != nil {
@@ -471,5 +483,70 @@ func TestBotUploadScriptNeverOpensWhatIsInTheWay(t *testing.T) {
 	}
 	if _, err := os.Stat(f[0]); err != nil {
 		t.Fatalf("archive not saved: %v", err)
+	}
+}
+
+// TestBotUploadNeverPublishesIntoADirectory: a folder that appears at the
+// destination name is never published into (the link is exact-destination):
+// the upload takes the next free name.
+func TestBotUploadNeverPublishesIntoADirectory(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
+	}
+	requireGNUMv(t)
+	ws := t.TempDir()
+	up := filepath.Join(ws, "uploads")
+	// Folders at the name the upload would take (as an extraction or
+	// another writer may create concurrently).
+	for _, d := range []string{"notes.txt", "notes (2).txt"} {
+		if err := os.MkdirAll(filepath.Join(up, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := runUploadScript(t, ws, "notes.txt", []byte("hello"), false)
+	if f[0] != filepath.Join(up, "notes (3).txt") {
+		t.Fatalf("published as %q", f[0])
+	}
+	for _, d := range []string{"notes.txt", "notes (2).txt"} {
+		if entries, _ := os.ReadDir(filepath.Join(up, d)); len(entries) != 0 {
+			t.Fatalf("published inside the folder %s: %v", d, entries)
+		}
+	}
+	if st, err := os.Stat(f[0]); err != nil || st.Mode().Perm() != 0o644 {
+		t.Fatalf("published file mode %v %v", st, err)
+	}
+}
+
+// TestBotUploadCleanupRemovesStagingAndClaims: request cleanup after an
+// interrupted upload removes the temp file, this upload's staging folder
+// and its claims, and nothing else.
+func TestBotUploadCleanupRemovesStagingAndClaims(t *testing.T) {
+	ws := t.TempDir()
+	up := filepath.Join(ws, "uploads")
+	tmp := filepath.Join(t.TempDir(), "astonish-upload-abc123")
+	for _, d := range []string{".upload-abc123", "notes.txt.claim-abc123", "other.txt.claim-zzz", "keep"} {
+		if err := os.MkdirAll(filepath.Join(up, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(up, ".upload-abc123", "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/sh", "-c", botUploadCleanupScript(ws, tmp)).CombinedOutput(); err != nil {
+		t.Fatalf("cleanup: %v %s", err, out)
+	}
+	var left []string
+	entries, _ := os.ReadDir(up)
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if strings.Join(left, ",") != "keep,other.txt.claim-zzz" {
+		t.Fatalf("left %v", left)
+	}
+	if _, err := os.Stat(tmp); err == nil {
+		t.Fatal("temp file left")
 	}
 }

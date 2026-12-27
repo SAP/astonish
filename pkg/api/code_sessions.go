@@ -942,60 +942,48 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 // kernel during resolution: openat2(2) relative to the workspace directory
 // with RESOLVE_BENEATH (no step may leave it, also when a directory on the
 // path is moved meanwhile), RESOLVE_NO_SYMLINKS and RESOLVE_NO_MAGICLINKS,
-// and O_NONBLOCK so a FIFO or device never blocks the open. Kernels without
-// openat2 (before 5.6) fall back to a component-by-component O_NOFOLLOW
-// walk. fstat on the opened descriptor then requires a regular file. It
-// prints the size on the first line and sends exactly that many bytes from
-// that descriptor (a file that grows is cut at the size; one replaced after
-// the open is not mixed in). Exit 3 = outside the workspace or a symlink in
-// the way, 4 = missing or not a regular file.
+// and O_NONBLOCK so a FIFO or device never blocks the open. There is no
+// weaker fallback: where openat2 is unavailable (kernel before 5.6, or a
+// policy that rejects it) the download is refused (exit 7) rather than
+// resolved by a walk that a concurrent move could escape. fstat on the
+// opened descriptor then requires a regular file. It prints the size on the
+// first line and sends exactly that many bytes from that descriptor (a file
+// that grows is cut at the size; one replaced after the open is not mixed
+// in). Exit 3 = outside the workspace or a symlink in the way, 4 = missing
+// or not a regular file, 7 = no kernel-confined open.
 const codeDownloadPy = `import ctypes, errno, os, stat, sys
 ws, rel = sys.argv[1], sys.argv[2]
 parts = [p for p in rel.split("/") if p not in ("", ".")]
 if not parts or ".." in parts:
     sys.exit(3)
+if not sys.platform.startswith("linux"):
+    sys.exit(7)
 CLO = getattr(os, "O_CLOEXEC", 0)
 try:
     # The workspace root is server configuration (it may itself be a
-    # symlink); everything below it is resolved without following links.
+    # symlink); everything below it is resolved by the kernel, beneath it.
     d = os.open(ws, os.O_RDONLY | os.O_DIRECTORY | CLO)
 except OSError:
     sys.exit(3)
-def walk():
-    F = os.O_RDONLY | os.O_NOFOLLOW | CLO
-    cur = d
-    for p in parts[:-1]:
-        n = os.open(p, F | os.O_DIRECTORY, dir_fd=cur)
-        if cur != d:
-            os.close(cur)
-        cur = n
-    return os.open(parts[-1], F | os.O_NONBLOCK, dir_fd=cur)
 class OpenHow(ctypes.Structure):
     _fields_ = [("flags", ctypes.c_uint64), ("mode", ctypes.c_uint64), ("resolve", ctypes.c_uint64)]
 RESOLVE = 0x08 | 0x04 | 0x02  # BENEATH | NO_SYMLINKS | NO_MAGICLINKS
-fd, err = -1, errno.ENOSYS
-if sys.platform.startswith("linux"):
+try:
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    how = OpenHow(os.O_RDONLY | os.O_NONBLOCK | CLO, 0, RESOLVE)
     # openat2 is syscall 437 on every Linux architecture.
-    try:
-        libc = ctypes.CDLL(None, use_errno=True)
-        libc.syscall.restype = ctypes.c_long
-        how = OpenHow(os.O_RDONLY | os.O_NONBLOCK | CLO, 0, RESOLVE)
-        fd = libc.syscall(ctypes.c_long(437), d, "/".join(parts).encode(), ctypes.byref(how), ctypes.c_size_t(ctypes.sizeof(how)))
-        err = ctypes.get_errno() if fd < 0 else 0
-    except OSError:
-        fd, err = -1, errno.ENOSYS
+    fd = libc.syscall(ctypes.c_long(437), d, "/".join(parts).encode(), ctypes.byref(how), ctypes.c_size_t(ctypes.sizeof(how)))
+    err = ctypes.get_errno() if fd < 0 else 0
+except OSError:
+    fd, err = -1, errno.ENOSYS
 if fd < 0:
-    if err in (errno.ENOSYS, errno.EPERM):
-        try:
-            fd = walk()
-        except FileNotFoundError:
-            sys.exit(4)
-        except OSError:
-            sys.exit(3)
-    elif err == errno.ENOENT:
+    if err in (errno.ENOSYS, errno.EPERM, errno.E2BIG, errno.EINVAL):
+        sys.stderr.write("astonish-download: openat2 unavailable (errno %d); refusing an unconfined open\n" % err)
+        sys.exit(7)
+    if err == errno.ENOENT:
         sys.exit(4)
-    else:
-        sys.exit(3)  # EXDEV (escape), ELOOP (symlink), ENOTDIR, EACCES...
+    sys.exit(3)  # EXDEV (escape), ELOOP (symlink), ENOTDIR, EACCES...
 st = os.fstat(fd)
 if not stat.S_ISREG(st.st_mode):
     sys.exit(4)

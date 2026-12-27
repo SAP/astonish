@@ -160,11 +160,34 @@ except Exception as e:
 // bytes actually written exceed botUnzipMaxBytes in total (declared sizes can
 // lie), so the limit does not depend on ulimit or the shell's block size.
 func botUploadScript(workspace, tmp, name string, extract bool) string {
+	return botUploadScriptID(workspace, tmp, name, extract, botUploadID(tmp))
+}
+
+// botUploadID is the id an upload's staging folder and claims are named
+// after (the temp file's uuid), so request cleanup can find them.
+func botUploadID(tmp string) string {
+	id := strings.TrimPrefix(path.Base(tmp), "astonish-upload-")
+	if id == "" || id == path.Base(tmp) {
+		// Not a server temp name: never share an id between uploads.
+		id = uuid.NewString()
+	}
+	return id
+}
+
+// botUploadCleanupScript removes what an interrupted upload left: the temp
+// file, its staging folder and any claim folders it holds.
+func botUploadCleanupScript(workspace, tmp string) string {
+	id := botUploadID(tmp)
+	return fmt.Sprintf(`rm -f -- %s; U=%s; rm -rf -- "$U/.upload-%s"; for c in "$U"/*.claim-%s; do [ -d "$c" ] && rmdir -- "$c"; done; exit 0`,
+		shellQuote(tmp), shellQuote(workspace+"/"+BotUploadsDir), id, id)
+}
+
+func botUploadScriptID(workspace, tmp, name string, extract bool, id string) string {
 	x := "0"
 	if extract {
 		x = "1"
 	}
-	return "PYX=" + shellQuote(botUnzipPy) + "\n" + fmt.Sprintf(`W=%s; T=%s; N=%s; X=%s; L=%d; M=%d
+	return "PYX=" + shellQuote(botUnzipPy) + "\nI=" + shellQuote(id) + "\n" + fmt.Sprintf(`W=%s; T=%s; N=%s; X=%s; L=%d; M=%d
 U="$W/%s"
 mkdir -p "$U" || exit 4
 case "$N" in
@@ -178,20 +201,28 @@ esac
 # a no-replace hard link (ln fails when the name exists, of any type) and the
 # claim removed.
 # The pushed temp file may be on another filesystem: it is first moved into
-# a private staging folder inside the uploads folder, so the link is local.
-STG=$(mktemp -d "$U/.upload.XXXXXX") || exit 5
+# this upload's own staging folder inside the uploads folder (named after
+# the upload id, so the server can remove it if the request is cut off), so
+# the link is local. Permissions are set on the staged file, never on a
+# published path.
+STG="$U/.upload-$I"
+mkdir -- "$STG" || exit 5
 mv -f -- "$T" "$STG/f" || { rm -rf -- "$STG"; exit 5; }
+chmod 0644 -- "$STG/f" 2>/dev/null
 D="$U/$N"; i=2
 while :; do
-  if [ ! -e "$D" ] && [ ! -L "$D" ] && mkdir -- "$D.claim" 2>/dev/null; then
-    if ln -- "$STG/f" "$D" 2>/dev/null; then rmdir -- "$D.claim"; break; fi
-    rmdir -- "$D.claim"
+  # The claim (mkdir, never opens what is there) coordinates publishers;
+  # the link itself is exact-destination and no-replace (ln -T fails on any
+  # existing path, a folder included), so even a writer that ignores the
+  # claim can never get the upload published inside something else.
+  if [ ! -e "$D" ] && [ ! -L "$D" ] && mkdir -- "$D.claim-$I" 2>/dev/null; then
+    if ln -T -- "$STG/f" "$D" 2>/dev/null; then rmdir -- "$D.claim-$I"; break; fi
+    rmdir -- "$D.claim-$I"
   fi
   [ "$i" -le 1000 ] || { rm -rf -- "$STG"; exit 5; }
   D="$U/$base ($i)$ext"; i=$((i+1))
 done
 rm -rf -- "$STG"
-chmod 0644 -- "$D" 2>/dev/null
 E=""; C=0; ERR=""
 if [ "$X" = 1 ]; then
   # Claim the extraction folder atomically (mkdir fails when anything is
@@ -379,7 +410,7 @@ func botStoreUpload(ctx context.Context, pool sandbox.ToolNodePool, sessionID, n
 	}
 	tmp := "/tmp/astonish-upload-" + uuid.NewString()
 	cleanup := func() {
-		_, _ = backend.Exec(context.WithoutCancel(ctx), sessionID, sandbox.ExecSpec{Command: []string{"rm", "-f", "--", tmp}})
+		_, _ = backend.Exec(context.WithoutCancel(ctx), sessionID, sandbox.ExecSpec{Command: []string{"/bin/sh", "-c", botUploadCleanupScript(ws, tmp)}})
 	}
 	if err := backend.PushFile(ctx, sessionID, tmp, body, 0o644); err != nil {
 		cleanup() // a partial push may have left the temp file

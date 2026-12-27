@@ -47,8 +47,11 @@ export interface BotCompute {
 
 type HandoffApi = {
   list: (botId: string) => Promise<BotHandoff[] | BotHandoffsState>
-  finish: (botId: string, handoff: Pick<BotHandoff, 'id' | 'sessionId'>) => Promise<void>
+  finish: (botId: string, handoff: Pick<BotHandoff, 'id' | 'sessionId'>, opts?: { signal?: AbortSignal }) => Promise<void>
 }
+/** Done gives up (and the list is re-read) after this long. */
+export const BOT_HANDOFF_DONE_TIMEOUT_MS = 15_000
+
 const DEFAULT_API: HandoffApi = { list: listBotHandoffsState, finish: finishBotHandoff }
 
 /**
@@ -129,13 +132,19 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
     // owns it, and a reply to one started before is dropped.
     const doneToken = ++owner.current
     busy.current = true
+    // Done has a deadline: a stalled request is aborted, so it never holds
+    // the polling slot; the refresh below then shows the real state.
+    const abort = new AbortController()
+    const timer = window.setTimeout(() => abort.abort(), BOT_HANDOFF_DONE_TIMEOUT_MS)
     try {
-      await api.finish(botId, { id: target, sessionId: request.sessionId })
+      await api.finish(botId, { id: target, sessionId: request.sessionId }, { signal: abort.signal })
       finished.current.add(target)
       setHandoffs(list => list.filter(h => h.id !== target))
     } catch (err) {
-      setFailure({ id: target, message: err instanceof Error ? err.message : String(err) })
+      const message = abort.signal.aborted ? 'The server did not answer in time; check whether the step is still shown.' : err instanceof Error ? err.message : String(err)
+      setFailure({ id: target, message })
     } finally {
+      window.clearTimeout(timer)
       setFinishing(cur => (cur === target ? null : cur))
       // Read the state after Done, unless something newer already owns
       // the slot.

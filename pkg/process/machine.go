@@ -513,7 +513,9 @@ func (r *Run) Resume() error {
 
 // WaitUser parks a running run until the user replies to the Orchestrator.
 func (r *Run) WaitUser() error {
-	if r.Status != RunRunning {
+	if r.Status != RunRunning || len(r.RunningHandoffs()) > 0 {
+		// A run with a Running handoff never parks: a waiting run is not
+		// recovered, so that attempt would be stranded.
 		return ErrInvalidTransition
 	}
 	r.Status = RunWaitingUser
@@ -562,6 +564,12 @@ func (r *Run) RevertReopen(epoch int, now time.Time) error {
 // board is closed goes back to delivered, anything else waits for the user.
 func (r *Run) Rest(now time.Time) {
 	if !r.Status.Open() {
+		return
+	}
+	if r.Status == RunRunning && len(r.RunningHandoffs()) > 0 {
+		// Never rests while a handoff is Running (its completion write may
+		// have failed): the run stays Running so its driver, or the recovery
+		// sweep, resolves the attempt. A waiting run is not recovered.
 		return
 	}
 	if r.Delivered && r.OpenItems() == 0 && len(r.PendingHandoffs()) == 0 && !r.DeliverRequested {

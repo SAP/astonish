@@ -81,6 +81,12 @@ type codeTurnSpec struct {
 	AppName string
 	// ToolGroups restricts a role turn's tools (pack role tool_groups).
 	ToolGroups []string
+	// Stop, when set, ends the turn: its runner is stopped when Stop is
+	// done, also when the runner registers after that.
+	Stop context.Context
+	// Admit, when set, is asked right after the runner is registered (where
+	// pause/delete stop scans find it); false stops the runner at once.
+	Admit func() bool
 }
 
 type codeTurnResult struct {
@@ -222,10 +228,25 @@ func runCodeTurn(tc codeTurnContext, spec codeTurnSpec) codeTurnResult {
 		}
 		defer release()
 	}
+	var stopAfter func() bool
+	defer func() {
+		if stopAfter != nil {
+			stopAfter()
+		}
+	}()
 	ctx = withCodeTurnObserver(ctx, func(r *ChatRunner) {
 		mu.Lock()
 		runner = r
 		mu.Unlock()
+		// The runner is registered now: a stop that lands from here on finds
+		// it in the registry. One that landed before shows in the admission
+		// check or the attempt context, and stops it here.
+		if spec.Stop != nil {
+			stopAfter = context.AfterFunc(spec.Stop, r.Stop)
+		}
+		if spec.Admit != nil && !spec.Admit() {
+			r.Stop()
+		}
 		if codeTurnObserverHook != nil {
 			codeTurnObserverHook(r)
 		}

@@ -390,7 +390,12 @@ func (t *Team) startHandoff(ctx context.Context, id string, results chan<- strin
 func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt, epoch int, msg string) {
 	h := run.Handoff(id)
 	role := run.Pack.Role(h.Role)
-	turnCtx, cancelTurn := context.WithCancel(ctx)
+	turnCtx, cancelCtx := context.WithCancel(ctx)
+	// stopCtx ends only when this turn is stopped (or has ended), not when
+	// the driver's pass ends: the host stops the turn's runner when it is
+	// cancelled, also when that runner registers after the cancel.
+	stopCtx, cancelStop := context.WithCancel(context.WithoutCancel(ctx))
+	cancelTurn := func() { cancelCtx(); cancelStop() }
 	defer cancelTurn()
 	var stopped atomic.Bool
 	finish := func(reason string, usage process.Usage, rep *process.Report) {
@@ -416,7 +421,10 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 	// Admission fence: a pause, cancel or other epoch change that landed
 	// after this handoff was marked running (and after the canceller
 	// snapshotted the registered runners) must not start the turn.
-	if !t.admitted(ctx, id, attempt, epoch) {
+	if ok, err := t.admission(ctx, id, attempt, epoch); err != nil {
+		t.failUnreadable(ctx, id, h.Role, attempt, epoch, "the run state could not be read: "+err.Error())
+		return
+	} else if !ok {
 		return
 	}
 	work := ""
@@ -454,7 +462,10 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 	}
 	// Fence again right before the turn: opening the session can take a
 	// while, and a canceller's runner snapshot may already be taken.
-	if !t.admitted(ctx, id, attempt, epoch) {
+	if ok, err := t.admission(ctx, id, attempt, epoch); err != nil {
+		t.failUnreadable(ctx, id, h.Role, attempt, epoch, "the run state could not be read: "+err.Error())
+		return
+	} else if !ok {
 		return
 	}
 	go t.watchRole(turnCtx, id, attempt, epoch, sid, cancelTurn, &stopped)
@@ -473,10 +484,16 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 		finish(reason, process.Usage{}, rep)
 		return
 	}
-	turn := t.Host.RunTurn(ctx, TurnSpec{
+	turn := t.Host.RunTurn(stopCtx, TurnSpec{
 		SessionID: sid, MainSessionID: t.MainID, Role: h.Role, Handoff: id, Attempt: attempt,
 		Message: msg, SystemContext: t.Prompts.RoleSystemContext(run, role), Model: role.Model,
 		ToolGroups: append([]string(nil), role.ToolGroups...),
+		// Final fence at runner registration. A read error admits: the
+		// watcher keeps checking and stops the turn if the run moved on.
+		Admit: func() bool {
+			ok, err := t.admission(ctx, id, attempt, epoch)
+			return ok || err != nil
+		},
 	})
 	reason := ""
 	if turn.Err != nil {
@@ -500,13 +517,13 @@ func (t *Team) watchRole(ctx context.Context, id string, attempt, epoch int, sid
 		case <-poll.C:
 		}
 		cur, err := t.load(ctx)
-		if err != nil || cur == nil {
-			continue
+		if err != nil {
+			continue // a transient read error: check again next tick
 		}
-		if cur.Epoch != epoch {
-			// Paused, cancelled or otherwise moved on: this turn's result
-			// would be discarded, so stop it now (a turn that started after
-			// the canceller stopped the registered runners included).
+		if cur == nil || cur.Epoch != epoch {
+			// Deleted, paused, cancelled or otherwise moved on: this turn's
+			// result would be discarded, so stop it now (a turn that started
+			// after the canceller stopped the registered runners included).
 			cancelTurn()
 			t.Host.StopTurn(sid)
 			return
@@ -531,18 +548,66 @@ func (t *Team) watchRole(ctx context.Context, id string, attempt, epoch int, sid
 	}
 }
 
-// admitted reports whether a role turn may still start: the run is in the
+// admission reports whether a role turn may still start: the run is in the
 // epoch the handoff started in (Pause, Cancel, Interrupt, Fail and Resume
 // all move the epoch) and the attempt is still running. A turn that is not
-// admitted leaves the handoff as the new state left it.
-func (t *Team) admitted(ctx context.Context, id string, attempt, epoch int) bool {
-	run, err := t.load(context.WithoutCancel(ctx))
-	if err != nil || run == nil || run.Epoch != epoch {
-		return false
+// admitted leaves the handoff as the new state left it. A failed read is
+// not a verdict: it is retried, and an error is returned only when the
+// state stays unreadable, so the caller resolves the attempt instead of
+// leaving it running without a turn.
+func (t *Team) admission(ctx context.Context, id string, attempt, epoch int) (bool, error) {
+	ctx = context.WithoutCancel(ctx)
+	var err error
+	for i := 0; i < admissionReads; i++ {
+		if i > 0 {
+			time.Sleep(admissionBackoff << (i - 1))
+		}
+		var run *process.Run
+		run, err = t.load(ctx)
+		if err != nil {
+			continue
+		}
+		if run == nil || run.Epoch != epoch {
+			return false, nil
+		}
+		h := run.Handoff(id)
+		return h != nil && h.Status == process.HandoffRunning && h.Attempt == attempt, nil
 	}
-	h := run.Handoff(id)
-	return h != nil && h.Status == process.HandoffRunning && h.Attempt == attempt
+	return false, err
 }
+
+// failUnreadable fails an attempt whose admission could not be read. The
+// store was failing, so the write is retried (with backoff, about a
+// minute) until the attempt is no longer this running attempt. If the
+// store stays down that long, the handoff is left Running for the recovery
+// sweep, which restarts a running handoff whose driver is gone.
+func (t *Team) failUnreadable(ctx context.Context, id string, roleID process.RoleID, attempt, epoch int, reason string) {
+	ctx = context.WithoutCancel(ctx)
+	wait := admissionBackoff
+	for i := 0; i < 12; i++ {
+		if t.shuttingDown() {
+			return
+		}
+		t.finishHandoff(ctx, id, roleID, attempt, epoch, reason, process.Usage{}, nil)
+		if run, err := t.load(ctx); err == nil {
+			if run == nil {
+				return
+			}
+			if h := run.Handoff(id); h == nil || h.Status != process.HandoffRunning || h.Attempt != attempt {
+				return
+			}
+		}
+		time.Sleep(wait)
+		wait = min(wait*2, 10*time.Second)
+	}
+	slog.Error(t.tag()+": attempt left for recovery: the run state stays unreadable", "session", t.MainID, "handoff", id, "attempt", attempt)
+}
+
+// admissionReads and admissionBackoff bound the retries of an admission
+// read (about 1.5 s in total).
+const admissionReads = 5
+
+var admissionBackoff = 100 * time.Millisecond
 
 // stopRequested reports whether the Orchestrator asked to interrupt this
 // attempt.

@@ -67,6 +67,13 @@ type TurnSpec struct {
 	Model         string
 	// ToolGroups restricts a role turn's tools (empty: adapter defaults).
 	ToolGroups []string
+	// Admit, when set, is called by the host right after the turn's runner
+	// is registered (where stop scans find it). A false answer stops the
+	// runner at once. Checking after registration closes the window
+	// between the driver's last admission check and registration: a pause
+	// either commits before this check (the turn stops here) or after it
+	// (its stop scan sees the registered runner).
+	Admit func() bool
 }
 
 // TurnResult is the outcome of a turn.

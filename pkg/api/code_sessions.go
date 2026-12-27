@@ -938,12 +938,19 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 	respondJSON(w, http.StatusOK, map[string]any{"path": rel, "entries": parseCodeFileListing(string(res.Stdout), rel)})
 }
 
-// codeDownloadScript opens the confined file once (fd 3), prints its size
-// on the first line, then sends exactly that many bytes from the same open
-// file: a file replaced after the open is not mixed in, and one that grows
-// is cut at the announced size so the stream ends with the command.
+// codeDownloadScript opens the file once (fd 3) and enforces confinement
+// on the open descriptor, not only on the path checked before: the real
+// path of the opened file (/proc/$$/fd/3) must still be a regular file
+// inside the workspace ($W, from codeConfinedPathScript). A path swapped
+// for a symlink or moved after the pathname check is refused. It then
+// prints the size on the first line and sends exactly that many bytes from
+// the same descriptor: a file replaced after the open is not mixed in, and
+// one that grows is cut at the announced size.
 // Exit 3 = outside the workspace, 4 = not a regular file.
-const codeDownloadScript = `test -f "$P" || exit 4; exec 3< "$P" || exit 4; S=$(stat -L -c %s /dev/fd/3) || exit 4; printf '%s\n' "$S"; exec head -c "$S" <&3`
+const codeDownloadScript = `test -f "$P" || exit 4; exec 3< "$P" || exit 4; ` +
+	`R=$(readlink -e "/proc/$$/fd/3") || exit 4; case "$R" in "$W"/*) ;; *) exit 3;; esac; ` +
+	`[ -f "/proc/$$/fd/3" ] || exit 4; S=$(stat -L -c %s "/proc/$$/fd/3") || exit 4; ` +
+	`printf '%s\n' "$S"; exec head -c "$S" <&3`
 
 // codeDownloadHeaderMax bounds the size line read before the body.
 const codeDownloadHeaderMax = 32
@@ -971,15 +978,24 @@ func codeStreamWorkspaceFile(ctx context.Context, w http.ResponseWriter, backend
 	}
 	defer stream.Close()
 	br := bufio.NewReaderSize(io.LimitReader(stream, 1<<40), 64<<10)
-	size, ok := codeReadDownloadSize(br)
-	if !ok {
+	size, framing := codeReadDownloadSize(br)
+	switch framing {
+	case codeDownloadEmpty:
+		// The command wrote nothing and ended: a missing or refused file
+		// (exit 3/4). Its status may still be in flight (OpenShell), so it
+		// is collected before anything is cancelled, bounded by a deadline.
+		code, waitErr := codeWaitWithin(stream, codeDownloadExitWait)
 		cancelAndClose(cancel, stream)
-		code, waitErr := stream.Wait()
 		if waitErr == nil && (code == 3 || code == 4) {
 			respondError(w, http.StatusNotFound, "file not found")
 			return
 		}
 		slog.Warn("workspace file download", "session", sessionID, "exit", code, "error", waitErr, "stderr", strings.TrimSpace(stderr.String()))
+		respondError(w, http.StatusBadGateway, "Could not read the file; try again")
+		return
+	case codeDownloadMalformed:
+		cancelAndClose(cancel, stream)
+		slog.Warn("workspace file download: malformed size line", "session", sessionID, "stderr", strings.TrimSpace(stderr.String()))
 		respondError(w, http.StatusBadGateway, "Could not read the file; try again")
 		return
 	}
@@ -996,27 +1012,62 @@ func codeStreamWorkspaceFile(ctx context.Context, w http.ResponseWriter, backend
 		slog.Warn("workspace file download interrupted", "session", sessionID, "sent", n, "size", size, "error", copyErr, "stderr", strings.TrimSpace(stderr.String()))
 		panic(http.ErrAbortHandler)
 	}
-	if code, waitErr := stream.Wait(); waitErr != nil || code != 0 {
+	if code, waitErr := codeWaitWithin(stream, codeDownloadExitWait); waitErr != nil || code != 0 {
 		// Every byte was sent; the exit is only logged.
 		slog.Warn("workspace file download exit", "session", sessionID, "exit", code, "error", waitErr)
 	}
 }
 
+// codeDownloadFraming is how the size line of a download ended.
+type codeDownloadFraming int
+
+const (
+	codeDownloadOK        codeDownloadFraming = iota
+	codeDownloadEmpty                         // clean EOF before any byte
+	codeDownloadMalformed                     // bytes that are not a size line
+)
+
+// codeDownloadExitWait bounds collecting the exit status of a download
+// that wrote nothing.
+var codeDownloadExitWait = 10 * time.Second
+
 // codeReadDownloadSize reads the size line written by codeDownloadScript.
-func codeReadDownloadSize(br *bufio.Reader) (int64, bool) {
+func codeReadDownloadSize(br *bufio.Reader) (int64, codeDownloadFraming) {
 	var line []byte
 	for len(line) <= codeDownloadHeaderMax {
 		c, err := br.ReadByte()
 		if err != nil {
-			return 0, false
+			if len(line) == 0 && errors.Is(err, io.EOF) {
+				return 0, codeDownloadEmpty
+			}
+			return 0, codeDownloadMalformed
 		}
 		if c == '\n' {
 			size, err := strconv.ParseInt(strings.TrimSpace(string(line)), 10, 64)
-			return size, err == nil && size >= 0
+			if err != nil || size < 0 {
+				return 0, codeDownloadMalformed
+			}
+			return size, codeDownloadOK
 		}
 		line = append(line, c)
 	}
-	return 0, false
+	return 0, codeDownloadMalformed
+}
+
+// codeWaitWithin waits for the stream's exit status for at most d.
+func codeWaitWithin(stream sandbox.ExecStream, d time.Duration) (int, error) {
+	type res struct {
+		code int
+		err  error
+	}
+	ch := make(chan res, 1)
+	go func() { c, err := stream.Wait(); ch <- res{c, err} }()
+	select {
+	case r := <-ch:
+		return r.code, r.err
+	case <-time.After(d):
+		return -1, fmt.Errorf("exit status not received within %s", d)
+	}
 }
 
 // cancelAndClose ends an exec stream now: the context first (unblocks a

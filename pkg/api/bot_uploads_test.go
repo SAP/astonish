@@ -320,10 +320,20 @@ func TestBotFileUploadPushFailureCleansUp(t *testing.T) {
 
 // TestBotUploadScriptInstallsSkills covers a zip that carries a skill: the
 // folder holding SKILL.md becomes skills/<frontmatter name>/ in the workspace.
+// requireGNUMv skips on hosts whose mv has no -T (macOS BSD mv); the Bot's
+// Linux container has GNU coreutils.
+func requireGNUMv(t *testing.T) {
+	t.Helper()
+	if err := exec.Command("sh", "-c", "d=$(mktemp -d) && mkdir \"$d/a\" \"$d/b\" && mv -T -- \"$d/a\" \"$d/b\"; r=$?; rm -rf \"$d\"; exit $r").Run(); err != nil {
+		t.Skip("mv -T (GNU coreutils, as in the Bot's container) is not available")
+	}
+}
+
 func TestBotUploadScriptInstallsSkills(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}
+	requireGNUMv(t)
 	ws := t.TempDir()
 	data := testZip(t, map[string]string{
 		"cinematic-explainer/SKILL.md":               "---\nname: cinematic-explainer\ndescription: Rafael's workflow\n---\n# Body\n",
@@ -371,9 +381,7 @@ func TestBotUploadConcurrentSkillInstallOneWins(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}
-	if err := exec.Command("sh", "-c", "d=$(mktemp -d) && mkdir \"$d/a\" \"$d/b\" && mv -T -- \"$d/a\" \"$d/b\"; r=$?; rm -rf \"$d\"; exit $r").Run(); err != nil {
-		t.Skip("mv -T (GNU coreutils, as in the Bot's container) is not available")
-	}
+	requireGNUMv(t)
 	ws := t.TempDir()
 	data := testZip(t, map[string]string{"race/SKILL.md": "---\nname: race\n---\n", "race/ref.md": "r"})
 	const n = 6

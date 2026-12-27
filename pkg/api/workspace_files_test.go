@@ -2,9 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,7 +123,7 @@ func TestWorkspaceFileDownload(t *testing.T) {
 	if w.Header().Get("Content-Type") != "application/octet-stream" || w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Content-Length") != strconv.Itoa(len(zipBytes)) {
 		t.Fatalf("headers %v", w.Header())
 	}
-	for _, want := range []string{"realpath -e", "'/root/workspace/outputs/report final.zip'", `exec 3< "$P"`, "/dev/fd/3", `exec head -c "$S" <&3`} {
+	for _, want := range []string{"realpath -e", "'/root/workspace/outputs/report final.zip'", `exec 3< "$P"`, `readlink -e "/proc/$$/fd/3"`, `exec head -c "$S" <&3`} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("script %q missing %q", script, want)
 		}
@@ -154,6 +158,101 @@ func TestWorkspaceFileDownloadAbortsTruncatedStream(t *testing.T) {
 	}()
 	botDownloadRequest(t, "outputs/big.bin", func(string) *fileStream { fs = newFileStream("100\nonly part", 1); return fs })
 	t.Fatal("the handler returned normally")
+}
+
+// lateExitStream writes nothing, then reports its exit status only after a
+// delay; Close before that discards the status (as an OpenShell stream whose
+// exit event is still in flight when it is cancelled).
+type lateExitStream struct {
+	code   int
+	delay  time.Duration
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (s *lateExitStream) Read([]byte) (int, error)    { return 0, io.EOF }
+func (s *lateExitStream) Write(p []byte) (int, error) { return len(p), nil }
+func (s *lateExitStream) Resize(int, int) error       { return nil }
+func (s *lateExitStream) Close() error                { s.once.Do(func() { close(s.closed) }); return nil }
+func (s *lateExitStream) Wait() (int, error) {
+	select {
+	case <-time.After(s.delay):
+		return s.code, nil
+	case <-s.closed:
+		return -1, errors.New("stream closed before the exit status arrived")
+	}
+}
+
+// TestWorkspaceFileDownloadMissingWaitsForExit: a missing file produces no
+// output and a clean EOF; its exit status (still in flight) is collected
+// before the stream is cancelled, so the answer is 404, not 502. Bytes that
+// are not a size line are a 502.
+func TestWorkspaceFileDownloadMissingWaitsForExit(t *testing.T) {
+	backend := mock.New()
+	backend.SeedSession(&sandbox.Session{SessionID: "s", State: sandbox.SessionStateRunning})
+	backend.ExecStreamingFn = func(string, sandbox.ExecStreamSpec) (sandbox.ExecStream, error) {
+		return &lateExitStream{code: 4, delay: 50 * time.Millisecond, closed: make(chan struct{})}, nil
+	}
+	w := httptest.NewRecorder()
+	codeStreamWorkspaceFile(context.Background(), w, backend, "s", "/root/workspace", "/root/workspace/gone", "gone")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("missing file: %d %s, want 404", w.Code, w.Body.String())
+	}
+	backend.ExecStreamingFn = func(string, sandbox.ExecStreamSpec) (sandbox.ExecStream, error) {
+		return newFileStream("not-a-size", 0), nil
+	}
+	w = httptest.NewRecorder()
+	codeStreamWorkspaceFile(context.Background(), w, backend, "s", "/root/workspace", "/root/workspace/x", "x")
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("malformed framing: %d, want 502", w.Code)
+	}
+}
+
+// TestCodeDownloadScriptConfinesOpenedFile runs the real download script:
+// a regular file streams with its size line; a file that is a symlink out of
+// the workspace by the time it is opened is refused on the opened
+// descriptor (exit 3), even when the path check before it passed.
+func TestCodeDownloadScriptConfinesOpenedFile(t *testing.T) {
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skip("needs /proc (Linux), as in the Bot's container")
+	}
+	if err := exec.Command("realpath", "-e", "/").Run(); err != nil {
+		t.Skip("realpath -e is not available")
+	}
+	root := t.TempDir()
+	ws := filepath.Join(root, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "secret"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(script string) (string, int) {
+		out, err := exec.Command("sh", "-c", script).Output()
+		code := 0
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			code = exit.ExitCode()
+		}
+		return string(out), code
+	}
+	if out, code := run(codeConfinedPathScript(ws, filepath.Join(ws, "a.txt"), codeDownloadScript)); code != 0 || out != "5\nhello" {
+		t.Fatalf("download = %q exit %d", out, code)
+	}
+	// The path check passes on a.txt, then (as a concurrent swap would) the
+	// script opens a symlink out of the workspace: the descriptor check
+	// refuses it.
+	if err := os.Symlink(filepath.Join(root, "secret"), filepath.Join(ws, "swap")); err != nil {
+		t.Fatal(err)
+	}
+	swapped := strings.Replace(codeDownloadScript, `exec 3< "$P"`, `P="$W/swap"; exec 3< "$P"`, 1)
+	out, code := run(codeConfinedPathScript(ws, filepath.Join(ws, "a.txt"), swapped))
+	if code != 3 || strings.Contains(out, "secret") {
+		t.Fatalf("swapped open: %q exit %d, want exit 3 and no bytes", out, code)
+	}
 }
 
 // failingWriter is a ResponseWriter whose body writes fail (client gone).

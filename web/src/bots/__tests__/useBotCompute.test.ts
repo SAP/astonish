@@ -73,4 +73,34 @@ describe('useBotCompute', () => {
     await waitFor(() => expect(result.current.request?.id).toBe('h2'))
     expect(result.current.request?.reason).toBe('Solve the CAPTCHA')
   })
+
+  it('a poll that started before Done and answers after it does not bring the card back', async () => {
+    let resolveSlow: (v: BotHandoff[]) => void = () => {}
+    const api = {
+      list: vi.fn().mockResolvedValue([handoff('role-sess', 'Log in', 'h1')]),
+      finish: vi.fn().mockResolvedValue(undefined),
+    }
+    const { result, rerender } = renderHook(({ m }) => useBotCompute('b1', m, null, false, true, api), { initialProps: { m: [] as ChatMsg[] } })
+    await waitFor(() => expect(result.current.request?.id).toBe('h1'))
+    // New browser activity starts a poll that is slow (it read h1 before Done).
+    api.list.mockImplementationOnce(() => new Promise<BotHandoff[]>(res => { resolveSlow = res }))
+    rerender({ m: [call('browser_snapshot')] })
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2))
+    api.list.mockResolvedValue([])
+    await act(async () => { await result.current.finish() })
+    expect(result.current.request).toBeNull()
+    await act(async () => { resolveSlow([handoff('role-sess', 'Log in', 'h1')]) })
+    expect(result.current.request).toBeNull()
+  })
+
+  it('pending and error state belong to the card they were for', async () => {
+    const api = { list: vi.fn().mockResolvedValue([handoff('role-sess', 'Log in', 'h1')]), finish: vi.fn().mockRejectedValue(new Error('browser handoff not found')) }
+    const { result } = renderHook(() => useBotCompute('b1', [], null, false, true, api))
+    await waitFor(() => expect(result.current.request?.id).toBe('h1'))
+    api.list.mockResolvedValue([handoff('role-sess', 'Solve the CAPTCHA', 'h2')])
+    await act(async () => { await result.current.finish() })
+    await waitFor(() => expect(result.current.request?.id).toBe('h2'))
+    expect(result.current.finishError).toBeNull()
+    expect(result.current.finishing).toBe(false)
+  })
 })

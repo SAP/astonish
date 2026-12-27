@@ -84,14 +84,19 @@ func (c codeTeam) EnsureRoleSession(_ context.Context, _ string, role *process.R
 	return c.e.roleSession(role, work, existing)
 }
 
-func (c codeTeam) RunTurn(_ context.Context, spec agentteam.TurnSpec) agentteam.TurnResult {
+func (c codeTeam) RunTurn(ctx context.Context, spec agentteam.TurnSpec) agentteam.TurnResult {
 	c.e.touch()
-	res := c.e.turn(codeTurnSpec{
+	cs := codeTurnSpec{
 		SessionID: spec.SessionID, MainSessionID: spec.MainSessionID, Role: spec.Role,
 		Handoff: spec.Handoff, Attempt: spec.Attempt, Message: spec.Message,
 		Kind: codeTurnNormal, SystemContext: spec.SystemContext, Model: spec.Model,
-		ToolGroups: spec.ToolGroups,
-	})
+		ToolGroups: spec.ToolGroups, Admit: spec.Admit,
+	}
+	if spec.Role != "" {
+		// A role turn's attempt context: cancelling it stops the runner.
+		cs.Stop = ctx
+	}
+	res := c.e.turn(cs)
 	err := res.Err
 	if errors.Is(err, errCodeTurnBusy) {
 		err = codeBusyErr{err}

@@ -3,6 +3,7 @@ package agentteam
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -430,5 +431,195 @@ func TestDriverPauseDuringRoleStartupNeverRunsTurn(t *testing.T) {
 	}
 	if got := s.run(t); got.Status != process.RunPaused {
 		t.Fatalf("status %s", got.Status)
+	}
+}
+
+// admitHost runs role turns like a host that registers the runner and then
+// asks spec.Admit; before admitting it lets the test change the run (the
+// window after the driver's last check and before registration).
+type admitHost struct {
+	*fakeHost
+	beforeRegister func()
+	ran            atomic.Int32
+	refused        atomic.Int32
+}
+
+func (h *admitHost) RunTurn(ctx context.Context, spec TurnSpec) TurnResult {
+	if spec.Role == "" {
+		return h.fakeHost.RunTurn(ctx, spec)
+	}
+	if h.beforeRegister != nil {
+		h.beforeRegister()
+	}
+	// The runner is registered here; the host asks the final fence.
+	if spec.Admit != nil && !spec.Admit() {
+		h.refused.Add(1)
+		return TurnResult{Err: context.Canceled}
+	}
+	h.ran.Add(1)
+	return doneReport(h.store, spec)
+}
+
+func oneHandoffRun(t *testing.T) (*memStore, context.Context) {
+	t.Helper()
+	s := &memStore{}
+	s.put(t, process.NewRun(twoRolePack(t), "r1", "write", "piece", nil, "f", time.Now()))
+	ctx := context.Background()
+	items, err := CreateItems(ctx, s, "m", []ItemArg{{Kind: "DRAFT", Title: "a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ref, err := Assign(ctx, s, "m", "writer", []string{items[0].ID}, "go"); err != nil || ref != nil {
+		t.Fatalf("assign: %v %v", err, ref)
+	}
+	return s, ctx
+}
+
+// TestDriverPauseBeforeRunnerRegistrationStopsTurn: a pause that lands
+// after the driver's last admission check but before the host registers
+// the runner is caught by the fence at registration.
+func TestDriverPauseBeforeRunnerRegistrationStopsTurn(t *testing.T) {
+	s, ctx := oneHandoffRun(t)
+	h := &admitHost{fakeHost: &fakeHost{store: s}}
+	h.beforeRegister = func() {
+		if _, err := Update(ctx, s, "m", func(cur *process.Run) (bool, error) { return cur.Pause() == nil, nil }); err != nil {
+			t.Error(err)
+		}
+	}
+	team := newTeam(s, h.fakeHost)
+	team.Host = h
+	done := make(chan struct{})
+	go func() { team.Drive(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("driver did not stop")
+	}
+	if h.ran.Load() != 0 || h.refused.Load() != 1 {
+		t.Fatalf("ran=%d refused=%d, want the registered runner refused", h.ran.Load(), h.refused.Load())
+	}
+	if got := s.run(t); got.Status != process.RunPaused {
+		t.Fatalf("status %s", got.Status)
+	}
+}
+
+// TestDriverStopsRoleTurnWhenRunDeleted: a role turn whose run record is
+// deleted is stopped by the watcher (a missing run is not "keep going").
+func TestDriverStopsRoleTurnWhenRunDeleted(t *testing.T) {
+	s, ctx := oneHandoffRun(t)
+	started := make(chan TurnSpec, 1)
+	h := &fakeHost{store: s}
+	h.role = func(spec TurnSpec) TurnResult {
+		started <- spec
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, ok := h.stopped.Load(spec.SessionID); ok {
+				return TurnResult{Err: context.Canceled}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return TurnResult{}
+	}
+	team := newTeam(s, h)
+	go team.Drive(ctx)
+	<-started
+	s.mu.Lock()
+	s.raw, s.rev = nil, s.rev+1 // the Bot was deleted
+	s.mu.Unlock()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := h.stopped.Load("s-writer"); ok {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("the role turn of a deleted run was not stopped")
+}
+
+// flakyStore fails Load a given number of times once armed; with failAll
+// every Load fails until the first CAS attempt after arming (the attempt
+// being resolved), which is let through.
+type flakyStore struct {
+	*memStore
+	fail    atomic.Int32
+	failAll atomic.Bool
+}
+
+func (f *flakyStore) Load(ctx context.Context, id string) (*process.Run, int64, error) {
+	if f.failAll.Load() {
+		return nil, 0, errTransient
+	}
+	if f.fail.Load() > 0 && f.fail.Add(-1) >= 0 {
+		return nil, 0, errTransient
+	}
+	return f.memStore.Load(ctx, id)
+}
+
+var errTransient = errors.New("transient store error")
+
+// armingHost arms the store's failures when the role session opens, i.e.
+// after Running was saved and before the admission check.
+type armingHost struct {
+	*fakeHost
+	arm func()
+}
+
+func (h *armingHost) EnsureRoleSession(ctx context.Context, main string, role *process.RoleSpec, work, existing string) (string, error) {
+	h.arm()
+	return h.fakeHost.EnsureRoleSession(ctx, main, role, work, existing)
+}
+
+// TestDriverAdmissionReadErrorNeverStrandsHandoff: a one-shot store read
+// error after Running was saved is retried and the turn runs; reads that
+// fail for every admission retry fail the attempt (recorded once the store
+// answers again) instead of leaving it Running with no runner.
+func TestDriverAdmissionReadErrorNeverStrandsHandoff(t *testing.T) {
+	old := admissionBackoff
+	admissionBackoff = time.Millisecond
+	t.Cleanup(func() { admissionBackoff = old })
+	for _, tc := range []struct {
+		name     string
+		failures int32
+		wantRan  bool
+	}{{"one-shot", 1, true}, {"every-retry", 0, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem, ctx := oneHandoffRun(t)
+			fs := &flakyStore{memStore: mem}
+			var ran atomic.Int32
+			fh := &fakeHost{store: mem}
+			fh.role = func(spec TurnSpec) TurnResult { ran.Add(1); return doneReport(mem, spec) }
+			var armed atomic.Bool
+			h := &armingHost{fakeHost: fh, arm: func() {
+				if armed.CompareAndSwap(false, true) {
+					if tc.wantRan {
+						fs.fail.Store(tc.failures)
+						return
+					}
+					// Unreadable for the whole admission window, then
+					// readable again so the failure can be recorded.
+					fs.failAll.Store(true)
+					time.AfterFunc(time.Duration(admissionReads)*admissionBackoff*8, func() { fs.failAll.Store(false) })
+				}
+			}}
+			team := newTeam(mem, fh)
+			team.Store, team.Host = fs, h
+			done := make(chan struct{})
+			go func() { team.Drive(ctx); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("driver did not finish")
+			}
+			hs := mem.run(t).Handoffs
+			if len(hs) != 1 || hs[0].Status == process.HandoffRunning {
+				t.Fatalf("handoff stranded: %+v", hs)
+			}
+			if tc.wantRan && ran.Load() != 1 {
+				t.Fatalf("turn did not run after a transient error (ran=%d, status %s)", ran.Load(), hs[0].Status)
+			}
+			if !tc.wantRan && (ran.Load() != 0 || hs[0].Status != process.HandoffFailed || !strings.Contains(hs[0].Error, "could not be read")) {
+				t.Fatalf("unreadable state: ran=%d status=%s error=%q, want failed", ran.Load(), hs[0].Status, hs[0].Error)
+			}
+		})
 	}
 }

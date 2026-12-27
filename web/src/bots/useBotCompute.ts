@@ -73,8 +73,20 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
   }, [activity, loading])
 
   const [handoffs, setHandoffs] = useState<BotHandoff[]>([])
+  // Each poll is numbered; only the newest one started applies, so a slow
+  // response from before a Done cannot bring the finished card back.
+  const pollSeq = useRef(0)
+  // Registrations the user finished: never shown again, even by a response
+  // that was already in flight (a replacement has a new id).
+  const finished = useRef(new Set<string>())
   const reload = useCallback(() => {
-    api.list(botId).then(setHandoffs).catch(() => { /* keep the last state; the next poll retries */ })
+    const seq = ++pollSeq.current
+    api.list(botId)
+      .then(list => {
+        if (seq !== pollSeq.current) return
+        setHandoffs(list.filter(h => !finished.current.has(h.id)))
+      })
+      .catch(() => { /* keep the last state; the next poll retries */ })
   }, [api, botId])
   // Read on open, on browser activity, and on a short poll while open.
   useEffect(() => {
@@ -90,22 +102,29 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
     () => (first ? { id: first.id, sessionId: first.sessionId, reason: first.reason || 'An agent needs you to continue in the browser.' } : null),
     [first],
   )
-  const [finishing, setFinishing] = useState(false)
-  const [finishError, setFinishError] = useState<string | null>(null)
+  // Pending and error state belong to one registration: a new card starts
+  // clean.
+  const [finishing, setFinishing] = useState<string | null>(null)
+  const [failure, setFailure] = useState<{ id: string; message: string } | null>(null)
   const finish = useCallback(async () => {
     if (!request) return
-    setFinishing(true)
-    setFinishError(null)
+    const target = request.id
+    setFinishing(target)
+    setFailure(null)
+    // A poll started before Done must not apply after it.
+    pollSeq.current++
     try {
-      await api.finish(botId, { id: request.id, sessionId: request.sessionId })
-      setHandoffs(list => list.filter(h => h.id !== request.id))
+      await api.finish(botId, { id: target, sessionId: request.sessionId })
+      finished.current.add(target)
+      setHandoffs(list => list.filter(h => h.id !== target))
     } catch (err) {
-      setFinishError(err instanceof Error ? err.message : String(err))
+      setFailure({ id: target, message: err instanceof Error ? err.message : String(err) })
     } finally {
-      setFinishing(false)
+      setFinishing(cur => (cur === target ? null : cur))
       reload()
     }
   }, [api, botId, request, reload])
+  const finishError = failure && request && failure.id === request.id ? failure.message : null
 
-  return { signal, request, finish, finishError, finishing }
+  return { signal, request, finish, finishError, finishing: !!request && finishing === request.id }
 }

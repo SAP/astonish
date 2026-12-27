@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -126,5 +127,44 @@ func TestRunCodeTurnBusySession(t *testing.T) {
 	res := runCodeTurnThroughEnv(t, env, codeTurnSpec{SessionID: id, Message: "x"})
 	if res.Err == nil || res.Err.Error() != errCodeTurnBusy.Error() {
 		t.Fatalf("busy = %v", res.Err)
+	}
+}
+
+// TestRunCodeTurnStopsRunnerRegisteredAfterStop: a role turn whose attempt
+// was stopped (or whose admission fails) before its runner registered is
+// stopped at registration: pause/delete cannot miss it.
+func TestRunCodeTurnStopsRunnerRegisteredAfterStop(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		spec func() codeTurnSpec
+	}{
+		{"attempt-context-cancelled", func() codeTurnSpec {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return codeTurnSpec{Stop: ctx}
+		}},
+		{"admission-refused", func() codeTurnSpec { return codeTurnSpec{Admit: func() bool { return false }} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupMemoryHTTPAcceptance(t, NewMockLLM(TextTurn("hello"), TextTurn("should not matter")), nil)
+			old := codeTurnAppName
+			codeTurnAppName = studioChatAppName
+			t.Cleanup(func() { codeTurnAppName = old })
+			events := env.Turn(t, "", "hello", false)
+			id := toString(assertHasEvent(t, events, "session").Data["sessionId"])
+			var seen *ChatRunner
+			prev := codeTurnObserverHook
+			codeTurnObserverHook = func(cr *ChatRunner) { seen = cr }
+			t.Cleanup(func() { codeTurnObserverHook = prev })
+			spec := tc.spec()
+			spec.SessionID, spec.Message = id, "work"
+			runCodeTurnThroughEnv(t, env, spec)
+			if seen == nil {
+				t.Fatal("no runner registered")
+			}
+			if c := seen.Completion(); c.Err == nil && seen.ctx.Err() == nil {
+				t.Fatalf("the runner was not stopped: %+v", c)
+			}
+		})
 	}
 }

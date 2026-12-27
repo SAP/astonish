@@ -1054,8 +1054,11 @@ func TestCodeSessionRefusesLegacyPublicPreviewAlias(t *testing.T) {
 	// is kept for a later restore.
 	req, reg := withApp("astonish", nil)
 	codeProjectStoreOverride = failingBindingStore{newMemCodeProjects()}
-	if got := expose(req); got != http.StatusServiceUnavailable {
-		t.Fatalf("unclassified expose %d", got)
+	rec := httptest.NewRecorder()
+	SandboxExposePortHandler(rec, portRouteRequest(req, http.MethodPost, "/api/sandbox/containers/"+container+"/expose",
+		`{"port":3000,"base_domain":"studio.example.com"}`, map[string]string{"id": container}))
+	if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "store down") || !strings.Contains(rec.Body.String(), "try again later") {
+		t.Fatalf("unclassified expose %d %s", rec.Code, rec.Body.String())
 	}
 	if _, ok := GetSubdomainRouter().LookupTarget(legacy); ok {
 		t.Fatal("unclassified sandbox got an alias")

@@ -887,7 +887,8 @@ func SandboxExposePortHandler(w http.ResponseWriter, r *http.Request) {
 	if req.BaseDomain != "" {
 		code, kindErr := sandboxIsCodeCloud(r, sess)
 		if kindErr != nil {
-			respondError(w, http.StatusServiceUnavailable, "cannot publish a subdomain route: "+kindErr.Error())
+			slog.Warn("sandbox expose: cannot classify the sandbox; refusing a subdomain route", "session", sessionID, "error", kindErr)
+			respondError(w, http.StatusServiceUnavailable, "Cannot publish a subdomain route right now; try again later")
 			return
 		}
 		if code {

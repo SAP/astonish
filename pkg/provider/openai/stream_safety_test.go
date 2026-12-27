@@ -206,16 +206,53 @@ func TestOpenAIStreamZeroArgumentToolBatch(t *testing.T) {
 	if len(es) != 0 || safetyCalls(rs) != 2 {
 		t.Fatalf("errors=%v tools=%d", es, safetyCalls(rs))
 	}
+	args := safetyArgs(rs)
+	if args["a"] == nil || len(args["a"]) != 0 {
+		t.Errorf("browser_snapshot args=%#v, want non-nil empty map", args["a"])
+	}
+	if args["b"]["url"] != "http://localhost:8765" {
+		t.Errorf("browser_navigate args=%#v", args["b"])
+	}
+}
+
+// Responses API: a completed function_call with "" or null arguments is
+// delivered with a non-nil empty argument map.
+func TestResponsesStreamZeroArgumentTools(t *testing.T) {
+	for _, raw := range []string{"", "null"} {
+		t.Run("args="+raw, func(t *testing.T) {
+			body := safetyEvent(map[string]any{"type": "response.completed", "response": map[string]any{"status": "completed", "output": []any{
+				map[string]any{"type": "function_call", "call_id": "a", "name": "browser_snapshot", "arguments": raw},
+				map[string]any{"type": "function_call", "call_id": "b", "name": "browser_navigate", "arguments": `{"url":"http://localhost:8765"}`},
+			}}})
+			p, _ := safetyProvider(body, true)
+			rs, es := safetyCollect(p, context.Background())
+			if len(es) != 0 || safetyCalls(rs) != 2 {
+				t.Fatalf("errors=%v tools=%d", es, safetyCalls(rs))
+			}
+			args := safetyArgs(rs)
+			if args["a"] == nil || len(args["a"]) != 0 {
+				t.Errorf("browser_snapshot args=%#v, want non-nil empty map", args["a"])
+			}
+			if args["b"]["url"] != "http://localhost:8765" {
+				t.Errorf("browser_navigate args=%#v", args["b"])
+			}
+		})
+	}
+}
+
+func safetyArgs(rs []*model.LLMResponse) map[string]map[string]any {
+	out := map[string]map[string]any{}
 	for _, r := range rs {
 		if r.Content == nil {
 			continue
 		}
 		for _, part := range r.Content.Parts {
-			if part.FunctionCall != nil && part.FunctionCall.Args == nil {
-				t.Fatalf("call %s has nil args", part.FunctionCall.ID)
+			if part.FunctionCall != nil {
+				out[part.FunctionCall.ID] = part.FunctionCall.Args
 			}
 		}
 	}
+	return out
 }
 
 func TestResponsesStreamSafetyTerminal(t *testing.T) {

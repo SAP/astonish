@@ -111,9 +111,9 @@ Filesystem access is constrained as follows:
 - Recursive manifests skip symlinks and non-regular files.
 - A requested file is resolved through symlinks and must still be contained within the resolved skill root.
 - Only regular files are returned.
-- Reads are capped at **256 KiB per file**; larger files are rejected.
+- Reads are capped at **512 KiB per file** (`skills.MaxSkillFileBytes`, also the SKILL.md parse limit); larger files are rejected. The bound refuses accidental dumps; real skills with long workflows load whole: the agent's 50 KiB tool-response cap does not apply to `skill_lookup` (`agent.toolResponseLimitFor`, up to 2× the file limit for JSON escaping).
 
-Database-backed platform auxiliary files use the same lookup interface and 256 KiB read limit.
+Database-backed platform auxiliary files use the same lookup interface and 512 KiB read limit.
 
 See [Multi-File ClawHub Skill Support](./skills-multi-file-clawhub-support.md) for the detailed multi-file design.
 

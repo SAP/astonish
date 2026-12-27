@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Camera, Check, FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, Workflow, X } from 'lucide-react'
 
-import { deleteCodeSession, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, startCodeProcess, getCodeProcess, pendingGates, processActive, type CodeProcessView, type CodeSession, type CodeSessionStatus } from '@/api/code'
+import { deleteCodeSession, downloadCodeFile, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, startCodeProcess, getCodeProcess, pendingGates, processActive, type CodeProcessView, type CodeSession, type CodeSessionStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { buildPath } from '@/hooks/useHashRouter'
 import { cn } from '@/lib/utils'
@@ -17,7 +17,8 @@ import type { PlanMessage } from '@/components/chat/chatTypes'
 import { planKey } from './planProgress'
 import SandboxPanel from './SandboxPanel'
 import { SandboxTab, isBrowserTool, type SandboxTabId } from './sandboxTabs'
-import SessionStartupOverlay, { startupVisible } from './SessionStartupOverlay'
+import SessionStartupOverlay from './SessionStartupOverlay'
+import { startupVisible } from './sessionStartup'
 import { CodeMode, loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 import useCodeChat from './useCodeChat'
 import useSetupStep from './useSetupStep'
@@ -146,6 +147,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     return null
   }, [chat.messages])
   const [panelFocus, setPanelFocus] = useState<{ tab: SandboxTabId; seq: number } | undefined>(() => (plan ? { tab: SandboxTab.Plan, seq: 0 } : undefined))
+  const downloadFile = useCallback((path: string) => downloadCodeFile(session.id, path), [session.id])
   const showPlan = useCallback(() => {
     setPanelOpen(true)
     setPanelFocus(f => ({ tab: SandboxTab.Plan, seq: (f?.seq ?? 0) + 1 }))
@@ -163,7 +165,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   }, [currentKey, chat.loading, showPlan])
 
   // The agent's browser tools drive the container browser: a new browser
-  // tool call opens the Compute tab and shows that browser live.
+  // tool call opens the Computer tab and shows that browser live.
   const browserCalls = useMemo(() => chat.messages.filter(m => m.type === 'tool_call' && isBrowserTool(m.toolName)).length, [chat.messages])
   const seenBrowserCalls = useRef<number | null>(null)
   const [browserSignal, setBrowserSignal] = useState(0)
@@ -429,6 +431,8 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               loading={roleChat.loading}
               container={session.container}
               source={containerSource}
+              onDownloadFile={downloadFile}
+              workspace={session.workspace}
             />
           ) : (
             <CodeTranscript
@@ -438,6 +442,8 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               starting={session.status === 'starting'}
               container={session.container}
               source={containerSource}
+              onDownloadFile={downloadFile}
+              workspace={session.workspace}
               onApprovePlan={() => chat.approvePlan(autoApprove)}
               onShowPlan={showPlan}
               onApproval={opt => chat.respondApproval(opt, autoApprove)}

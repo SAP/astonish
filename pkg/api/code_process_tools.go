@@ -37,6 +37,7 @@ type CodeProcessItemArg struct {
 	Detail string `json:"detail,omitempty" jsonschema:"What exactly is needed."`
 	Owner  string `json:"owner,omitempty" jsonschema:"Role id; required only for clarification kinds (whoever must answer)."`
 	Parent string `json:"parent,omitempty" jsonschema:"Id of a related item (e.g. the work item a review checks)."`
+	Work   string `json:"work,omitempty" jsonschema:"Optional work label: related tasks share one; a task with a parent inherits its work."`
 }
 
 type CodeProcessCreateArgs struct {
@@ -68,18 +69,21 @@ type CodeProcessDeliverArgs struct {
 
 // CodeRoleReportArgs is the body of role_report.
 type CodeRoleReportArgs struct {
-	Status    string             `json:"status" jsonschema:"done, blocked or findings."`
-	Summary   string             `json:"summary" jsonschema:"What you did or found, for the Orchestrator. For a question you were asked: the answer."`
-	Questions []process.Question `json:"questions,omitempty" jsonschema:"When blocked: one question per topic, each with the role id that can answer it."`
-	Findings  []process.Finding  `json:"findings,omitempty" jsonschema:"When reviewing: one finding per problem."`
-	Verdict   string             `json:"verdict,omitempty" jsonschema:"When reviewing: approved or changes_requested."`
-	Docs      []string           `json:"docs,omitempty" jsonschema:"Bare file names of the feature documents you wrote."`
-	Risk      string             `json:"risk,omitempty" jsonschema:"Optional: low, medium or high — the risk of the change you assessed (e.g. migrations, authentication)."`
+	Status    string                `json:"status" jsonschema:"done, blocked or findings."`
+	Summary   string                `json:"summary" jsonschema:"What you did or found, for the Orchestrator. For a question you were asked: the answer."`
+	Questions []process.Question    `json:"questions,omitempty" jsonschema:"When blocked: one question per topic, each with the role id that can answer it."`
+	Findings  []process.Finding     `json:"findings,omitempty" jsonschema:"When reviewing: one finding per problem."`
+	Verdict   string                `json:"verdict,omitempty" jsonschema:"When reviewing: approved or changes_requested."`
+	Docs      []string              `json:"docs,omitempty" jsonschema:"Working documents you wrote (paths relative to the feature or outputs folder): records, ledgers, notes. Kept in the workspace, not sent to the user."`
+	Risk      string                `json:"risk,omitempty" jsonschema:"Optional: low, medium or high — the risk of the change you assessed (e.g. migrations, authentication)."`
+	Artifacts []process.ArtifactRef `json:"artifacts,omitempty" jsonschema:"Only the files the user should receive from this step (at an approval gate: the single review document); name is the path relative to the outputs folder (e.g. gpt-ada/GPT-Ada.review.md)."`
+	Unmet     []string              `json:"unmet,omitempty" jsonschema:"Requirements of the request or of the user's process that you could not meet, one per entry. Empty when everything was met."`
 }
 
 func (a CodeRoleReportArgs) report() process.Report {
 	return process.Report{Status: process.ReportStatus(a.Status), Summary: a.Summary, Questions: a.Questions,
-		Findings: a.Findings, Verdict: process.Verdict(a.Verdict), Docs: a.Docs, Risk: process.RiskLevel(a.Risk)}
+		Findings: a.Findings, Verdict: process.Verdict(a.Verdict), Docs: a.Docs, Risk: process.RiskLevel(a.Risk),
+		Artifacts: a.Artifacts, Unmet: a.Unmet}
 }
 
 // --- shared operations (tools and the scripted Orchestrator) -----------------
@@ -89,7 +93,7 @@ var errCodeNoOpenRun = agentteam.ErrNoOpenRun
 func codeItemArgs(items []CodeProcessItemArg) []agentteam.ItemArg {
 	out := make([]agentteam.ItemArg, len(items))
 	for i, a := range items {
-		out[i] = agentteam.ItemArg{Kind: a.Kind, Title: a.Title, Detail: a.Detail, Owner: a.Owner, Parent: a.Parent}
+		out[i] = agentteam.ItemArg{Kind: a.Kind, Title: a.Title, Detail: a.Detail, Owner: a.Owner, Parent: a.Parent, Work: a.Work}
 	}
 	return out
 }
@@ -228,7 +232,8 @@ func codePackKindList(p *process.Pack) string {
 }
 
 func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.Pack) []tool.Tool {
-	return teamOrchestratorTools(codeRunStore{ps: ps}, mainID, p,
+	// Code roles keep one session for the run: work labels are dropped.
+	return teamOrchestratorTools(codeRunStore{ps: ps}, mainID, p, false,
 		"Deliver the work (commit and open the pull request for project sessions). Refused until the pack's delivery rule passes.",
 		func(ctx context.Context) map[string]any {
 			run, rec, err := codeLoadRun(ctx, ps, mainID)
@@ -240,7 +245,8 @@ func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.
 }
 
 // teamOrchestratorTools builds the Orchestrator tools over any run store.
-func teamOrchestratorTools(rs agentteam.RunStore, mainID string, p *process.Pack, deliverDesc string, status func(context.Context) map[string]any) []tool.Tool {
+// works keeps the items' work labels (Bots); without it they are dropped.
+func teamOrchestratorTools(rs agentteam.RunStore, mainID string, p *process.Pack, works bool, deliverDesc string, status func(context.Context) map[string]any) []tool.Tool {
 	var out []tool.Tool
 	add := func(t tool.Tool, err error) {
 		if err != nil {
@@ -253,7 +259,7 @@ func teamOrchestratorTools(rs agentteam.RunStore, mainID string, p *process.Pack
 		Name:        "process_create_items",
 		Description: "Add work items to the process board. Kinds: " + codePackKindList(p) + ". Returns the new item ids.",
 	}, func(ctx tool.Context, args CodeProcessCreateArgs) (map[string]any, error) {
-		created, err := agentteam.CreateItems(ctx, rs, mainID, codeItemArgs(args.Items))
+		created, err := agentteam.CreateItemsWithWork(ctx, rs, mainID, codeItemArgs(args.Items), works)
 		if err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}, nil
 		}

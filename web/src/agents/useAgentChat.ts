@@ -279,6 +279,9 @@ export default function useAgentChat<O>(sessionId: string, options: UseAgentChat
     void run()
     return () => {
       cancelled = true
+      // A generation counter, not a DOM ref: bumping it invalidates this
+      // session's stream callbacks.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
       genRef.current++
       controllerRef.current?.abort()
       controllerRef.current = null

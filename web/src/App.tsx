@@ -207,11 +207,12 @@ function App() {
   }, [])
 
   // When silent token refresh fails after a 401, clear auth and show login.
+  const markSessionExpired = auth.markSessionExpired
   useEffect(() => {
     onAuthExpired(() => {
-      auth.markSessionExpired()
+      markSessionExpired()
     })
-  }, [auth.markSessionExpired])
+  }, [markSessionExpired])
 
   const [agents, setAgents] = useState<Agent[]>([])
   const [isLoadingAgents, setIsLoadingAgents] = useState(true)

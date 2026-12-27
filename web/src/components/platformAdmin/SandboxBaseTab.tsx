@@ -41,6 +41,8 @@ export default function SandboxBaseTab() {
   const [building, setBuilding] = useState(false)
   const [buildLog, setBuildLog] = useState<string[]>([])
   const abortRef = useRef<(() => void) | null>(null)
+  /** Reloads after a resumed build finishes (load refers to itself). */
+  const reloadRef = useRef<() => void>(() => {})
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -99,7 +101,7 @@ export default function SandboxBaseTab() {
           onDone: (result) => {
             setBuilding(false)
             setSuccess(api.buildResultMessage(result, formatBytes))
-            void load()
+            reloadRef.current()
           },
           onError: (err) => {
             setBuilding(false)
@@ -115,6 +117,7 @@ export default function SandboxBaseTab() {
     }
   }, [])
 
+  useEffect(() => { reloadRef.current = () => { void load() } }, [load])
   useEffect(() => { load() }, [load])
 
   // Cleanup abort on unmount

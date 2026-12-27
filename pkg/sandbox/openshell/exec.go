@@ -371,9 +371,32 @@ func (s *gatewayExecStream) Resize(rows, cols int) error {
 	return s.conn.Resize(cols, rows)
 }
 
-// Wait blocks until the remote process exits, returns the exit code.
+// execExitNotifier is implemented by connections that report the end of
+// the remote command on their own (remote exit, EOF, or context
+// cancellation), so Wait does not depend on the caller closing first.
+type execExitNotifier interface {
+	Exited() <-chan struct{}
+	Err() error
+}
+
+// Wait blocks until the remote process exits (or the stream ends or is
+// cancelled, or Close is called) and returns the exit code.
 func (s *gatewayExecStream) Wait() (int, error) {
-	<-s.done
+	if n, ok := s.conn.(execExitNotifier); ok {
+		select {
+		case <-n.Exited():
+			code := s.conn.ExitCode()
+			if code < 0 {
+				if err := n.Err(); err != nil {
+					return code, err
+				}
+			}
+			return code, nil
+		case <-s.done:
+		}
+	} else {
+		<-s.done
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.exitCode, nil

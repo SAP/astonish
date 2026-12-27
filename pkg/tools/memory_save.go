@@ -53,6 +53,11 @@ func MemorySave() func(ctx tool.Context, args MemorySaveArgs) (MemorySaveResult,
 		// while preserving actionable references the agent can use later.
 		content, redactCount := placeholderizeContent(ctx, args.Content)
 
+		// A Bot remembers in its own MEMORY.md, never in shared team memory.
+		if ws := BotWorkspaceFromContext(ctx); ws != nil {
+			return botMemorySave(ctx, ws, args, content, redactCount)
+		}
+
 		// Platform mode: use the PG-backed memory store from context.
 		if pgMem := store.MemoryStoreFromContext(ctx); pgMem != nil {
 			return platformMemorySave(ctx, args, content, redactCount, pgMem)
@@ -125,6 +130,10 @@ func PlatformMemorySave(memMgr store.MemoryManager, memStore store.MemoryStore) 
 		// Auto-replace any raw credential values with {{CREDENTIAL:name:field}}
 		// placeholders.
 		content, redactCount := placeholderizeContent(ctx, args.Content)
+
+		if ws := BotWorkspaceFromContext(ctx); ws != nil {
+			return botMemorySave(ctx, ws, args, content, redactCount)
+		}
 
 		// Route to the PG store
 		if memStore != nil {

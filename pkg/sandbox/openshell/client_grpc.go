@@ -296,8 +296,12 @@ func (c *grpcGatewayClient) ExecCommand(ctx context.Context, sandboxID string, r
 }
 
 func (c *grpcGatewayClient) ExecStream(ctx context.Context, sandboxID string, req ExecRequest) (ExecStreamConn, error) {
-	stream, err := c.client.ExecSandboxInteractive(ctx)
+	// The stream owns a cancellable context: Close cancels it, so the remote
+	// command and the receive loop end even when the peer keeps sending.
+	sctx, cancel := context.WithCancel(ctx)
+	stream, err := c.client.ExecSandboxInteractive(sctx)
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("gateway ExecSandboxInteractive: %w", err)
 	}
 
@@ -316,19 +320,49 @@ func (c *grpcGatewayClient) ExecStream(ctx context.Context, sandboxID string, re
 		},
 	}
 	if err := stream.Send(startMsg); err != nil {
+		cancel()
 		return nil, fmt.Errorf("gateway ExecSandboxInteractive send start: %w", err)
 	}
 
-	conn := &grpcExecStreamConn{
-		stream:         stream,
-		separateStderr: req.SeparateStderr,
-		exitCode:       -1,
-	}
-	conn.cond = sync.NewCond(&conn.mu)
+	conn := newGRPCExecStreamConn(sctx, cancel, stream, req.SeparateStderr)
 	// Start background reader.
 	go conn.readLoop()
 
 	return conn, nil
+}
+
+// execStreamBufferMax bounds the stdout bytes received ahead of the reader.
+// When the buffer is full the receive loop stops calling Recv, so gRPC flow
+// control applies backpressure to the remote command instead of the daemon
+// queueing its whole output.
+const execStreamBufferMax = 1 << 20
+
+// execRecvStream is the receive/send surface of an interactive exec stream
+// (the generated gRPC client stream satisfies it).
+type execRecvStream interface {
+	Send(*pb.ExecSandboxInput) error
+	Recv() (*pb.ExecSandboxEvent, error)
+	CloseSend() error
+}
+
+func newGRPCExecStreamConn(ctx context.Context, cancel context.CancelFunc, stream execRecvStream, separateStderr io.Writer) *grpcExecStreamConn {
+	conn := &grpcExecStreamConn{
+		stream:         stream,
+		separateStderr: separateStderr,
+		exitCode:       -1,
+		ctx:            ctx,
+		cancel:         cancel,
+		exited:         make(chan struct{}),
+	}
+	conn.cond = sync.NewCond(&conn.mu)
+	// Cancellation wakes a receive loop blocked on a full buffer and a
+	// reader waiting for data.
+	context.AfterFunc(ctx, func() {
+		conn.mu.Lock()
+		conn.cond.Broadcast()
+		conn.mu.Unlock()
+	})
+	return conn
 }
 
 // ---------------------------------------------------------------------------
@@ -336,7 +370,7 @@ func (c *grpcGatewayClient) ExecStream(ctx context.Context, sandboxID string, re
 // ---------------------------------------------------------------------------
 
 type grpcExecStreamConn struct {
-	stream         pb.OpenShell_ExecSandboxInteractiveClient
+	stream         execRecvStream
 	separateStderr io.Writer // non-nil → stderr routed here, not mixed into buf
 	buf            bytes.Buffer
 	mu             sync.Mutex
@@ -344,9 +378,26 @@ type grpcExecStreamConn struct {
 	exitCode       int
 	closed         bool
 	readErr        error
+
+	ctx      context.Context
+	cancel   context.CancelFunc
+	exited   chan struct{} // closed when the receive loop ends
+	exitOnce sync.Once
+}
+
+// Exited is closed once the remote command exited, the stream ended, or
+// its context was cancelled — independently of Close.
+func (c *grpcExecStreamConn) Exited() <-chan struct{} { return c.exited }
+
+// Err reports why the stream ended when it did not end cleanly.
+func (c *grpcExecStreamConn) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.readErr
 }
 
 func (c *grpcExecStreamConn) readLoop() {
+	defer c.exitOnce.Do(func() { close(c.exited) })
 	for {
 		event, err := c.stream.Recv()
 		if err != nil {
@@ -361,6 +412,17 @@ func (c *grpcExecStreamConn) readLoop() {
 		}
 
 		c.mu.Lock()
+		// Backpressure: wait for the reader to drain before taking more.
+		for c.buf.Len() >= execStreamBufferMax && c.ctx.Err() == nil {
+			c.cond.Wait()
+		}
+		if err := c.ctx.Err(); err != nil {
+			c.readErr = err
+			c.closed = true
+			c.cond.Broadcast()
+			c.mu.Unlock()
+			return
+		}
 		switch payload := event.GetPayload().(type) {
 		case *pb.ExecSandboxEvent_Stdout:
 			c.buf.Write(payload.Stdout.GetData())
@@ -376,6 +438,7 @@ func (c *grpcExecStreamConn) readLoop() {
 		case *pb.ExecSandboxEvent_Exit:
 			c.exitCode = int(payload.Exit.GetExitCode())
 			c.closed = true
+			c.exitOnce.Do(func() { close(c.exited) })
 		}
 		c.cond.Broadcast()
 		c.mu.Unlock()
@@ -386,12 +449,17 @@ func (c *grpcExecStreamConn) Read(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	for c.buf.Len() == 0 && !c.closed {
+	for c.buf.Len() == 0 && !c.closed && c.ctx.Err() == nil {
 		c.cond.Wait()
 	}
 
 	if c.buf.Len() > 0 {
-		return c.buf.Read(p)
+		n, err := c.buf.Read(p)
+		c.cond.Broadcast() // room for the receive loop
+		return n, err
+	}
+	if err := c.ctx.Err(); err != nil && !c.closed {
+		return 0, err
 	}
 	if c.readErr != nil {
 		return 0, c.readErr
@@ -429,8 +497,12 @@ func (c *grpcExecStreamConn) ExitCode() int {
 	return c.exitCode
 }
 
+// Close half-closes the stream and cancels its context, which ends the
+// remote command and the receive loop (and so wakes any Wait).
 func (c *grpcExecStreamConn) Close() error {
-	return c.stream.CloseSend()
+	err := c.stream.CloseSend()
+	c.cancel()
+	return err
 }
 
 // ---------------------------------------------------------------------------

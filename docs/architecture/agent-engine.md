@@ -313,6 +313,8 @@ When the conversation approaches 80% of the context window, the `Compactor` (fro
 3. The summary replaces the full history, preserving key facts and recent tool results.
 4. Fallback: if summarization fails, truncation removes oldest messages.
 
+Tool-result images (view_image, browser screenshots) are transient: `attachToolImagesCallback` runs after compaction and adds them only to copies of their FunctionResponse parts in the outbound request, so compaction and its persistence hook only ever see text. When compacted contents are written back as session events (`session.ContentsToSessionEvents`, and the local Code TUI), `WithoutInlineMedia` drops any `FunctionResponse.Parts` media that might still be present. Top-level `InlineData` parts are attachments the user sent with a message and stay in the rewritten transcript, so later turns still see them.
+
 ### Memory Reflection
 
 In platform mode, `PlatformReflector` in `pkg/agent/platform_reflector.go` runs a silent post-task LLM call after non-trivial turns:

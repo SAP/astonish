@@ -15,6 +15,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/SAP/astonish/pkg/provider/httpool"
+	"github.com/SAP/astonish/pkg/provider/llmerror"
 	"github.com/SAP/astonish/pkg/provider/streaming"
 )
 
@@ -195,5 +196,42 @@ func TestMonitoredResponsesIdleCauseAndCancellation(t *testing.T) {
 	var stalled *streaming.GenerationStalledError
 	if !errors.As(got, &stalled) || !errors.As(stop(), &stalled) {
 		t.Fatalf("missing typed idle cause: %v", got)
+	}
+}
+
+// TestMonitoredResponsesRetryableAfterUnyieldedDelta: a retryable failure
+// after an output delta stays retryable when no partial reached the caller
+// (partials off), and becomes an interrupted stream only when one did.
+func TestMonitoredResponsesRetryableAfterUnyieldedDelta(t *testing.T) {
+	for _, partials := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partials=%v", partials), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, event := range []string{
+					`{"type":"response.output_text.delta","delta":"half"}`,
+					`{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"boom"}}}`,
+				} {
+					fmt.Fprintf(w, "data: %s\n\n", event)
+					w.(http.Flusher).Flush()
+				}
+			}))
+			defer server.Close()
+			parent, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			ctx, stop := streaming.StartHealthMonitor(parent, streaming.HealthOptions{IdleTimeout: time.Second, CheckInterval: 10 * time.Millisecond})
+			defer stop()
+			var final error
+			for _, err := range healthResponsesProvider(server.URL).GenerateContent(ctx, &model.LLMRequest{}, partials) {
+				if err != nil {
+					final = err
+				}
+			}
+			if final == nil {
+				t.Fatal("no error")
+			}
+			if got := llmerror.IsRetryable(final); got == partials {
+				t.Fatalf("partials=%v: retryable=%v (%v)", partials, got, final)
+			}
+		})
 	}
 }

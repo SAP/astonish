@@ -233,15 +233,15 @@ func TestDiskCache_HitMissAndStale(t *testing.T) {
 
 func TestSpecForPath(t *testing.T) {
 	cases := map[string]string{
-		"a.go":   "go",
-		"a.ts":   "typescript",
-		"a.tsx":  "tsx",
-		"a.js":   "javascript",
-		"a.jsx":  "javascript",
-		"a.mjs":  "javascript",
-		"a.cjs":  "javascript",
-		"a.py":   "python",
-		"a.txt":  "",
+		"a.go":     "go",
+		"a.ts":     "typescript",
+		"a.tsx":    "tsx",
+		"a.js":     "javascript",
+		"a.jsx":    "javascript",
+		"a.mjs":    "javascript",
+		"a.cjs":    "javascript",
+		"a.py":     "python",
+		"a.txt":    "",
 		"Makefile": "",
 	}
 	for path, want := range cases {

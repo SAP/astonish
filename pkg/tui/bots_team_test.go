@@ -11,7 +11,7 @@ func TestBotTeamStatusLine(t *testing.T) {
 		in   BotTeamState
 		want string
 	}{
-		{"idle", BotTeamState{}, "Employee · idle"},
+		{"idle", BotTeamState{}, "Lead · idle"},
 		{"working", BotTeamState{
 			RunStatus: "running",
 			Roles: []BotTeamRoleState{
@@ -19,10 +19,10 @@ func TestBotTeamStatusLine(t *testing.T) {
 				{Name: "Writer"},
 			},
 			Open: 2, Waiting: 1,
-		}, "Employee · Researcher working 3m · 2 open · 1 waiting for you"},
+		}, "Lead · Researcher working 3m · 2 open · 1 waiting for you"},
 		{"interrupted", BotTeamState{RunStatus: "interrupted", Reason: "model unavailable", Open: 1},
-			"Employee · Interrupted: model unavailable · 1 open"},
-		{"paused", BotTeamState{RunStatus: "paused"}, "Employee · paused"},
+			"Lead · Interrupted: model unavailable · 1 open"},
+		{"paused", BotTeamState{RunStatus: "paused"}, "Lead · paused"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

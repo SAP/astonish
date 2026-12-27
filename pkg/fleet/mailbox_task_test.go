@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/google/uuid"
 )
 
 type memMailbox struct {

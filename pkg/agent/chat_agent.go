@@ -821,6 +821,10 @@ func (c *ChatAgent) extractAndStripImages(output map[string]any) map[string]any 
 	if output == nil {
 		return output
 	}
+	// Model images are delivered only through the per-invocation ring; any
+	// that reach this point lose their bytes so UI events and history never
+	// carry them.
+	output, _ = takeModelImages(output)
 
 	b64, ok := output["image_base64"].(string)
 	if !ok || b64 == "" {

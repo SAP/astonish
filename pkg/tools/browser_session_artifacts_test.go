@@ -505,6 +505,9 @@ func TestGeneratedArtifactScreenshotCompact(t *testing.T) {
 	if got.Artifact == nil || got.ImageBase64 != "" || strings.Contains(string(encoded), "image_base64") || !bytes.Equal(observed, b.Bytes()) || !bytes.Equal(sink.data, b.Bytes()) || sink.calls != 1 {
 		t.Fatal("binary leaked or screenshot was not saved exactly once", string(encoded))
 	}
+	if len(got.ModelImages) != 1 || got.ModelImages[0].Data == "" || got.ModelImages[0].MIME == "" {
+		t.Fatalf("screenshot must carry a model image: %+v", got.ModelImages)
+	}
 	sink.fail = errors.New("registration failed")
 	observed = nil
 	if _, err := saveBrowserScreenshot(ctx, sink, b.Bytes(), "png"); err == nil || observed != nil {

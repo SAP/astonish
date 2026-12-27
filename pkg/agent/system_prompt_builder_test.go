@@ -143,6 +143,19 @@ func TestSystemPromptBuilder_HasHandoffTool(t *testing.T) {
 	}
 }
 
+func TestSystemPromptBuilder_ViewImageGuidance(t *testing.T) {
+	const line = "use view_image (up to 4 at once)"
+	if got := (&SystemPromptBuilder{Tools: mockTools("read_file", "view_image")}).Build(); !strings.Contains(got, line) {
+		t.Errorf("prompt with view_image lacks guidance:\n%s", got)
+	}
+	if got := (&SystemPromptBuilder{ToolDiscoveryAvailable: true}).Build(); !strings.Contains(got, line) {
+		t.Error("prompt with tool discovery lacks view_image guidance")
+	}
+	if got := (&SystemPromptBuilder{Tools: mockTools("read_file")}).Build(); strings.Contains(got, line) {
+		t.Error("prompt without view_image must not mention it")
+	}
+}
+
 func TestSystemPromptBuilder_SlimPrompt(t *testing.T) {
 	// A fully-loaded builder should produce a compact prompt
 	builder := &SystemPromptBuilder{
@@ -366,5 +379,28 @@ func TestSystemPromptBuilder_SearchToolsGuidance(t *testing.T) {
 
 	if strings.Contains(prompt2, `search_tools(query="*")`) {
 		t.Error("should not contain search_tools guidance when tool is unavailable")
+	}
+}
+
+func TestSystemPromptBuilder_ToolDiscoveryAvailableWithoutSearchToolsInTools(t *testing.T) {
+	builder := &SystemPromptBuilder{
+		Tools:                  mockTools("read_file"),
+		ToolDiscoveryAvailable: true,
+		WebSearchAvailable:     true,
+		WebSearchToolName:      "perplexity_web_search",
+	}
+	prompt := builder.Build()
+	for _, want := range []string{
+		"## Finding Tools",
+		`search_tools(query="*")`,
+		"`describe_tools`",
+		"`execute_tool`",
+		"never conclude a capability is missing without searching",
+		"use `perplexity_web_search` first",
+		"Web search tool:** `perplexity_web_search`",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt missing %q", want)
+		}
 	}
 }

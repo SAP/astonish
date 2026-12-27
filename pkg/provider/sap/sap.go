@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SAP/astonish/pkg/provider/bedrock"
@@ -114,6 +115,9 @@ type Provider struct {
 	authConfig               *sapTransport
 	bedrockIdleTimeout       time.Duration
 	bedrockHeartbeatInterval time.Duration
+	// promptCacheOff is set once the endpoint rejects cache_control so later
+	// Anthropic requests are sent without prompt-cache breakpoints.
+	promptCacheOff atomic.Bool
 }
 
 const (
@@ -864,49 +868,64 @@ func (p *Provider) generateBedrockContent(ctx context.Context, req *model.LLMReq
 		// Get model-specific config
 		config := GetModelConfig(p.modelName)
 
-		// Convert request using bedrock protocol with model-specific maxTokens
-		bedrockReq, err := bedrock.ConvertRequest(req, config.MaxTokens, config.NoTemperature)
+		// Convert request using bedrock protocol with model-specific maxTokens.
+		// Anthropic models get prompt-cache breakpoints unless the endpoint
+		// has already rejected them.
+		cached := p.usePromptCache()
+		payload, err := p.bedrockPayload(req, config, cached)
 		if err != nil {
 			yield(nil, err)
 			return
 		}
-
-		payload, err := json.Marshal(bedrockReq)
-		if err != nil {
-			yield(nil, err)
-			return
+		var uncached func() ([]byte, error)
+		if cached {
+			uncached = func() ([]byte, error) { return p.bedrockPayload(req, config, false) }
 		}
 
 		if streaming {
-			p.generateBedrockStream(ctx, payload, yield)
+			p.generateBedrockStream(ctx, payload, uncached, yield)
 			return
 		}
 		url := fmt.Sprintf("%s/inference/deployments/%s/invoke", p.baseURL, p.deploymentID)
 
-		httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(payload))
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("AI-Resource-Group", p.authConfig.resourceGroup)
-		// Token is added by transport
+		var resp *http.Response
+		for {
+			httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(payload))
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			httpReq.Header.Set("Content-Type", "application/json")
+			httpReq.Header.Set("AI-Resource-Group", p.authConfig.resourceGroup)
+			// Token is added by transport
 
-		resp, err := p.httpClient.Do(httpReq)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
+			resp, err = p.httpClient.Do(httpReq)
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
 			body, readErr := io.ReadAll(resp.Body)
+			resp.Body.Close()
 			if readErr != nil {
 				body = []byte(fmt.Sprintf("<unreadable: %v>", readErr))
+			}
+			if uncached != nil && isPromptCacheRejection(resp.StatusCode, body) {
+				p.disablePromptCache()
+				payload, err = uncached()
+				uncached = nil
+				if err != nil {
+					yield(nil, err)
+					return
+				}
+				continue
 			}
 			yield(nil, llmerror.NewFromResponse("sap-bedrock", resp, body))
 			return
 		}
+		defer resp.Body.Close()
 
 		// Non-streaming response
 		body, readErr := io.ReadAll(resp.Body)
@@ -919,6 +938,38 @@ func (p *Provider) generateBedrockContent(ctx context.Context, req *model.LLMReq
 			return
 		}
 		yield(llmResp, nil)
+	}
+}
+
+// usePromptCache reports whether Anthropic prompt-cache breakpoints should be
+// added to this provider's Bedrock requests.
+func (p *Provider) usePromptCache() bool {
+	return strings.HasPrefix(p.modelName, "anthropic--") && !p.promptCacheOff.Load()
+}
+
+// bedrockPayload converts and serializes a Bedrock request, optionally with
+// prompt-cache breakpoints.
+func (p *Provider) bedrockPayload(req *model.LLMRequest, config ModelConfig, cached bool) ([]byte, error) {
+	bedrockReq, err := bedrock.ConvertRequest(req, config.MaxTokens, config.NoTemperature)
+	if err != nil {
+		return nil, err
+	}
+	if cached {
+		bedrock.ApplyPromptCache(bedrockReq)
+	}
+	return json.Marshal(bedrockReq)
+}
+
+// isPromptCacheRejection reports whether an HTTP error is the endpoint refusing
+// the cache_control field.
+func isPromptCacheRejection(status int, body []byte) bool {
+	return status == http.StatusBadRequest && strings.Contains(strings.ToLower(string(body)), "cache_control")
+}
+
+// disablePromptCache turns prompt caching off for this provider, logging once.
+func (p *Provider) disablePromptCache() {
+	if p.promptCacheOff.CompareAndSwap(false, true) {
+		slog.Warn("sap: prompt caching rejected; disabled for this provider", "model", p.modelName)
 	}
 }
 
@@ -1026,7 +1077,9 @@ const (
 	maxBedrockStreamSegments      = 12
 )
 
-func (p *Provider) generateBedrockStream(ctx context.Context, payload []byte, yield func(*model.LLMResponse, error) bool) {
+// uncached, when non-nil, rebuilds the payload without prompt-cache
+// breakpoints; it is used at most once if the endpoint rejects cache_control.
+func (p *Provider) generateBedrockStream(ctx context.Context, payload []byte, uncached func() ([]byte, error), yield func(*model.LLMResponse, error) bool) {
 	started := time.Now()
 	idle, heartbeat := p.bedrockIdleTimeout, p.bedrockHeartbeatInterval
 	if idle <= 0 {
@@ -1088,6 +1141,21 @@ func (p *Provider) generateBedrockStream(ctx context.Context, payload []byte, yi
 				resp.Body.Close()
 				if readErr != nil {
 					body = []byte(fmt.Sprintf("<unreadable: %v>", readErr))
+				}
+				cancelAttempt()
+				// The rejection arrives before any output, so the original
+				// request can be replaced and replayed without caching.
+				if uncached != nil && !visible && completedText.Len() == 0 && isPromptCacheRejection(resp.StatusCode, body) {
+					p.disablePromptCache()
+					payload, err = uncached()
+					uncached = nil
+					if err != nil {
+						fail(err)
+						return
+					}
+					originalPayload = payload
+					segment--
+					continue
 				}
 				fail(llmerror.NewFromResponse("sap-bedrock", resp, body))
 				return

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Bots are agent teams: an Orchestrator (the Employee) in the Bot's main
+// Bots are agent teams: an Orchestrator (the Lead) in the Bot's main
 // session plus a team pack. The durable team run lives in an AgentRun keyed
 // by the main session id; editable packs live in AgentPacks under the scope
 // key "bot:<id>". Personal Bots use the personal store, team Bots the team
@@ -130,6 +130,13 @@ type AgentPackStore interface {
 	GetPack(ctx context.Context, scopeKey, id string) ([]byte, error)
 	PutPack(ctx context.Context, scopeKey, id string, yaml []byte, expectDigest string) error
 	ListPacks(ctx context.Context, scopeKey string) ([]string, error)
+}
+
+// AgentPackDeleter is implemented by pack stores that can remove every pack
+// of a scope key (a deleted Bot's team pack). It is optional so test doubles
+// of AgentPackStore need not implement it.
+type AgentPackDeleter interface {
+	DeletePacks(ctx context.Context, scopeKey string) error
 }
 
 // AgentTeamDataStore is implemented by personal and team data stores that

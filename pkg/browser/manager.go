@@ -288,7 +288,10 @@ type Manager struct {
 	// RegisterHandoffFunc binds the authenticated owner and session at construction.
 	// ScopedHandoff forbids the legacy process-global registry fallback.
 	RegisterHandoffFunc func(containerName, sessionID string) (string, error)
-	ScopedHandoff       bool
+	// HandoffReasonFunc, when set, records why the latest scoped handoff was
+	// opened (shown to the user next to the shared browser).
+	HandoffReasonFunc func(reason string)
+	ScopedHandoff     bool
 
 	responseCaptures map[*rod.Page]*CDPResponseCapture
 

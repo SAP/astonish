@@ -43,7 +43,7 @@ describe('ActivityBoard', () => {
   afterEach(() => { vi.useRealTimers() })
 
   it('renders each group, with Cancelled collapsed', async () => {
-    render(<ActivityBoard run={run()} leadLabel="Employee" emptyState={empty} />)
+    render(<ActivityBoard run={run()} leadLabel="Lead" emptyState={empty} />)
     const groups = within(screen.getByTestId('process-board')).getAllByRole('region').map(r => r.getAttribute('aria-label'))
     expect(groups).toEqual(['In progress', 'Waiting on you', 'Blocked', 'Open', 'Done', 'Cancelled'])
     expect(screen.getByText('Waiting on you · 1')).toBeInTheDocument()
@@ -74,11 +74,11 @@ describe('ActivityBoard', () => {
           { id: 'H-2', role: 'researcher', items: ['T-2'], status: 'pending', attempt: 1, redirect: 'Use trains' },
         ],
       })}
-      leadLabel="Employee"
+      leadLabel="Lead"
       emptyState={empty}
     />)
     expect(within(screen.getByTestId('process-item-T-1')).getByTestId('process-item-restarted')).toHaveTextContent('restarted (attempt 2)')
-    expect(within(screen.getByTestId('process-item-T-2')).getByTestId('process-item-redirected')).toHaveTextContent('redirected by the Employee')
+    expect(within(screen.getByTestId('process-item-T-2')).getByTestId('process-item-redirected')).toHaveTextContent('redirected by the Lead')
   })
 
   it('shows Interrupted: reason with the action slot', () => {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react'
+import React, { useCallback, useState, useEffect, useMemo } from 'react'
 import { AlertCircle, CheckCircle, ChevronRight, Clock, Loader2, Play, Search } from 'lucide-react'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -115,7 +115,7 @@ export default function MCPInspector({ serverName, teamSlug, scope, onClose }: M
   const [result, setResult] = useState<ToolRunResult | null>(null)
   const [resultError, setResultError] = useState<string | null>(null)
 
-  const loadTools = async () => {
+  const loadTools = useCallback(async () => {
     setLoading(true)
     setError(null)
     setNetworkAuthorization(null)
@@ -135,11 +135,11 @@ export default function MCPInspector({ serverName, teamSlug, scope, onClose }: M
     } finally {
       setLoading(false)
     }
-  }
+  }, [serverName, teamSlug, scope])
 
   useEffect(() => {
     void loadTools()
-  }, [serverName, teamSlug, scope])
+  }, [loadTools])
 
   const filteredTools = useMemo(() => {
     if (!searchQuery) return tools

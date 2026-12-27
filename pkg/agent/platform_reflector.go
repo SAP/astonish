@@ -102,7 +102,9 @@ func (r *PlatformReflector) Reflect(ctx context.Context, trace *ExecutionTrace, 
 	memStore := store.MemoryStoreFromContext(ctx)
 	sessionID := store.SessionIDFromContext(ctx)
 	if memStore == nil || sessionID == "" {
-		slog.Warn("platform reflector skipped: no memory store or session ID in context",
+		// Bot turns have no team memory store by design: a Bot remembers in
+		// its own MEMORY.md, reviewed by the Bot memory reflection instead.
+		slog.Debug("platform reflector skipped: no memory store or session ID in context",
 			"component", "platform-reflector")
 		return
 	}

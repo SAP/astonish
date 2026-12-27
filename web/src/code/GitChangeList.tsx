@@ -19,7 +19,7 @@ export interface GitChangeListProps {
 }
 
 /** Status letter shown for a change in a group (VS Code style). */
-export function changeLetter(c: CodeGitChange, group: GitChangeGroup): string {
+function changeLetter(c: CodeGitChange, group: GitChangeGroup): string {
   const l = group === 'staged' ? c.index : c.worktree
   if (l === '?') return 'U'
   return l.trim() || 'M'

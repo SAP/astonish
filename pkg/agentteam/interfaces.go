@@ -67,6 +67,14 @@ type TurnSpec struct {
 	Model         string
 	// ToolGroups restricts a role turn's tools (empty: adapter defaults).
 	ToolGroups []string
+	// Admit, when set, is called by the host right after the turn's runner
+	// is registered (where stop scans find it). A false answer stops the
+	// runner at once. Checking after registration closes the window
+	// between the driver's last admission check and registration: a pause
+	// either commits before this check (the turn stops here) or after it
+	// (its stop scan sees the registered runner). It fails closed: an
+	// attempt it cannot verify is refused, and the driver resolves it.
+	Admit func() bool
 }
 
 // TurnResult is the outcome of a turn.
@@ -79,8 +87,9 @@ type TurnResult struct {
 // SessionHost runs turns in sessions the adapter owns.
 type SessionHost interface {
 	// EnsureRoleSession returns the role's hidden session id, creating it
-	// when existing is empty or gone.
-	EnsureRoleSession(ctx context.Context, mainID string, role *process.RoleSpec, existing string) (string, error)
+	// when existing is empty or gone. work is the handoff's work label when
+	// Config.SessionPerWork is on, else "" (one session per role).
+	EnsureRoleSession(ctx context.Context, mainID string, role *process.RoleSpec, work, existing string) (string, error)
 	// RunTurn runs one turn and returns when it ends. A busy session yields
 	// an error that matches ErrTurnBusy.
 	RunTurn(ctx context.Context, spec TurnSpec) TurnResult

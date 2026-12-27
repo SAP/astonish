@@ -195,19 +195,29 @@ func validateCSRF(r *http.Request) error {
 }
 
 // resolveTeamSlug determines the team slug for the request from claims and overrides.
-// Priority: X-Astonish-Team header > ?team query param > JWT default.
+// Priority, by which selector is present (not by its value):
+// X-Astonish-Team header > ?team query param > the browser viewer's team
+// cookie (viewer paths only) > JWT default. An explicit selector naming the
+// default team therefore wins over a stale viewer cookie. Membership is
+// still checked by checkTeamAccess.
 func resolveTeamSlug(r *http.Request, claims *PlatformClaims) string {
-	teamSlug := claims.DefaultTeamSlug
-	// Allow per-request team override via header
 	if headerTeam := r.Header.Get("X-Astonish-Team"); headerTeam != "" {
-		teamSlug = headerTeam
+		return headerTeam
 	}
-	// Allow team override via query parameter (for WebSocket connections
-	// which cannot set custom headers from the browser).
-	if qTeam := r.URL.Query().Get("team"); qTeam != "" && teamSlug == claims.DefaultTeamSlug {
-		teamSlug = qTeam
+	// Query parameter: WebSocket connections cannot set custom headers
+	// from the browser.
+	if qTeam := r.URL.Query().Get("team"); qTeam != "" {
+		return qTeam
 	}
-	return teamSlug
+	// The browser viewer (an iframe) loads its scripts, styles and its
+	// WebSocket without the page's query: the team the viewer was opened
+	// for rides in a cookie scoped to that viewer's path (vncTeamCookie).
+	if strings.HasPrefix(r.URL.Path, vncProxyPrefix) {
+		if c, err := r.Cookie(vncTeamCookie); err == nil && c.Value != "" {
+			return c.Value
+		}
+	}
+	return claims.DefaultTeamSlug
 }
 
 // checkTeamAccess verifies that non-admin users are members of the requested team.

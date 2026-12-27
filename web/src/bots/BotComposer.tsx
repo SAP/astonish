@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { BotPendingFile } from './useBotAttachments'
 
-export const BOT_AGENT_READ_ONLY = 'Talk to the Employee to give this agent instructions'
+export const BOT_AGENT_READ_ONLY = 'Talk to the Lead to give this agent instructions'
 
 export interface BotComposerProps {
   botName: string
@@ -37,7 +37,7 @@ function formatSize(bytes: number): string {
 
 const isZip = (f: File) => /\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed'
 
-/** The Employee composer (Enter sends, Shift+Enter newline) or the agent-tab notice. */
+/** The Lead composer (Enter sends, Shift+Enter newline) or the agent-tab notice. */
 const BotComposer = forwardRef<HTMLTextAreaElement, BotComposerProps>(function BotComposer(
   { botName, value, onChange, onSend, onStop, streaming, readOnly, paused, resuming, onResume, disabled, files = [], onAddFiles, onRemoveFile, uploadProgress, uploadError }, ref,
 ) {

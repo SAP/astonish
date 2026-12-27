@@ -2,6 +2,7 @@ package netpolicy
 
 import (
 	"fmt"
+	"net"
 	nurl "net/url"
 	"regexp"
 	"strconv"
@@ -377,7 +378,9 @@ func ExtractDenialFromToolError(resp map[string]any, fallbackURL string) []map[s
 	var denials []map[string]any
 
 	add := func(host string, port int) {
-		if host == "" {
+		// Loopback is inside the sandbox: the egress policy cannot block it,
+		// so a refused localhost connection is never a policy denial.
+		if host == "" || IsLoopbackHost(host) {
 			return
 		}
 		k := fmt.Sprintf("%s:%d", host, port)
@@ -457,4 +460,20 @@ func HostPortFromURL(rawURL string) (string, int) {
 		}
 	}
 	return host, port
+}
+
+// IsLoopbackHost reports whether host names the local machine: localhost,
+// *.localhost, 127.0.0.0/8, ::1 or the unspecified address 0.0.0.0 / ::.
+func IsLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimSpace(host), "[]"), "."))
+	if h == "" {
+		return false
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	return false
 }

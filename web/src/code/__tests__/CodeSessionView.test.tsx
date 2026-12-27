@@ -91,7 +91,7 @@ describe('CodeSessionView', () => {
     expect(screen.getByText(/Session paused\. The container is stopped/)).toBeInTheDocument()
   })
 
-  it('opens the Compute tab when the agent calls a browser tool, not for history', () => {
+  it('opens the Computer tab when the agent calls a browser tool, not for history', () => {
     chat.messages = [{ type: 'tool_call', toolName: 'browser_navigate', toolArgs: {} }] as ChatMsg[]
     const { rerender } = render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
     expect(screen.getByTestId('sandbox').dataset.browser).toBe('0')

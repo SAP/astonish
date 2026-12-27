@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"google.golang.org/adk/session"
 
 	"github.com/SAP/astonish/pkg/agentteam"
+	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/process"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -23,7 +26,7 @@ import (
 
 // Bots: agent teams on the shared engine (docs/architecture/bots.md).
 //
-// A Bot is an Orchestrator (the Employee) in the Bot's main chat session plus
+// A Bot is an Orchestrator (the Lead) in the Bot's main chat session plus
 // a team pack stored per Bot. The main session (app BotAppName) is bound to
 // a retained sandbox container exactly like a Code Cloud session, without git.
 // Specialists are hidden role sessions aliased to that container. The team run
@@ -44,7 +47,7 @@ const (
 	botNameMax    = 80
 	botMessageMax = 8 << 10
 	botPackID     = "assistant"
-	// botIdentityMax and botMemoryMax bound what the Employee's context
+	// botIdentityMax and botMemoryMax bound what the Lead's context
 	// loads from IDENTITY.md and MEMORY.md.
 	botIdentityMax = 16 << 10
 	botMemoryMax   = 12 << 10
@@ -320,7 +323,7 @@ func botRunOwner(r *http.Request) *process.RunOwner {
 }
 
 // botInitTeam stores the Bot's pack (a copy of base) and its team run with
-// the first message queued for the Employee.
+// the first message queued for the Lead.
 func botInitTeam(ctx context.Context, t *botTeam, base *process.Pack, message string, owner *process.RunOwner, scripted bool, script json.RawMessage) error {
 	if err := process.SavePack(ctx, t.stores.Packs, botPackScope(t.bot.ID), base, ""); err != nil && !errors.Is(err, process.ErrPackConflict) {
 		return fmt.Errorf("save team pack: %w", err)
@@ -636,12 +639,15 @@ func botDelete(r *http.Request, t *botTeam) error {
 	uid := effectiveUserID(r)
 	if run != nil && svc != nil {
 		for _, rs := range run.Roles {
-			if rs == nil || rs.SessionID == "" {
+			if rs == nil {
 				continue
 			}
-			if err := svc.Delete(ctx, &session.DeleteRequest{AppName: BotAppName, UserID: uid, SessionID: rs.SessionID}); err != nil &&
-				!strings.Contains(strings.ToLower(err.Error()), "not found") {
-				return fmt.Errorf("delete agent session: %w", err)
+			// Every session of the role: the no-work one and one per work.
+			for _, sid := range rs.AllSessions() {
+				if err := svc.Delete(ctx, &session.DeleteRequest{AppName: BotAppName, UserID: uid, SessionID: sid}); err != nil &&
+					!strings.Contains(strings.ToLower(err.Error()), "not found") {
+					return fmt.Errorf("delete agent session: %w", err)
+				}
 			}
 		}
 	}
@@ -665,6 +671,12 @@ func botDelete(r *http.Request, t *botTeam) error {
 	if main != "" {
 		_ = t.stores.Runs.Delete(ctx, main)
 	}
+	// The Bot's own team pack (scope bot:<id>) goes with it.
+	if d, ok := t.stores.Packs.(store.AgentPackDeleter); ok {
+		if err := d.DeletePacks(ctx, botPackScope(t.bot.ID)); err != nil {
+			slog.Warn("bot delete: team pack", "bot", t.bot.ID, "error", err)
+		}
+	}
 	return t.stores.Bots.Delete(ctx, t.bot.ID)
 }
 
@@ -678,18 +690,103 @@ func registerBotRoutes(router *mux.Router) {
 	router.HandleFunc("/api/studio/bots/{id}/pause", BotPauseHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/resume", BotResumeHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/files", BotFilesHandler).Methods(http.MethodGet)
-	router.HandleFunc("/api/studio/bots/{id}/files/{action:content}", BotFilesHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/studio/bots/{id}/files/{action:content|download}", BotFilesHandler).Methods(http.MethodGet)
 	router.HandleFunc("/api/studio/bots/{id}/files/upload", BotFileUploadHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/studio/bots/{id}/browser", BotBrowserStartHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/studio/bots/{id}/handoffs", BotHandoffsHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/studio/bots/{id}/handoffs/done", BotHandoffDoneHandler).Methods(http.MethodPost)
 	registerBotTeamRoutes(router)
 	registerBotRoutineRoutes(router)
 }
 
-// BotFilesHandler handles GET /api/studio/bots/{id}/files?path= and
-// .../files/content?path= (the Bot's workspace).
+// BotBrowserStartHandler handles POST /api/studio/bots/{id}/browser: the
+// Computer view starts (or reuses) the Bot computer's browser, the same one
+// the Lead's and the specialists' browser tools drive. It shares Code
+// Cloud's implementation; status is the per-session GET
+// /api/sessions/{sessionId}/browser.
+func BotBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	if t.bot.SessionID == "" {
+		respondError(w, http.StatusConflict, "the Bot has no computer yet")
+		return
+	}
+	startSessionComputeBrowser(w, r, t.bot.SessionID)
+}
+
+// botSessionSet is the Bot's main session and every role session (all works).
+func botSessionSet(r *http.Request, t *botTeam) map[string]bool {
+	set := map[string]bool{t.bot.SessionID: true}
+	if rec, _ := t.stores.Runs.Get(r.Context(), t.bot.SessionID); rec != nil {
+		if run, _ := botDecodeRun(rec); run != nil {
+			for _, rs := range run.Roles {
+				if rs != nil {
+					for _, sid := range rs.AllSessions() {
+						set[sid] = true
+					}
+				}
+			}
+		}
+	}
+	return set
+}
+
+// BotHandoffsHandler handles GET /api/studio/bots/{id}/handoffs: the live
+// browser handoffs (browser_request_human) of this Bot's agents, newest
+// first, as the Computer view shows them. Only the caller's own handoffs on
+// this Bot's sessions are listed.
+func BotHandoffsHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	owner, ok := execution.PrincipalFromContext(r.Context())
+	if !ok {
+		respondJSON(w, http.StatusOK, map[string]any{"handoffs": []ScopedHandoffView{}})
+		return
+	}
+	list := activeScopedHandoffs(owner, botSessionSet(r, t))
+	if list == nil {
+		list = []ScopedHandoffView{}
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"handoffs": list, "processLocal": botHandoffsProcessLocal()})
+}
+
+// botHandoffsProcessLocal reports whether browser handoffs may be invisible
+// to this request: the registry is per API process, and several API
+// replicas serve requests (ASTONISH_API_REPLICAS, set by the Helm chart).
+// The Computer view then tells the user that a human step may not show.
+func botHandoffsProcessLocal() bool {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ASTONISH_API_REPLICAS")))
+	return err == nil && n > 1
+}
+
+// BotHandoffDoneHandler handles POST /api/studio/bots/{id}/handoffs/done
+// ?session_id=&handoff_id=: the user finished the step of the exact handoff
+// the card showed. The session must belong to this Bot, and handoff_id must
+// name the live registration: a stale click after the agent replaced its
+// handoff is a 404 and leaves the new one open.
+func BotHandoffDoneHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	sid := r.URL.Query().Get("session_id")
+	if sid == "" || r.URL.Query().Get("handoff_id") == "" || !botSessionSet(r, t)[sid] {
+		respondError(w, http.StatusNotFound, "browser handoff not found")
+		return
+	}
+	BrowserHandoffDoneHandler(w, r)
+}
+
+// BotFilesHandler handles GET /api/studio/bots/{id}/files?path=,
+// .../files/content?path= and .../files/download?path= (the Bot's workspace).
 func BotFilesHandler(w http.ResponseWriter, r *http.Request) {
 	t, ok := botFromRequest(w, r)
 	if !ok {
 		return
 	}
-	serveSessionWorkspaceFiles(w, r, t.bot.SessionID, mux.Vars(r)["action"] == "content")
+	serveSessionWorkspaceFiles(w, r, t.bot.SessionID, mux.Vars(r)["action"])
 }

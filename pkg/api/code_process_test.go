@@ -65,7 +65,7 @@ func newProcessTestEnv(t *testing.T) (*codeProcessEnv, *fakeProcessEnv, *memCode
 		}
 		return codeTurnResult{}
 	}
-	env.roleSession = func(role *process.RoleSpec, existing string) (string, error) {
+	env.roleSession = func(role *process.RoleSpec, _, existing string) (string, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if existing != "" {

@@ -47,6 +47,10 @@ spec:
               value: "api"
             - name: ASTONISH_HOST
               value: "0.0.0.0"
+            # Features that keep state in one API process (Bot browser
+            # handoffs) report it when several replicas serve requests.
+            - name: ASTONISH_API_REPLICAS
+              value: {{ .Values.api.replicaCount | quote }}
             {{- if or .Values.secrets.masterKey .Values.secrets.existingSecret }}
             - name: ASTONISH_MASTER_KEY
               valueFrom:

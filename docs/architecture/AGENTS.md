@@ -37,7 +37,7 @@ This directory is the **authoritative reference** for cross-cutting design decis
 - `a2a-server-research.md` — Historical research and superseded channel-adapter decision for A2A integration.
 
 ### Bots
-- [`bots.md`](bots.md) — current Bots architecture: a Bot is an Orchestrator (the Employee) plus a team pack on the agent-team engine.
+- [`bots.md`](bots.md) — current Bots architecture: a Bot is an Orchestrator (the Lead) plus a team pack on the agent-team engine.
 - [`agent-teams.md`](agent-teams.md) — shared `pkg/agentteam` engine (driver, lease, recovery, role sessions) used by Code Cloud Factory runs and Bots.
 
 ### Session behavior

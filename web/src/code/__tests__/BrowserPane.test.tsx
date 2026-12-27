@@ -3,22 +3,30 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { CodeApiError, type CodeBrowserStatus } from '@/api/code'
-import BrowserPane, { viewerUrlFor } from '../BrowserPane'
+import BrowserPane from '../BrowserPane'
+import { viewerUrlFor } from '../browserView'
 
 const ready = { state: 'running', view_available: true, proxy_url: '/api/browser/vnc/s1/' }
 const stopped = { state: 'stopped', view_available: false, proxy_url: '/api/browser/vnc/s1/' }
 
 describe('viewerUrlFor', () => {
   it('points KasmVNC at the proxied websocket and scales locally', () => {
-    const url = new URL(viewerUrlFor('/api/browser/vnc/s1/', 'http://h'))
+    const url = new URL(viewerUrlFor('/api/browser/vnc/s1/', 'http://h', null))
     expect(url.pathname).toBe('/api/browser/vnc/s1/')
     expect(url.searchParams.get('path')).toBe('api/browser/vnc/s1/websockify')
     expect(url.hash).toContain('resize=scale')
   })
 
   it('keeps an explicit path', () => {
-    const url = new URL(viewerUrlFor('/api/browser/vnc/s1/?path=x/websockify', 'http://h'))
+    const url = new URL(viewerUrlFor('/api/browser/vnc/s1/?path=x/websockify', 'http://h', null))
     expect(url.searchParams.get('path')).toBe('x/websockify')
+  })
+
+  it('carries the selected team to the viewer page and its websocket', () => {
+    const url = new URL(viewerUrlFor('/api/browser/vnc/s1/', 'http://h', 'design'))
+    expect(url.searchParams.get('team')).toBe('design')
+    expect(url.searchParams.get('path')).toBe('api/browser/vnc/s1/websockify?team=design')
+    expect(new URL(viewerUrlFor('/api/browser/vnc/s1/', 'http://h', null)).searchParams.has('team')).toBe(false)
   })
 })
 
@@ -51,6 +59,24 @@ describe('BrowserPane', () => {
     rerender(<BrowserPane sessionId="s1" visible activitySignal={1} api={api} />)
     expect(await screen.findByTitle('Container browser')).toBeInTheDocument()
     expect(api.start).toHaveBeenCalledWith('s1')
+  })
+
+  it('shows a human step with its reason, opens the browser, and reports Done', async () => {
+    const api = { start: vi.fn().mockResolvedValue(ready), status: vi.fn().mockResolvedValue(stopped) }
+    const onHumanDone = vi.fn()
+    render(<BrowserPane sessionId="s1" visible humanRequest="Log in to YouTube" onHumanDone={onHumanDone} api={api} />)
+    expect(screen.getByTestId('browser-human-request')).toHaveTextContent('Log in to YouTube')
+    expect(await screen.findByTitle('Container browser')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onHumanDone).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a deployment notice about human steps when given one', () => {
+    const api = { start: vi.fn().mockResolvedValue(ready), status: vi.fn().mockResolvedValue(stopped) }
+    const { rerender } = render(<BrowserPane sessionId="s1" visible humanNotice="Human browser steps need a single API server." api={api} />)
+    expect(screen.getByTestId('browser-human-notice')).toHaveTextContent('single API server')
+    rerender(<BrowserPane sessionId="s1" visible api={api} />)
+    expect(screen.queryByTestId('browser-human-notice')).toBeNull()
   })
 
   it('does not start while paused', () => {

@@ -44,7 +44,7 @@ func TestToolDiscoveryGuardStopsNonProgressingDiscoveryCycle(t *testing.T) {
 	}
 	var contents []*genai.Content
 	for i := 1; i <= 12; i++ {
-		name := []string{"search_tools", "describe_tools", "skill_lookup"}[(i-1)%3]
+		name := []string{"search_tools", "describe_tools"}[(i-1)%2]
 		contents = append(contents, &genai.Content{Role: "model", Parts: []*genai.Part{{
 			FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("call-%d", i), Name: name, Args: map[string]any{"attempt": i}},
 		}}})
@@ -66,21 +66,60 @@ func TestToolDiscoveryGuardValidatesMixedHistoryAndExecuteTool(t *testing.T) {
 
 	var contents []*genai.Content
 	for i := 0; i < maxDiscoveryCallsPerTurn; i++ {
-		name := []string{"search_tools", "describe_tools", "skill_lookup"}[i%3]
+		name := []string{"search_tools", "describe_tools"}[i%2]
 		args := map[string]any{"attempt": i}
-		if name == "skill_lookup" {
-			// Verify wrapped deferred tools count by their underlying identity.
-			args = map[string]any{"name": name, "arguments": args}
-			name = executeToolName
-		}
 		contents = append(contents, &genai.Content{Role: "model", Parts: []*genai.Part{{
 			FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("call-%d", i), Name: name, Args: args},
 		}}})
+	}
+	// Skill reads count by their underlying tool also through execute_tool:
+	// wrapped skill_lookup calls are budget-exempt exactly like direct ones,
+	// so the budget error below comes from the search/describe calls alone.
+	for i := 0; i < maxDiscoveryCallsPerTurn; i++ {
+		contents = append(contents, &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: fmt.Sprintf("skill-%d", i), Name: executeToolName,
+			Args: map[string]any{"name": "skill_lookup", "arguments": map[string]any{"name": "s", "file": fmt.Sprintf("f%d.md", i)}}}}}})
 	}
 
 	err := guard.validateHistory(contents)
 	if !errors.Is(err, errToolDiscoveryLoop) {
 		t.Fatalf("validateHistory error = %v, want errToolDiscoveryLoop", err)
+	}
+}
+
+// TestToolDiscoveryGuardSkillReadsDoNotSpendBudget: loading a skill and its
+// files is the work an agent must do, not a capability search. A role that
+// reads a multi-file skill and then needs a few tool searches keeps going;
+// an identical skill read repeated is still stopped.
+func TestToolDiscoveryGuardSkillReadsDoNotSpendBudget(t *testing.T) {
+	guard := newToolDiscoveryGuard()
+	if err := guard.validateHistory(nil); err != nil {
+		t.Fatal(err)
+	}
+	var contents []*genai.Content
+	add := func(name string, args map[string]any) {
+		contents = append(contents, &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: fmt.Sprint(len(contents)), Name: name, Args: args}}}})
+	}
+	for i := 0; i < 20; i++ {
+		add("skill_lookup", map[string]any{"name": "cinematic-explainer", "file": fmt.Sprintf("references/f%d.md", i)})
+		if r := guard.beforeCall("skill_lookup", map[string]any{"name": "cinematic-explainer", "file": fmt.Sprintf("references/f%d.md", i)}); r != nil {
+			t.Fatalf("skill read %d blocked: %v", i, r)
+		}
+	}
+	for i := 0; i < maxDiscoveryCallsPerTurn-1; i++ {
+		add("search_tools", map[string]any{"query": fmt.Sprint("q", i)})
+		if r := guard.beforeCall("search_tools", map[string]any{"query": fmt.Sprint("q", i)}); r != nil {
+			t.Fatalf("search %d blocked after skill reads: %v", i, r)
+		}
+	}
+	if err := guard.validateHistory(contents); err != nil {
+		t.Fatalf("skill reads spent the discovery budget: %v", err)
+	}
+	same := map[string]any{"name": "cinematic-explainer"}
+	for i := 0; i < maxIdenticalDiscoveryCalls; i++ {
+		add("skill_lookup", same)
+	}
+	if err := guard.validateHistory(contents); !errors.Is(err, errToolDiscoveryLoop) {
+		t.Fatalf("identical skill reads not stopped: %v", err)
 	}
 }
 

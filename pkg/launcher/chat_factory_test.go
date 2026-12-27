@@ -118,12 +118,12 @@ func TestSubAgentCredentialStoreWiring(t *testing.T) {
 
 func TestMainThreadToolAllowlistByMode(t *testing.T) {
 	platformAllow := mainThreadToolAllowlist(false)
-	if len(platformAllow) != 5 || !platformAllow["delegate_tasks"] {
-		t.Fatalf("platform/chat main-thread allowlist = %#v, want delegate_tasks and four basic file tools", platformAllow)
+	if len(platformAllow) != 6 || !platformAllow["delegate_tasks"] || !platformAllow["view_image"] {
+		t.Fatalf("platform/chat main-thread allowlist = %#v, want delegate_tasks, four basic file tools and view_image", platformAllow)
 	}
 
 	allow := mainThreadToolAllowlist(true)
-	for _, name := range []string{"read_file", "write_file", "shell_command", "announce_plan", "announce_completion", "codegraph_explore", "delegate_tasks"} {
+	for _, name := range []string{"read_file", "write_file", "shell_command", "announce_plan", "announce_completion", "codegraph_explore", "delegate_tasks", "view_image"} {
 		if !allow[name] {
 			t.Errorf("code-mode main-thread allowlist is missing %q", name)
 		}
@@ -259,6 +259,40 @@ func TestProviderToolsForChatModeIncludesDirectDelegateSchema(t *testing.T) {
 	declared, ok := providerTools[0].(declaredTool)
 	if !ok || declared.Declaration() == nil || declared.Declaration().ParametersJsonSchema == nil {
 		t.Fatal("direct delegate_tasks tool is missing its provider-visible schema")
+	}
+}
+
+// TestBotProviderToolsBindBuiltinGroupsDirectly: a Bot turn calls the
+// built-in tools (web, browser, configured search, skills, files, shell)
+// directly, like Code Cloud; MCP tools stay behind the discovery bridge.
+func TestBotProviderToolsBindBuiltinGroupsDirectly(t *testing.T) {
+	groups := []*agent.ToolGroup{
+		{Name: "browser", Tools: []tool.Tool{teamTestTool(t, "browser_navigate")}},
+		{Name: "configured_search", Tools: []tool.Tool{teamTestTool(t, "perplexity_web_search")}},
+		{Name: "core", Tools: []tool.Tool{teamTestTool(t, "read_file"), teamTestTool(t, "shell_command")}},
+		{Name: "mcp:jira", Tools: []tool.Tool{teamTestTool(t, "jira_search")}},
+		{Name: "skill", Tools: []tool.Tool{teamTestTool(t, "skill_lookup")}},
+		{Name: "web", Tools: []tool.Tool{teamTestTool(t, "web_fetch"), teamTestTool(t, "http_request")}},
+	}
+	got, err := botProviderTools(agent.NewLexicalToolIndex(), []tool.Tool{teamTestTool(t, "write_file")}, groups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, tl := range got {
+		names[tl.Name()] = true
+	}
+	for _, want := range []string{"write_file", "read_file", "shell_command", "web_fetch", "http_request", "browser_navigate",
+		"perplexity_web_search", "skill_lookup", "search_tools", "describe_tools", "execute_tool"} {
+		if !names[want] {
+			t.Fatalf("Bot provider tools lack %s: %v", want, names)
+		}
+	}
+	if names["jira_search"] {
+		t.Fatal("MCP tools must stay deferred behind search_tools for Bots")
+	}
+	if _, err := botProviderTools(nil, nil, groups); err == nil {
+		t.Fatal("a nil tool index must be refused")
 	}
 }
 

@@ -225,7 +225,7 @@ func botHandoff(ctx context.Context, source *botTeam, target, request string, re
 	return item, dst, nil
 }
 
-// botDeliver posts the delivery as the Employee's final message and tells
+// botDeliver posts the delivery as the Lead's final message and tells
 // the Bots that handed work here the result.
 func botDeliver(ctx context.Context, env *codeProcessEnv, t *botTeam, run *process.Run) {
 	botDeliverMessage(ctx, env, run)
@@ -309,16 +309,7 @@ func getBotChannelNotifier() BotChannelNotifier {
 
 // botDeliveryFiles lists the delivered files for a notification.
 func botDeliveryFiles(run *process.Run) string {
-	var files []string
-	seen := map[string]bool{}
-	for _, it := range run.Items {
-		for _, d := range it.Docs {
-			if !seen[d] {
-				seen[d] = true
-				files = append(files, run.Pack.ArtifactsDir()+"/"+d)
-			}
-		}
-	}
+	files := botDeliveredFiles(run, "")
 	if len(files) == 0 {
 		return ""
 	}
@@ -380,7 +371,7 @@ func botNotifyRoutines(ctx context.Context, t *botTeam, run *process.Run, result
 	}
 }
 
-// botNotifyRoutinesAtRest notifies pending routines with the Employee's
+// botNotifyRoutinesAtRest notifies pending routines with the Lead's
 // reply when the routine was answered without work for the team (nothing
 // in flight, no delivery coming).
 func botNotifyRoutinesAtRest(ctx context.Context, t *botTeam, reply string) {
@@ -638,7 +629,7 @@ func botCodeRequest(ctx context.Context, t *botTeam, project, request, track str
 	return item, sid, nil
 }
 
-// --- Employee tools ----------------------------------------------------------
+// --- Lead tools ----------------------------------------------------------
 
 // BotHandoffArgs hands a request to another Bot.
 type BotHandoffArgs struct {
@@ -654,7 +645,7 @@ type CodeRequestArgs struct {
 	Track   string `json:"track,omitempty" jsonschema:"Optional Factory track."`
 }
 
-// botBridgeTools are the Employee's bot_handoff and code_request tools.
+// botBridgeTools are the Lead's bot_handoff and code_request tools.
 func botBridgeTools(ctx context.Context, t *botTeam) []tool.Tool {
 	// The turn's request context carries the owner's scoped stores; tool
 	// calls use it (detached from the turn's cancellation).

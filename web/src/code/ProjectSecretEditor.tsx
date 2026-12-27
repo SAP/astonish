@@ -4,15 +4,7 @@ import { Loader2, Plus, Trash2, X } from 'lucide-react'
 import { CODE_SECRET_FIELDS, type CodeSecretRequirement, type CodeSecretType } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-
-export const SECRET_TYPE_LABELS: Record<CodeSecretType, string> = {
-  api_key: 'API key',
-  bearer: 'Bearer token',
-  basic: 'Username and password (basic)',
-  password: 'Username and password',
-  oauth_client_credentials: 'OAuth client credentials',
-  raw_content: 'File content',
-}
+import { SECRET_TYPE_LABELS } from './secretTypes'
 
 const SELECT_CLASS = 'h-9 rounded-md border border-input bg-transparent px-2 text-sm text-foreground shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50'
 

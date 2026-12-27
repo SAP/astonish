@@ -215,7 +215,7 @@ function CredentialPickerDialog({
   }, [creds, query])
 
   const selectedCred = creds.find((c) => c.name === selectedName)
-  const fieldOptions = selectedCred ? fieldsForType(selectedCred.type) : []
+  const fieldOptions = useMemo(() => (selectedCred ? fieldsForType(selectedCred.type) : []), [selectedCred])
 
   useEffect(() => {
     if (!selectedCred) return

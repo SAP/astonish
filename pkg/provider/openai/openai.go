@@ -385,6 +385,28 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 	// Map from function name to tool call ID
 	lastToolCallIDs := make(map[string]string)
 
+	// OpenAI tool messages cannot carry images, so tool-result images go in
+	// one user message after the tool results. It waits until every tool
+	// result of the batch is out (parallel results may arrive as separate
+	// contents): a user message between tool messages of one assistant
+	// tool_calls batch is rejected.
+	var pendingImageTools []string
+	var pendingImageParts []openai.ChatMessagePart
+	flushImages := func() {
+		if len(pendingImageParts) == 0 {
+			return
+		}
+		multi := []openai.ChatMessagePart{{
+			Type: openai.ChatMessagePartTypeText,
+			Text: "Image(s) returned by tool " + strings.Join(pendingImageTools, ", ") + ":",
+		}}
+		messages = append(messages, openai.ChatCompletionMessage{
+			Role:         openai.ChatMessageRoleUser,
+			MultiContent: append(multi, pendingImageParts...),
+		})
+		pendingImageTools, pendingImageParts = nil, nil
+	}
+
 	for _, c := range req.Contents {
 		role := openai.ChatMessageRoleUser
 		if c.Role == "model" {
@@ -402,6 +424,9 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 			}
 		}
 
+		if role != openai.ChatMessageRoleTool {
+			flushImages()
+		}
 		if role == openai.ChatMessageRoleTool {
 			// Handle tool outputs
 			for _, part := range c.Parts {
@@ -444,6 +469,18 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 						Content:    content,
 						ToolCallID: id,
 					})
+					if images := functionResponseImages(part.FunctionResponse); len(images) > 0 {
+						pendingImageTools = append(pendingImageTools, part.FunctionResponse.Name)
+						for _, img := range images {
+							pendingImageParts = append(pendingImageParts, openai.ChatMessagePart{
+								Type: openai.ChatMessagePartTypeImageURL,
+								ImageURL: &openai.ChatMessageImageURL{
+									URL:    "data:" + img.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(img.Data),
+									Detail: openai.ImageURLDetailAuto,
+								},
+							})
+						}
+					}
 				}
 			}
 		} else {
@@ -548,6 +585,7 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 			messages = append(messages, msg)
 		}
 	}
+	flushImages()
 
 	// Post-process: merge consecutive messages with the same role.
 	// OpenAI requires strict user/assistant alternation. Consecutive user
@@ -582,6 +620,24 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 	}
 
 	return messages
+}
+
+// functionResponseImages returns the image parts attached to a tool result
+// (genai FunctionResponse.Parts). Non-image and empty parts are ignored.
+func functionResponseImages(fr *genai.FunctionResponse) []*genai.FunctionResponseBlob {
+	if fr == nil {
+		return nil
+	}
+	var images []*genai.FunctionResponseBlob
+	for _, p := range fr.Parts {
+		if p == nil || p.InlineData == nil {
+			continue
+		}
+		if strings.HasPrefix(p.InlineData.MIMEType, "image/") && len(p.InlineData.Data) > 0 {
+			images = append(images, p.InlineData)
+		}
+	}
+	return images
 }
 
 // mergeConsecutiveSameRole collapses adjacent messages that share the same role

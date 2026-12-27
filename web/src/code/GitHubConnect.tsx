@@ -78,7 +78,6 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
         .catch(err => { if (alive.current) { setUsePAT(true); setPhase({ kind: 'idle', error: errorText(err) }) } })
     }
     return () => { alive.current = false; clearTimer() }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per host
   }, [host, newHost])
 
   /** Polls every `interval` seconds until the request resolves or the card unmounts. */

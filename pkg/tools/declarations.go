@@ -80,6 +80,7 @@ func internalToolDeclarations() []ToolDeclaration {
 		{Name: "web_fetch", Description: "Fetch and extract content from a URL", Category: "internal"},
 		{Name: "perplexity_web_search", Description: "Search the web using the configured Perplexity/Sonar model", Category: "internal"},
 		{Name: "read_pdf", Description: "Extract text content from a PDF file", Category: "internal"},
+		{Name: "view_image", Description: "Look at image files", Category: "internal"},
 		{Name: "http_request", Description: "Make an HTTP request with full control over method, headers, and body", Category: "internal"},
 	}
 }

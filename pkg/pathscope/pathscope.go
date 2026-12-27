@@ -494,5 +494,3 @@ func looksLikePathToken(tok string) bool {
 	}
 	return false
 }
-
-

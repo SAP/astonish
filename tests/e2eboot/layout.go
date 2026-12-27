@@ -29,8 +29,8 @@ package e2eboot
 // --- Org slugs ---
 
 const (
-	OrgAcmeSlug   = "acme"
-	OrgGlobexSlug = "globex"
+	OrgAcmeSlug    = "acme"
+	OrgGlobexSlug  = "globex"
 	OrgDefaultSlug = "default" // auto-created by Bootstrap
 )
 
@@ -133,7 +133,7 @@ type SeededMemory struct {
 // SeedResult holds the result of calling Seed(). Tests use this to
 // get per-user HTTP clients and look up seeded record identifiers.
 type SeedResult struct {
-	Users    map[string]*SeededUser  // email → user
+	Users    map[string]*SeededUser // email → user
 	Memories []SeededMemory
 }
 

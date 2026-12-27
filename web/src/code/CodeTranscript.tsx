@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import ReactMarkdown from 'react-markdown'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AlertCircle, ArrowDown, Check, Cloud, Info, ListChecks, Loader2, PanelRight, RotateCcw, ShieldQuestion } from 'lucide-react'
 
@@ -13,6 +13,12 @@ import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolAct
 import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
 import { planAwaitingApproval, planProgress } from './planProgress'
+import WorkspaceFileLink from './WorkspaceFileLink'
+import { keepWorkspaceLinks, workspaceFilePath } from './fileKinds'
+
+/** Download hook for workspace file links in agent messages (null = plain links). */
+interface WorkspaceFiles { workspace?: string; download: (path: string) => Promise<void> }
+const WorkspaceFilesContext = createContext<WorkspaceFiles | null>(null)
 
 export interface CodeTranscriptProps {
   messages: ChatMsg[]
@@ -33,6 +39,14 @@ export interface CodeTranscriptProps {
   onRetry?: () => void
   /** Shown when the transcript is empty (defaults to the Code Cloud text). */
   emptyText?: string
+  /**
+   * Downloads a workspace file. When set, links in agent messages that point
+   * at workspace files (workspace:outputs/a.pdf, /root/workspace/a.zip,
+   * outputs/a.csv) render as download cards.
+   */
+  onDownloadFile?: (path: string) => Promise<void>
+  /** Absolute workspace path inside the container (default /root/workspace). */
+  workspace?: string
 }
 
 function startingSteps(source: string): string[] {
@@ -63,9 +77,25 @@ function StartingCard({ source }: { source: string }) {
 
 /** Shared Studio markdown typography (headings, lists, paragraphs, code). */
 function AgentMarkdown({ content }: { content: string }) {
+  const files = useContext(WorkspaceFilesContext)
+  const components = useMemo<Partial<Components>>(() => {
+    if (!files) return markdownComponents
+    return {
+      ...markdownComponents,
+      a({ href, children, node: _node, ...props }) {
+        const path = workspaceFilePath(href, files.workspace)
+        if (path) {
+          const label = typeof children === 'string' ? children : Array.isArray(children) && children.every(c => typeof c === 'string') ? children.join('') : undefined
+          return <WorkspaceFileLink path={path} label={label} download={files.download} />
+        }
+        return <a href={href} target="_blank" rel="noopener noreferrer" {...props}>{children}</a>
+      },
+    }
+  }, [files])
   return (
     <div className="markdown-body min-w-0 text-sm text-foreground">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{content}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}
+        urlTransform={files ? (url => keepWorkspaceLinks(url, defaultUrlTransform)) : undefined}>{content}</ReactMarkdown>
     </div>
   )
 }
@@ -99,7 +129,8 @@ function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMess
   )
 }
 
-export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container." }: CodeTranscriptProps) {
+export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace }: CodeTranscriptProps) {
+  const files = useMemo<WorkspaceFiles | null>(() => (onDownloadFile ? { download: onDownloadFile, workspace } : null), [onDownloadFile, workspace])
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
   const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])
@@ -222,6 +253,7 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
   }
 
   return (
+    <WorkspaceFilesContext.Provider value={files}>
     <div className="relative min-h-0 flex-1">
       <div ref={scrollRef} onScroll={onScroll} className="absolute inset-0 overflow-y-auto" data-testid="code-transcript">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-6 py-6">
@@ -252,5 +284,6 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
         </button>
       )}
     </div>
+    </WorkspaceFilesContext.Provider>
   )
 }

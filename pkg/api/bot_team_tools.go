@@ -17,11 +17,11 @@ import (
 	"github.com/SAP/astonish/pkg/process"
 )
 
-// Bot team tools: how the Employee grows and edits its team.
+// Bot team tools: how the Lead grows and edits its team.
 //
 // team_propose_role records a proposal on the run and shows the ordinary
 // ask-user card (Approve / Change / Skip); the user's answer arrives as an
-// ordinary message and the Employee then calls team_apply_proposal. Every
+// ordinary message and the Lead then calls team_apply_proposal. Every
 // pack write is a digest compare-and-set on the Bot's AgentPack; the run
 // adopts new roles with process.Run.AdoptPack (roles are only added).
 
@@ -31,7 +31,7 @@ type BotRoleArgs struct {
 	Name         string   `json:"name" jsonschema:"Display name, e.g. Researcher."`
 	Description  string   `json:"description" jsonschema:"One sentence: what this agent does."`
 	Instructions string   `json:"instructions" jsonschema:"How the agent works: its job, its standards, what it produces."`
-	ToolGroups   []string `json:"tool_groups,omitempty" jsonschema:"Tool groups it may use: browser, web, files, shell, mcp, memory. Empty means files and shell only."`
+	ToolGroups   []string `json:"tool_groups,omitempty" jsonschema:"Optional limit on the tool groups this agent may use (browser, web, files, shell, mcp, memory). Leave empty for all tools; set it only when the user or their process asks to limit this agent."`
 }
 
 // BotProposalArgs answers a role proposal.
@@ -189,7 +189,7 @@ func botRoleRunning(run *process.Run, role process.RoleID) bool {
 	return false
 }
 
-// botTeamTools returns the Employee's team, routine and Orchestrator tools
+// botTeamTools returns the Lead's team, routine and Orchestrator tools
 // for a turn in the Bot's main session (nil for role turns and non-Bot
 // sessions).
 func botTeamTools(ctx context.Context, sessionID string) []tool.Tool {
@@ -217,7 +217,7 @@ func botTeamTools(ctx context.Context, sessionID string) []tool.Tool {
 	}
 	var out []tool.Tool
 	if cur.Status.Open() {
-		out = append(out, teamOrchestratorTools(t.runStore(), sessionID, &cur.Pack,
+		out = append(out, teamOrchestratorTools(t.runStore(), sessionID, &cur.Pack, true,
 			"Deliver the result to the user: your summary becomes your final message, with the files the agents produced. Refused until the team's work is finished.",
 			func(ctx context.Context) map[string]any {
 				run, _, err := t.runStore().Load(ctx, sessionID)
@@ -247,7 +247,8 @@ func botManageTools(t *botTeam) []tool.Tool {
 	add(functiontool.New(functiontool.Config{
 		Name: "team_propose_role",
 		Description: "Propose a new specialist agent for your team. The user decides: after this call, ask them with ask_user " +
-			"(kind select, options Approve / Change / Skip) and then call team_apply_proposal with their decision. Never add a role without asking.",
+			"(kind select, options Approve / Change / Skip) and then call team_apply_proposal with their decision. Never add a role without asking. " +
+			"You choose the agent's tool groups yourself; when you ask, describe what the agent is for and how it will work, not its tools or model.",
 	}, func(ctx tool.Context, args BotRoleArgs) (map[string]any, error) {
 		spec, err := args.spec()
 		if err != nil {
@@ -258,7 +259,7 @@ func botManageTools(t *botTeam) []tool.Tool {
 			return map[string]any{"ok": false, "refused": true, "reason": err.Error()}, nil
 		}
 		return map[string]any{"ok": true, "proposal": p.ID, "role": p.Role.ID,
-			"next": "Ask the user now with ask_user (kind select, options Approve, Change, Skip), then end your turn."}, nil
+			"next": `Ask the user now, then end your turn: ask_user{"kind":"select","prompt":"<your question>","options":[{"id":"approve","label":"Approve"},{"id":"change","label":"Change"},{"id":"skip","label":"Skip"}]}`}, nil
 	}))
 	add(functiontool.New(functiontool.Config{
 		Name:        "team_apply_proposal",

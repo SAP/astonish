@@ -314,6 +314,14 @@ func TestRunSupervisorSeccomp(t *testing.T) {
 		if output, err := exec.Command("/bin/sh", "-c", "printf ordinary-fork").CombinedOutput(); err != nil || string(output) != "ordinary-fork" {
 			t.Fatalf("ordinary fork/exec broken: %q %v", output, err)
 		}
+		// Workspace downloads open files with openat2 RESOLVE_BENEATH and
+		// refuse when it is unavailable: the workload filter must allow it.
+		how := unix.OpenHow{Flags: unix.O_RDONLY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS}
+		if fd, err := unix.Openat2(unix.AT_FDCWD, ".", &how); err != nil && err != unix.ENOSYS {
+			t.Fatalf("openat2 denied under the workload filter: %v", err)
+		} else if err == nil {
+			unix.Close(fd)
+		}
 		return
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^TestRunSupervisorSeccomp$", "-test.v")

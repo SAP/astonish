@@ -26,6 +26,7 @@ import (
 	"github.com/SAP/astonish/pkg/sandbox/netpolicy"
 	"github.com/SAP/astonish/pkg/sandbox/openshell"
 	"github.com/SAP/astonish/pkg/store"
+	"github.com/SAP/astonish/pkg/tools"
 	"github.com/google/uuid"
 	adkagent "google.golang.org/adk/agent"
 	"google.golang.org/adk/model"
@@ -137,6 +138,12 @@ type ChatRunner struct {
 	completionMu sync.RWMutex
 	lifecycle    *studioChatLifecycle
 	completion   ChatCompletion
+	// pendingToolErr holds tool errors not yet followed by another model
+	// step (guarded by completionMu). Completion reports it only when the
+	// turn ended on it.
+	pendingToolErr error
+	// unattended is set for server-started turns with no user to answer prompts.
+	unattended bool
 
 	// Code Cloud per-turn prompt state (set before Run).
 	graphPlanMode       bool
@@ -154,13 +161,31 @@ func (cr *ChatRunner) InjectGraphPlanMode(enabled bool) { cr.graphPlanMode = ena
 // called before Run().
 func (cr *ChatRunner) InjectSessionContext(text string) { cr.extraSessionContext = text }
 
+// InjectBotWorkspace marks the turn as a Bot turn: memory_save writes the
+// Bot's MEMORY.md and skill_lookup resolves the Bot's own skills first.
+func (cr *ChatRunner) InjectBotWorkspace(ws tools.BotWorkspace) {
+	cr.ctx = tools.WithBotWorkspace(cr.ctx, ws)
+}
+
 // turnPromptOverrides builds the per-turn prompt overrides, or nil when the
-// turn needs none. GraphPlanMode and PlanMode are never both set.
+// turn adds nothing. It merges into the overrides already on the runner
+// context (web search, skill index, A2A context installed when the request
+// inputs were bound) instead of replacing them. GraphPlanMode and PlanMode
+// are never both set.
 func (cr *ChatRunner) turnPromptOverrides(systemContext string, pinnedToolGroups []string, planMode bool) *agent.PromptOverrides {
 	if systemContext == "" && len(pinnedToolGroups) == 0 && !planMode && !cr.graphPlanMode && cr.extraSessionContext == "" {
 		return nil
 	}
-	sessionContext := agent.EscapeCurlyPlaceholders(systemContext)
+	var po agent.PromptOverrides
+	if base := agent.PromptOverridesFromContext(cr.ctx); base != nil {
+		po = *base
+		po.AdditionalTools = append([]adktool.Tool(nil), base.AdditionalTools...)
+		po.PinnedToolGroups = append([]string(nil), base.PinnedToolGroups...)
+	}
+	sessionContext := po.SessionContext
+	if systemContext != "" {
+		sessionContext = joinSessionContext(sessionContext, agent.EscapeCurlyPlaceholders(systemContext))
+	}
 	graph := cr.graphPlanMode && !planMode
 	if graph {
 		sessionContext = joinSessionContext(sessionContext, agent.GraphPlanModeSystemContext)
@@ -168,12 +193,17 @@ func (cr *ChatRunner) turnPromptOverrides(systemContext string, pinnedToolGroups
 	if cr.extraSessionContext != "" {
 		sessionContext = joinSessionContext(sessionContext, cr.extraSessionContext)
 	}
-	return &agent.PromptOverrides{
-		SessionContext:   sessionContext,
-		PinnedToolGroups: pinnedToolGroups,
-		PlanMode:         planMode,
-		GraphPlanMode:    graph,
+	po.SessionContext = sessionContext
+	po.PinnedToolGroups = append(po.PinnedToolGroups, pinnedToolGroups...)
+	if len(po.PinnedToolGroups) == 0 {
+		po.PinnedToolGroups = nil
 	}
+	if len(po.AdditionalTools) == 0 {
+		po.AdditionalTools = nil
+	}
+	po.PlanMode = planMode
+	po.GraphPlanMode = graph
+	return &po
 }
 
 func joinSessionContext(base, extra string) string {
@@ -191,7 +221,41 @@ func (cr *ChatRunner) SetEventSink(sink func(context.Context, ChatEvent) error) 
 func (cr *ChatRunner) Completion() ChatCompletion {
 	cr.completionMu.RLock()
 	defer cr.completionMu.RUnlock()
-	return cr.completion
+	c := cr.completion
+	if cr.pendingToolErr != nil {
+		c.Err = errors.Join(c.Err, cr.pendingToolErr)
+	}
+	return c
+}
+
+// MarkUnattended records that no user is attached to this turn (a server-
+// started Bot or Code Cloud turn). Such turns never stop to wait for a
+// network-approval prompt; the tool error stays visible to the model.
+func (cr *ChatRunner) MarkUnattended() { cr.unattended = true }
+
+// promptNetworkDenial reports whether a detected network denial should stop
+// the turn and prompt the user. Unattended turns and loopback-only failures
+// (which the egress policy cannot block) never prompt.
+func (cr *ChatRunner) promptNetworkDenial(tool string, denials []map[string]any) bool {
+	kept := dropLoopbackDenials(denials)
+	if cr.unattended || len(kept) == 0 {
+		slog.Info("network denial not prompted", "session", cr.SessionID, "tool", tool,
+			"unattended", cr.unattended, "denials", len(denials), "non_loopback", len(kept))
+		return false
+	}
+	return true
+}
+
+// dropLoopbackDenials removes denials for loopback hosts.
+func dropLoopbackDenials(denials []map[string]any) []map[string]any {
+	var kept []map[string]any
+	for _, d := range denials {
+		if host, _ := d["host"].(string); netpolicy.IsLoopbackHost(host) {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	return kept
 }
 
 func (cr *ChatRunner) recordRunError(err error) {
@@ -223,6 +287,7 @@ func (cr *ChatRunner) observeCompletion(event *session.Event) {
 	}
 	var text strings.Builder
 	toolPart := false
+	var turnToolErr error
 	for _, part := range content.Parts {
 		if part == nil {
 			continue
@@ -256,7 +321,7 @@ func (cr *ChatRunner) observeCompletion(event *session.Event) {
 				cr.completion.Blocked = true
 			case agent.ProgressiveStateExecutionError, agent.ProgressiveStateContextRequired, agent.ProgressiveStateContextStale:
 				if !recoverableReadFailure {
-					cr.completion.Err = errors.Join(cr.completion.Err, fmt.Errorf("tool did not complete: %s", state))
+					turnToolErr = errors.Join(turnToolErr, fmt.Errorf("tool did not complete: %s", state))
 				}
 			}
 			if failure, ok := result["error"]; !recoverableReadFailure && ok && failure != nil && failure != "" {
@@ -269,9 +334,17 @@ func (cr *ChatRunner) observeCompletion(event *session.Event) {
 				} else {
 					toolErr = fmt.Errorf("tool execution failed: %v", failure)
 				}
-				cr.completion.Err = errors.Join(cr.completion.Err, toolErr)
+				turnToolErr = errors.Join(turnToolErr, toolErr)
 			}
 		}
+	}
+	if content.Role == "model" && (toolPart || strings.TrimSpace(text.String()) != "") {
+		// The model took another step after the failed tool: it saw the
+		// error and recovered, so the error no longer ends the turn.
+		cr.pendingToolErr = nil
+	}
+	if turnToolErr != nil {
+		cr.pendingToolErr = errors.Join(cr.pendingToolErr, turnToolErr)
 	}
 	if content.Role == "model" {
 		cr.completion.Final = !toolPart && strings.TrimSpace(text.String()) != ""
@@ -826,6 +899,13 @@ func (cr *ChatRunner) Run(
 		}
 	}()
 
+	// A runner stopped before it ran (a server-started turn refused at
+	// registration: its run was paused or deleted, or its admission could not
+	// be verified) does no agent work at all: no model call, no tool.
+	if cr.ctx.Err() != nil {
+		close(cr.titleDone) // no title work: the deferred cleanup must not wait
+		return
+	}
 	// Preserve an explicitly bound nil runtime; never borrow another session's plan.
 	if runtime, bound := agent.PlanRuntimeFromContext(cr.ctx); bound {
 		defer chatAgent.BindSessionPlanRuntime(cr.SessionID, runtime)()
@@ -1369,8 +1449,8 @@ runLoop:
 								denials = extractDenialsFromShellCommand(cr.pendingShellCommand(part.FunctionResponse.ID, toolName))
 							}
 							if len(denials) > 0 {
-								denials = cr.filterDenialsByPolicy(denials)
-								if len(denials) > 0 {
+								denials = cr.filterDenialsByPolicy(dropLoopbackDenials(denials))
+								if len(denials) > 0 && cr.promptNetworkDenial(toolName, denials) {
 									cr.emitEvent("network_denial_hint", map[string]any{
 										"session_id": cr.SessionID,
 										"denials":    denials,
@@ -1400,8 +1480,8 @@ runLoop:
 							}
 							denials := extractDenialFromToolError(resp, fallbackURL)
 							if len(denials) > 0 {
-								denials = cr.filterDenialsByPolicy(denials)
-								if len(denials) > 0 {
+								denials = cr.filterDenialsByPolicy(dropLoopbackDenials(denials))
+								if len(denials) > 0 && cr.promptNetworkDenial(toolName, denials) {
 									cr.emitEvent("network_denial_hint", map[string]any{
 										"session_id": cr.SessionID,
 										"denials":    denials,

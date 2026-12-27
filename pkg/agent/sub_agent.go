@@ -1338,6 +1338,8 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 	// Must run BEFORE compaction so the compactor sees reasonable-sized content.
 	beforeModelCallbacks = append(beforeModelCallbacks, TruncateToolResponsesCallback())
 
+	childImageRing := &modelImageRing{}
+
 	if m.Compactor != nil {
 		// Per-task clone: isolate summary cache / counters from other sub-agents
 		// and from the parent (whose OnCompaction hook must not fire here).
@@ -1360,6 +1362,10 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		}
 		beforeModelCallbacks = append(beforeModelCallbacks, taskCompactor.BeforeModelCallback())
 	}
+	// Tool-result images (view_image, screenshots) reach the child model on
+	// its next call, attached after compaction so they are never persisted;
+	// the child's stored events keep only a placeholder.
+	beforeModelCallbacks = append(beforeModelCallbacks, attachToolImagesCallback(childImageRing))
 
 	trace := NewExecutionTrace(task.Description)
 	var progressMu sync.Mutex
@@ -1373,7 +1379,9 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 	// into the session transcript. resolve_credential now returns placeholders,
 	// so no exemption is needed. Also restores credential placeholders in the
 	// args map after tool execution.
-	var afterToolCallbacks []llmagent.AfterToolCallback
+	afterToolCallbacks := []llmagent.AfterToolCallback{func(ctx tool.Context, _ tool.Tool, _, output map[string]any, err error) (map[string]any, error) {
+		return stripModelImages(ctx.FunctionCallID(), childImageRing, output), err
+	}}
 	if m.Redactor != nil {
 		redactor := m.Redactor
 		afterToolCallbacks = append(afterToolCallbacks, func(ctx tool.Context, t tool.Tool, input, output map[string]any, err error) (map[string]any, error) {

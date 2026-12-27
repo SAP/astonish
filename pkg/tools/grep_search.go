@@ -44,6 +44,7 @@ type GrepSearchArgs struct {
 	AfterContext  int      `json:"after_context,omitempty" jsonschema:"Number of context lines after each match"`
 	Multiline     bool     `json:"multiline,omitempty" jsonschema:"Enable multiline matching (dot matches newline). Requires ripgrep."`
 	HeadLimit     int      `json:"head_limit,omitempty" jsonschema:"Stop reading output after this many bytes (default: 5MB). Prevents huge outputs."`
+	Path          string   `json:"path,omitempty" jsonschema:"Alias of search_path"`
 }
 
 // GrepMatch represents a single search match or context line
@@ -82,6 +83,12 @@ type ripgrepMatch struct {
 // GrepSearch searches for text patterns in files using ripgrep.
 func GrepSearch(ctx tool.Context, args GrepSearchArgs) (GrepSearchResult, error) {
 	start := time.Now()
+
+	// `path` is accepted as an alias of `search_path`; models frequently send
+	// it, and ignoring it would silently search the current directory (or /).
+	if strings.TrimSpace(args.SearchPath) == "" && strings.TrimSpace(args.Path) != "" {
+		args.SearchPath = args.Path
+	}
 
 	// Set defaults
 	maxResults := args.MaxResults

@@ -163,6 +163,7 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 		cfg.CodeMode, cfg.SandboxedCode = cloud, cloud
 		cfg.RetainedSession = bot
 		cfg.ToolGroups = append([]string(nil), req.ToolGroups...)
+		cfg.OwnerSessionID = req.OwnerSessionID
 		cfg.DebugMode, cfg.AutoApprove = req.Debug, req.AutoApprove
 		cfg.ProviderName, cfg.ModelName = req.ProviderName, req.ModelName
 		cfg.SessionService = req.SessionService
@@ -405,7 +406,7 @@ func prepareRetainedSandbox(ctx context.Context, req api.StudioChatRuntimeReques
 var (
 	agentTeamFileTools = map[string]bool{
 		"read_file": true, "write_file": true, "edit_file": true, "load_file": true, "find_files": true,
-		"grep_search": true, "file_tree": true, "read_pdf": true, "filter_json": true, "git_diff_add_line_numbers": true,
+		"grep_search": true, "file_tree": true, "read_pdf": true, "view_image": true, "filter_json": true, "git_diff_add_line_numbers": true,
 	}
 	agentTeamShellTools = map[string]bool{"shell_command": true}
 	agentTeamCodeTools  = map[string]bool{"repo_map": true, "code_definition": true, "code_references": true, "codegraph_explore": true}
@@ -414,8 +415,28 @@ var (
 		"core": true, "web": true, "process": true, "browser": true, "credentials": true, "scheduler": true,
 		"slides": true, "email": true, "distill": true, "skill": true, "fleet": true, "sandbox_templates": true,
 		"drill": true, "flows": true, "runtime_extensions": true,
+		// configured_search holds the configured web search tool
+		// (perplexity_web_search, tavily-search); it belongs to the web group.
+		"configured_search": true,
 	}
 )
+
+// hasToolDiscovery reports whether any discovery tool (search_tools,
+// describe_tools, execute_tool) is reachable by the model.
+func hasToolDiscovery(lists ...[]tool.Tool) bool {
+	for _, list := range lists {
+		for _, t := range list {
+			if t == nil {
+				continue
+			}
+			switch t.Name() {
+			case "search_tools", "describe_tools", "execute_tool":
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // restrictToolViewToGroups keeps only the tools a role's tool groups allow
 // (browser, web, files, shell, mcp, memory). Native tools (role_report) stay.
@@ -426,6 +447,10 @@ func restrictToolViewToGroups(v ChatToolView, groups []string) ChatToolView {
 	}
 	keep := func(group, name string) bool {
 		switch {
+		case name == "skill_lookup":
+			// Reading the skills a role must follow is never restricted:
+			// without it a role falls back to paged read_file reads.
+			return true
 		case agentTeamFileTools[name]:
 			return allow["files"]
 		case agentTeamShellTools[name]:
@@ -436,7 +461,7 @@ func restrictToolViewToGroups(v ChatToolView, groups []string) ChatToolView {
 			return allow["code"] || allow["files"]
 		case group == "browser":
 			return allow["browser"]
-		case group == "web":
+		case group == "web", group == "configured_search":
 			return allow["web"]
 		case group == "process":
 			return allow["shell"]
@@ -486,6 +511,18 @@ func restrictToolViewToGroups(v ChatToolView, groups []string) ChatToolView {
 
 // prepareScopedChatBrowser owns only the request's CDP connection and handoff.
 // The supplied backend/pool remain borrowed; construction never starts compute.
+// aliasScopedBrowserOwner makes a role turn's per-turn browser manager resolve
+// its session to the session that owns the sandbox container (the Bot or Code
+// Cloud main session), mirroring the role alias on the sandbox pool. It
+// returns the accepted owner id, or sessionID when there is no distinct owner.
+func aliasScopedBrowserOwner(mgr *browser.Manager, owner, sessionID string) string {
+	if owner == "" || owner == sessionID {
+		return sessionID
+	}
+	mgr.AliasSession(sessionID, owner)
+	return owner
+}
+
 func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessionID string, r *ChatCatalogResources, inputs *chatruntime.Inputs) (func(), error) {
 	if sessionID == "" || r.Pool == nil || r.Backend == nil || inputs == nil {
 		return nil, fmt.Errorf("scoped browser requires session, backend and pool")
@@ -497,6 +534,7 @@ func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessi
 	mgr := browser.NewManager(browserConfigFromApp(cfg.AppConfig))
 	mgr.SandboxEnabled, mgr.ScopedHandoff = true, true
 	mgr.SetSessionID(sessionID)
+	owner := aliasScopedBrowserOwner(mgr, cfg.OwnerSessionID, sessionID)
 	if !sandbox.WireBackendBrowserManager(mgr, r.Backend, r.SessionRegistry, r.Pool, nil) {
 		// OpenShell transport is explicitly provided by bootstrap. Copy only
 		// transport callbacks, never its mutable manager, artifacts or handoff.
@@ -519,7 +557,7 @@ func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessi
 	ctx, cancelLifetime := context.WithCancel(ctx)
 	ensureReady := mgr.ContainerEnsureReadyFunc
 	mgr.ContainerEnsureReadyFunc = func(call context.Context, id string) error {
-		if id != sessionID {
+		if id != sessionID && id != owner {
 			return fmt.Errorf("browser session mismatch")
 		}
 		if err := ctx.Err(); err != nil {
@@ -545,7 +583,7 @@ func prepareScopedChatBrowser(ctx context.Context, cfg *ChatFactoryConfig, sessi
 		if err := call.Err(); err != nil {
 			return nil, err
 		}
-		if id != sessionID {
+		if id != sessionID && id != owner {
 			return nil, fmt.Errorf("browser artifact session mismatch")
 		}
 		if _, ok := execution.PrincipalFromContext(call); !ok {
@@ -902,7 +940,12 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 	if view.Direct {
 		providerTools = append([]tool.Tool(nil), indexMain...)
 	} else {
-		providerTools, err = providerToolsForMode(cfg.CodeMode, index, main, sorted)
+		if cfg.RetainedSession && !cfg.CodeMode {
+			// Bot turns: built-in tools direct, MCP deferred.
+			providerTools, err = botProviderTools(index, main, sorted)
+		} else {
+			providerTools, err = providerToolsForMode(cfg.CodeMode, index, main, sorted)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -914,6 +957,7 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 			return nil, err
 		}
 	}
+	prompt.ToolDiscoveryAvailable = hasToolDiscovery(providerTools, all)
 	redactor := d.Redactor
 	if redactor == nil {
 		redactor = credentials.NewRedactor()

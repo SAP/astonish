@@ -482,7 +482,10 @@ func TestRecoverPanicStopsLeaseRenewal(t *testing.T) {
 	if got := CodeProcessRecover(recoverTestRequest(t, ps, "u1"), "s1"); got != CodeRecoverRecovered {
 		t.Fatalf("outcome %s", got)
 	}
-	waitFor(t, func() bool { run, rec := loadRun(t, ps); return run.Status == process.RunInterrupted && rec.LeaseOwner == "" }, "run interrupted, lease free")
+	waitFor(t, func() bool {
+		run, rec := loadRun(t, ps)
+		return run.Status == process.RunInterrupted && rec.LeaseOwner == ""
+	}, "run interrupted, lease free")
 	// Several renewal periods later the lease is still free.
 	time.Sleep(4 * codeProcessLeaseRenew)
 	if _, rec := loadRun(t, ps); rec.LeaseOwner != "" || drives.Load() != 0 {
@@ -553,4 +556,3 @@ func setLeaseTiming(t *testing.T, ttl time.Duration) {
 	codeProcessLeaseTTL, codeProcessLeaseRenew = ttl, ttl/3
 	t.Cleanup(func() { codeProcessLeaseTTL, codeProcessLeaseRenew = ot, or })
 }
-

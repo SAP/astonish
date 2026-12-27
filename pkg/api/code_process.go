@@ -300,8 +300,9 @@ type codeProcessEnv struct {
 	turn       func(spec codeTurnSpec) codeTurnResult
 	deliver    func(ctx context.Context, run *process.Run) (prURL string, err error)
 	// roleSession returns the role's hidden session, creating it when
-	// existing is empty or gone.
-	roleSession func(role *process.RoleSpec, existing string) (string, error)
+	// existing is empty or gone. work is the handoff's work with
+	// sessionPerWork, else "" (Code ignores it).
+	roleSession func(role *process.RoleSpec, work, existing string) (string, error)
 	// persist appends a user or model text message to a session.
 	persist func(ctx context.Context, sessionID, role, text string)
 	// stopRole stops the running turn of a role session (an Orchestrator
@@ -319,6 +320,9 @@ type codeProcessEnv struct {
 	// orchWhileWorking lets the Orchestrator answer queued input while
 	// roles work (Bots).
 	orchWhileWorking bool
+	// sessionPerWork gives roles a fresh session per work (Bots); Code
+	// keeps one session per role for the run.
+	sessionPerWork bool
 	// activity is called when a turn starts (Bots: keeps the idle sweep
 	// from pausing a working Bot's container).
 	activity func()
@@ -379,13 +383,16 @@ func codeExecScript(ctx context.Context, backend sandbox.Backend, sessionID, scr
 	return string(res.Stdout) + string(res.Stderr), res.ExitCode, nil
 }
 
-// codeRunSessionIDs lists the main session and every role session of run.
+// codeRunSessionIDs lists the main session and every role session of run:
+// the role's legacy session and its per-work sessions (a Bot specialist runs
+// named work in RoleState.Sessions), so pause and delete stop and wait for
+// every runner.
 func codeRunSessionIDs(mainID string, run *process.Run) []string {
 	ids := []string{mainID}
 	if run != nil {
 		for _, rs := range run.Roles {
-			if rs != nil && rs.SessionID != "" {
-				ids = append(ids, rs.SessionID)
+			if rs != nil {
+				ids = append(ids, rs.AllSessions()...)
 			}
 		}
 	}
@@ -434,7 +441,7 @@ func codeProcessEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, e
 		return codeParseDocRead(out)
 	}
 	env.turn = func(spec codeTurnSpec) codeTurnResult { return codeRunTurn(tc, spec) }
-	env.roleSession = func(role *process.RoleSpec, existing string) (string, error) {
+	env.roleSession = func(role *process.RoleSpec, _, existing string) (string, error) {
 		return codeEnsureRoleSession(r, sessionID, role, existing)
 	}
 	env.persist = func(ctx context.Context, sid, role, text string) {
@@ -813,6 +820,9 @@ func codeBoardText(run *process.Run) string {
 		fmt.Fprintf(&b, "- %s [%s] %s · %s · owner %s", it.ID, it.Status, run.Pack.KindLabel(it.Kind), it.Title, run.Pack.RoleName(it.Owner))
 		if it.Parent != "" {
 			fmt.Fprintf(&b, " · parent %s", it.Parent)
+		}
+		if it.Work != "" {
+			fmt.Fprintf(&b, " · work %s", it.Work)
 		}
 		if it.Loops > 0 {
 			fmt.Fprintf(&b, " · sent back %d×", it.Loops)

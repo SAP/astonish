@@ -190,6 +190,9 @@ func buildVNCHandoffResult(mgr *browser.Manager, containerName, reason, pageURL,
 	var err error
 	if mgr.RegisterHandoffFunc != nil {
 		token, err = mgr.RegisterHandoffFunc(containerName, mgr.SessionID())
+		if err == nil && mgr.HandoffReasonFunc != nil {
+			mgr.HandoffReasonFunc(reason)
+		}
 	} else if mgr.ScopedHandoff {
 		return BrowserRequestHumanResult{}, fmt.Errorf("authenticated session handoff registration is not wired")
 	} else {

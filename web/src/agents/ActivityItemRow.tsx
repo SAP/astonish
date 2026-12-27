@@ -16,7 +16,7 @@ const ICONS = {
 export interface ActivityItemRowProps {
   item: AgentItemView
   pack: AgentPackView
-  /** Name of the lead agent for "redirected by the …" ('Orchestrator', 'Employee'). */
+  /** Name of the lead agent for "redirected by the …" ('Orchestrator', 'Lead'). */
   leadLabel?: string
   /** Set when a server restart cut off the item's current handoff (its next attempt). */
   restartedAttempt?: number

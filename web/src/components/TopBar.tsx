@@ -1,7 +1,8 @@
-import { useEffect, useState, type ElementType } from 'react'
-import { Bot, Moon, Sun, Settings, Code2, Cpu, Grid, MessageSquare, Rocket, ShieldCheck, ShieldAlert, Crosshair, AppWindow, Presentation, ChevronDown, LogOut, MoreHorizontal, Menu } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Moon, Sun, Settings, Cpu, ShieldCheck, ShieldAlert, ChevronDown, LogOut, MoreHorizontal, Menu } from 'lucide-react'
 
 import AstonishLogo from './AstonishLogo'
+import { allCoreNavItemsAll, primaryNavItems, secondaryNavItemsAll, visibleNavItems, type NavItem } from './navItems'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -43,37 +44,6 @@ interface TopBarProps {
   onLogout?: () => void
   /** Code Cloud feature flag: the Code tab is hidden while it is off. */
   codeCloudEnabled?: boolean
-}
-
-interface NavItem {
-  view: string
-  label: string
-  Icon: ElementType<{ size?: number; className?: string }>
-}
-
-const primaryNavItems: NavItem[] = [
-  { view: 'chat', label: 'Chat', Icon: MessageSquare },
-  { view: 'canvas', label: 'Flows', Icon: Grid },
-]
-
-const secondaryNavItemsAll: NavItem[] = [
-  { view: 'fleet', label: 'Fleet', Icon: Rocket },
-  { view: 'drill', label: 'Drill', Icon: Crosshair },
-  { view: 'apps', label: 'Apps', Icon: AppWindow },
-  { view: 'slides', label: 'Slides', Icon: Presentation },
-  { view: 'code', label: 'Code', Icon: Code2 },
-  { view: 'bots', label: 'Bots', Icon: Bot },
-]
-
-const allCoreNavItemsAll: NavItem[] = [
-  ...primaryNavItems,
-  ...secondaryNavItemsAll,
-  { view: 'settings', label: 'Settings', Icon: Settings },
-]
-
-/** Drops the Code tab unless the Code Cloud feature flag is on. */
-export function visibleNavItems(items: NavItem[], codeCloudEnabled: boolean): NavItem[] {
-  return codeCloudEnabled ? items : items.filter(item => item.view !== 'code')
 }
 
 const BP_MD = 768

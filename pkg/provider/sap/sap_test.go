@@ -1668,3 +1668,138 @@ func TestListModelsWithMetadata_UsesCache(t *testing.T) {
 	// Clean up
 	invalidateModelCache()
 }
+
+// ---------- Prompt caching ----------
+
+func promptCacheRequest() *model.LLMRequest {
+	return &model.LLMRequest{
+		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "hello"}}}},
+		Config: &genai.GenerateContentConfig{
+			SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: "system"}}},
+			Tools: []*genai.Tool{{FunctionDeclarations: []*genai.FunctionDeclaration{{
+				Name: "lookup", Description: "Look up a value",
+				ParametersJsonSchema: map[string]any{"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}},
+			}}}},
+		},
+	}
+}
+
+func promptCacheServer(t *testing.T, reject bool, bodies chan<- string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		bodies <- string(data)
+		if reject && strings.Contains(string(data), "cache_control") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"message":"cache_control is not supported"}`)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "-with-response-stream") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, sapEvents(sapText, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`, sapStop))
+			return
+		}
+		_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}}`)
+	}))
+}
+
+func runPromptCacheCall(t *testing.T, p *Provider, stream bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	finals := 0
+	for response, err := range p.GenerateContent(ctx, promptCacheRequest(), stream) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response != nil && !response.Partial {
+			finals++
+		}
+	}
+	if finals != 1 {
+		t.Fatalf("finals = %d, want 1", finals)
+	}
+}
+
+func TestSAPPromptCacheSentForAnthropic(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%v", stream), func(t *testing.T) {
+			bodies := make(chan string, 4)
+			server := promptCacheServer(t, false, bodies)
+			defer server.Close()
+			p := testStreamProvider(server.Client(), server.URL)
+			p.modelName = "anthropic--claude-4.6-sonnet"
+			runPromptCacheCall(t, p, stream)
+			body := <-bodies
+			if got := strings.Count(body, `"cache_control":{"type":"ephemeral"}`); got != 3 {
+				t.Fatalf("cache_control count = %d, want 3: %s", got, body)
+			}
+
+			// Non-Anthropic Bedrock models are not given breakpoints.
+			p.modelName = "amazon--nova-pro"
+			runPromptCacheCall(t, p, stream)
+			if body := <-bodies; strings.Contains(body, "cache_control") {
+				t.Fatalf("non-Anthropic request carried cache_control: %s", body)
+			}
+		})
+	}
+}
+
+func TestSAPPromptCacheFallbackOn400(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%v", stream), func(t *testing.T) {
+			bodies := make(chan string, 8)
+			server := promptCacheServer(t, true, bodies)
+			defer server.Close()
+			p := testStreamProvider(server.Client(), server.URL)
+			p.modelName = "anthropic--claude-4.6-sonnet"
+
+			runPromptCacheCall(t, p, stream)
+			if first := <-bodies; !strings.Contains(first, "cache_control") {
+				t.Fatalf("first request lacked cache_control: %s", first)
+			}
+			retry := <-bodies
+			if strings.Contains(retry, "cache_control") {
+				t.Fatalf("retry still carried cache_control: %s", retry)
+			}
+			if !strings.Contains(retry, `"system":"system"`) {
+				t.Fatalf("retry lost system prompt: %s", retry)
+			}
+			if !p.promptCacheOff.Load() {
+				t.Fatal("prompt cache not disabled after rejection")
+			}
+
+			runPromptCacheCall(t, p, stream)
+			if next := <-bodies; strings.Contains(next, "cache_control") {
+				t.Fatalf("follow-up request carried cache_control: %s", next)
+			}
+			if extra := len(bodies); extra != 0 {
+				t.Fatalf("unexpected extra requests: %d", extra)
+			}
+		})
+	}
+}
+
+func TestSAPPromptCacheUnrelated400NotRetried(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"message":"messages: field required"}`)
+	}))
+	defer server.Close()
+	p := testStreamProvider(server.Client(), server.URL)
+	p.modelName = "anthropic--claude-4.6-sonnet"
+	var gotErr error
+	for _, err := range p.GenerateContent(context.Background(), promptCacheRequest(), false) {
+		if err != nil {
+			gotErr = err
+		}
+	}
+	if gotErr == nil || attempts.Load() != 1 || p.promptCacheOff.Load() {
+		t.Fatalf("err=%v attempts=%d off=%v", gotErr, attempts.Load(), p.promptCacheOff.Load())
+	}
+}

@@ -410,3 +410,196 @@ func TestConvertRequest_TemperatureOmitted(t *testing.T) {
 		t.Fatal("expected Temperature to be nil")
 	}
 }
+
+func TestApplyPromptCacheMarksToolsSystemLastUser(t *testing.T) {
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{
+			{Role: "user", Parts: []*genai.Part{{Text: "first"}}},
+			{Role: "model", Parts: []*genai.Part{{Text: "reply"}}},
+			{Role: "user", Parts: []*genai.Part{{Text: "second"}}},
+		},
+		Config: &genai.GenerateContentConfig{
+			SystemInstruction: &genai.Content{Parts: []*genai.Part{{Text: "be helpful"}}},
+			Tools: []*genai.Tool{{FunctionDeclarations: []*genai.FunctionDeclaration{
+				{Name: "alpha", Description: "a"},
+				{Name: "beta", Description: "b"},
+			}}},
+		},
+	}
+	bedrockReq, err := ConvertRequest(req, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ApplyPromptCache(bedrockReq)
+	data, err := json.Marshal(bedrockReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(data), `"cache_control"`); got != 4 {
+		t.Fatalf("cache_control count = %d, want 4 (tools, system, last two messages): %s", got, data)
+	}
+	var wire struct {
+		System   []map[string]any `json:"system"`
+		Tools    []map[string]any `json:"tools"`
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	ephemeral := map[string]any{"type": "ephemeral"}
+	if len(wire.Tools) != 2 || wire.Tools[0]["cache_control"] != nil || !equalJSON(wire.Tools[1]["cache_control"], ephemeral) {
+		t.Fatalf("tools = %v", wire.Tools)
+	}
+	if len(wire.System) != 1 || wire.System[0]["text"] != "be helpful" || !equalJSON(wire.System[0]["cache_control"], ephemeral) {
+		t.Fatalf("system = %v", wire.System)
+	}
+	if bedrockReq.SystemText() != "be helpful" {
+		t.Fatalf("SystemText = %q", bedrockReq.SystemText())
+	}
+	if string(wire.Messages[0].Content) != `"first"` {
+		t.Fatalf("earlier user message changed: %s", wire.Messages[0].Content)
+	}
+	var last []map[string]any
+	if err := json.Unmarshal(wire.Messages[2].Content, &last); err != nil {
+		t.Fatalf("last user content not blocks: %s", wire.Messages[2].Content)
+	}
+	if len(last) != 1 || last[0]["text"] != "second" || !equalJSON(last[0]["cache_control"], ephemeral) {
+		t.Fatalf("last user = %v", last)
+	}
+}
+
+func TestApplyPromptCacheNoToolsNoSystem(t *testing.T) {
+	bedrockReq, err := ConvertRequest(&model.LLMRequest{Contents: []*genai.Content{
+		{Role: "user", Parts: []*genai.Part{{Text: "hello"}}},
+		{Role: "model", Parts: []*genai.Part{{Text: "hi"}}},
+	}}, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ApplyPromptCache(bedrockReq)
+	data, err := json.Marshal(bedrockReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(data), `"cache_control"`); got != 2 {
+		t.Fatalf("cache_control count = %d, want 2 (last two messages): %s", got, data)
+	}
+	if strings.Contains(string(data), `"system"`) || strings.Contains(string(data), `"tools"`) {
+		t.Fatalf("unexpected system/tools: %s", data)
+	}
+	if bedrockReq.SystemText() != "" {
+		t.Fatalf("SystemText = %q", bedrockReq.SystemText())
+	}
+	if blocks, ok := bedrockReq.Messages[1].Content.([]ContentBlock); !ok || len(blocks) != 1 || blocks[0].Text != "hi" || blocks[0].CacheControl == nil {
+		t.Fatalf("assistant message = %v", bedrockReq.Messages[1].Content)
+	}
+	ApplyPromptCache(&Request{})
+	ApplyPromptCache(nil)
+}
+
+func equalJSON(a, b any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+// A request whose last message is a per-call suffix (retrieved knowledge)
+// keeps a breakpoint on the history message before it, so the next call,
+// whose history extends this one, reads the history from cache.
+func TestApplyPromptCacheMarksHistoryBeforeSuffix(t *testing.T) {
+	req := &Request{Messages: []Message{
+		{Role: "user", Content: "task"},
+		{Role: "assistant", Content: []ContentBlock{{Type: "tool_use", ID: "t1", Name: "read_file"}}},
+		{Role: "user", Content: []ContentBlock{{Type: "tool_result", ToolUseID: "t1", Content: "data"}}},
+		{Role: "user", Content: "[knowledge suffix]"},
+	}}
+	ApplyPromptCache(req)
+	hist, ok := req.Messages[2].Content.([]ContentBlock)
+	if !ok || hist[len(hist)-1].CacheControl == nil {
+		t.Fatalf("history before the suffix must carry a breakpoint: %+v", req.Messages[2])
+	}
+	if s, ok := req.Messages[0].Content.(string); !ok || s != "task" {
+		t.Fatalf("earlier messages unchanged: %+v", req.Messages[0])
+	}
+	if req.Messages[1].Content.([]ContentBlock)[0].CacheControl != nil {
+		t.Fatal("only the last two messages are marked")
+	}
+}
+
+func TestConvertRequestToolResultImage(t *testing.T) {
+	req := &model.LLMRequest{Contents: []*genai.Content{
+		{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "t1", Name: "view_image", Args: map[string]any{"paths": []any{"a.jpg"}}}}}},
+		{Role: "user", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{
+			ID: "t1", Name: "view_image",
+			Response: map[string]any{"images": 1},
+			Parts: []*genai.FunctionResponsePart{
+				{InlineData: &genai.FunctionResponseBlob{MIMEType: "image/jpeg", Data: []byte{1, 2, 3}}},
+				{InlineData: &genai.FunctionResponseBlob{MIMEType: "text/plain", Data: []byte("ignored")}},
+			},
+		}}}},
+	}}
+	bedrockReq, err := ConvertRequest(req, 1024, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(bedrockReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	var blocks []struct {
+		Type      string `json:"type"`
+		ToolUseID string `json:"tool_use_id"`
+		Content   []struct {
+			Type   string `json:"type"`
+			Text   string `json:"text"`
+			Source *struct {
+				Type      string `json:"type"`
+				MediaType string `json:"media_type"`
+				Data      string `json:"data"`
+			} `json:"source"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(decoded.Messages[1].Content, &blocks); err != nil {
+		t.Fatalf("tool_result content must be an array: %v (%s)", err, data)
+	}
+	if len(blocks) != 1 || blocks[0].Type != "tool_result" || blocks[0].ToolUseID != "t1" {
+		t.Fatalf("unexpected tool_result: %s", data)
+	}
+	inner := blocks[0].Content
+	if len(inner) != 2 || inner[0].Type != "text" || inner[0].Text != `{"images":1}` {
+		t.Fatalf("expected text then image block: %s", data)
+	}
+	img := inner[1]
+	if img.Type != "image" || img.Source == nil || img.Source.Type != "base64" || img.Source.MediaType != "image/jpeg" || img.Source.Data != "AQID" {
+		t.Fatalf("unexpected image block: %s", data)
+	}
+}
+
+func TestConvertRequestToolResultWithoutImageIsString(t *testing.T) {
+	req := &model.LLMRequest{Contents: []*genai.Content{
+		{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "t1", Name: "read_file"}}}},
+		{Role: "user", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "t1", Name: "read_file", Response: map[string]any{"ok": true}}}}},
+	}}
+	bedrockReq, err := ConvertRequest(req, 1024, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(bedrockReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"type":"tool_result","tool_use_id":"t1","content":"{\"ok\":true}"`) {
+		t.Fatalf("tool_result content must stay a JSON string: %s", data)
+	}
+}

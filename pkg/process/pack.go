@@ -198,7 +198,7 @@ type Pack struct {
 	// Gates are the approval gates: results the user approves before the
 	// work that depends on them starts.
 	Gates    []GateSpec `yaml:"gates,omitempty" json:"gates,omitempty"`
-	Playbook     string      `yaml:"playbook" json:"playbook"`
+	Playbook string     `yaml:"playbook" json:"playbook"`
 	// Delivery is pr (default), message or none.
 	Delivery Delivery `yaml:"delivery,omitempty" json:"delivery,omitempty"`
 	// ArtifactsDir is the relative folder for role artifacts (default docs).

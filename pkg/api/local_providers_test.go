@@ -121,6 +121,7 @@ func TestGetEffectiveProvidersHandler_MasksSecrets(t *testing.T) {
 		t.Errorf("config.yaml provider source = %+v, want {local, read_only}", src)
 	}
 }
+
 // keyed by instance name, so the same config loaded by multiple pods yields a
 // single entry per name (the map naturally dedupes).
 func TestGetLocalProviders_DedupeByName(t *testing.T) {

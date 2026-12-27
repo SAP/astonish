@@ -191,6 +191,20 @@ export async function readCodeFile(id: string, path: string): Promise<string> {
   return response.text()
 }
 
+/** Downloads a workspace file (any type) and saves it in the browser. */
+export async function downloadCodeFile(id: string, path: string): Promise<void> {
+  const query = new URLSearchParams({ path }).toString()
+  const response = await teamFetch(`${sessionPath(id, '/files/download')}?${query}`)
+  if (!response.ok) throw await errorFrom(response)
+  await saveWorkspaceBlob(await response.blob(), path)
+}
+
+/** Saves a downloaded workspace file under its base name. */
+export async function saveWorkspaceBlob(blob: Blob, path: string): Promise<void> {
+  const { saveAs } = await import('file-saver')
+  saveAs(blob, path.split('/').pop() || 'download')
+}
+
 // ── GitHub connection ───────────────────────────────────────────────
 
 const GITHUB_API = '/api/code/github'
@@ -1019,6 +1033,7 @@ export const CodeProcessRunStatus = {
   Delivered: 'delivered',
   Cancelled: 'cancelled',
 } as const
+// eslint-disable-next-line no-redeclare -- const + type pair
 export type CodeProcessRunStatus = typeof CodeProcessRunStatus[keyof typeof CodeProcessRunStatus]
 
 export const CodeProcessItemStatus = {
@@ -1029,6 +1044,7 @@ export const CodeProcessItemStatus = {
   Done: 'done',
   Cancelled: 'cancelled',
 } as const
+// eslint-disable-next-line no-redeclare -- const + type pair
 export type CodeProcessItemStatus = typeof CodeProcessItemStatus[keyof typeof CodeProcessItemStatus]
 
 /** A track id declared by the run's pack ('' = let the server classify). */
@@ -1050,6 +1066,8 @@ export interface CodeProcessRole {
   id: string
   name: string
   description?: string
+  /** The agent's brief: what it does and how (Markdown). */
+  instructions?: string
 }
 
 export interface CodeProcessKind {
@@ -1135,13 +1153,25 @@ export interface CodeProcessItem {
   interrupts?: number
   /** Bot items handled outside the team (another Bot, a Code Cloud run). */
   external?: AgentExternalRef
+  /** Bot work this item belongs to (unset: no work). */
+  work?: string
 }
 
 export interface CodeProcessRoleState {
+  /** Session for tasks with no work (Code Cloud: the role's only session). */
   sessionId?: string
+  /** Bot only: session per work. */
+  sessions?: Record<string, string>
+  /** Bot only: the work the role last ran. */
+  work?: string
   status: 'idle' | 'running' | 'failed'
   usage: CodeProcessUsage
   turns: number
+}
+
+/** The session to open for a role: its current work's session, else its single session. */
+export function roleSessionId(st?: Pick<CodeProcessRoleState, 'sessionId' | 'sessions' | 'work'>): string {
+  return (st?.work && st.sessions?.[st.work]) || st?.sessionId || ''
 }
 
 export interface CodeProcessHandoff {

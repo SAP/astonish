@@ -260,3 +260,63 @@ func TestGetVNCDialFunc_OpenShellUsesRegisteredDialer(t *testing.T) {
 func httpRequestForVNC() *http.Request {
 	return httptest.NewRequest(http.MethodGet, "/api/browser/vnc/session-current/", nil)
 }
+
+// TestScopedBrowserHandoffDoneRequiresExactRegistration: when an agent
+// replaces its handoff in the same session, the list shows a new id and a
+// Done naming the old id (a stale click) is a 404 that leaves the
+// replacement live; the new id finishes it.
+func TestScopedBrowserHandoffDoneRequiresExactRegistration(t *testing.T) {
+	owner := execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodPlatformJWT, Surface: execution.SurfaceStudio, Subject: "owner", OrgSlug: "org", TeamSlug: "team", Authenticated: true}
+	ctx, err := execution.WithPrincipal(t.Context(), owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sid = "scoped-handoff-replace"
+	mgr := browser.NewManager(browser.DefaultConfig())
+	mgr.SetSessionID(sid)
+	mgr.SetContainerForTest(sid, "127.0.0.1")
+	register, release, err := BindScopedBrowserHandoff(ctx, sid, mgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	t.Cleanup(mgr.Cleanup)
+	listOne := func() ScopedHandoffView {
+		t.Helper()
+		list := activeScopedHandoffs(owner, map[string]bool{sid: true})
+		if len(list) != 1 || list[0].ID == "" {
+			t.Fatalf("handoffs = %+v", list)
+		}
+		return list[0]
+	}
+	if _, err := register(sid, sid); err != nil {
+		t.Fatal(err)
+	}
+	first := listOne()
+	token, err := register(sid, sid) // the agent asks again: a replacement
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := listOne()
+	if second.ID == first.ID {
+		t.Fatal("a replacement handoff must get a new id")
+	}
+	done := func(id string) int {
+		r := httptest.NewRequest(http.MethodPost, "/api/browser/handoff-done?session_id="+sid+"&handoff_id="+id, nil).WithContext(ctx)
+		w := httptest.NewRecorder()
+		BrowserHandoffDoneHandler(w, r)
+		return w.Code
+	}
+	if code := done(first.ID); code != http.StatusNotFound {
+		t.Fatalf("stale Done status %d, want 404", code)
+	}
+	if _, valid := browser.GetHandoffTokenRegistry().ValidateToken(token); !valid {
+		t.Fatal("a stale Done ended the replacement")
+	}
+	if code := done(second.ID); code != http.StatusOK {
+		t.Fatalf("Done status %d", code)
+	}
+	if _, valid := browser.GetHandoffTokenRegistry().ValidateToken(token); valid {
+		t.Fatal("Done did not end the shown handoff")
+	}
+}

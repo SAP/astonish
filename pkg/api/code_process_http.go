@@ -32,6 +32,9 @@ type CodeProcessPackRole struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// Instructions is the role's brief: what it does and how. Tool groups
+	// and model stay server-side (the Bot's Lead chooses them).
+	Instructions string `json:"instructions,omitempty"`
 }
 
 type CodeProcessPackKind struct {
@@ -137,10 +140,12 @@ type CodeProcessItemView struct {
 	Owner    string               `json:"owner"`
 	Status   string               `json:"status"`
 	Parent   string               `json:"parent,omitempty"`
-	Docs     []CodeProcessFile    `json:"docs"`
-	Loops    int                  `json:"loops"`
-	Answer   string               `json:"answer,omitempty"`
-	Verdict  string               `json:"verdict,omitempty"`
+	// Work is a Bot item's work label (Code Cloud items never have one).
+	Work    string            `json:"work,omitempty"`
+	Docs    []CodeProcessFile `json:"docs"`
+	Loops   int               `json:"loops"`
+	Answer  string            `json:"answer,omitempty"`
+	Verdict string            `json:"verdict,omitempty"`
 	// Interrupts counts Orchestrator interrupts of the item's handoffs.
 	Interrupts int `json:"interrupts,omitempty"`
 }
@@ -153,10 +158,14 @@ type CodeProcessProgressView struct {
 }
 
 type CodeProcessRoleView struct {
-	SessionID string        `json:"sessionId,omitempty"`
-	Status    string        `json:"status"`
-	Usage     process.Usage `json:"usage"`
-	Turns     int           `json:"turns"`
+	SessionID string `json:"sessionId,omitempty"`
+	// Sessions and Work are a Bot role's session per work and its current
+	// work (Code Cloud roles never have them).
+	Sessions map[string]string `json:"sessions,omitempty"`
+	Work     string            `json:"work,omitempty"`
+	Status   string            `json:"status"`
+	Usage    process.Usage     `json:"usage"`
+	Turns    int               `json:"turns"`
 }
 
 type CodeProcessHandoffView struct {
@@ -307,7 +316,7 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 			RiskAtLeast: string(g.RiskAtLeast), Approver: g.Approver, Blocks: kindStrings(run.Pack.GateBlocks(g))})
 	}
 	for _, r := range run.Pack.Roles {
-		v.Pack.Roles = append(v.Pack.Roles, CodeProcessPackRole{ID: string(r.ID), Name: r.Name, Description: r.Description})
+		v.Pack.Roles = append(v.Pack.Roles, CodeProcessPackRole{ID: string(r.ID), Name: r.Name, Description: r.Description, Instructions: strings.TrimSpace(r.Instructions)})
 	}
 	for _, k := range run.Pack.Kinds {
 		v.Pack.Kinds = append(v.Pack.Kinds, CodeProcessPackKind{ID: string(k.ID), Label: k.Label, Prefix: k.Prefix, Owner: string(k.Owner),
@@ -316,7 +325,7 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 	for _, it := range run.Items {
 		iv := CodeProcessItemView{ID: it.ID, Kind: string(it.Kind), Title: it.Title, Detail: it.Detail, Owner: string(it.Owner),
 			Status: string(it.Status), Parent: it.Parent, Docs: []CodeProcessFile{}, Loops: it.Loops, Answer: it.Answer, Verdict: string(it.Verdict),
-			Interrupts: it.Interrupts, External: it.External}
+			Interrupts: it.Interrupts, External: it.External, Work: it.Work}
 		for _, d := range it.Docs {
 			p := run.FeatureDir + "/" + d
 			f := CodeProcessFile{Path: p}
@@ -330,7 +339,7 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 	}
 	for id, rs := range run.Roles {
 		if rs != nil {
-			v.Roles[string(id)] = CodeProcessRoleView{SessionID: rs.SessionID, Status: string(rs.Status), Usage: rs.Usage, Turns: rs.Turns}
+			v.Roles[string(id)] = CodeProcessRoleView{SessionID: rs.SessionID, Sessions: rs.Sessions, Work: rs.Work, Status: string(rs.Status), Usage: rs.Usage, Turns: rs.Turns}
 		}
 	}
 	for _, h := range run.Handoffs {

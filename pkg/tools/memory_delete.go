@@ -30,6 +30,9 @@ func MemoryDelete() func(ctx tool.Context, args MemoryDeleteArgs) (MemoryDeleteR
 		if strings.TrimSpace(args.ID) == "" {
 			return MemoryDeleteResult{}, fmt.Errorf("id is required")
 		}
+		if BotWorkspaceFromContext(ctx) != nil {
+			return MemoryDeleteResult{Deleted: false, Message: "A Bot keeps its memory in MEMORY.md: edit that file with the file tools to remove a fact. Shared memory is read-only for a Bot."}, nil
+		}
 
 		return platformMemoryDeleteWithExplicitStore(ctx, args, nil)
 	}
@@ -118,6 +121,9 @@ func PlatformMemoryDelete(memStore store.MemoryStore) func(ctx tool.Context, arg
 	return func(ctx tool.Context, args MemoryDeleteArgs) (MemoryDeleteResult, error) {
 		if strings.TrimSpace(args.ID) == "" {
 			return MemoryDeleteResult{}, fmt.Errorf("id is required")
+		}
+		if BotWorkspaceFromContext(ctx) != nil {
+			return MemoryDeleteResult{Deleted: false, Message: "A Bot keeps its memory in MEMORY.md: edit that file with the file tools to remove a fact. Shared memory is read-only for a Bot."}, nil
 		}
 		if memStore == nil {
 			return MemoryDeleteResult{

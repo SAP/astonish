@@ -42,7 +42,7 @@ func TestBotsListAndSend(t *testing.T) {
 	if err := botsList(c, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "Employee · Researcher working 3m · 1 open · 1 waiting for you") {
+	if !strings.Contains(out.String(), "Lead · Researcher working 3m · 1 open · 1 waiting for you") {
 		t.Fatalf("list output: %s", out.String())
 	}
 

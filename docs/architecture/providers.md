@@ -44,6 +44,20 @@ The SAP provider exposes a local `EstimateInputTokens` capability (`pkg/provider
 
 The accounting copy excludes raster bytes from JSON **only for estimation**, replacing them with a positive dimension-based image charge; the original inference request retains the complete image. Text, system instructions, tools and configuration retain the JSON byte bound plus framing. PNG/JPEG headers must match their MIME type and stay within 32 MiB / 32 megapixels. Claude uses rounded-up original pixels/750 plus framing ([Anthropic vision](https://docs.anthropic.com/en/docs/build-with-claude/vision)); Gemini 2.5 uses 258 tokens per crop with conservative 384-pixel steps covering overlapping 768-pixel crops ([Gemini image understanding](https://ai.google.dev/gemini-api/docs/image-understanding)). SAP's allowlisted OpenAI deployments use the highest documented tile tariff, GPT-4o-mini's 2,833 base plus 5,667 per 512-pixel tile using original dimensions or the larger short-side-to-768 upscale, which conservatively exceeds documented patch accounting as well ([OpenAI vision costs](https://platform.openai.com/docs/guides/images-vision#calculating-costs)). No downscale or low-detail discount is assumed. This intentionally over-reserves, particularly for non-mini OpenAI models, and is not tokenizer-exact or external billing validation. New/unknown model encodings require review rather than automatic media admission.
 
+## Responses API terminal failures
+
+`response.failed`, `response.incomplete` and `error` stream events usually carry their reason inside `response.error` (`code`, `message`) or `response.incomplete_details.reason`, not on the event itself. `responsesTerminalError` (`pkg/provider/openai/responses.go`) reports the event type, the code and the message. The codes `server_error`, `internal_error`, `overloaded`, `service_unavailable` and `timeout` become a retryable 503 `LLMError`. `rate_limit_exceeded` becomes a retryable 429. The chat loop's provider retrier then replays the request with backoff, but only if no output was streamed yet (an interrupted stream is never replayed). Content-filter, invalid-request, token-limit and unknown failures stay non-retryable.
+
+## Tool-result images
+
+A tool result may carry images for the model in genai `FunctionResponse.Parts` (`FunctionResponsePart.InlineData` with an `image/*` MIME type), set by the agent from a tool's `model_images` (see `docs/architecture/bots.md`, "Seeing images"). Each provider sends them natively:
+
+- **Bedrock / SAP Anthropic and direct Anthropic:** the `tool_result` block's `content` becomes `[{type:text, text:<result JSON>}, {type:image, source:{type:base64, ...}}...]`.
+- **OpenAI (and OpenAI-compatible):** tool messages cannot hold images, so the tool message stays text and one user message with `image_url` data URLs follows the tool messages of that turn.
+- **Vertex / Gemini:** an `inlineData` part follows the `functionResponse` part.
+
+Without image parts the request bytes are unchanged (`tool_result.content` stays a JSON string). Non-image and `FileData` parts are ignored. The compactor's token estimate counts only `FunctionResponse.Response`, so attached images (at most 40 per turn, 16 MB decoded, each at most 1568 px) are not part of it; `sap.EstimateInputTokens` gives them no dimension-based charge and counts their bytes as JSON.
+
 ## Serial tool-call generation option
 
 A caller may set the typed `common.ParallelToolCallsOption` boolean on a cloned

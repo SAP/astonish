@@ -4,7 +4,7 @@ import type { AgentRunView } from './types'
 
 export interface RunStatusBarProps {
   run: Pick<AgentRunView, 'waitingUser' | 'lastRefusal'>
-  /** Name of the lead agent ('Orchestrator', 'Employee'). */
+  /** Name of the lead agent ('Orchestrator', 'Lead'). */
   leadLabel: string
   /** Shown instead of the waiting note (e.g. approval cards). */
   waitingSlot?: React.ReactNode

@@ -2703,7 +2703,7 @@ func TestFleetValidate_SupervisorMode(t *testing.T) {
 	po.Capabilities = map[string]bool{"supervisor": true}
 	dev := baseAgent("Dev")
 	f := &FleetConfig{
-		Name: "s",
+		Name:   "s",
 		Agents: map[string]FleetAgentConfig{"po": po, "dev": dev},
 		Communication: &CommunicationConfig{Flow: []CommunicationNode{
 			{Role: "po", TalksTo: []string{"dev", "customer"}, EntryPoint: true},
@@ -2738,7 +2738,7 @@ func TestFleetValidate_SupervisorReachability(t *testing.T) {
 	po.Capabilities = map[string]bool{"supervisor": true}
 	orphan := baseAgent("Orphan")
 	f := &FleetConfig{
-		Name: "s",
+		Name:   "s",
 		Agents: map[string]FleetAgentConfig{"po": po, "orphan": orphan},
 		Communication: &CommunicationConfig{Flow: []CommunicationNode{
 			{Role: "po", TalksTo: []string{"customer"}, EntryPoint: true},
@@ -2808,7 +2808,7 @@ func TestFleetConfig_NewFieldsRoundTrip(t *testing.T) {
 	b := baseAgent("B")
 	b.Execution = &AgentExecutionConfig{Parallelizable: true}
 	f := &FleetConfig{
-		Name: "rt",
+		Name:   "rt",
 		Agents: map[string]FleetAgentConfig{"po": baseAgent("PO"), "a": a, "b": b},
 		Communication: &CommunicationConfig{Flow: []CommunicationNode{
 			{Role: "po", TalksTo: []string{"a", "b"}, EntryPoint: true},

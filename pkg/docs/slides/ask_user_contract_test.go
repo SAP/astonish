@@ -58,3 +58,16 @@ func TestAskUserTextCustomContract(t *testing.T) {
 		}
 	}
 }
+
+func TestAskUserQuestionAlias(t *testing.T) {
+	var args AskUserArgs
+	if err := json.Unmarshal([]byte(`{"kind":"select","question":"Add it?","options":[{"id":"approve","label":"Approve"}]}`), &args); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := askUser(context.Background(), args); err != nil {
+		t.Fatalf("question alias rejected: %v", err)
+	}
+	if _, err := askUser(context.Background(), AskUserArgs{Kind: "yesno"}); err == nil {
+		t.Fatal("no prompt at all must still be rejected")
+	}
+}

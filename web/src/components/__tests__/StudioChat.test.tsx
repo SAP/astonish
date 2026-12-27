@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, act, waitFor, fireEvent } from '@testing-library/react'
-import StudioChat, { appendStreamingAgentText } from '../StudioChat'
+import StudioChat from '../StudioChat'
+import { appendStreamingAgentText } from '../chat/streamingText'
 import type { AgentMessage } from '../chat/chatTypes'
 import { connectChat, connectChatStream, fetchCacheDiagnostics, fetchKnowledgeDebug, fetchSessionHistory, fetchSessionStatus, patchSessionModel } from '../../api/studioChat'
 

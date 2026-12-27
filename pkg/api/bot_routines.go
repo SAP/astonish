@@ -21,7 +21,7 @@ import (
 )
 
 // Bot routines: scheduled jobs (mode bot_routine) that wake a Bot's
-// Employee with an instruction. A routine lives in the scheduler store of
+// Lead with an instruction. A routine lives in the scheduler store of
 // the Bot's scope; its payload binds it to the Bot (bot_id, bot_scope,
 // bot_routine_id) and BotRoutineRun revalidates that binding on every run.
 // Run history is kept on the team run (Run.Events, kind "routine").
@@ -280,7 +280,7 @@ func botDeleteRoutines(ctx context.Context, t *botTeam) {
 	}
 }
 
-// botRoutineMessage is the Employee's input for a routine run.
+// botRoutineMessage is the Lead's input for a routine run.
 func botRoutineMessage(name, instruction string) string {
 	return "**Routine** " + strings.TrimSpace(name) + ": " + strings.TrimSpace(instruction)
 }
@@ -294,7 +294,7 @@ func botRecordRoutine(ctx context.Context, t *botTeam, routineID, status, reason
 }
 
 // botRunRoutine delivers one routine run to the Bot: its instruction is
-// queued for the Employee and the team wakes.
+// queued for the Lead and the team wakes.
 func botRunRoutine(r *http.Request, t *botTeam, j *store.ScheduledJob) error {
 	name := strings.TrimPrefix(j.Name, t.bot.Name+" · ")
 	if t.bot.Status == store.BotStatusDeleted {
@@ -371,7 +371,7 @@ func registerBotRoutineRoutes(router *mux.Router) {
 	router.HandleFunc("/api/studio/bots/{id}/routines/{rid}/resume", BotRoutinePauseHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/routines/{rid}/notify", BotRoutineNotifyHandler).Methods(http.MethodPut)
 	if codeTestRoutesEnabled() {
-		// Test-only stand-in for the Employee's routine_create tool.
+		// Test-only stand-in for the Lead's routine_create tool.
 		router.HandleFunc("/api/studio/bots/{id}/routines/_create", BotRoutineTestCreateHandler).Methods(http.MethodPost)
 	}
 }
@@ -483,7 +483,7 @@ func BotRoutineTestCreateHandler(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusCreated, botRoutineView(j, nil))
 }
 
-// --- Employee tools ------------------------------------------------------------
+// --- Lead tools ------------------------------------------------------------
 
 // BotRoutineArgs creates or changes a routine.
 type BotRoutineArgs struct {

@@ -17,7 +17,7 @@ import (
 
 func init() { register("upload", uploadStage) }
 
-// uploadScript: the Employee only replies (the stage is about files).
+// uploadScript: the Lead only replies (the stage is about files).
 var uploadScript = json.RawMessage(`[
   {"op":"reply","text":"Hi! Send me the files and I will look at them."},
   {"op":"wait"}
@@ -90,7 +90,7 @@ func (h *harness) botFile(id, rel string) (string, error) {
 // uploadStage proves files reach the Bot's computer and stay in its files:
 // a plain file and a zip (extracted next to it) through the API, the same
 // name twice (kept, renamed), and an attachment from the Bot composer in the
-// browser that the Employee message names by path and the Files tab shows.
+// browser that the Lead message names by path and the Files tab shows.
 func uploadStage(h *harness) error {
 	b, err := h.createBot("Files "+randToken(), "I will send you some files", uploadScript)
 	if err != nil {

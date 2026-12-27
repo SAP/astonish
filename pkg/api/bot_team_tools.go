@@ -17,11 +17,11 @@ import (
 	"github.com/SAP/astonish/pkg/process"
 )
 
-// Bot team tools: how the Employee grows and edits its team.
+// Bot team tools: how the Lead grows and edits its team.
 //
 // team_propose_role records a proposal on the run and shows the ordinary
 // ask-user card (Approve / Change / Skip); the user's answer arrives as an
-// ordinary message and the Employee then calls team_apply_proposal. Every
+// ordinary message and the Lead then calls team_apply_proposal. Every
 // pack write is a digest compare-and-set on the Bot's AgentPack; the run
 // adopts new roles with process.Run.AdoptPack (roles are only added).
 
@@ -189,7 +189,7 @@ func botRoleRunning(run *process.Run, role process.RoleID) bool {
 	return false
 }
 
-// botTeamTools returns the Employee's team, routine and Orchestrator tools
+// botTeamTools returns the Lead's team, routine and Orchestrator tools
 // for a turn in the Bot's main session (nil for role turns and non-Bot
 // sessions).
 func botTeamTools(ctx context.Context, sessionID string) []tool.Tool {

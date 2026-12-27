@@ -132,8 +132,8 @@ func TestBotRoutineNotifyChannelsOnDelivery(t *testing.T) {
 	}
 }
 
-// A routine answered directly by the Employee (no team work) notifies with
-// the Employee's reply; one still waiting for the team does not yet.
+// A routine answered directly by the Lead (no team work) notifies with
+// the Lead's reply; one still waiting for the team does not yet.
 func TestBotRoutineNotifyAtRest(t *testing.T) {
 	spy := &routineNotifySpy{}
 	spy.install(t)

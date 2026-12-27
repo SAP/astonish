@@ -3,7 +3,7 @@ import type { AgentRunView } from '@/agents/types'
 import { fromCodeRun } from '@/code/agentView'
 
 /** Name of a Bot's lead agent. */
-export const BOT_LEAD_LABEL = 'Employee'
+export const BOT_LEAD_LABEL = 'Lead'
 
 /** The Bot team's current run as the shared agent-team view (null without a run). */
 export function fromBotTeam(view: BotTeamView | null | undefined): AgentRunView | null {

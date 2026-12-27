@@ -26,7 +26,7 @@ import (
 
 // Bots: agent teams on the shared engine (docs/architecture/bots.md).
 //
-// A Bot is an Orchestrator (the Employee) in the Bot's main chat session plus
+// A Bot is an Orchestrator (the Lead) in the Bot's main chat session plus
 // a team pack stored per Bot. The main session (app BotAppName) is bound to
 // a retained sandbox container exactly like a Code Cloud session, without git.
 // Specialists are hidden role sessions aliased to that container. The team run
@@ -47,7 +47,7 @@ const (
 	botNameMax    = 80
 	botMessageMax = 8 << 10
 	botPackID     = "assistant"
-	// botIdentityMax and botMemoryMax bound what the Employee's context
+	// botIdentityMax and botMemoryMax bound what the Lead's context
 	// loads from IDENTITY.md and MEMORY.md.
 	botIdentityMax = 16 << 10
 	botMemoryMax   = 12 << 10
@@ -323,7 +323,7 @@ func botRunOwner(r *http.Request) *process.RunOwner {
 }
 
 // botInitTeam stores the Bot's pack (a copy of base) and its team run with
-// the first message queued for the Employee.
+// the first message queued for the Lead.
 func botInitTeam(ctx context.Context, t *botTeam, base *process.Pack, message string, owner *process.RunOwner, scripted bool, script json.RawMessage) error {
 	if err := process.SavePack(ctx, t.stores.Packs, botPackScope(t.bot.ID), base, ""); err != nil && !errors.Is(err, process.ErrPackConflict) {
 		return fmt.Errorf("save team pack: %w", err)
@@ -701,7 +701,7 @@ func registerBotRoutes(router *mux.Router) {
 
 // BotBrowserStartHandler handles POST /api/studio/bots/{id}/browser: the
 // Computer view starts (or reuses) the Bot computer's browser, the same one
-// the Employee's and the specialists' browser tools drive. It shares Code
+// the Lead's and the specialists' browser tools drive. It shares Code
 // Cloud's implementation; status is the per-session GET
 // /api/sessions/{sessionId}/browser.
 func BotBrowserStartHandler(w http.ResponseWriter, r *http.Request) {

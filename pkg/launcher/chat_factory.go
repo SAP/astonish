@@ -440,7 +440,7 @@ func builtinToolGroups(groups []*agent.ToolGroup) []*agent.ToolGroup {
 	return out
 }
 
-// botProviderTools is the provider tool contract of a Bot turn (Employee and
+// botProviderTools is the provider tool contract of a Bot turn (Lead and
 // specialists): the built-in groups' tools are bound directly, as in Code
 // Cloud, so agents call web_fetch, the browser or the configured search
 // without discovery; MCP servers and A2A agents stay behind the fixed

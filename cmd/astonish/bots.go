@@ -15,7 +15,7 @@ import (
 )
 
 // handleBotsCommand implements `astonish bots`: list Bots with their team
-// line, show a Bot's team board, and talk to a Bot's Employee.
+// line, show a Bot's team board, and talk to a Bot's Lead.
 func handleBotsCommand(args []string) error {
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
 		printBotsUsage()
@@ -56,7 +56,7 @@ func printBotsUsage() {
 	fmt.Println()
 	fmt.Println("  list               List your Bots with their team status (default)")
 	fmt.Println("  team <name>        Show a Bot's team board")
-	fmt.Println("  chat <name> [msg]  Send a message to the Bot's Employee; without a")
+	fmt.Println("  chat <name> [msg]  Send a message to the Bot's Lead; without a")
 	fmt.Println("                     message, read messages from stdin until EOF")
 }
 
@@ -109,7 +109,7 @@ func botsList(c *client.Client, w io.Writer) error {
 	fmt.Fprintln(tw, "NAME\tSCOPE\tSTATUS\tTEAM")
 	for i := range bots {
 		b := &bots[i]
-		line := "Employee · starting"
+		line := "Lead · starting"
 		if b.SessionID != "" {
 			team, err := c.GetBotTeam(b.ID)
 			if err != nil {
@@ -145,7 +145,7 @@ func botsTeam(c *client.Client, w io.Writer, name string) error {
 	return tw.Flush()
 }
 
-// botsSend sends one message to the Bot's Employee and prints the streamed
+// botsSend sends one message to the Bot's Lead and prints the streamed
 // reply text.
 func botsSend(c *client.Client, w io.Writer, b *client.Bot, message string) error {
 	stream, err := c.SendBotMessage(b, message)
@@ -192,7 +192,7 @@ func botsSend(c *client.Client, w io.Writer, b *client.Bot, message string) erro
 }
 
 func botsChatLoop(c *client.Client, in io.Reader, w io.Writer, b *client.Bot) error {
-	fmt.Fprintf(w, "Talking to %s's Employee. End with Ctrl+D.\n", b.Name)
+	fmt.Fprintf(w, "Talking to %s's Lead. End with Ctrl+D.\n", b.Name)
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for {

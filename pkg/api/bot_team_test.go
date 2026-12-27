@@ -233,7 +233,7 @@ func TestBotTeamCreateQueuesOrchestrator(t *testing.T) {
 	}
 	msg := botPrompts{bot: bt.bot}.OrchestratorMessage(run)
 	if !strings.Contains(msg, "Find me cheap flights to Lisbon") || !strings.Contains(msg, "team_propose_role") {
-		t.Fatalf("first Employee message %q", msg)
+		t.Fatalf("first Lead message %q", msg)
 	}
 	got := botTeamForSession(f.request(f.user).Context(), bt.bot.SessionID)
 	if got == nil || got.bot.ID != bt.bot.ID {
@@ -254,9 +254,9 @@ func TestBotTeamProposeRoleApproval(t *testing.T) {
 		t.Fatalf("proposal %+v roles %+v", p, run.Pack.Roles)
 	}
 	if !strings.Contains(e.transcript(bt.bot.SessionID), "I suggest adding a Researcher") {
-		t.Fatalf("Employee reply missing: %s", e.transcript(bt.bot.SessionID))
+		t.Fatalf("Lead reply missing: %s", e.transcript(bt.bot.SessionID))
 	}
-	// The user approves the card; the next message wakes the Employee.
+	// The user approves the card; the next message wakes the Lead.
 	if _, err := botDecideProposal(ctx, bt, p.ID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestBotTeamUserMessageWhileRoleRunning(t *testing.T) {
 	ctx := f.request(f.user).Context()
 	done := make(chan struct{})
 	go func() { e.env.drive(ctx); close(done) }()
-	// Wait until the role works, then write to the Employee.
+	// Wait until the role works, then write to the Lead.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		run := f.run(bt)
@@ -326,7 +326,7 @@ func TestBotTeamUserMessageWhileRoleRunning(t *testing.T) {
 	}
 	<-done
 	if !answered {
-		t.Fatalf("the Employee did not answer while the role worked: %s", e.transcript(bt.bot.SessionID))
+		t.Fatalf("the Lead did not answer while the role worked: %s", e.transcript(bt.bot.SessionID))
 	}
 	if run := f.run(bt); run.Status != process.RunDelivered {
 		t.Fatalf("status %s", run.Status)
@@ -352,7 +352,7 @@ func TestBotTeamRoleToolGroupsFiltered(t *testing.T) {
 		t.Fatalf("team_propose_role tool_groups schema must say empty means all tools: %q", f.Tag.Get("jsonschema"))
 	}
 	if got := agentTurnToolGroups(httptest.NewRequest(http.MethodPost, "/", nil), true); got != nil {
-		t.Fatalf("the Employee's own turn must not be restricted: %v", got)
+		t.Fatalf("the Lead's own turn must not be restricted: %v", got)
 	}
 	// The spec builder rejects unknown groups.
 	if _, err := (BotRoleArgs{ID: "x1", Name: "X", Instructions: "i", ToolGroups: []string{"warp"}}).spec(); err == nil {
@@ -441,7 +441,7 @@ func TestBotTeamRoleSessionForbidden(t *testing.T) {
 			t.Fatal("the role session is listed")
 		}
 	}
-	if errBotRoleSessionForbidden != "This is an agent's session; talk to the Employee" {
+	if errBotRoleSessionForbidden != "This is an agent's session; talk to the Lead" {
 		t.Fatal("403 text changed")
 	}
 }
@@ -680,7 +680,7 @@ func TestBotProposeRoleHintMatchesAskUserSchema(t *testing.T) {
 }
 
 // The GPT-Ada delivery: the role listed working docs as bare names and every
-// file as an artifact, and the Employee's summary already linked one file.
+// file as an artifact, and the Lead's summary already linked one file.
 // The delivery must add each remaining artifact once, at its real path, and
 // never a bare-name doc or a file the summary already linked.
 func TestBotDeliveredFilesOnlyUnlinkedArtifacts(t *testing.T) {
@@ -796,7 +796,7 @@ func TestBotTeamSessionPerWork(t *testing.T) {
 		if _, ref, err := agentteam.Assign(ctx, bt.runStore(), main, "generalist", []string{items[0].ID}, "Do "+items[0].ID+"."); err != nil || ref != nil {
 			t.Fatalf("assign %s: %v %v", items[0].ID, err, ref)
 		}
-		// The run rested after the last handoff; the Employee's turn wakes it.
+		// The run rested after the last handoff; the Lead's turn wakes it.
 		_, _ = agentteam.Update(ctx, bt.runStore(), main, func(r *process.Run) (bool, error) { return r.Wake() == nil, nil })
 		e.env.drive(ctx)
 		return items[0].ID
@@ -932,11 +932,11 @@ func TestBotOrchestratorContextExplainsWorks(t *testing.T) {
 	}
 }
 
-// TestBotEmployeeOwnsDecisionsAndQuality: the Employee decides routine
+// TestBotLeadOwnsDecisionsAndQuality: the Lead decides routine
 // choices, keeps quality checks inside the team, asks the user only for
 // the listed reasons, never adds human steps when improving a process, and
 // still keeps the user's gates and safety limits.
-func TestBotEmployeeOwnsDecisionsAndQuality(t *testing.T) {
+func TestBotLeadOwnsDecisionsAndQuality(t *testing.T) {
 	f := newBotFixture(t)
 	bt := f.newBot(store.BotScopePersonal, "Helper", false, nil)
 	ctx := f.request(f.user).Context()
@@ -963,16 +963,16 @@ func TestBotEmployeeOwnsDecisionsAndQuality(t *testing.T) {
 		"never add a review the process does not have",
 	} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("Employee context lacks %q", want)
+			t.Fatalf("Lead context lacks %q", want)
 		}
 	}
 	if strings.Contains(got, "an independent check is done by an agent other than the author") {
-		t.Fatal("the Employee is still told to add a second-agent review to every check")
+		t.Fatal("the Lead is still told to add a second-agent review to every check")
 	}
 	// The playbook no longer sends blocked or unmet work to the user by default.
 	for _, gone := range []string{"otherwise ask the user, then hand the item back", "deliver only after they\n    accept it"} {
 		if strings.Contains(got, gone) {
-			t.Fatalf("Employee context still says %q", gone)
+			t.Fatalf("Lead context still says %q", gone)
 		}
 	}
 	role := botPrompts{bot: bt.bot}.RoleSystemContext(f.run(bt), f.run(bt).Pack.Role("generalist"))
@@ -1042,5 +1042,22 @@ func TestBotHandoffsProcessLocal(t *testing.T) {
 		if got := botHandoffsProcessLocal(); got != want {
 			t.Fatalf("ASTONISH_API_REPLICAS=%q: %v, want %v", v, got, want)
 		}
+	}
+}
+
+// TestBotLeadNameInOldPacks: a pack copied when the lead was called the
+// Employee is rendered with "Lead", so an existing Bot sees one name.
+func TestBotLeadNameInOldPacks(t *testing.T) {
+	in := "You are the Employee of a Bot: an Employee plans; the Employee's team. employees stay."
+	want := "You are the Lead of a Bot: a Lead plans; the Lead's team. employees stay."
+	if got := botLeadName(in); got != want {
+		t.Fatalf("botLeadName = %q, want %q", got, want)
+	}
+	p, err := process.Builtin("assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(process.RenderPlaybook(p), "Employee") {
+		t.Fatal("the built-in Bot pack still names the Employee")
 	}
 }

@@ -13,7 +13,7 @@ import (
 func init() { register("memory", memoryStage) }
 
 // memoryStage proves the server reviews each of the user's own turns with
-// the Employee and keeps what lasts in MEMORY.md, without the model calling
+// the Lead and keeps what lasts in MEMORY.md, without the model calling
 // memory_save: a correction and a standing preference are remembered, a
 // plain thank-you changes nothing. It needs a real model
 // (ASTONISH_BOT_TEAM_LLM=1) and runs on its own throwaway Bot.
@@ -98,7 +98,7 @@ func (h *harness) waitBotIdle(b *botView, timeout time.Duration) error {
 	})
 }
 
-// chatTurn sends the user's message to the Employee and reads the stream to
+// chatTurn sends the user's message to the Lead and reads the stream to
 // its end (the turn's done event).
 func (h *harness) chatTurn(sessionID, message string) error {
 	if err := h.ensureLogin(); err != nil {

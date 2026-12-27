@@ -13,16 +13,16 @@ import (
 )
 
 // Bot memory reflection: after each of the user's own turns with a Bot's
-// Employee, the server reviews the exchange and updates MEMORY.md. Remembering
+// Lead, the server reviews the exchange and updates MEMORY.md. Remembering
 // is not the Bot's task, so it is not left to the model calling memory_save.
-// Only Employee turns feed it: the user talks only to the Employee, and the
-// specialists' results reach the Employee as team updates.
+// Only Lead turns feed it: the user talks only to the Lead, and the
+// specialists' results reach the Lead as team updates.
 
-// BotMemoryExchange is one finished Employee turn.
+// BotMemoryExchange is one finished Lead turn.
 type BotMemoryExchange struct {
 	// UserText is what the user wrote in this turn.
 	UserText string
-	// Reply is the Employee's final answer.
+	// Reply is the Lead's final answer.
 	Reply string
 	// Skills are the Bot's own skills: process rules live there, not in memory.
 	Skills []BotSkill
@@ -87,7 +87,7 @@ Most turns need no change. When something must be remembered, prefer updating an
 
 Reply with JSON only: {"updates":[{"section":"<short heading>","content":"- bullet\n- bullet","replace":<true|false>}]}. Reply {"updates":[]} when nothing must be remembered.`
 
-// ReflectBotMemory reviews one finished Employee turn and updates MEMORY.md.
+// ReflectBotMemory reviews one finished Lead turn and updates MEMORY.md.
 // It returns the number of sections written. Failures leave MEMORY.md as it
 // was. key identifies the Bot (reflections of one Bot never overlap).
 func ReflectBotMemory(ctx context.Context, llm model.LLM, ws BotWorkspace, key string, ex BotMemoryExchange) (int, error) {

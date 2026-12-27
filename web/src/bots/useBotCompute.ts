@@ -56,7 +56,7 @@ const DEFAULT_API: HandoffApi = { list: listBotHandoffsState, finish: finishBotH
 
 /**
  * Drives the Bot's Computer view. Browser activity comes from what the page
- * already has (the Employee's tool calls and the specialists' progress
+ * already has (the Lead's tool calls and the specialists' progress
  * samples; history alone does not count). A human step comes from the
  * server's live handoffs of this Bot, so the card always names a share that
  * exists and Done ends exactly that one.

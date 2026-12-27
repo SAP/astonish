@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ import (
 // The run lives in an AgentRun of the Bot's scope; role turns are
 // server-started chat turns (app BotAppName) in hidden role sessions aliased
 // to the Bot's container, with tools limited to the role's tool groups;
-// delivery is a message from the Employee. The driver, leases, recovery and
+// delivery is a message from the Lead. The driver, leases, recovery and
 // interrupts are the engine's, exactly as for Code Cloud.
 
 // botRunStore is the RunStore over an AgentRunStore.
@@ -192,7 +193,7 @@ func botEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, error) {
 		spec.AppName = BotAppName
 		res := codeRunTurn(codeTurnContext{ctx: withBotTurn(tc.ctx), set: tc.set}, spec)
 		if spec.Role == "" && res.Err == nil {
-			// An Employee turn that answered a routine without handing work
+			// An Lead turn that answered a routine without handing work
 			// to the team is the routine's result.
 			botNotifyRoutinesAtRest(tc.ctx, t, res.FinalText)
 		}
@@ -238,7 +239,7 @@ func botEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, error) {
 	return env, nil
 }
 
-// botDeliverMessage posts the delivery as the Employee's final message.
+// botDeliverMessage posts the delivery as the Lead's final message.
 func botDeliverMessage(ctx context.Context, env *codeProcessEnv, run *process.Run) {
 	if env.persist == nil {
 		return
@@ -259,7 +260,7 @@ func botDeliverMessage(ctx context.Context, env *codeProcessEnv, run *process.Ru
 // botDeliveredFiles lists the files the user receives with a delivery: the
 // artifacts of the latest done report per item finished since the previous
 // delivery (what a role produced for the user), as workspace paths, minus
-// those the Employee's summary already links. Working documents (report docs: QC records, ledgers, notes) stay on
+// those the Lead's summary already links. Working documents (report docs: QC records, ledgers, notes) stay on
 // disk and in the Files tab; they are not linked.
 func botDeliveredFiles(run *process.Run, summary string) []string {
 	latest := map[string]*process.Report{}
@@ -388,7 +389,7 @@ func botTakeStaleLease(ctx context.Context, t *botTeam) bool {
 	return t.stores.Runs.AcquireLease(ctx, t.bot.SessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)) == nil
 }
 
-// botInput queues text for the Employee and wakes the run (a delivered run
+// botInput queues text for the Lead and wakes the run (a delivered run
 // reopens). It starts the driver when the run runs and none drives it.
 func botInput(r *http.Request, t *botTeam, text string) error {
 	return botInputWith(r, t, text, nil)
@@ -438,10 +439,10 @@ func botInputWith(r *http.Request, t *botTeam, text string, also func(*process.R
 
 // --- prompts ------------------------------------------------------------------
 
-// botPrompts renders the Employee's and the specialists' messages.
+// botPrompts renders the Lead's and the specialists' messages.
 type botPrompts struct{ bot *store.BotRecord }
 
-const botRedirectPrefix = "**Employee correction:** your previous attempt at this task was stopped: "
+const botRedirectPrefix = "**Lead correction:** your previous attempt at this task was stopped: "
 
 func botRedirectNote(reason string) string {
 	return botRedirectPrefix + strings.TrimSpace(reason) + ". Continue from what is already in the workspace. End with role_report."
@@ -504,22 +505,22 @@ func (p botPrompts) HandoffMessage(run *process.Run, h *process.Handoff) string 
 func (p botPrompts) RoleSystemContext(run *process.Run, role *process.RoleSpec) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are the %s on the team of the Bot %q. ", role.Name, p.bot.Name)
-	b.WriteString("Work comes only from the Employee (the Bot's lead), as handoff messages in this conversation; you never talk to the user. ")
+	b.WriteString("Work comes only from the Lead (the agent that leads the Bot's team), as handoff messages in this conversation; you never talk to the user. ")
 	b.WriteString("Do not ask questions in chat. If something essential is unclear, report status \"blocked\" with your questions.\n\n")
 	b.WriteString(strings.TrimSpace(role.Instructions))
 	fmt.Fprintf(&b, "\n\nSave your files in the %s folder of the workspace. In role_report, list as artifacts (paths relative to that folder, e.g. project/Report.md) only what the user should receive from this step; when the user's process stops for an approval or review, that is the single review document it describes (combine its parts into one file if needed). List working files (QC records, ledgers, notes, drafts) as docs: they stay in the workspace and are not sent to the user.", run.Pack.ArtifactsDir())
 	b.WriteString(" Load a skill and each of its files with skill_lookup(name) and skill_lookup(name, file): it returns the whole file in one result, so you see every rule. If you read a file with read_file instead and it reports more lines (\"lines A-B of N\"), keep reading from the offset it gives until line N; never work from part of a process file.")
 	b.WriteString(" When the handoff points to the user's process (a skill, workflow or rules file), read the parts that apply in full before you work, and follow them. Before you report done, check your output against those rules and list every rule or requirement you could not meet in role_report unmet — never report a broken rule as done silently.")
 	b.WriteString(" When a rule asks for something you cannot do as written (listening, watching, a person reading), run the closest check you can, say in your report what it covers and what it cannot prove, and finish the work; report \"blocked\" only when you cannot continue at all. That limit goes in your summary, not in unmet: unmet is for requirements you could have met and did not. A review step the process describes as done with fresh eyes ('as if by someone who did not write it', a cold read) is a pass you do yourself; never list a missing second reviewer as unmet unless the process explicitly requires a different agent or person. Decide routine choices yourself within the handoff and the process. When you improve a process or a skill, make it run better with agent checks, validations and tests; never add a step that needs the user or another human unless the handoff says so.")
-	b.WriteString(" End every turn by calling role_report exactly once: status done, blocked or findings, and a summary the Employee can act on.")
+	b.WriteString(" End every turn by calling role_report exactly once: status done, blocked or findings, and a summary the Lead can act on.")
 	return b.String()
 }
 
-// botOrchestratorSystemContext is the Employee's per-turn contract: its
+// botOrchestratorSystemContext is the Lead's per-turn contract: its
 // identity and memory, the team and the board.
 func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.Run, identity, memory string, skills []tools.BotSkill) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "You are %s, a Bot: the Employee who leads its team of agents.\n", t.bot.Name)
+	fmt.Fprintf(&b, "You are %s, a Bot: the Lead of its team of agents.\n", t.bot.Name)
 	if identity != "" {
 		b.WriteString("\n## Who you are (IDENTITY.md)\n" + identity + "\n")
 	}
@@ -529,7 +530,7 @@ func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.
 	b.WriteString("\nKeep IDENTITY.md current with the file tools when the user tells you who you are. memory_save writes to MEMORY.md (the Bot's own memory); there is no shared memory for a Bot.\n")
 	b.WriteString(botSkillsSection(skills))
 	b.WriteString("\n")
-	b.WriteString(process.RenderPlaybook(&run.Pack))
+	b.WriteString(botLeadName(process.RenderPlaybook(&run.Pack)))
 	b.WriteString("\n\n## Board\n" + codeBoardText(run))
 	if p := run.PendingProposal(); p != nil {
 		fmt.Fprintf(&b, "\n\nA role proposal waits for the user's answer: %s (%s).", p.Role.Name, p.ID)
@@ -543,7 +544,25 @@ func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.
 	return b.String()
 }
 
-// botResponsibilityNote is the Employee's mandate. It is in the per-turn
+// botLeadName renames the Bot's lead agent in pack text copied before it was
+// called the Lead ("Employee"), so a Bot made earlier gets one name for its
+// lead in every turn without rewriting its stored pack. The word is only
+// replaced as a capitalised whole word, the way packs name the role.
+func botLeadName(text string) string {
+	return botEmployeeRe.ReplaceAllStringFunc(text, func(m string) string {
+		switch m {
+		case "an Employee":
+			return "a Lead"
+		case "Employees":
+			return "Leads"
+		}
+		return strings.Replace(m, "Employee", "Lead", 1)
+	})
+}
+
+var botEmployeeRe = regexp.MustCompile(`\ban Employee\b|\bEmployees\b|\bEmployee\b`)
+
+// botResponsibilityNote is the Lead's mandate. It is in the per-turn
 // context, not only in the pack's playbook, so Bots whose pack was copied
 // before it existed get it too, and it overrides playbook lines that send
 // decisions to the user.
@@ -568,14 +587,14 @@ const botResponsibilityNote = "## Your responsibility\n" +
 	"and never take an irreversible or outside action (publish, send, spend, delete, contact others) without the user's permission.\n" +
 	"These rules take precedence over any playbook line that says to ask the user."
 
-// botWorksNote tells the Employee how works scope the specialists' sessions.
+// botWorksNote tells the Lead how works scope the specialists' sessions.
 const botWorksNote = "Group related tasks into a work with the work label on process_create_items (a short slug such as market-report). " +
 	"Each specialist works in a fresh conversation per work and keeps its context inside that work: put follow-ups of an earlier request in the same work (or give them that task as parent), " +
 	"and use a new work for a new, unrelated request. Hand off one work at a time. " +
 	"Keep what must outlive a work in MEMORY.md (memory_save) or a file, not in a conversation."
 
 // botSkillsSection lists the Bot's own skills (skills/<name>/SKILL.md) for the
-// Employee. They take precedence over platform skills of the same name.
+// Lead. They take precedence over platform skills of the same name.
 func botSkillsSection(skills []tools.BotSkill) string {
 	var b strings.Builder
 	b.WriteString("\n## The Bot's skills (" + tools.BotSkillsDir + "/<name>/SKILL.md)\n")
@@ -618,7 +637,7 @@ func botReadIdentity(ctx context.Context, pool sandbox.ToolNodePool, sessionID s
 
 // --- user turns -------------------------------------------------------------
 
-// botTurnContext is the Employee contract added to a Bot main session's turn
+// botTurnContext is the Lead contract added to a Bot main session's turn
 // ("" for other sessions and role turns).
 func botTurnContext(r *http.Request, sessionID string, pool sandbox.ToolNodePool) string {
 	if tr, ok := codeTurnRoleFrom(r.Context()); ok && tr.Role != "" {
@@ -696,9 +715,9 @@ func botAfterUserTurn(r *http.Request, sessionID string, runner *ChatRunner, use
 
 // errBotRoleSessionForbidden is the 403 text for browser posts into a Bot
 // role session.
-const errBotRoleSessionForbidden = "This is an agent's session; talk to the Employee"
+const errBotRoleSessionForbidden = "This is an agent's session; talk to the Lead"
 
-// botNativeTools are the Employee's team tools (or a role's role_report)
+// botNativeTools are the Lead's team tools (or a role's role_report)
 // for a Bot turn.
 func botNativeTools(r *http.Request, botSession bool, sessionID string) []tool.Tool {
 	if !botSession {

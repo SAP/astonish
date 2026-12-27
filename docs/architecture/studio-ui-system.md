@@ -55,7 +55,7 @@ Related docs:
 
 ## Agent UI kit (web/src/agents)
 
-Domain-neutral components for agent-team workspaces (one lead agent plus pack roles). Code Cloud (Factory runs, lead "Orchestrator") and Bots (lead "Employee") share them. The kit never imports a product API: each product maps its view into `types.ts` (Code: `web/src/code/agentView.ts` `fromCodeProcess`).
+Domain-neutral components for agent-team workspaces (one lead agent plus pack roles). Code Cloud (Factory runs, lead "Orchestrator") and Bots (lead "Lead") share them. The kit never imports a product API: each product maps its view into `types.ts` (Code: `web/src/code/agentView.ts` `fromCodeProcess`).
 
 | File | Role |
 |------|------|
@@ -69,24 +69,24 @@ Domain-neutral components for agent-team workspaces (one lead agent plus pack ro
 
 ## Bots workspace (web/src/bots)
 
-The Bots area (`#/bots`, `#/bots/{personal|team}/{id}`, top-level **Bots** nav entry, not behind the Code flag) is composed from the agent UI kit above; it adds no new SSE event types. The API client is `web/src/api/bots.ts` (`teamFetch`, typed `BotScope`, `BOT_APP = 'astonish_bot'`, `botDotState`). Chat with the Employee is an ordinary Studio chat turn on the Bot's `sessionId` through `useAgentChat` (`watch: true`); role sessions are read-only `useAgentChat` transcripts.
+The Bots area (`#/bots`, `#/bots/{personal|team}/{id}`, top-level **Bots** nav entry, not behind the Code flag) is composed from the agent UI kit above; it adds no new SSE event types. The API client is `web/src/api/bots.ts` (`teamFetch`, typed `BotScope`, `BOT_APP = 'astonish_bot'`, `botDotState`). Chat with the Lead is an ordinary Studio chat turn on the Bot's `sessionId` through `useAgentChat` (`watch: true`); role sessions are read-only `useAgentChat` transcripts.
 
 | File | Role |
 |------|------|
 | `BotsApp.tsx` | Roster on the left; the selected Bot's workspace or a home with the inline New Bot form |
 | `BotRoster.tsx` | Status dot per Bot (working = pulsing primary, waiting = warning, interrupted = destructive, idle = muted, paused = outline, starting = pulse), Pinned section, team line, empty state; polls every 5 s while visible |
 | `NewBotDialog.tsx` | Name, "What should it do?", Personal/Team scope; creates and opens the Bot |
-| `BotWorkspace.tsx` | `AgentWorkspaceLayout` + `AgentTabs` (lead "Employee", tab per Bot in sessionStorage `astonish-bot-tab:<id>`), `CodeTranscript` (ask-user cards answer through `answerQuestion`), `SessionStartupOverlay` while starting, Pause/Resume, two-step Delete |
-| `BotComposer.tsx` | "Message <Bot>…" (Enter sends, Shift+Enter newline), Stop, Paused + Resume; agent tabs show "Talk to the Employee to give this agent instructions" |
+| `BotWorkspace.tsx` | `AgentWorkspaceLayout` + `AgentTabs` (lead "Lead", tab per Bot in sessionStorage `astonish-bot-tab:<id>`), `CodeTranscript` (ask-user cards answer through `answerQuestion`), `SessionStartupOverlay` while starting, Pause/Resume, two-step Delete |
+| `BotComposer.tsx` | "Message <Bot>…" (Enter sends, Shift+Enter newline), Stop, Paused + Resume; agent tabs show "Talk to the Lead to give this agent instructions" |
 | `useBotLive.ts` | Team view every 3 s while Activity is open, 15 s otherwise; Bot every 3 s while starting; paused while the page is hidden; a failed load clears the view (no stale badges) |
 | `BotActivityPanel.tsx` | Kit `ActivityBoard` + `RunStatusBar` + `TeamStrip` (working line per specialist, Open), Continue on an interrupted run |
-| `BotTeamPanel.tsx` | Employee + roles (status, turns, tokens, tool groups, Open conversation, Edit in chat), pending proposals with Approve / Skip |
+| `BotTeamPanel.tsx` | Lead + roles (status, turns, tokens, tool groups, Open conversation, Edit in chat), pending proposals with Approve / Skip |
 | `BotRoutinesPanel.tsx` | When, next run, Paused, Pause/Resume, Test, Run history |
 | `BotIdentityPanel.tsx` | Read-only `IDENTITY.md` and `MEMORY.md` with Edit in chat |
 
-The Employee and role transcripts pass the team run's `updatedAt` as `useAgentChat` `reloadKey`: messages the server persists without a live runner (the delivery summary) appear without a reload. `CodeTranscript` takes an optional `emptyText` (Code keeps its default).
+The Lead and role transcripts pass the team run's `updatedAt` as `useAgentChat` `reloadKey`: messages the server persists without a live runner (the delivery summary) appear without a reload. `CodeTranscript` takes an optional `emptyText` (Code keeps its default).
 
-The real-daemon smoke `bash tests/botteamsmoke/run.sh ui` drives this workspace in headless Chrome (Bots area, roster row, Employee transcript, Approve from the Team panel, Employee/Researcher tabs, Activity working line, read-only agent tab, delivery, reload restore, Files/Routines/Identity panels, plain Chat still sending).
+The real-daemon smoke `bash tests/botteamsmoke/run.sh ui` drives this workspace in headless Chrome (Bots area, roster row, Lead transcript, Approve from the Team panel, Lead/Researcher tabs, Activity working line, read-only agent tab, delivery, reload restore, Files/Routines/Identity panels, plain Chat still sending).
 
 Files reuse `web/src/code/FilesPane.tsx` with optional `list`/`read` props (`listBotFiles`/`readBotFile`); Code passes neither and keeps its behavior.
 

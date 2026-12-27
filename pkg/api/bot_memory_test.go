@@ -29,7 +29,7 @@ func (botMemoryWS) WriteFile(context.Context, string, string) error          { r
 func (botMemoryWS) ListFiles(context.Context, string, int) ([]string, error) { return nil, nil }
 
 // TestBotReflectMemoryTrigger: the memory review runs once for a finished
-// user turn with the Employee, with the user's text and the reply, and never
+// user turn with the Lead, with the user's text and the reply, and never
 // for empty or slash-command input, failed or empty turns, scripted Bots or
 // turns without a Bot workspace.
 func TestBotReflectMemoryTrigger(t *testing.T) {

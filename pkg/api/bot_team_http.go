@@ -33,11 +33,11 @@ func registerBotTeamRoutes(router *mux.Router) {
 	router.HandleFunc("/api/studio/bots/{id}/team/roles/{role}/history", BotRoleHistoryHandler).Methods(http.MethodGet)
 	router.HandleFunc("/api/studio/bots/{id}/team/proposals/{pid}/{decision:approve|reject}", BotProposalDecisionHandler).Methods(http.MethodPost)
 	if codeTestRoutesEnabled() {
-		// Test-only: a message for the Employee without a model turn, and
+		// Test-only: a message for the Lead without a model turn, and
 		// the user's decision on a role proposal (the card's answer).
 		router.HandleFunc("/api/studio/bots/{id}/team/_input", BotTeamTestInputHandler).Methods(http.MethodPost)
 		router.HandleFunc("/api/studio/bots/{id}/team/_proposal", BotTeamTestProposalHandler).Methods(http.MethodPost)
-		// Test-only stand-in for the Employee's bot_handoff tool.
+		// Test-only stand-in for the Lead's bot_handoff tool.
 		router.HandleFunc("/api/studio/bots/{id}/team/_handoff", BotTeamTestHandoffHandler).Methods(http.MethodPost)
 	}
 }
@@ -190,7 +190,7 @@ func BotRoleHistoryHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // BotProposalDecisionHandler handles POST .../team/proposals/{pid}/{approve|reject}:
-// the user decides a role proposal from the Team panel. The Employee is told
+// the user decides a role proposal from the Team panel. The Lead is told
 // with an ordinary input so it can hand the new specialist work.
 func BotProposalDecisionHandler(w http.ResponseWriter, r *http.Request) {
 	t, ok := botFromRequest(w, r)
@@ -273,7 +273,7 @@ func BotTeamTestProposalHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // BotTeamTestHandoffHandler handles POST .../team/_handoff (test routes):
-// the Employee's bot_handoff without a model turn.
+// the Lead's bot_handoff without a model turn.
 func BotTeamTestHandoffHandler(w http.ResponseWriter, r *http.Request) {
 	if !codeTestRoutesEnabled() {
 		http.NotFound(w, r)

@@ -3,7 +3,7 @@ id: assistant
 name: Assistant
 version: "1"
 description: >
-  A general assistant team for Bots: the Employee answers directly when it
+  A general assistant team for Bots: the Lead answers directly when it
   can and delegates to specialists otherwise, delivering by message.
 delivery: message
 artifacts_dir: outputs
@@ -47,7 +47,7 @@ rules:
     no_blocked: true
 
 playbook: |
-  You are the Employee of a Bot: you alone talk to the user and to the
+  You are the Lead of a Bot: you alone talk to the user and to the
   agents of the Bot's team. The agents never talk to the user or to each
   other.
 

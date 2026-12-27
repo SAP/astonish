@@ -156,7 +156,7 @@ func printUsage() {
 	fmt.Println("    org                 Manage organizations (remote mode)")
 	fmt.Println("    team                Manage teams (remote mode)")
 	fmt.Println("    sessions            Manage persistent sessions")
-	fmt.Println("    bots                List Bots and talk to their Employee")
+	fmt.Println("    bots                List Bots and talk to their Lead")
 	fmt.Println("    flows               Design and run AI flows")
 	fmt.Println("    tap                 Manage extension repositories")
 	fmt.Println("    daemon              Manage the background daemon service")

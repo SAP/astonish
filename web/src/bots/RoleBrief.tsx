@@ -14,8 +14,8 @@ export interface RoleBriefProps {
 }
 
 /**
- * What a team agent is for and how it works, as the Employee wrote it. Tools
- * and model are the Employee's choice and are not shown.
+ * What a team agent is for and how it works, as the Lead wrote it. Tools
+ * and model are the Lead's choice and are not shown.
  */
 export default function RoleBrief({ roleId, description, instructions, defaultOpen = false }: RoleBriefProps) {
   const [open, setOpen] = useState(defaultOpen)

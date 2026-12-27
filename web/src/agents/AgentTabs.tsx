@@ -7,7 +7,7 @@ import type { AgentTabRole } from './types'
 export const LEAD_TAB = ''
 
 export interface AgentTabsProps {
-  /** Name of the lead agent: 'Orchestrator' (Code), 'Employee' (Bots). */
+  /** Name of the lead agent: 'Orchestrator' (Code), 'Lead' (Bots). */
   leadLabel: string
   /** Tab id of the lead; defaults to LEAD_TAB. */
   leadId?: string

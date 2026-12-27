@@ -282,7 +282,7 @@ func TestAssistantPackValid(t *testing.T) {
 		t.Fatalf("pack shape %+v", p)
 	}
 	pb := RenderPlaybook(p)
-	for _, want := range []string{"Employee", "team_propose_role", "process_deliver", "`generalist` Generalist"} {
+	for _, want := range []string{"Lead", "team_propose_role", "process_deliver", "`generalist` Generalist"} {
 		if !strings.Contains(pb, want) {
 			t.Fatalf("playbook misses %q", want)
 		}

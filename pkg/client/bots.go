@@ -128,7 +128,7 @@ func (c *Client) GetBotTeam(botID string) (*BotTeam, error) {
 	return &team, nil
 }
 
-// SendBotMessage sends message to the Bot's Employee (an ordinary chat turn
+// SendBotMessage sends message to the Bot's Lead (an ordinary chat turn
 // in the Bot session) and returns the SSE stream.
 func (c *Client) SendBotMessage(b *Bot, message string) (*SSEStream, error) {
 	if b == nil || b.SessionID == "" {

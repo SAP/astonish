@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Bots are agent teams: an Orchestrator (the Employee) in the Bot's main
+// Bots are agent teams: an Orchestrator (the Lead) in the Bot's main
 // session plus a team pack. The durable team run lives in an AgentRun keyed
 // by the main session id; editable packs live in AgentPacks under the scope
 // key "bot:<id>". Personal Bots use the personal store, team Bots the team

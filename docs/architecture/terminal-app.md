@@ -554,9 +554,9 @@ If the Studio SSE connection returns a read error after a session id is known, t
 | `astonish chat` | TUI against platform |
 | `astonish chat --resume ID` | Resume session |
 | `astonish chat model provider:model` | Pin model via platform API |
-| `astonish bots` | Lists your Bots with their team line, e.g. `Employee · Researcher working 3m · 2 open · 1 waiting for you` (`tui.BotTeamStatusLine`); remote only |
+| `astonish bots` | Lists your Bots with their team line, e.g. `Lead · Researcher working 3m · 2 open · 1 waiting for you` (`tui.BotTeamStatusLine`); remote only |
 | `astonish bots team NAME` | The Bot's board (items, status, owner) |
-| `astonish bots chat NAME [message]` | Sends a message to the Bot's Employee (an ordinary `/api/studio/chat` turn with app `astonish_bot` on the Bot session) and prints the reply; without a message reads lines from stdin |
+| `astonish bots chat NAME [message]` | Sends a message to the Bot's Lead (an ordinary `/api/studio/chat` turn with app `astonish_bot` on the Bot session) and prints the reply; without a message reads lines from stdin |
 | `astonish code` | Local in-process coding TUI (no login, sandbox forced off, host CWD) |
 | `astonish code --theme blue-gray` | Explicit launch-only Code palette; default is blue-gray, unsupported names fail; no persisted preference |
 | `astonish code -m provider:model` | Local TUI with a pinned provider/model |

@@ -12,7 +12,7 @@ import (
 )
 
 // AgentRun is the durable agent-team run of a main session (a Bot's
-// Employee session). rev is the compare-and-set revision; the lease stops
+// Lead session). rev is the compare-and-set revision; the lease stops
 // two API pods driving one run.
 type AgentRun struct {
 	ent.Schema

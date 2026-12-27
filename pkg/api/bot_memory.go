@@ -9,9 +9,9 @@ import (
 	"github.com/SAP/astonish/pkg/tools"
 )
 
-// botReflectMemory reviews a finished user turn with a Bot's Employee and
+// botReflectMemory reviews a finished user turn with a Bot's Lead and
 // updates the Bot's MEMORY.md (docs/architecture/bots.md, "Memory"). It runs
-// only for the user's own Employee turns (never for role turns, team updates
+// only for the user's own Lead turns (never for role turns, team updates
 // or routines), never for scripted Bots, and its failures are only logged.
 func botReflectMemory(runner *ChatRunner, t *botTeam, sessionID, userText string, scripted bool) {
 	if runner == nil || t == nil || scripted || strings.TrimSpace(userText) == "" || strings.HasPrefix(strings.TrimSpace(userText), "/") {

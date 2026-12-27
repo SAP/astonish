@@ -23,7 +23,7 @@ describe('Bot uploads', () => {
     await expect(uploadBotFile('b1', new File(['x'], 'x.bin'), { extract: false })).rejects.toThrow('too big')
   })
 
-  it('builds the Employee message with the file paths', () => {
+  it('builds the Lead message with the file paths', () => {
     expect(botAttachmentMessage('hi', [])).toBe('hi')
     const msg = botAttachmentMessage('', [
       { name: 'x.zip', path: '/w/uploads/x.zip', relPath: 'uploads/x.zip', size: 1, extractError: 'bad zip' },

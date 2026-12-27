@@ -23,7 +23,7 @@ import (
 
 // Bot uploads: files the user pastes, drops or attaches in the Bot composer
 // are written into the Bot's own container under <workspace>/uploads, so the
-// Employee and its agents (whose role sessions share the container) can use
+// Lead and its agents (whose role sessions share the container) can use
 // them, and they stay in the Bot's files. A .zip is also extracted into a
 // folder next to it.
 
@@ -67,7 +67,7 @@ type BotUploadResult struct {
 	Skills []string `json:"skills,omitempty"`
 	// PendingSkills are skills in the zip whose name the Bot already has.
 	// An upload never replaces a Bot skill; these stay in the extracted
-	// folder until the Employee installs one on purpose.
+	// folder until the Lead installs one on purpose.
 	PendingSkills []BotPendingSkill `json:"pendingSkills,omitempty"`
 }
 
@@ -246,7 +246,7 @@ if [ -n "$E" ]; then
   # Install every new skill (a folder with SKILL.md, at most two levels deep)
   # as a Bot skill: skills/<name>/ where <name> is the frontmatter name. An
   # existing skill is never replaced by an upload: it is listed as pending
-  # (name=folder) for the Employee to install on purpose. A new skill is
+  # (name=folder) for the Lead to install on purpose. A new skill is
   # staged and moved into place in one step, so a failed copy leaves nothing.
   find "$E" -maxdepth 3 -name SKILL.md -type f 2>/dev/null | head -n 20 > "$E.skills" || true
   while IFS= read -r SK; do

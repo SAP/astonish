@@ -1,9 +1,9 @@
 /**
  * Bots API client.
  *
- * A Bot is an Employee (the lead agent of an agent-team run) living in a
+ * A Bot is a Lead (the agent leading an agent-team run) living in a
  * retained sandbox session, plus a team pack of specialists that grows from
- * the conversation. Chat with the Employee uses ordinary Studio chat turns
+ * the conversation. Chat with the Lead uses ordinary Studio chat turns
  * with app `astonish_bot` and the Bot's `sessionId`.
  */
 import { saveWorkspaceBlob, type CodeBrowserStatus, type CodeFileEntry, type CodeFileListing, type CodeProcessRun, type CodeSession } from './code'
@@ -378,7 +378,7 @@ export async function uploadBotFile(id: string, file: File, opts: { extract?: bo
 }
 
 /**
- * The message sent to the Employee for attached files: the user's text plus
+ * The message sent to the Lead for attached files: the user's text plus
  * the paths of the files in the Bot's computer.
  */
 export function botAttachmentMessage(text: string, uploads: BotUploadResult[]): string {

@@ -14,10 +14,10 @@ import (
 // folder per skill with a SKILL.md: skills/<name>/SKILL.md.
 const BotSkillsDir = "skills"
 
-// BotMemoryFile is the Bot's memory, injected into every Employee turn.
+// BotMemoryFile is the Bot's memory, injected into every Lead turn.
 const BotMemoryFile = "MEMORY.md"
 
-// BotMemoryMaxBytes bounds MEMORY.md: that is how much of it the Employee
+// BotMemoryMaxBytes bounds MEMORY.md: that is how much of it the Lead
 // sees each turn, so a save that would grow it past this is refused.
 const BotMemoryMaxBytes = 12 * 1024
 

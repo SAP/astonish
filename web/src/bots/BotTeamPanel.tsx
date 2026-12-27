@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 import { BOT_LEAD_LABEL } from './agentView'
 import RoleBrief from './RoleBrief'
 
-export const BOT_TEAM_EMPTY = 'Only the Employee so far; it will suggest specialists as your requests grow.'
+export const BOT_TEAM_EMPTY = 'Only the Lead so far; it will suggest specialists as your requests grow.'
 
 export interface BotTeamPanelProps {
   botId: string
@@ -18,14 +18,14 @@ export interface BotTeamPanelProps {
   proposals: BotProposal[]
   /** Selects the role's transcript tab. */
   onOpenRole: (roleId: string) => void
-  /** Prefills the Employee composer. */
+  /** Prefills the Lead composer. */
   onEditInChat: (text: string) => void
   /** The team view after a proposal decision. */
   onTeamView: (view: BotTeamView) => void
 }
 
-// The Employee owns the team's setup (tools, model): the panel shows what
-// each agent is for and how it works, and changes go through the Employee.
+// The Lead owns the team's setup (tools, model): the panel shows what
+// each agent is for and how it works, and changes go through the Lead.
 function ProposalRow({ p, busy, onDecide }: { p: BotProposal; busy: boolean; onDecide: (d: 'approve' | 'reject') => void }) {
   return (
     <li className="space-y-1.5 rounded-lg border border-[color:var(--warning)]/40 bg-[color:var(--warning)]/10 p-3" data-testid={`bot-proposal-${p.id}`}>
@@ -42,7 +42,7 @@ function ProposalRow({ p, busy, onDecide }: { p: BotProposal; busy: boolean; onD
   )
 }
 
-/** The Employee and its specialists: status, turns, tokens, what each does, conversation, edit. */
+/** The Lead and its specialists: status, turns, tokens, what each does, conversation, edit. */
 export default function BotTeamPanel({ botId, run, proposals, onOpenRole, onEditInChat, onTeamView }: BotTeamPanelProps) {
   const [deciding, setDeciding] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)

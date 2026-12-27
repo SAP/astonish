@@ -13,7 +13,7 @@ export interface BotIdentityPanelProps {
   botId: string
   visible: boolean
   refreshSignal?: number
-  /** Prefills the Employee composer. */
+  /** Prefills the Lead composer. */
   onEditInChat: (text: string) => void
 }
 

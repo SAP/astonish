@@ -18,11 +18,11 @@ const proposal = { id: 'P-1', role: { id: 'writer', name: 'Writer', description:
 describe('BotTeamPanel', () => {
   beforeEach(() => { decideBotProposal.mockReset().mockResolvedValue(makeTeam()) })
 
-  it('shows the empty state with only the Employee', () => {
+  it('shows the empty state with only the Lead', () => {
     render(<BotTeamPanel botId="b1" run={null} proposals={[]} onOpenRole={vi.fn()} onEditInChat={vi.fn()} onTeamView={vi.fn()} />)
-    expect(screen.getByTestId('bot-team-lead')).toHaveTextContent('Employee')
+    expect(screen.getByTestId('bot-team-lead')).toHaveTextContent('Lead')
     expect(screen.getByText(BOT_TEAM_EMPTY)).toBeInTheDocument()
-    expect(BOT_TEAM_EMPTY).toBe('Only the Employee so far; it will suggest specialists as your requests grow.')
+    expect(BOT_TEAM_EMPTY).toBe('Only the Lead so far; it will suggest specialists as your requests grow.')
   })
 
   it('renders roles; Open conversation and Edit in chat call back', async () => {
@@ -31,7 +31,7 @@ describe('BotTeamPanel', () => {
     const approved = { ...proposal, role: { ...proposal.role, id: 'researcher', name: 'Researcher', toolGroups: ['browser'] }, status: 'approved' as const }
     render(<BotTeamPanel botId="b1" run={fromCodeRun(makeRun())} proposals={[approved]} onOpenRole={onOpenRole} onEditInChat={onEditInChat} onTeamView={vi.fn()} />)
     expect(screen.getByTestId('bot-team-role-status-researcher')).toHaveTextContent('running · 2 turns · 1.5k tok')
-    // The Employee chooses tools and model: the panel never shows them.
+    // The Lead chooses tools and model: the panel never shows them.
     expect(screen.queryByText('browser')).toBeNull()
     expect(screen.queryByLabelText('Tool groups')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Open conversation' }))

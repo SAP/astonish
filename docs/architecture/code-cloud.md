@@ -617,7 +617,7 @@ The run lives on the session's `code_session_bindings` row: `process` (current r
 
 ### Bot-originated runs
 
-A Bot's Employee can start a Factory run with `code_request` ([bots.md](bots.md#code-cloud-bridge)): a project session is created and a run started through the same internal paths as `POST /api/code/projects/{id}/sessions` and `POST /api/code/sessions/{id}/process`, as the Bot's owner. The Bot is recorded in `Run.Requesters` (set only from a server-side context value); on delivery the Code deliverer posts `**Code Cloud** delivered · PR <url>` to the Bot and closes its board item. Packs per scope (P5) are served by `process.StoreSource` ([agent-teams.md](agent-teams.md)). Routes, payloads and the Code UI are unchanged.
+A Bot's Lead can start a Factory run with `code_request` ([bots.md](bots.md#code-cloud-bridge)): a project session is created and a run started through the same internal paths as `POST /api/code/projects/{id}/sessions` and `POST /api/code/sessions/{id}/process`, as the Bot's owner. The Bot is recorded in `Run.Requesters` (set only from a server-side context value); on delivery the Code deliverer posts `**Code Cloud** delivered · PR <url>` to the Bot and closes its board item. Packs per scope (P5) are served by `process.StoreSource` ([agent-teams.md](agent-teams.md)). Routes, payloads and the Code UI are unchanged.
 
 ## UI module (`web/src/code/`)
 

@@ -16,7 +16,7 @@ func init() {
 	register("idle", idleStage)
 }
 
-// teamScript: the Employee replies and proposes a Researcher; after the
+// teamScript: the Lead replies and proposes a Researcher; after the
 // user approves, it hands the Researcher a task (4 s, so the user can write
 // meanwhile) and delivers.
 var teamScript = json.RawMessage(`[
@@ -30,7 +30,7 @@ var teamScript = json.RawMessage(`[
 ]`)
 
 // teamStage proves a new Bot answers at once, proposes a specialist, the
-// approved specialist gets work, the Employee answers a message while the
+// approved specialist gets work, the Lead answers a message while the
 // specialist works, and delivery posts the final message.
 func teamStage(h *harness) error {
 	b, err := h.createBot("Travel "+randToken(), "Find me cheap flights to Lisbon in May", teamScript)
@@ -55,14 +55,14 @@ func teamStage(h *harness) error {
 		return false
 	})
 	if err != nil {
-		return h.fail("employee-proposes-role", err)
+		return h.fail("lead-proposes-role", err)
 	}
 	msgs, _ := h.messages(b.SessionID)
 	if !strings.Contains(msgs, "I suggest adding a Researcher") {
-		return h.fail("employee-replies", fmt.Errorf("main transcript: %s", msgs))
+		return h.fail("lead-replies", fmt.Errorf("main transcript: %s", msgs))
 	}
-	h.pass("employee-replies")
-	h.pass("employee-proposes-role")
+	h.pass("lead-replies")
+	h.pass("lead-proposes-role")
 	if err := h.decide(b.ID, v.Proposals[len(v.Proposals)-1].ID, "approve"); err != nil {
 		return h.fail("approve-role", err)
 	}
@@ -84,7 +84,7 @@ func teamStage(h *harness) error {
 	}
 	h.pass("approve-role")
 	h.pass("researcher-works")
-	// While the Researcher works, the user writes; the Employee answers.
+	// While the Researcher works, the user writes; the Lead answers.
 	if err := h.input(b.ID, "How is it going?"); err != nil {
 		return h.fail("chat-while-working", err)
 	}
@@ -127,7 +127,7 @@ func teamStage(h *harness) error {
 	h.pass("role-session-holds-handoff")
 	// A browser post into the role session is refused.
 	code, data, _ := h.request(http.MethodPost, "/api/studio/chat", map[string]any{"sessionId": rs.SessionID, "message": "hi", "appName": "astonish_bot"})
-	if code != http.StatusForbidden || !strings.Contains(string(data), "talk to the Employee") {
+	if code != http.StatusForbidden || !strings.Contains(string(data), "talk to the Lead") {
 		return h.fail("role-session-forbidden", fmt.Errorf("HTTP %d %s", code, data))
 	}
 	h.pass("role-session-forbidden")
@@ -199,7 +199,7 @@ var quickScript = json.RawMessage(`[
   {"op":"deliver","text":"All done."}
 ]`)
 
-// routineStage proves a routine's Test runs it once (the Employee is woken
+// routineStage proves a routine's Test runs it once (the Lead is woken
 // with the instruction) and its run history shows it succeeded.
 func routineStage(h *harness) error {
 	b, err := h.createBot("Scout "+randToken(), "Keep an eye on competitors", quickScript)
@@ -233,7 +233,7 @@ func routineStage(h *harness) error {
 	}
 	if err := waitFor(60*time.Second, func() (bool, error) {
 		msgs, err := h.messages(b.SessionID)
-		return err == nil && strings.Contains(msgs, "**Routine** Weekly scan: Scan competitors"), fmt.Errorf("the Employee did not get the routine")
+		return err == nil && strings.Contains(msgs, "**Routine** Weekly scan: Scan competitors"), fmt.Errorf("the Lead did not get the routine")
 	}); err != nil {
 		return h.fail("routine-test", err)
 	}
@@ -258,7 +258,7 @@ func routineStage(h *harness) error {
 }
 
 // idleStage proves an idle Bot's computer pauses (data kept) and the next
-// message starts it again and the Employee answers.
+// message starts it again and the Lead answers.
 func idleStage(h *harness) error {
 	raw := os.Getenv("ASTONISH_CC_IDLE_PAUSE")
 	if raw == "" {
@@ -298,7 +298,7 @@ func idleStage(h *harness) error {
 	}
 	if err := waitFor(60*time.Second, func() (bool, error) {
 		msgs, err := h.messages(b.SessionID)
-		return err == nil && strings.Contains(msgs, "Are you there?"), fmt.Errorf("the Employee did not get the message")
+		return err == nil && strings.Contains(msgs, "Are you there?"), fmt.Errorf("the Lead did not get the message")
 	}); err != nil {
 		return h.fail("message-resumes", err)
 	}

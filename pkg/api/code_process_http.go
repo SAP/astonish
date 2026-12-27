@@ -33,7 +33,7 @@ type CodeProcessPackRole struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	// Instructions is the role's brief: what it does and how. Tool groups
-	// and model stay server-side (the Bot's Employee chooses them).
+	// and model stay server-side (the Bot's Lead chooses them).
 	Instructions string `json:"instructions,omitempty"`
 }
 

@@ -42,7 +42,7 @@ function loadTab(botId: string): string {
 type BotTurnOpts = Record<string, never>
 const NO_OPTS: BotTurnOpts = {}
 
-/** A Bot: Employee + agent tabs, transcript, composer, and the five-tab right panel. */
+/** A Bot: Lead + agent tabs, transcript, composer, and the five-tab right panel. */
 export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: BotWorkspaceProps) {
   const [panelOpen, setPanelOpen] = useState(true)
   const [panelTab, setPanelTab] = useState<string>(BotPanelTab.Activity)
@@ -125,7 +125,7 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
     let message = text
     if (attachments.files.length > 0) {
       // Upload into the Bot's computer first (this also resumes a paused
-      // Bot), then tell the Employee where the files are.
+      // Bot), then tell the Lead where the files are.
       let uploads
       try {
         uploads = await attachments.uploadAll()

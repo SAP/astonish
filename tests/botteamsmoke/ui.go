@@ -65,7 +65,7 @@ func bodyText(p *rod.Page, n int) string {
 }
 
 // uiStage opens a Bot in Studio in a headless browser: the Bots area and
-// New Bot form, the Employee transcript, the specialist proposal approved
+// New Bot form, the Lead transcript, the specialist proposal approved
 // from the Team panel, the Researcher's tab and working line, the read-only
 // agent tab, delivery on the board, reload restoring tabs and board, the
 // Files / Routines / Identity panels, and plain Chat still sending.
@@ -103,9 +103,9 @@ func uiStage(h *harness) error {
 	h.pass("roster-row")
 	reply := `(()=>document.body.innerText.includes('I suggest adding a Researcher')?'ok':'')()`
 	if _, err := waitJS(page, 90*time.Second, reply); err != nil {
-		return h.fail("employee-transcript", fmt.Errorf("%w; page=%q", err, bodyText(page, 800)))
+		return h.fail("lead-transcript", fmt.Errorf("%w; page=%q", err, bodyText(page, 800)))
 	}
-	h.pass("employee-transcript")
+	h.pass("lead-transcript")
 
 	// Approve the proposed specialist from the Team panel.
 	approve := `(()=>{const t=[...document.querySelectorAll('[role="tablist"][aria-label="Bot panel"] [role="tab"]')].find(x=>x.textContent.trim().startsWith('Team'));if(!t)return '';t.click();const p=document.querySelector('[data-testid^="bot-proposal-"]');if(!p)return '';const btn=[...p.querySelectorAll('button')].find(x=>x.textContent.includes('Approve'));if(!btn||btn.disabled)return '';btn.click();return 'ok'})()`
@@ -119,8 +119,8 @@ func uiStage(h *harness) error {
 	}
 	h.pass("approve-card")
 
-	// Employee + Researcher tabs; the Activity working line.
-	tabs := `(()=>{const l=document.querySelector('[role="tablist"][aria-label="Agents"]');if(!l)return '';const n=[...l.querySelectorAll('[role="tab"]')].map(t=>t.textContent.trim());return n[0]==='Employee'&&n.some(x=>x.startsWith('Researcher'))?n.join('|'):''})()`
+	// Lead + Researcher tabs; the Activity working line.
+	tabs := `(()=>{const l=document.querySelector('[role="tablist"][aria-label="Agents"]');if(!l)return '';const n=[...l.querySelectorAll('[role="tab"]')].map(t=>t.textContent.trim());return n[0]==='Lead'&&n.some(x=>x.startsWith('Researcher'))?n.join('|'):''})()`
 	if _, err := waitJS(page, 30*time.Second, tabs); err != nil {
 		return h.fail("agent-tabs", err)
 	}
@@ -136,17 +136,17 @@ func uiStage(h *harness) error {
 	if _, err := waitJS(page, 30*time.Second, selectRole); err != nil {
 		return h.fail("agent-tab-read-only", err)
 	}
-	readOnly := `(()=>{const r=document.querySelector('[data-testid="bot-agent-read-only"]');const t=[...document.querySelectorAll('[data-testid="code-transcript"]')].find(x=>x.innerText.includes('Find cheap flights to Lisbon'));return r&&r.textContent.includes('Talk to the Employee')&&t&&t.clientHeight>100?'ok':''})()`
+	readOnly := `(()=>{const r=document.querySelector('[data-testid="bot-agent-read-only"]');const t=[...document.querySelectorAll('[data-testid="code-transcript"]')].find(x=>x.innerText.includes('Find cheap flights to Lisbon'));return r&&r.textContent.includes('Talk to the Lead')&&t&&t.clientHeight>100?'ok':''})()`
 	if _, err := waitJS(page, 60*time.Second, readOnly); err != nil {
 		return h.fail("agent-tab-read-only", fmt.Errorf("%w; page=%q", err, bodyText(page, 800)))
 	}
 	h.pass("agent-tab-read-only")
 
-	// Delivery: the board's task is done and the Employee posts the result.
+	// Delivery: the board's task is done and the Lead posts the result.
 	if _, err := h.waitTeam(b.ID, 120*time.Second, func(v *teamView) bool { return v.Run != nil && v.Run.Status == "delivered" }); err != nil {
 		return h.fail("delivered", err)
 	}
-	selectLead := `(()=>{const t=[...document.querySelectorAll('[role="tablist"][aria-label="Agents"] [role="tab"]')].find(x=>x.textContent.trim()==='Employee');if(!t)return '';t.click();return t.getAttribute('aria-selected')==='true'?'ok':''})()`
+	selectLead := `(()=>{const t=[...document.querySelectorAll('[role="tablist"][aria-label="Agents"] [role="tab"]')].find(x=>x.textContent.trim()==='Lead');if(!t)return '';t.click();return t.getAttribute('aria-selected')==='true'?'ok':''})()`
 	if _, err := waitJS(page, 10*time.Second, selectLead); err != nil {
 		return h.fail("delivered", err)
 	}

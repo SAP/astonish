@@ -48,7 +48,7 @@ describe('BotWorkspace', () => {
     uploadBotFile.mockReset()
   })
 
-  it('pasted and attached files are uploaded to the Bot, then the Employee gets their paths', async () => {
+  it('pasted and attached files are uploaded to the Bot, then the Lead gets their paths', async () => {
     uploadBotFile
       .mockResolvedValueOnce({ name: 'shot.png', path: '/root/workspace/uploads/shot.png', relPath: 'uploads/shot.png', size: 3 })
       .mockResolvedValueOnce({ name: 'data.zip', path: '/root/workspace/uploads/data.zip', relPath: 'uploads/data.zip', size: 4,
@@ -97,7 +97,7 @@ describe('BotWorkspace', () => {
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
   })
 
-  it('sends Employee messages with appName astonish_bot', async () => {
+  it('sends Lead messages with appName astonish_bot', async () => {
     renderWs()
     const box = screen.getByPlaceholderText('Message Scout…')
     await userEvent.type(box, 'hello{Enter}')
@@ -110,7 +110,7 @@ describe('BotWorkspace', () => {
     getBotTeam.mockResolvedValue(makeTeam({ run: makeRun() }))
     renderWs()
     await userEvent.click(await screen.findByRole('tab', { name: /Researcher/ }))
-    expect(screen.getByText('Talk to the Employee to give this agent instructions')).toBeInTheDocument()
+    expect(screen.getByText('Talk to the Lead to give this agent instructions')).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'Message Scout' })).toBeNull()
     const role = chatCalls.filter(c => c.opts.readOnly).pop()
     expect(role).toMatchObject({ sessionId: 'role-sess', opts: { appName: 'astonish_bot', readOnly: true } })

@@ -37,7 +37,7 @@ func TestTruncateKeepsLargeSkillFiles(t *testing.T) {
 	}
 }
 
-// TestTruncateKeepsSkillFileThroughExecuteTool: a Bot Employee calls deferred
+// TestTruncateKeepsSkillFileThroughExecuteTool: a Bot Lead calls deferred
 // skill_lookup through execute_tool; its response keeps the skill limit.
 func TestTruncateKeepsSkillFileThroughExecuteTool(t *testing.T) {
 	body := strings.Repeat("workflow rule line\n", 350*1024/19)

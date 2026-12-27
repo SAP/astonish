@@ -13,23 +13,23 @@ const roles: AgentTabRole[] = [
 
 describe('AgentTabs', () => {
   it('shows the lead first, then the roles in order', () => {
-    render(<AgentTabs leadLabel="Employee" roles={roles} selected={LEAD_TAB} onSelect={() => {}} />)
+    render(<AgentTabs leadLabel="Lead" roles={roles} selected={LEAD_TAB} onSelect={() => {}} />)
     const tabs = within(screen.getByRole('tablist', { name: 'Agents' })).getAllByRole('tab')
-    expect(tabs.map(t => t.textContent)).toEqual(['Employee', 'Researcher', 'Writer', 'Editor'])
+    expect(tabs.map(t => t.textContent)).toEqual(['Lead', 'Researcher', 'Writer', 'Editor'])
     expect(tabs[0]).toHaveAttribute('aria-selected', 'true')
-    expect(tabs[0]).toHaveAttribute('title', 'You talk to the Employee; it talks to the team.')
+    expect(tabs[0]).toHaveAttribute('title', 'You talk to the Lead; it talks to the team.')
     expect(tabs[3]).toHaveAttribute('title', 'Edits drafts')
   })
 
   it('disables a role without a session with "Not involved yet"', () => {
-    render(<AgentTabs leadLabel="Employee" roles={roles} selected={LEAD_TAB} onSelect={() => {}} />)
+    render(<AgentTabs leadLabel="Lead" roles={roles} selected={LEAD_TAB} onSelect={() => {}} />)
     const writer = screen.getByRole('tab', { name: 'Writer' })
     expect(writer).toBeDisabled()
     expect(writer).toHaveAttribute('title', 'Not involved yet')
   })
 
   it('marks a running role with a pulsing dot', () => {
-    render(<AgentTabs leadLabel="Employee" roles={roles} selected={LEAD_TAB} onSelect={() => {}} />)
+    render(<AgentTabs leadLabel="Lead" roles={roles} selected={LEAD_TAB} onSelect={() => {}} />)
     const dot = within(screen.getByRole('tab', { name: /Researcher/ })).getByTestId('role-running')
     expect(dot).toHaveClass('animate-pulse')
     expect(within(screen.getByRole('tab', { name: 'Editor' })).queryByTestId('role-running')).toBeNull()
@@ -37,28 +37,28 @@ describe('AgentTabs', () => {
 
   it('calls onSelect with the role id and the lead id', async () => {
     const onSelect = vi.fn()
-    const { rerender } = render(<AgentTabs leadLabel="Employee" leadId="lead" roles={roles} selected="lead" onSelect={onSelect} />)
+    const { rerender } = render(<AgentTabs leadLabel="Lead" leadId="lead" roles={roles} selected="lead" onSelect={onSelect} />)
     await userEvent.click(screen.getByRole('tab', { name: 'Editor' }))
     expect(onSelect).toHaveBeenLastCalledWith('editor')
-    rerender(<AgentTabs leadLabel="Employee" leadId="lead" roles={roles} selected="editor" onSelect={onSelect} />)
-    await userEvent.click(screen.getByRole('tab', { name: 'Employee' }))
+    rerender(<AgentTabs leadLabel="Lead" leadId="lead" roles={roles} selected="editor" onSelect={onSelect} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Lead' }))
     expect(onSelect).toHaveBeenLastCalledWith('lead')
   })
 
   it('arrow keys move among enabled tabs and wrap', async () => {
     const onSelect = vi.fn()
-    const { rerender } = render(<AgentTabs leadLabel="Employee" roles={roles} selected={LEAD_TAB} onSelect={onSelect} />)
-    screen.getByRole('tab', { name: 'Employee' }).focus()
+    const { rerender } = render(<AgentTabs leadLabel="Lead" roles={roles} selected={LEAD_TAB} onSelect={onSelect} />)
+    screen.getByRole('tab', { name: 'Lead' }).focus()
     await userEvent.keyboard('{ArrowRight}')
     expect(onSelect).toHaveBeenLastCalledWith('researcher')
-    rerender(<AgentTabs leadLabel="Employee" roles={roles} selected="researcher" onSelect={onSelect} />)
+    rerender(<AgentTabs leadLabel="Lead" roles={roles} selected="researcher" onSelect={onSelect} />)
     await userEvent.keyboard('{ArrowRight}')
     // Writer has no session: it is skipped.
     expect(onSelect).toHaveBeenLastCalledWith('editor')
-    rerender(<AgentTabs leadLabel="Employee" roles={roles} selected="editor" onSelect={onSelect} />)
+    rerender(<AgentTabs leadLabel="Lead" roles={roles} selected="editor" onSelect={onSelect} />)
     await userEvent.keyboard('{ArrowRight}')
     expect(onSelect).toHaveBeenLastCalledWith(LEAD_TAB)
-    rerender(<AgentTabs leadLabel="Employee" roles={roles} selected={LEAD_TAB} onSelect={onSelect} />)
+    rerender(<AgentTabs leadLabel="Lead" roles={roles} selected={LEAD_TAB} onSelect={onSelect} />)
     await userEvent.keyboard('{ArrowLeft}')
     expect(onSelect).toHaveBeenLastCalledWith('editor')
   })

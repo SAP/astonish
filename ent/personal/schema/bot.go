@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// Bot is an agent team: an Orchestrator (the Employee) in its main session
+// Bot is an agent team: an Orchestrator (the Lead) in its main session
 // plus a team pack that grows from the conversation. The team run itself
 // lives in AgentRun, keyed by the main session id.
 type Bot struct {
@@ -29,7 +29,7 @@ func (Bot) Fields() []ent.Field {
 			NotEmpty(),
 		field.String("description").
 			Default(""),
-		// session_id is the Bot's main chat session (the Employee).
+		// session_id is the Bot's main chat session (the Lead).
 		field.String("session_id").
 			Default(""),
 		field.String("pack_id").

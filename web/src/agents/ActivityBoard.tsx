@@ -20,7 +20,7 @@ export interface ActivityBoardProps {
   /** Load error; shown with a Retry button when there is no run. */
   error?: string | null
   onRetry?: () => void
-  /** Name of the lead agent ('Orchestrator', 'Employee'). */
+  /** Name of the lead agent ('Orchestrator', 'Lead'). */
   leadLabel?: string
   /** Shown when the run has no items yet. */
   emptyState: ReactNode

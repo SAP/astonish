@@ -44,7 +44,7 @@ func TestRunViewCarriesWorkSessions(t *testing.T) {
 
 // TestRunViewCarriesRoleInstructions: the Team panel shows what each agent
 // does, so the pack view carries its instructions (and nothing about its
-// tools or model, which the Employee chooses).
+// tools or model, which the Lead chooses).
 func TestRunViewCarriesRoleInstructions(t *testing.T) {
 	p, err := process.Builtin("assistant")
 	if err != nil {

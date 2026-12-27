@@ -7,6 +7,7 @@ vi.mock('@/api/code', async (orig) => ({
   ...(await orig<typeof import('@/api/code')>()),
   fetchCodePorts: (...a: unknown[]) => fetchCodePorts(...a),
   listCodeFiles: vi.fn().mockResolvedValue({ path: '', entries: [] }),
+  readCodeFileContent: vi.fn().mockResolvedValue({ content: '# Requirements', truncated: true }),
   fetchCodeBrowserStatus: vi.fn().mockResolvedValue({ state: 'idle', view_available: false, proxy_url: '' }),
   startCodeBrowser: vi.fn().mockResolvedValue({ state: 'idle', view_available: false, proxy_url: '' }),
   listCodeServices: vi.fn().mockResolvedValue([]),
@@ -134,6 +135,29 @@ describe('SandboxPanel', () => {
     expect(screen.getByTestId('process-tab-badge')).toHaveTextContent('1/3')
     expect(await screen.findByText('No process run in this session.')).toBeInTheDocument()
     expect(screen.queryByText('Container stopped')).toBeNull()
+  })
+
+  it('a link into a closed panel reads the file once', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    const { readCodeFileContent } = await import('@/api/code')
+    vi.mocked(readCodeFileContent).mockClear()
+    render(<SandboxPanel {...base} running focus={{ tab: 'files', seq: 3, path: 'docs/c/requirements.md' }} />)
+    expect(await screen.findByTestId('file-markdown')).toHaveTextContent('Requirements')
+    await new Promise(r => setTimeout(r, 20))
+    expect(readCodeFileContent).toHaveBeenCalledTimes(1)
+  })
+
+  it('a file link opens that file directly in the Files tab', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    const { rerender } = render(<SandboxPanel {...base} running />)
+    rerender(<SandboxPanel {...base} running focus={{ tab: 'files', seq: 1, path: 'docs/c/requirements.md' }} />)
+    expect(screen.getByRole('tab', { name: /Files/ })).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByTestId('file-markdown')).toHaveTextContent('Requirements')
+    expect(screen.getByTestId('files-path')).toHaveTextContent('workspace/docs/c/requirements.md')
+    expect(screen.getByTestId('file-truncated')).toHaveTextContent('first 256 KB')
+    // Back goes to the file's folder.
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByTestId('files-path')).toHaveTextContent('workspace/docs/c')
   })
 
   it('process badge shows done, failed and nothing without a run', () => {

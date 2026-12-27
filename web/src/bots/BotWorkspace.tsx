@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
-import { BOT_APP, botAttachmentMessage, startBotBrowser, deleteBot, downloadBotFile, listBotFiles, pauseBot, readBotFile, resumeBot, type BotView } from '@/api/bots'
+import { BOT_APP, botAttachmentMessage, startBotBrowser, deleteBot, downloadBotFile, listBotFiles, pauseBot, readBotFileContent, resumeBot, type BotView } from '@/api/bots'
 import { fetchCodeBrowserStatus, roleSessionId as roleSessionIdOf } from '@/api/code'
 import AgentTabs, { LEAD_TAB } from '@/agents/AgentTabs'
 import AgentWorkspaceLayout, { type AgentPanelTab } from '@/agents/AgentWorkspaceLayout'
@@ -155,7 +155,7 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
       <BotTeamPanel botId={bot.id} run={run} proposals={team?.proposals ?? []} onOpenRole={setTab} onEditInChat={prefill} onTeamView={live.setTeam} />
     ) },
     { id: BotPanelTab.Files, label: 'Files', render: () => (
-      <FilesPane sessionId={bot.id} visible={panelTab === BotPanelTab.Files} refreshSignal={filesRefresh} list={listBotFiles} read={readBotFile} download={downloadBotFile} />
+      <FilesPane sessionId={bot.id} visible={panelTab === BotPanelTab.Files} refreshSignal={filesRefresh} list={listBotFiles} read={readBotFileContent} download={downloadBotFile} />
     ) },
     { id: BotPanelTab.Computer, label: 'Computer', badge: compute.request ? '!' : browserLive ? '●' : undefined, render: () => (
       <BrowserPane

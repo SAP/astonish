@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
+import type { CodeFileListing } from '@/api/code'
 import FilesPane from '../FilesPane'
 
 const listing = {
@@ -74,5 +75,71 @@ describe('FilesPane', () => {
     expect(screen.getByTestId('file-raw')).toHaveTextContent('# Review')
     await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
     expect(screen.getByTestId('file-markdown')).toBeInTheDocument()
+  })
+
+  it('a slower earlier read never shows its content under the current file', async () => {
+    let resolveFirst: (v: string) => void = () => {}
+    const read = vi.fn()
+      .mockImplementationOnce(() => new Promise<string>(r => { resolveFirst = r }))
+      .mockImplementationOnce(() => Promise.resolve('# Second'))
+    const list = vi.fn().mockResolvedValue({ path: '', entries: [
+      { name: 'a.md', path: 'a.md', dir: false, size: 1 },
+      { name: 'b.md', path: 'b.md', dir: false, size: 1 },
+    ] })
+    const openA = { path: 'a.md', seq: 1 }
+    const { rerender } = render(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={read} download={vi.fn()} openPath={openA} />)
+    rerender(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={read} download={vi.fn()} openPath={{ path: 'b.md', seq: 2 }} />)
+    expect(await screen.findByRole('heading', { name: 'Second' })).toBeInTheDocument()
+    resolveFirst('# First')
+    await new Promise(r => setTimeout(r, 20))
+    expect(screen.getByTestId('files-path')).toHaveTextContent('workspace/b.md')
+    expect(screen.queryByRole('heading', { name: 'First' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Second' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Download b.md' })).toBeInTheDocument()
+  })
+
+  it('Back after a direct link shows the parent folder, not a slower root listing', async () => {
+    let resolveRoot: (v: CodeFileListing) => void = () => {}
+    const list = vi.fn((_: string, path: string): Promise<CodeFileListing> => (path === ''
+      ? new Promise<CodeFileListing>(r => { resolveRoot = r })
+      : Promise.resolve({ path, entries: [{ name: 'req.md', path: 'docs/c/req.md', dir: false, size: 1 }, { name: 'ux.md', path: 'docs/c/ux.md', dir: false, size: 1 }] })))
+    const read = vi.fn().mockResolvedValue('# Req')
+    const { rerender } = render(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={read} download={vi.fn()} />)
+    rerender(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={read} download={vi.fn()} openPath={{ path: 'docs/c/req.md', seq: 1 }} />)
+    expect(await screen.findByRole('heading', { name: 'Req' })).toBeInTheDocument()
+    resolveRoot({ path: '', entries: [{ name: 'root-only.txt', path: 'root-only.txt', dir: false, size: 1 }] })
+    await new Promise(r => setTimeout(r, 20))
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByTestId('files-path')).toHaveTextContent('workspace/docs/c')
+    expect(await screen.findByText('ux.md')).toBeInTheDocument()
+    expect(screen.queryByText('root-only.txt')).toBeNull()
+  })
+
+  it('while a folder loads, the previous folder\'s entries are not shown under its breadcrumb', async () => {
+    let resolveSub: (v: CodeFileListing) => void = () => {}
+    const list = vi.fn((_: string, path: string): Promise<CodeFileListing> => (path === ''
+      ? Promise.resolve({ path: '', entries: [{ name: 'src', path: 'src', dir: true, size: 0 }, { name: 'root.txt', path: 'root.txt', dir: false, size: 1 }] })
+      : new Promise<CodeFileListing>(r => { resolveSub = r })))
+    render(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={vi.fn()} download={vi.fn()} />)
+    await userEvent.click(await screen.findByText('src'))
+    expect(screen.getByTestId('files-path')).toHaveTextContent('workspace/src')
+    expect(screen.queryByText('root.txt')).toBeNull()
+    expect(screen.getByLabelText('Loading files')).toBeInTheDocument()
+    resolveSub({ path: 'src', entries: [{ name: 'app.ts', path: 'src/app.ts', dir: false, size: 1 }] })
+    expect(await screen.findByText('app.ts')).toBeInTheDocument()
+  })
+
+  it('a refresh of the same folder keeps its entries while it reloads', async () => {
+    let calls = 0
+    let resolveSecond: (v: CodeFileListing) => void = () => {}
+    const list = vi.fn((): Promise<CodeFileListing> => (++calls === 1
+      ? Promise.resolve({ path: '', entries: [{ name: 'a.txt', path: 'a.txt', dir: false, size: 1 }] })
+      : new Promise<CodeFileListing>(r => { resolveSecond = r })))
+    render(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={vi.fn()} download={vi.fn()} />)
+    expect(await screen.findByText('a.txt')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh files' }))
+    expect(screen.getByText('a.txt')).toBeInTheDocument()
+    resolveSecond({ path: '', entries: [{ name: 'b.txt', path: 'b.txt', dir: false, size: 1 }] })
+    expect(await screen.findByText('b.txt')).toBeInTheDocument()
   })
 })

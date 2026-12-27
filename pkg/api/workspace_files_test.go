@@ -451,3 +451,40 @@ func TestBotFileLinks(t *testing.T) {
 		t.Fatalf("links\n%s\nwant\n%s", got, want)
 	}
 }
+
+// The preview reads one byte past the cap: a file of exactly the cap is
+// whole, a longer one is cut and marked, and a character crossing the cap
+// is not mistaken for binary content.
+func TestWorkspaceFilePreviewTruncation(t *testing.T) {
+	exact := strings.Repeat("a", codeFilePreviewMax)
+	longer := exact + "b"
+	// "é" (2 bytes) starting at the last byte inside the cap.
+	crossing := strings.Repeat("a", codeFilePreviewMax-1) + "é" + "tail"
+	for _, tc := range []struct {
+		name      string
+		file      string
+		wantLen   int
+		truncated bool
+	}{
+		{"exactly the cap", exact, codeFilePreviewMax, false},
+		{"one byte over", longer, codeFilePreviewMax, true},
+		{"utf-8 across the cap", crossing, codeFilePreviewMax, true},
+	} {
+		w := botFilesRequest(t, "content", "outputs/big.txt", func(script string) *sandbox.ExecResult {
+			if !strings.Contains(script, "head -c "+strconv.Itoa(codeFilePreviewMax+1)) {
+				t.Fatalf("%s: script does not read one byte past the cap: %s", tc.name, script)
+			}
+			out := tc.file
+			if len(out) > codeFilePreviewMax+1 {
+				out = out[:codeFilePreviewMax+1]
+			}
+			return &sandbox.ExecResult{Stdout: []byte(out)}
+		})
+		if w.Code != http.StatusOK || w.Body.Len() != tc.wantLen {
+			t.Fatalf("%s: %d len %d", tc.name, w.Code, w.Body.Len())
+		}
+		if got := w.Header().Get(codeFileTruncatedHeader) == "1"; got != tc.truncated {
+			t.Fatalf("%s: truncated header %v, want %v", tc.name, got, tc.truncated)
+		}
+	}
+}

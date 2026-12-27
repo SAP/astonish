@@ -42,7 +42,46 @@ export function workspaceFilePath(href: string | undefined, workspace = '/root/w
   return p
 }
 
-/** react-markdown URL transform that keeps workspace: links (others: default). */
+/** Well-known file names without an extension (Makefile, Dockerfile, …). */
+export const EXTENSIONLESS_FILE_NAMES = ['Makefile', 'GNUmakefile', 'Dockerfile', 'Containerfile', 'Jenkinsfile', 'Procfile', 'Gemfile', 'README', 'LICENSE']
+
+// One path segment as written in a raw (still percent-encoded) href: word
+// characters and %XX escapes, never a literal colon or slash.
+const RAW_SEG = '(?:[\\w@.+-]|%[0-9A-Fa-f]{2})+'
+// A file name: name.ext or a well-known extensionless name.
+const RAW_FILE = `(?:${RAW_SEG}\\.[A-Za-z][A-Za-z0-9]{0,9}|${EXTENSIONLESS_FILE_NAMES.join('|')})`
+// `file:line[:col]` at the end of a path (after a slash, a scheme colon or the start).
+const FILE_LINE_SUFFIX_RE = new RegExp(`(^|[/:])(${RAW_FILE}):\\d+(?::\\d+)?$`)
+// A whole relative path ending in `file:line[:col]` (what a URL sanitizer
+// would mistake for a "main.go:" scheme).
+const RELATIVE_FILE_LINE_RE = new RegExp(`^(?:\\./)?(?:${RAW_SEG}/)*${RAW_FILE}:\\d+(?::\\d+)?$`)
+
+/** The path portion of a raw href (before any query or fragment). */
+export function hrefPathPortion(href: string): string {
+  return href.trim().split(/[?#]/)[0]
+}
+
+/**
+ * Removes a trailing `:line[:col]` that follows a file name in a raw path
+ * (`main.go:12`, `scripts/Makefile:3:1`, `workspace:a.ts:9`). Only a literal
+ * colon counts: an encoded `%3A` is part of the name.
+ */
+export function stripFileLineRef(rawPath: string): string {
+  return rawPath.replace(FILE_LINE_SUFFIX_RE, '$1$2')
+}
+
+/**
+ * Whether an href is a relative file reference with a line number
+ * (`main.go:12`, `Makefile:3#target`): it looks like a URL scheme to URL
+ * sanitizers but is not one. Narrow on purpose: only the path portion is
+ * checked, and only relative word-character paths qualify.
+ */
+export function isFileLineHref(url: string): boolean {
+  return RELATIVE_FILE_LINE_RE.test(hrefPathPortion(url))
+}
+
+/** react-markdown URL transform that keeps workspace: and file:line links (others: default). */
 export function keepWorkspaceLinks(url: string, fallback: (url: string) => string): string {
-  return url.trim().startsWith(WORKSPACE_LINK_SCHEME) ? url : fallback(url)
+  const u = url.trim()
+  return u.startsWith(WORKSPACE_LINK_SCHEME) || isFileLineHref(u) ? url : fallback(url)
 }

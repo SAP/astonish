@@ -20,8 +20,8 @@ func TestTerminalOriginAllowed(t *testing.T) {
 		{"no origin (CLI)", "studio.example.com", "", true},
 		{"same origin", "studio.example.com", "https://studio.example.com", true},
 		{"same origin with port", "localhost:9393", "http://localhost:9393", true},
-		{"preview host on same site", "studio.example.com", "https://astonish-session-abc-5173.preview.studio.example.com", false},
-		{"localhost preview", "localhost:9393", "http://astonish-session-abc-5173.localhost:9393", false},
+		{"preview host on same site", "studio.example.com", "https://astonish-session-abc-5173-preview.studio.example.com", false},
+		{"localhost preview", "localhost:9393", "http://astonish-session-abc-5173-preview.localhost:9393", false},
 		{"foreign origin", "studio.example.com", "https://evil.example", false},
 		{"garbage", "studio.example.com", "::", false},
 	}
@@ -78,8 +78,8 @@ func TestPreviewExchangeCarriesUserAndNoReferrer(t *testing.T) {
 func TestPruneCodePreviewsRemovesVanishedPorts(t *testing.T) {
 	router := GetSubdomainRouter()
 	const container = "astonish-session-prune"
-	keep := SubdomainHostname(container, 5173, "localhost")
-	gone := SubdomainHostname(container, 8080, "localhost")
+	keep := codePreviewHostname(container, 5173, "localhost")
+	gone := codePreviewHostname(container, 8080, "localhost")
 	legacy := SubdomainHostname(container, 3000, "localhost")
 	router.RegisterTokenHost(keep, container, "sess-prune", 5173)
 	router.RegisterTokenHost(gone, container, "sess-prune", 8080)
@@ -102,17 +102,20 @@ func TestPruneCodePreviewsRemovesVanishedPorts(t *testing.T) {
 // container prefix, and honours a configured dedicated preview domain.
 func TestIsCodePreviewHostBackendAgnostic(t *testing.T) {
 	t.Setenv(codePreviewEnvDomain, "astonish-preview.example")
-	issuedPreviewDomains.Store("preview.studio.example", struct{}{})
-	t.Cleanup(func() { issuedPreviewDomains.Delete("preview.studio.example") })
+	issuedPreviewDomains.Store("studio.example", struct{}{})
+	t.Cleanup(func() { issuedPreviewDomains.Delete("studio.example") })
 	for host, want := range map[string]bool{
-		"studio-1.preview.corp.example":            false, // never issued: Studio stays reachable
-		"astonish-session-abc-5173.localhost:9393": true,
-		"sbx-pod-1234-8080.preview.studio.example": true,
-		"sess-abc-3000.astonish-preview.example":   true,
-		"studio.example":                           false,
-		"localhost:9393":                           false,
-		"noport.localhost":                         false,
-		"sess-abc-3000.other.example":              false,
+		"studio-1-preview.corp.example":                    false, // never issued: Studio stays reachable
+		"astonish-session-abc-5173-preview.localhost:9393": true,
+		"sbx-pod-1234-8080-preview.studio.example":         true,
+		"sess-abc-3000-preview.astonish-preview.example":   true,
+		"sess-abc-3000.astonish-preview.example":           false, // old ".<port>." shape without -preview
+		"sbx-pod-1234-8080.preview.studio.example":         false, // old preview.<host> shape
+		"studio.example:9393":                              false,
+		"studio.example":                                   false,
+		"localhost:9393":                                   false,
+		"noport.localhost":                                 false,
+		"sess-abc-3000.other.example":                      false,
 	} {
 		if got := IsCodePreviewHost(host); got != want {
 			t.Errorf("IsCodePreviewHost(%q) = %v, want %v", host, got, want)
@@ -171,7 +174,7 @@ func TestCodePreviewTransportPooled(t *testing.T) {
 func TestPreviewDomainFallback(t *testing.T) {
 	t.Setenv(codePreviewEnvDomain, "")
 	r := httptest.NewRequest(http.MethodGet, "http://studio.example:9393/", nil)
-	if d := previewDomain(r); d != "preview.studio.example" {
+	if d := previewDomain(r); d != "studio.example" {
 		t.Fatalf("previewDomain = %q", d)
 	}
 }

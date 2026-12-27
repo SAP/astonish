@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, Download, File, FileArchive, FileText, Folder, Loader2, RefreshCw } from 'lucide-react'
 
-import { downloadCodeFile, listCodeFiles, readCodeFile, type CodeFileEntry, type CodeFileListing } from '@/api/code'
+import { downloadCodeFile, listCodeFiles, readCodeFileContent, type CodeFileEntry, type CodeFileListing } from '@/api/code'
 import FileContentView from './FileContentView'
 import { isBinaryFileName } from './fileKinds'
 
@@ -11,10 +11,12 @@ export interface FilesPaneProps {
   refreshSignal: number
   /** Lists a directory (defaults to the Code session files API). */
   list?: (sessionId: string, path: string) => Promise<CodeFileListing>
-  /** Reads a file (defaults to the Code session files API). */
-  read?: (sessionId: string, path: string) => Promise<string>
+  /** Reads a file (defaults to the Code session files API); `truncated` when only its start was sent. */
+  read?: (sessionId: string, path: string) => Promise<string | { content: string; truncated: boolean }>
   /** Downloads a file (defaults to the Code session files API). */
   download?: (sessionId: string, path: string) => Promise<void>
+  /** Opens this workspace-relative file; `seq` changes on every request. */
+  openPath?: { path: string; seq: number }
 }
 
 /** The server answers 415 when a file is not text. */
@@ -28,13 +30,25 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export default function FilesPane({ sessionId, visible, refreshSignal, list = listCodeFiles, read = readCodeFile, download = downloadCodeFile }: FilesPaneProps) {
-  const [dir, setDir] = useState('')
-  const [entries, setEntries] = useState<CodeFileEntry[]>([])
+function parentDir(path: string): string {
+  return path.split('/').slice(0, -1).join('/')
+}
+
+export default function FilesPane({ sessionId, visible, refreshSignal, list = listCodeFiles, read = readCodeFileContent, download = downloadCodeFile, openPath }: FilesPaneProps) {
+  const [dir, setDir] = useState(() => (openPath ? parentDir(openPath.path) : ''))
+  // The listed entries remember their folder: while another folder loads,
+  // the old folder's entries are not shown under the new breadcrumb.
+  const [listing, setListing] = useState<{ dir: string; entries: CodeFileEntry[] }>({ dir: '', entries: [] })
+  const entries = listing.dir === dir ? listing.entries : []
+  // Not listed yet: a folder whose listing has not arrived shows the spinner.
+  const listed = listing.dir === dir
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [listError, setListError] = useState<{ dir: string; message: string } | null>(null)
+  const error = listError && listError.dir === dir ? listError.message : null
   const [open, setOpen] = useState<CodeFileEntry | null>(null)
   const [content, setContent] = useState('')
+  const [truncated, setTruncated] = useState(false)
+  const [contentError, setContentError] = useState<string | null>(null)
   const [contentLoading, setContentLoading] = useState(false)
   /** The open file is binary: show the download card instead of text. */
   const [binary, setBinary] = useState(false)
@@ -53,16 +67,22 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
     }
   }, [sessionId, download])
 
+  // Directory listings follow the same latest-request rule as file reads:
+  // a slower listing of an earlier folder never replaces the current one.
+  const listSeq = useRef(0)
   const load = useCallback(async (path: string) => {
+    const seq = ++listSeq.current
     setLoading(true)
     try {
-      const listing = await list(sessionId, path)
-      setEntries(listing.entries)
-      setError(null)
+      const result = await list(sessionId, path)
+      if (seq !== listSeq.current) return
+      setListing({ dir: path, entries: result.entries })
+      setListError(null)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (seq !== listSeq.current) return
+      setListError({ dir: path, message: err instanceof Error ? err.message : String(err) })
     } finally {
-      setLoading(false)
+      if (seq === listSeq.current) setLoading(false)
     }
   }, [sessionId, list])
 
@@ -70,10 +90,19 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
     if (visible) void load(dir)
   }, [visible, dir, load, refreshSignal])
 
-  const openFile = async (entry: CodeFileEntry) => {
+  // Every read gets a number; only the latest may update the view, so a slow
+  // read of an earlier file never shows its content under the current one.
+  const readSeq = useRef(0)
+  const closeFile = useCallback(() => {
+    readSeq.current++
+    setOpen(null)
+    setContentLoading(false)
+  }, [])
+
+  const openFile = useCallback(async (entry: CodeFileEntry) => {
     if (entry.dir) {
+      closeFile()
       setDir(entry.path)
-      setOpen(null)
       return
     }
     setDownloadError(null)
@@ -82,22 +111,38 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
       void save(entry)
       return
     }
+    const seq = ++readSeq.current
     setOpen(entry)
     setBinary(false)
     setContent('')
     setContentLoading(true)
+    setContentError(null)
     try {
-      setContent(await read(sessionId, entry.path))
+      const file = await read(sessionId, entry.path)
+      if (seq !== readSeq.current) return
+      setContent(typeof file === 'string' ? file : file.content)
+      setTruncated(typeof file === 'string' ? false : file.truncated)
     } catch (err) {
+      if (seq !== readSeq.current) return
+      setContent('')
+      setTruncated(false)
       if (notText(err)) setBinary(true)
-      else setContent(err instanceof Error ? err.message : String(err))
+      else setContentError(err instanceof Error ? err.message : String(err))
     } finally {
-      setContentLoading(false)
+      if (seq === readSeq.current) setContentLoading(false)
     }
-  }
+  }, [sessionId, read, save, closeFile])
+
+  // Links elsewhere (chat, approval cards, the Process board) open a file directly.
+  useEffect(() => {
+    if (!openPath) return
+    const path = openPath.path.replace(/^\/+/, '')
+    setDir(parentDir(path))
+    void openFile({ name: path.split('/').pop() || path, path, dir: false, size: 0 })
+  }, [openPath?.seq, openPath?.path]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const up = () => {
-    setOpen(null)
+    closeFile()
     setDir(d => d.split('/').slice(0, -1).join('/'))
   }
 
@@ -105,12 +150,12 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         {(dir || open) && (
-          <button type="button" onClick={() => (open ? setOpen(null) : up())} aria-label="Back"
+          <button type="button" onClick={() => (open ? closeFile() : up())} aria-label="Back"
             className="rounded-md p-1 text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground">
             <ChevronLeft className="size-3.5" aria-hidden />
           </button>
         )}
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground" data-testid="files-path">
           workspace/{open ? open.path : dir}
         </span>
         {open && (
@@ -119,7 +164,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
             {downloading === open.path ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Download className="size-3.5" aria-hidden />}
           </button>
         )}
-        <button type="button" onClick={() => { void load(dir) }} aria-label="Refresh files" title="Refresh"
+        <button type="button" onClick={() => { if (open) void openFile(open); else void load(dir) }} aria-label={open ? 'Reload file' : 'Refresh files'} title="Refresh"
           className="rounded-md p-1.5 text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground">
           <RefreshCw className="size-3.5" aria-hidden />
         </button>
@@ -130,7 +175,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
       <div className="min-h-0 flex-1 overflow-auto">
         {open ? (
           contentLoading
-            ? <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-hidden /></div>
+            ? <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-label="Loading file" /></div>
             : binary ? (
               <div className="flex flex-col items-center gap-3 py-12 text-center" data-testid="files-binary">
                 <FileArchive className="size-6 text-muted-foreground" aria-hidden />
@@ -142,8 +187,19 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
                 </button>
               </div>
             )
-            : <FileContentView path={open.path} content={content} />
-        ) : loading && entries.length === 0 ? (
+            : contentError ? (
+              <div className="flex flex-col items-center gap-2 py-10 text-center text-xs text-muted-foreground" role="alert">
+                <p>{contentError}</p>
+                <button type="button" className="font-medium text-primary hover:underline" onClick={() => { void openFile(open) }}>Retry</button>
+              </div>
+            )
+            : (
+              <>
+                {truncated && <p className="border-b border-border px-3 py-1 text-[10px] text-muted-foreground" data-testid="file-truncated">Showing the first 256 KB of this file — download it for the full text.</p>}
+                <FileContentView key={open.path} path={open.path} content={content} />
+              </>
+            )
+        ) : (loading || !listed) && entries.length === 0 && !error ? (
           <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-label="Loading files" /></div>
         ) : error ? (
           <div className="flex flex-col items-center gap-2 py-10 text-center text-xs text-muted-foreground">

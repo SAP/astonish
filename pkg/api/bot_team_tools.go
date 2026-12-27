@@ -31,7 +31,7 @@ type BotRoleArgs struct {
 	Name         string   `json:"name" jsonschema:"Display name, e.g. Researcher."`
 	Description  string   `json:"description" jsonschema:"One sentence: what this agent does."`
 	Instructions string   `json:"instructions" jsonschema:"How the agent works: its job, its standards, what it produces."`
-	ToolGroups   []string `json:"tool_groups,omitempty" jsonschema:"Tool groups it may use: browser, web, files, shell, mcp, memory. Empty means files and shell only."`
+	ToolGroups   []string `json:"tool_groups,omitempty" jsonschema:"Optional limit on the tool groups this agent may use (browser, web, files, shell, mcp, memory). Leave empty for all tools; set it only when the user or their process asks to limit this agent."`
 }
 
 // BotProposalArgs answers a role proposal.

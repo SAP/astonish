@@ -34,7 +34,7 @@ User ─▶ Orchestrator turn (main session; process tools)
 | `Scripted` (tests) | `ScriptedOrchestrator`, `ScriptedRole` (`ErrTurnAbandoned`) | the Code scripted Orchestrator and roles |
 | `Classifier`, `Authorizer` | `Classify`; `OwnerStillAllowed` | model classification; team membership |
 
-The Bot adapter implements the same interfaces: `botRunStore` over `agent_runs` of the Bot's scope, role sessions as hidden children of the Bot's main session (app `astonish_bot`) with tools limited to the role's `tool_groups`, `botPrompts` (Employee and specialist messages), a progress sampler of `outputs/`, and message delivery. Both adapters share the driver registry (`agentDriveWith`: at most one driver per main session per process) and the workspace helper (`agentWorkspaceIO`, `pkg/api/agent_session.go`).
+The Bot adapter implements the same interfaces: `botRunStore` over `agent_runs` of the Bot's scope, role sessions as hidden children of the Bot's main session (app `astonish_bot`) with the Bot's full tools (built-in tools bound directly), limited only when the role sets `tool_groups`, `botPrompts` (Employee and specialist messages), a progress sampler of `outputs/`, and message delivery. Both adapters share the driver registry (`agentDriveWith`: at most one driver per main session per process) and the workspace helper (`agentWorkspaceIO`, `pkg/api/agent_session.go`).
 
 A `Team` is built per driver pass (it carries request-scoped services): `MainID`, the interfaces above, `Owner` (lease holder id), `Config` and `Shutdown`.
 

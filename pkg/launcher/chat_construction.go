@@ -940,7 +940,12 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 	if view.Direct {
 		providerTools = append([]tool.Tool(nil), indexMain...)
 	} else {
-		providerTools, err = providerToolsForMode(cfg.CodeMode, index, main, sorted)
+		if cfg.RetainedSession && !cfg.CodeMode {
+			// Bot turns: built-in tools direct, MCP deferred.
+			providerTools, err = botProviderTools(index, main, sorted)
+		} else {
+			providerTools, err = providerToolsForMode(cfg.CodeMode, index, main, sorted)
+		}
 		if err != nil {
 			return nil, err
 		}

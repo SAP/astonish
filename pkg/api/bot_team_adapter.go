@@ -705,8 +705,10 @@ func botNativeTools(r *http.Request, botSession bool, sessionID string) []tool.T
 	return botTeamTools(r.Context(), sessionID)
 }
 
-// agentTurnToolGroups is the tool-group restriction of a server-started
-// role turn (nil for every other turn, including Code Cloud roles).
+// agentTurnToolGroups is the tool-group restriction of a server-started Bot
+// role turn: the role's explicit tool_groups, or nil (the Bot's full catalog)
+// when it sets none. It is nil for every other turn, including Code Cloud
+// roles. Limits are the Bot's choice, never an engine default.
 func agentTurnToolGroups(r *http.Request, botSession bool) []string {
 	if !botSession {
 		return nil
@@ -716,7 +718,7 @@ func agentTurnToolGroups(r *http.Request, botSession bool) []string {
 		return nil
 	}
 	if len(tr.ToolGroups) == 0 {
-		return []string{string(process.ToolGroupFiles), string(process.ToolGroupShell)}
+		return nil
 	}
 	return append([]string(nil), tr.ToolGroups...)
 }

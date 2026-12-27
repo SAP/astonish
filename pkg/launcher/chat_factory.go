@@ -428,6 +428,35 @@ func providerToolsForMode(codeMode bool, toolIndex *agent.ToolIndex, preferred [
 	return append(directCodeTools(preferred, nil), bridge...), nil
 }
 
+// builtinToolGroups keeps the catalog groups that are not MCP servers, A2A
+// agents or request groups: a bounded, known set of built-in tools.
+func builtinToolGroups(groups []*agent.ToolGroup) []*agent.ToolGroup {
+	var out []*agent.ToolGroup
+	for _, g := range groups {
+		if g != nil && (agentTeamBuiltinGroups[g.Name] || g.Name == "skill") {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// botProviderTools is the provider tool contract of a Bot turn (Employee and
+// specialists): the built-in groups' tools are bound directly, as in Code
+// Cloud, so agents call web_fetch, the browser or the configured search
+// without discovery; MCP servers and A2A agents stay behind the fixed
+// search_tools / describe_tools / execute_tool bridge, because org and team
+// catalogs can be large.
+func botProviderTools(toolIndex *agent.ToolIndex, preferred []tool.Tool, groups []*agent.ToolGroup) ([]tool.Tool, error) {
+	if toolIndex == nil {
+		return nil, fmt.Errorf("initialize fixed tool bridge: tool index is nil")
+	}
+	bridge, err := fixedProviderTools(toolIndex)
+	if err != nil {
+		return nil, err
+	}
+	return append(directCodeTools(preferred, builtinToolGroups(groups)), bridge...), nil
+}
+
 func directCodeTools(preferred []tool.Tool, groups []*agent.ToolGroup) []tool.Tool {
 	seen := make(map[string]bool)
 	direct := make([]tool.Tool, 0, len(preferred))

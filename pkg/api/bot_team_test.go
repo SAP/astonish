@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -342,8 +343,13 @@ func TestBotTeamRoleToolGroupsFiltered(t *testing.T) {
 		t.Fatalf("Code Cloud role turns must stay unrestricted: %v", got)
 	}
 	r0 := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(withCodeTurnRole(context.Background(), codeTurnRole{Main: "m", Role: "x"}))
-	if got := agentTurnToolGroups(r0, true); strings.Join(got, ",") != "files,shell" {
-		t.Fatalf("default groups %v", got)
+	// No tool_groups: no engine default limit, the role gets the Bot's
+	// whole catalog. Limits are the Bot's choice.
+	if got := agentTurnToolGroups(r0, true); got != nil {
+		t.Fatalf("a role without tool_groups must not be restricted: %v", got)
+	}
+	if f, ok := reflect.TypeOf(BotRoleArgs{}).FieldByName("ToolGroups"); !ok || !strings.Contains(f.Tag.Get("jsonschema"), "Leave empty for all tools") {
+		t.Fatalf("team_propose_role tool_groups schema must say empty means all tools: %q", f.Tag.Get("jsonschema"))
 	}
 	if got := agentTurnToolGroups(httptest.NewRequest(http.MethodPost, "/", nil), true); got != nil {
 		t.Fatalf("the Employee's own turn must not be restricted: %v", got)

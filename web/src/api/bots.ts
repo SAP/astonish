@@ -328,6 +328,8 @@ export async function startBotBrowser(id: string): Promise<CodeBrowserStatus> {
 
 /** A live browser handoff (browser_request_human) of one of the Bot's agents. */
 export interface BotHandoff {
+  /** This registration: a replacement handoff in the same session has a new id. */
+  id: string
   /** The session of the agent that opened it. */
   sessionId: string
   reason: string
@@ -341,11 +343,12 @@ export async function listBotHandoffs(id: string): Promise<BotHandoff[]> {
 }
 
 /**
- * Ends exactly one handoff: the one the agent of sessionId opened. Rejects
- * when the server does not acknowledge it (the card then stays).
+ * Ends exactly one handoff: the registration the card showed. Rejects when
+ * the server does not acknowledge it, e.g. it was replaced (the list then
+ * shows the current one).
  */
-export async function finishBotHandoff(id: string, sessionId: string): Promise<void> {
-  const response = await teamFetch(`${botPath(id, '/handoffs/done')}?${new URLSearchParams({ session_id: sessionId }).toString()}`, post)
+export async function finishBotHandoff(id: string, handoff: Pick<BotHandoff, 'id' | 'sessionId'>): Promise<void> {
+  const response = await teamFetch(`${botPath(id, '/handoffs/done')}?${new URLSearchParams({ session_id: handoff.sessionId, handoff_id: handoff.id }).toString()}`, post)
   if (!response.ok) throw await errorFrom(response)
 }
 

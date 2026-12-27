@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"mime"
@@ -371,6 +373,10 @@ func BrowserVNCInfoHandler(w http.ResponseWriter, r *http.Request) {
 //
 // Route: POST /api/browser/handoff-done
 type scopedBrowserHandoff struct {
+	// id identifies one registration: a new handoff in the same session
+	// (a replacement) gets a new id, so a Done aimed at the old one cannot
+	// finish it.
+	id        string
 	owner     execution.Principal
 	sessionID string
 	container string
@@ -423,6 +429,7 @@ func setScopedHandoffReason(sessionID string, mgr *browser.Manager, reason strin
 
 // ScopedHandoffView is an active browser handoff as the UI shows it.
 type ScopedHandoffView struct {
+	ID        string    `json:"id"`
 	SessionID string    `json:"sessionId"`
 	Reason    string    `json:"reason"`
 	Created   time.Time `json:"created"`
@@ -439,7 +446,7 @@ func activeScopedHandoffs(owner execution.Principal, sessions map[string]bool) [
 			!sessions[e.sessionID] || time.Since(e.created) > 30*time.Minute {
 			continue
 		}
-		out = append(out, ScopedHandoffView{SessionID: e.sessionID, Reason: e.reason, Created: e.created})
+		out = append(out, ScopedHandoffView{ID: e.id, SessionID: e.sessionID, Reason: e.reason, Created: e.created})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
 	return out
@@ -474,10 +481,15 @@ func bindScopedBrowserHandoff(ctx context.Context, sessionID string, mgr *browse
 				return "", fmt.Errorf("browser handoff already active")
 			}
 		}
+		id, err := newScopedHandoffID()
+		if err != nil {
+			return "", err
+		}
 		token, err := browser.GetHandoffTokenRegistry().Register(container)
 		if err != nil {
 			return "", err
 		}
+		entry.id, entry.reason = id, ""
 		entry.container, entry.created = container, time.Now()
 		scopedBrowserHandoffs.active[entry] = struct{}{}
 		return token, nil
@@ -513,9 +525,20 @@ func bindScopedBrowserHandoff(ctx context.Context, sessionID string, mgr *browse
 	return register, release, nil
 }
 
-// BrowserHandoffDoneHandler accepts an optional session_id selector. Legacy
-// callers without a selector may finish their sole active handoff, never an
-// arbitrary global manager or another owner's session.
+// newScopedHandoffID returns a random id for one handoff registration.
+func newScopedHandoffID() (string, error) {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("browser handoff id: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// BrowserHandoffDoneHandler accepts optional session_id and handoff_id
+// selectors. handoff_id must match the exact registration (a replaced
+// handoff is not found); legacy callers without a selector may finish their
+// sole active handoff, never an arbitrary global manager or another owner's
+// session.
 func BrowserHandoffDoneHandler(w http.ResponseWriter, r *http.Request) {
 	owner, ok := execution.PrincipalFromContext(r.Context())
 	if !ok || owner.Validate() != nil || owner.Subject == "" {
@@ -523,10 +546,11 @@ func BrowserHandoffDoneHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := r.URL.Query().Get("session_id")
+	handoffID := r.URL.Query().Get("handoff_id")
 	scopedBrowserHandoffs.Lock()
 	var target *scopedBrowserHandoff
 	for entry := range scopedBrowserHandoffs.active {
-		if entry.owner.Subject != owner.Subject || entry.owner.OrgSlug != owner.OrgSlug || entry.owner.TeamSlug != owner.TeamSlug || (sessionID != "" && entry.sessionID != sessionID) || time.Since(entry.created) > 30*time.Minute {
+		if entry.owner.Subject != owner.Subject || entry.owner.OrgSlug != owner.OrgSlug || entry.owner.TeamSlug != owner.TeamSlug || (sessionID != "" && entry.sessionID != sessionID) || (handoffID != "" && entry.id != handoffID) || time.Since(entry.created) > 30*time.Minute {
 			continue
 		}
 		if target != nil {

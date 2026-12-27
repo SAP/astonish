@@ -265,6 +265,15 @@ func TestResolveTeamSlugVNCCookie(t *testing.T) {
 	if got := resolveTeamSlug(req("/api/studio/bots"), claims); got != "general" {
 		t.Fatalf("the viewer cookie leaked to another path: %q", got)
 	}
+	// An explicit selector for the default team beats a stale cookie.
+	if got := resolveTeamSlug(req("/api/browser/vnc/s1/?team=general"), claims); got != "general" {
+		t.Fatalf("explicit default-team query lost to the cookie: %q", got)
+	}
+	explicit := req("/api/browser/vnc/s1/core/rfb.js")
+	explicit.Header.Set("X-Astonish-Team", "general")
+	if got := resolveTeamSlug(explicit, claims); got != "general" {
+		t.Fatalf("explicit default-team header lost to the cookie: %q", got)
+	}
 	if got := resolveTeamSlug(req("/api/browser/vnc/s1/?team=ops"), claims); got != "ops" {
 		t.Fatalf("explicit ?team must win over the cookie: %q", got)
 	}

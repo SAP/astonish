@@ -111,3 +111,41 @@ func TestBotWorkspaceStaysInsideWorkspace(t *testing.T) {
 		t.Fatalf("a missing file is not found, not an error: %v %v", ok, err)
 	}
 }
+
+// TestBotWorkspaceWriteCreatesNothingOutside: a write whose folder path
+// runs through a symlink out of the workspace is refused before any folder
+// is created on the other side, and a folder sitting where the file goes is
+// never written into.
+func TestBotWorkspaceWriteCreatesNothingOutside(t *testing.T) {
+	w, root := hostWorkspace(t)
+	ctx := context.Background()
+	outside := filepath.Join(root, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(w.root, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteFile(ctx, "escape/new/deeper/file.txt", "x"); err == nil {
+		t.Fatal("write through a folder symlink succeeded")
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("folders were created outside the workspace: %v", entries)
+	}
+	// A folder named like the target: the file is not moved inside it.
+	if err := os.MkdirAll(filepath.Join(w.root, "notes.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteFile(ctx, "notes.md", "x"); err == nil {
+		t.Fatal("a write onto a folder must be refused")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(w.root, "notes.md")); len(entries) != 0 {
+		t.Fatalf("the write landed inside the folder: %v", entries)
+	}
+	if err := w.WriteFile(ctx, "a/b/c.md", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(w.root, "a/b/c.md")); string(got) != "ok" {
+		t.Fatalf("nested write = %q", got)
+	}
+}

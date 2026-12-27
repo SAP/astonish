@@ -753,16 +753,17 @@ func BotHandoffsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // BotHandoffDoneHandler handles POST /api/studio/bots/{id}/handoffs/done
-// ?session_id=: the user finished the step one specific handoff asked for.
-// The session must belong to this Bot; the shared Done route then ends that
-// handoff only (never another session's).
+// ?session_id=&handoff_id=: the user finished the step of the exact handoff
+// the card showed. The session must belong to this Bot, and handoff_id must
+// name the live registration: a stale click after the agent replaced its
+// handoff is a 404 and leaves the new one open.
 func BotHandoffDoneHandler(w http.ResponseWriter, r *http.Request) {
 	t, ok := botFromRequest(w, r)
 	if !ok {
 		return
 	}
 	sid := r.URL.Query().Get("session_id")
-	if sid == "" || !botSessionSet(r, t)[sid] {
+	if sid == "" || r.URL.Query().Get("handoff_id") == "" || !botSessionSet(r, t)[sid] {
 		respondError(w, http.StatusNotFound, "browser handoff not found")
 		return
 	}

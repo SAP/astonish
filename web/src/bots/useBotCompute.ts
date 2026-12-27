@@ -10,6 +10,8 @@ export const BOT_HANDOFF_POLL_MS = 4000
 
 /** A live request from an agent for the user to act in the Bot's browser. */
 export interface HumanRequest {
+  /** The exact registration Done finishes. */
+  id: string
   /** The session of the agent that opened the share (Done ends exactly it). */
   sessionId: string
   reason: string
@@ -43,7 +45,7 @@ export interface BotCompute {
 
 type HandoffApi = {
   list: (botId: string) => Promise<BotHandoff[]>
-  finish: (botId: string, sessionId: string) => Promise<void>
+  finish: (botId: string, handoff: Pick<BotHandoff, 'id' | 'sessionId'>) => Promise<void>
 }
 const DEFAULT_API: HandoffApi = { list: listBotHandoffs, finish: finishBotHandoff }
 
@@ -85,7 +87,7 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
 
   const first = handoffs[0]
   const request = useMemo(
-    () => (first ? { sessionId: first.sessionId, reason: first.reason || 'An agent needs you to continue in the browser.' } : null),
+    () => (first ? { id: first.id, sessionId: first.sessionId, reason: first.reason || 'An agent needs you to continue in the browser.' } : null),
     [first],
   )
   const [finishing, setFinishing] = useState(false)
@@ -95,8 +97,8 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
     setFinishing(true)
     setFinishError(null)
     try {
-      await api.finish(botId, request.sessionId)
-      setHandoffs(list => list.filter(h => h.sessionId !== request.sessionId))
+      await api.finish(botId, { id: request.id, sessionId: request.sessionId })
+      setHandoffs(list => list.filter(h => h.id !== request.id))
     } catch (err) {
       setFinishError(err instanceof Error ? err.message : String(err))
     } finally {

@@ -83,7 +83,7 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
   // Browser activity only marks the tab (the user's panel is not taken over);
   // a human step opens it.
   const browserLive = compute.signal > 0 && panelTab !== BotPanelTab.Computer
-  const requestKey = compute.request?.sessionId ?? null
+  const requestKey = compute.request?.id ?? null
   const [seenRequest, setSeenRequest] = useState<string | null>(null)
   if (requestKey !== seenRequest) {
     setSeenRequest(requestKey)

@@ -319,3 +319,56 @@ func TestCompactionNeverPersistsToolImages(t *testing.T) {
 		}
 	}
 }
+
+// TestCompactionRoundTripKeepsUserAttachments: the compacted transcript
+// keeps an image the user attached to their message (top-level InlineData)
+// and drops only transient tool-result media, so after the rewritten
+// transcript is reloaded a later turn still sees the user's attachment and
+// never the tool screenshot.
+func TestCompactionRoundTripKeepsUserAttachments(t *testing.T) {
+	userImg := &genai.Part{InlineData: &genai.Blob{MIMEType: "image/jpeg", Data: []byte("user-photo")}}
+	contents := []*genai.Content{
+		{Role: "user", Parts: []*genai.Part{{Text: "what is in my photo?"}, userImg}},
+		{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "img1", Name: "view_image"}}}},
+		{Role: "user", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "img1", Name: "view_image", Response: map[string]any{"ok": true},
+			Parts: []*genai.FunctionResponsePart{{InlineData: &genai.FunctionResponseBlob{MIMEType: "image/png", Data: testImageBytes}}}}}}},
+	}
+	events := astonishsession.ContentsToSessionEvents(contents)
+	service := session.InMemoryService()
+	created, err := service.Create(context.Background(), &session.CreateRequest{AppName: "app", UserID: "u", SessionID: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range events {
+		if err := service.AppendEvent(context.Background(), created.Session, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := service.Get(context.Background(), &session.GetRequest{AppName: "app", UserID: "u", SessionID: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var userImages, toolImages int
+	for ev := range got.Session.Events().All() {
+		if ev.Content == nil {
+			continue
+		}
+		for _, p := range ev.Content.Parts {
+			if p == nil {
+				continue
+			}
+			if p.InlineData != nil && string(p.InlineData.Data) == "user-photo" {
+				userImages++
+			}
+			if p.FunctionResponse != nil && len(p.FunctionResponse.Parts) > 0 {
+				toolImages++
+			}
+		}
+	}
+	if userImages != 1 || toolImages != 0 {
+		t.Fatalf("reloaded transcript: user attachments=%d (want 1), tool images=%d (want 0)", userImages, toolImages)
+	}
+	if len(contents[2].Parts[0].FunctionResponse.Parts) != 1 {
+		t.Fatal("the outbound contents must not be modified")
+	}
+}

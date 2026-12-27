@@ -55,6 +55,24 @@ func BotWorkspaceFromContext(ctx context.Context) BotWorkspace {
 // botMemorySectionRe matches a "## heading" line of MEMORY.md.
 var botMemorySectionRe = regexp.MustCompile(`(?m)^## +(.+?)\s*$`)
 
+// botMemorySection returns the body of the "## category" section of memory
+// (trimmed) and whether the section exists.
+func botMemorySection(memory, category string) (string, bool) {
+	category = strings.TrimSpace(strings.ReplaceAll(category, "\n", " "))
+	locs := botMemorySectionRe.FindAllStringSubmatchIndex(memory, -1)
+	for i, loc := range locs {
+		if !strings.EqualFold(strings.TrimSpace(memory[loc[2]:loc[3]]), category) {
+			continue
+		}
+		end := len(memory)
+		if i+1 < len(locs) {
+			end = locs[i+1][0]
+		}
+		return strings.TrimSpace(memory[loc[1]:end]), true
+	}
+	return "", false
+}
+
 // mergeBotMemory adds content under the "## category" section of memory: it
 // appends to an existing section (or replaces it when overwrite is set) and
 // otherwise adds the section at the end.

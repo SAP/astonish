@@ -129,6 +129,13 @@ func ReflectBotMemory(ctx context.Context, llm model.LLM, ws BotWorkspace, key s
 		if strings.TrimSpace(u.Section) == "" || strings.TrimSpace(content) == "" {
 			continue
 		}
+		// A replacement was written from the snapshot: when the section
+		// changed since (memory_save or an edit meanwhile), replacing it
+		// would drop that newer text, so the update is skipped. An append
+		// never loses anything and still applies.
+		if u.Replace && botMemorySectionChanged(snapshot, current, u.Section) {
+			continue
+		}
 		next = mergeBotMemory(next, u.Section, content, u.Replace)
 		written++
 	}
@@ -142,6 +149,14 @@ func ReflectBotMemory(ctx context.Context, llm model.LLM, ws BotWorkspace, key s
 		return 0, fmt.Errorf("write %s: %w", BotMemoryFile, err)
 	}
 	return written, nil
+}
+
+// botMemorySectionChanged reports whether section differs between the
+// snapshot the model saw and the current MEMORY.md.
+func botMemorySectionChanged(snapshot, current, section string) bool {
+	before, hadBefore := botMemorySection(snapshot, section)
+	now, hasNow := botMemorySection(current, section)
+	return hadBefore != hasNow || before != now
 }
 
 func botMemoryReflectInput(current string, ex BotMemoryExchange) string {

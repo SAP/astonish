@@ -891,19 +891,18 @@ func ContentsToSessionEvents(contents []*genai.Content) []*adksession.Event {
 	return out
 }
 
-// WithoutInlineMedia returns c without inline media bytes: tool-result images
-// attached for one model call (FunctionResponse.Parts) and inline data parts.
-// Session history keeps text only; c itself is not modified.
+// WithoutInlineMedia returns c without transient tool-result media: the
+// images a model call attaches to copies of FunctionResponse parts
+// (FunctionResponse.Parts) for that one request. Top-level InlineData parts
+// are real attachments the user sent with their message and stay in the
+// transcript, so later turns still see them. c itself is not modified.
 func WithoutInlineMedia(c *genai.Content) *genai.Content {
 	if c == nil {
 		return nil
 	}
 	var parts []*genai.Part
 	for i, p := range c.Parts {
-		if p == nil {
-			continue
-		}
-		strip := p.InlineData != nil || (p.FunctionResponse != nil && len(p.FunctionResponse.Parts) > 0)
+		strip := p != nil && p.FunctionResponse != nil && len(p.FunctionResponse.Parts) > 0
 		if !strip {
 			if parts != nil {
 				parts = append(parts, p)
@@ -912,9 +911,6 @@ func WithoutInlineMedia(c *genai.Content) *genai.Content {
 		}
 		if parts == nil {
 			parts = append([]*genai.Part(nil), c.Parts[:i]...)
-		}
-		if p.InlineData != nil {
-			continue
 		}
 		cp := *p
 		fr := *p.FunctionResponse

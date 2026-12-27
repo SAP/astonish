@@ -413,6 +413,12 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 		finish("unknown role "+string(h.Role), process.Usage{}, nil)
 		return
 	}
+	// Admission fence: a pause, cancel or other epoch change that landed
+	// after this handoff was marked running (and after the canceller
+	// snapshotted the registered runners) must not start the turn.
+	if !t.admitted(ctx, id, attempt, epoch) {
+		return
+	}
 	work := ""
 	if t.cfg().SessionPerWork {
 		work = h.Work
@@ -446,7 +452,12 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 	if msg == "" {
 		msg = t.Prompts.HandoffMessage(run, h)
 	}
-	go t.watchRole(turnCtx, id, attempt, sid, cancelTurn, &stopped)
+	// Fence again right before the turn: opening the session can take a
+	// while, and a canceller's runner snapshot may already be taken.
+	if !t.admitted(ctx, id, attempt, epoch) {
+		return
+	}
+	go t.watchRole(turnCtx, id, attempt, epoch, sid, cancelTurn, &stopped)
 	if run.Scripted && t.Scripted != nil {
 		rep, err := t.Scripted.ScriptedRole(turnCtx, run, h, sid, msg)
 		if errors.Is(err, ErrTurnAbandoned) {
@@ -477,7 +488,7 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 // watchRole runs alongside a role turn: it stops the turn as soon as the
 // Orchestrator asks for it (a stop request on the handoff, set by any
 // process), and samples the turn's progress for process_status.
-func (t *Team) watchRole(ctx context.Context, id string, attempt int, sid string, cancelTurn func(), stopped *atomic.Bool) {
+func (t *Team) watchRole(ctx context.Context, id string, attempt, epoch int, sid string, cancelTurn func(), stopped *atomic.Bool) {
 	c := t.cfg()
 	poll := time.NewTicker(c.InterruptPoll)
 	defer poll.Stop()
@@ -491,6 +502,14 @@ func (t *Team) watchRole(ctx context.Context, id string, attempt int, sid string
 		cur, err := t.load(ctx)
 		if err != nil || cur == nil {
 			continue
+		}
+		if cur.Epoch != epoch {
+			// Paused, cancelled or otherwise moved on: this turn's result
+			// would be discarded, so stop it now (a turn that started after
+			// the canceller stopped the registered runners included).
+			cancelTurn()
+			t.Host.StopTurn(sid)
+			return
 		}
 		h := cur.Handoff(id)
 		if h == nil || h.Status != process.HandoffRunning || h.Attempt != attempt {
@@ -510,6 +529,19 @@ func (t *Team) watchRole(ctx context.Context, id string, attempt int, sid string
 			})
 		}
 	}
+}
+
+// admitted reports whether a role turn may still start: the run is in the
+// epoch the handoff started in (Pause, Cancel, Interrupt, Fail and Resume
+// all move the epoch) and the attempt is still running. A turn that is not
+// admitted leaves the handoff as the new state left it.
+func (t *Team) admitted(ctx context.Context, id string, attempt, epoch int) bool {
+	run, err := t.load(context.WithoutCancel(ctx))
+	if err != nil || run == nil || run.Epoch != epoch {
+		return false
+	}
+	h := run.Handoff(id)
+	return h != nil && h.Status == process.HandoffRunning && h.Attempt == attempt
 }
 
 // stopRequested reports whether the Orchestrator asked to interrupt this

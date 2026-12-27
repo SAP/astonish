@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -360,5 +361,51 @@ func TestBotUploadScriptInstallsSkills(t *testing.T) {
 	f = runUploadScript(t, ws, "data.zip", testZip(t, map[string]string{"a.csv": "1"}), true)
 	if f[4] != "" {
 		t.Fatalf("plain zip installed skills: %q", f)
+	}
+}
+
+// TestBotUploadConcurrentSkillInstallOneWins: uploads that install the same
+// new skill at once claim the exact destination atomically: one installs,
+// the others are reported pending, and no copy lands inside another.
+func TestBotUploadConcurrentSkillInstallOneWins(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
+	}
+	if err := exec.Command("sh", "-c", "d=$(mktemp -d) && mkdir \"$d/a\" \"$d/b\" && mv -T -- \"$d/a\" \"$d/b\"; r=$?; rm -rf \"$d\"; exit $r").Run(); err != nil {
+		t.Skip("mv -T (GNU coreutils, as in the Bot's container) is not available")
+	}
+	ws := t.TempDir()
+	data := testZip(t, map[string]string{"race/SKILL.md": "---\nname: race\n---\n", "race/ref.md": "r"})
+	const n = 6
+	results := make(chan []string, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); results <- runUploadScript(t, ws, "race.zip", data, true) }()
+	}
+	wg.Wait()
+	close(results)
+	installed, pending := 0, 0
+	for f := range results {
+		if f[4] == "skills/race" {
+			installed++
+		}
+		if strings.HasPrefix(f[5], "race=") {
+			pending++
+		}
+	}
+	if installed != 1 || pending != n-1 {
+		t.Fatalf("installed=%d pending=%d, want 1 and %d", installed, pending, n-1)
+	}
+	entries, _ := os.ReadDir(filepath.Join(ws, "skills/race"))
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if strings.Join(names, ",") != "SKILL.md,ref.md" {
+		t.Fatalf("skills/race holds %v (a copy nested inside the installed skill?)", names)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(ws, "skills")); len(entries) != 1 {
+		t.Fatalf("staging left files in skills/: %v", entries)
 	}
 }

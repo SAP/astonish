@@ -201,9 +201,16 @@ if [ -n "$E" ]; then
     [ -n "$SN" ] || SN=$(basename -- "$SRC" | tr -c 'A-Za-z0-9._\n-' '-' | sed 's/^[-.]*//; s/-*$//')
     [ -n "$SN" ] || continue
     DST="$W/%s/$SN"
-    if [ -e "$DST" ]; then P="$P${P:+,}$SN=$SRC"; continue; fi
     STG="$W/%s/.$SN.upload.$$"
-    mkdir -p -- "$W/%s" && rm -rf -- "$STG" && cp -R -- "$SRC" "$STG" && mv -- "$STG" "$DST" && S="$S${S:+,}%s/$SN" || rm -rf -- "$STG"
+    mkdir -p -- "$W/%s" || continue
+    # Stage first, then claim the exact destination with mkdir (atomic: of
+    # concurrent installs only one creates it; an existing skill makes it
+    # fail) and rename the staged folder onto that empty claim (-T: onto
+    # DST itself, never into it). A lost claim is reported as pending.
+    rm -rf -- "$STG"
+    if ! cp -R -- "$SRC" "$STG"; then rm -rf -- "$STG"; continue; fi
+    if ! mkdir -- "$DST" 2>/dev/null; then rm -rf -- "$STG"; P="$P${P:+,}$SN=$SRC"; continue; fi
+    if mv -T -- "$STG" "$DST"; then S="$S${S:+,}%s/$SN"; else rmdir -- "$DST" 2>/dev/null; rm -rf -- "$STG"; fi
   done < "$E.skills"
   rm -f -- "$E.skills"
 fi

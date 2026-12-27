@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/SAP/astonish/pkg/sandbox"
@@ -73,19 +74,35 @@ func (w *botContainerWorkspace) ReadFile(ctx context.Context, rel string, max in
 }
 
 func (w *botContainerWorkspace) WriteFile(ctx context.Context, rel, content string) error {
-	f, err := w.abs(rel)
-	if err != nil {
+	if _, err := w.abs(rel); err != nil {
 		return err
 	}
-	dir := f[:strings.LastIndex(f, "/")]
-	// The folder must resolve inside the workspace; the target must not be
-	// a symlink; the content goes to an exclusively created temp file in
-	// that folder and replaces the target in one rename.
-	body := fmt.Sprintf(`[ -L %[1]s ] && exit 4; T=$(mktemp "$P/.astonish-XXXXXX") || exit 5; printf '%%s' %[2]s > "$T" && mv -f -- "$T" %[1]s || { rm -f -- "$T"; exit 5; }`,
-		shellQuote(f), shellQuote(content))
-	out, code, err := codeExecScript(ctx, w.backend, w.sessionID, "mkdir -p -- "+shellQuote(dir)+" && "+w.confined(dir, body))
+	rel = strings.Trim(path.Clean("/"+rel), "/")
+	segs := strings.Split(rel, "/")
+	name, dirs := segs[len(segs)-1], segs[:len(segs)-1]
+	// Everything happens inside the resolved workspace root, one folder at a
+	// time, before anything is created: each folder is created only under a
+	// folder already known to be inside, and refused when it is a symlink
+	// (so no path component can lead out). The content goes to an
+	// exclusively created temp file in the final folder and is renamed onto
+	// exactly "$D/<name>" (never into a folder of that name).
+	var b strings.Builder
+	fmt.Fprintf(&b, `D=$(realpath -e %s 2>/dev/null) || exit 3; W="$D"; `, shellQuote(w.root))
+	for _, d := range dirs {
+		fmt.Fprintf(&b, `N="$D"/%[1]s; [ -L "$N" ] && exit 4; [ -d "$N" ] || mkdir -- "$N" 2>/dev/null || [ -d "$N" ] || exit 5; [ -L "$N" ] && exit 4; D=$(realpath -e "$N") || exit 3; case "$D" in "$W"/*) ;; *) exit 3;; esac; `, shellQuote(d))
+	}
+	fmt.Fprintf(&b, `F="$D"/%[1]s; [ -L "$F" ] && exit 4; [ -d "$F" ] && exit 4; T=$(mktemp "$D/.astonish-XXXXXX") || exit 5; printf '%%s' %[2]s > "$T" && mv -fT -- "$T" "$F" || { rm -f -- "$T"; exit 5; }`,
+		shellQuote(name), shellQuote(content))
+	out, code, err := codeExecScript(ctx, w.backend, w.sessionID, b.String())
 	if err == nil && code != 0 {
-		err = fmt.Errorf("write %s: %s", rel, strings.TrimSpace(out))
+		switch code {
+		case 3:
+			err = fmt.Errorf("write %s: the path leaves the workspace", rel)
+		case 4:
+			err = fmt.Errorf("write %s: a symbolic link or folder is in the way", rel)
+		default:
+			err = fmt.Errorf("write %s: %s", rel, strings.TrimSpace(out))
+		}
 	}
 	return err
 }

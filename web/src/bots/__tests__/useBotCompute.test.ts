@@ -12,7 +12,7 @@ function runWith(actions: string[], status: 'running' | 'done' = 'running'): Age
   return { handoffs: [{ id: 'H-1', role: 'researcher', items: ['TK-1'], status, attempt: 1, progress: { actions, updatedAt: '' } }] } as unknown as AgentRunView
 }
 
-const handoff = (sessionId: string, reason: string): BotHandoff => ({ sessionId, reason, created: '' })
+const handoff = (sessionId: string, reason: string, id = `${sessionId}-h`): BotHandoff => ({ id, sessionId, reason, created: '' })
 
 describe('useBotCompute', () => {
   it('a running handoff that has not used the browser is not browser activity', () => {
@@ -41,7 +41,7 @@ describe('useBotCompute', () => {
     expect(result.current.request?.sessionId).toBe('role-sess')
     api.list.mockResolvedValue([handoff('main', 'older')])
     await act(async () => { await result.current.finish() })
-    expect(api.finish).toHaveBeenCalledWith('b1', 'role-sess')
+    expect(api.finish).toHaveBeenCalledWith('b1', { id: 'role-sess-h', sessionId: 'role-sess' })
     await waitFor(() => expect(result.current.request?.sessionId).toBe('main'))
   })
 
@@ -59,5 +59,18 @@ describe('useBotCompute', () => {
     const { result } = renderHook(() => useBotCompute('b1', [call('browser_request_human')], null, false, true, api))
     await waitFor(() => expect(api.list).toHaveBeenCalled())
     expect(result.current.request).toBeNull()
+  })
+
+  it('a handoff replaced in the same session is a new card; Done targets the one shown', async () => {
+    const api = { list: vi.fn().mockResolvedValue([handoff('role-sess', 'Log in', 'h1')]), finish: vi.fn().mockRejectedValue(new Error('browser handoff not found')) }
+    const { result, rerender } = renderHook(({ s }) => useBotCompute('b1', [], null, false, true, api), { initialProps: { s: 0 } })
+    await waitFor(() => expect(result.current.request?.id).toBe('h1'))
+    // The agent replaced its handoff; the next read shows the new one.
+    api.list.mockResolvedValue([handoff('role-sess', 'Solve the CAPTCHA', 'h2')])
+    await act(async () => { await result.current.finish() })
+    expect(api.finish).toHaveBeenCalledWith('b1', { id: 'h1', sessionId: 'role-sess' })
+    rerender({ s: 1 })
+    await waitFor(() => expect(result.current.request?.id).toBe('h2'))
+    expect(result.current.request?.reason).toBe('Solve the CAPTCHA')
   })
 })

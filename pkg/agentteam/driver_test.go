@@ -370,3 +370,65 @@ func TestDriverOrchWhileWorkingAnswersDuringRoleTurn(t *testing.T) {
 		t.Fatalf("handoff %s", got)
 	}
 }
+
+// gatedHost blocks EnsureRoleSession until released, so a test can change
+// the run between the handoff starting and its turn.
+type gatedHost struct {
+	*fakeHost
+	opening chan struct{}
+	release chan struct{}
+}
+
+func (h *gatedHost) EnsureRoleSession(ctx context.Context, main string, role *process.RoleSpec, work, existing string) (string, error) {
+	select {
+	case h.opening <- struct{}{}:
+	default:
+	}
+	<-h.release
+	return h.fakeHost.EnsureRoleSession(ctx, main, role, work, existing)
+}
+
+// TestDriverPauseDuringRoleStartupNeverRunsTurn: a pause that lands after
+// the handoff was marked running — after the pauser stopped the runners it
+// could see — fences the role turn out: it never starts.
+func TestDriverPauseDuringRoleStartupNeverRunsTurn(t *testing.T) {
+	p := twoRolePack(t)
+	s := &memStore{}
+	s.put(t, process.NewRun(p, "r1", "write", "piece", nil, "f", time.Now()))
+	ctx := context.Background()
+	items, err := CreateItems(ctx, s, "m", []ItemArg{{Kind: "DRAFT", Title: "a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ref, err := Assign(ctx, s, "m", "writer", []string{items[0].ID}, "go"); err != nil || ref != nil {
+		t.Fatalf("assign: %v %v", err, ref)
+	}
+	var turns atomic.Int32
+	h := &gatedHost{fakeHost: &fakeHost{store: s}, opening: make(chan struct{}, 1), release: make(chan struct{})}
+	h.role = func(spec TurnSpec) TurnResult { turns.Add(1); return doneReport(s, spec) }
+	team := newTeam(s, h.fakeHost)
+	team.Host = h
+	done := make(chan struct{})
+	go func() { team.Drive(ctx); close(done) }()
+	select {
+	case <-h.opening:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the role session was never opened")
+	}
+	// The user pauses while the role is starting up.
+	if _, err := Update(ctx, s, "m", func(cur *process.Run) (bool, error) { return cur.Pause() == nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+	close(h.release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the driver did not stop after the pause")
+	}
+	if n := turns.Load(); n != 0 {
+		t.Fatalf("a role turn ran after the pause (%d)", n)
+	}
+	if got := s.run(t); got.Status != process.RunPaused {
+		t.Fatalf("status %s", got.Status)
+	}
+}

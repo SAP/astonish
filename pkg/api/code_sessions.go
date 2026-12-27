@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -937,33 +938,30 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 	respondJSON(w, http.StatusOK, map[string]any{"path": rel, "entries": parseCodeFileListing(string(res.Stdout), rel)})
 }
 
+// codeDownloadScript opens the confined file once (fd 3), prints its size
+// on the first line, then sends exactly that many bytes from the same open
+// file: a file replaced after the open is not mixed in, and one that grows
+// is cut at the announced size so the stream ends with the command.
+// Exit 3 = outside the workspace, 4 = not a regular file.
+const codeDownloadScript = `test -f "$P" || exit 4; exec 3< "$P" || exit 4; S=$(stat -L -c %s /dev/fd/3) || exit 4; printf '%s\n' "$S"; exec head -c "$S" <&3`
+
+// codeDownloadHeaderMax bounds the size line read before the body.
+const codeDownloadHeaderMax = 32
+
 // codeStreamWorkspaceFile sends a workspace file as an attachment without
-// holding it in memory: a confined stat gives the size (and a 404 for a
-// missing file or a path outside the workspace), then the confined read is
-// streamed from the container to the response. A read that fails after the
-// headers went out aborts the connection, so a client never keeps a
-// truncated file as complete.
+// holding it in memory, in one confined exec (codeDownloadScript): the
+// size line sets Content-Length, then the body is copied from the
+// container to the response with the exec's own backpressure. A missing
+// file or a path outside the workspace is a 404. When the copy fails (the
+// client went away, or the read ended short) the exec is closed at once so
+// the producer is never left blocked, and the connection is aborted so a
+// client never keeps a truncated file as complete.
 func codeStreamWorkspaceFile(ctx context.Context, w http.ResponseWriter, backend sandbox.Backend, sessionID, workspace, target, rel string) {
-	// Confined stat: 4 = not a regular file.
-	res, err := backend.Exec(ctx, sessionID, sandbox.ExecSpec{Command: []string{"sh", "-c",
-		codeConfinedPathScript(workspace, target, `test -f "$P" || exit 4; stat -c %s -- "$P"`)}})
-	switch {
-	case err != nil || res == nil:
-		slog.Warn("workspace file download", "session", sessionID, "error", err)
-		respondError(w, http.StatusBadGateway, "Could not read the file; try again")
-		return
-	case res.ExitCode != 0:
-		respondError(w, http.StatusNotFound, "file not found")
-		return
-	}
-	size, err := strconv.ParseInt(strings.TrimSpace(string(res.Stdout)), 10, 64)
-	if err != nil || size < 0 {
-		respondError(w, http.StatusBadGateway, "Could not read the file; try again")
-		return
-	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var stderr bytes.Buffer
 	stream, err := backend.ExecStreaming(ctx, sessionID, sandbox.ExecStreamSpec{
-		Command:        []string{"sh", "-c", codeConfinedPathScript(workspace, target, `test -f "$P" || exit 4; exec cat -- "$P"`)},
+		Command:        []string{"sh", "-c", codeConfinedPathScript(workspace, target, codeDownloadScript)},
 		SeparateStderr: &limitedWriter{w: &stderr, n: 4 << 10},
 	})
 	if err != nil {
@@ -972,18 +970,60 @@ func codeStreamWorkspaceFile(ctx context.Context, w http.ResponseWriter, backend
 		return
 	}
 	defer stream.Close()
+	br := bufio.NewReaderSize(io.LimitReader(stream, 1<<40), 64<<10)
+	size, ok := codeReadDownloadSize(br)
+	if !ok {
+		cancelAndClose(cancel, stream)
+		code, waitErr := stream.Wait()
+		if waitErr == nil && (code == 3 || code == 4) {
+			respondError(w, http.StatusNotFound, "file not found")
+			return
+		}
+		slog.Warn("workspace file download", "session", sessionID, "exit", code, "error", waitErr, "stderr", strings.TrimSpace(stderr.String()))
+		respondError(w, http.StatusBadGateway, "Could not read the file; try again")
+		return
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(rel)}))
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(http.StatusOK)
-	n, copyErr := io.Copy(w, io.LimitReader(stream, size))
-	code, waitErr := stream.Wait()
-	if copyErr != nil || waitErr != nil || code != 0 || n != size {
-		slog.Warn("workspace file download interrupted", "session", sessionID, "sent", n, "size", size, "exit", code, "error", errors.Join(copyErr, waitErr), "stderr", strings.TrimSpace(stderr.String()))
+	n, copyErr := io.Copy(w, io.LimitReader(br, size))
+	if copyErr != nil || n != size {
+		// Stop the producer before anything waits on it.
+		cancelAndClose(cancel, stream)
+		slog.Warn("workspace file download interrupted", "session", sessionID, "sent", n, "size", size, "error", copyErr, "stderr", strings.TrimSpace(stderr.String()))
 		panic(http.ErrAbortHandler)
 	}
+	if code, waitErr := stream.Wait(); waitErr != nil || code != 0 {
+		// Every byte was sent; the exit is only logged.
+		slog.Warn("workspace file download exit", "session", sessionID, "exit", code, "error", waitErr)
+	}
+}
+
+// codeReadDownloadSize reads the size line written by codeDownloadScript.
+func codeReadDownloadSize(br *bufio.Reader) (int64, bool) {
+	var line []byte
+	for len(line) <= codeDownloadHeaderMax {
+		c, err := br.ReadByte()
+		if err != nil {
+			return 0, false
+		}
+		if c == '\n' {
+			size, err := strconv.ParseInt(strings.TrimSpace(string(line)), 10, 64)
+			return size, err == nil && size >= 0
+		}
+		line = append(line, c)
+	}
+	return 0, false
+}
+
+// cancelAndClose ends an exec stream now: the context first (unblocks a
+// backend waiting on the request), then the stream itself.
+func cancelAndClose(cancel context.CancelFunc, stream sandbox.ExecStream) {
+	cancel()
+	_ = stream.Close()
 }
 
 // limitedWriter keeps at most n bytes and discards the rest.

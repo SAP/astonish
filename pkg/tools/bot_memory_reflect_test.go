@@ -165,3 +165,36 @@ func TestReflectBotMemoryKeepsConcurrentSave(t *testing.T) {
 		t.Fatalf("the review overwrote a concurrent save: %q", got)
 	}
 }
+
+// TestReflectBotMemoryReplaceSkipsChangedSection: a replacement of the same
+// section a memory_save changed while the review waited for the model would
+// drop the newer text, so it is skipped; an append to another section still
+// applies.
+func TestReflectBotMemoryReplaceSkipsChangedSection(t *testing.T) {
+	ws := &fakeBotWorkspace{files: map[string]string{BotMemoryFile: "# Memory\n\n## Style\n- Use bullet points.\n"}}
+	llm := &blockingLLM{reply: `{"updates":[{"section":"Style","content":"- Use bullet points.\n- Short answers.","replace":true},{"section":"Tools","content":"- Uses Jira."}]}`,
+		started: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := ReflectBotMemory(context.Background(), llm, ws, "b-replace-race", BotMemoryExchange{UserText: "keep answers short", Reply: "ok"})
+		done <- err
+	}()
+	<-llm.started
+	if res, err := MemorySave()(botCtx(ws), MemorySaveArgs{Category: "Style", Content: "- Never use emoji."}); err != nil || !res.Saved {
+		t.Fatalf("save during review: %+v %v", res, err)
+	}
+	close(llm.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got := ws.files[BotMemoryFile]
+	if !strings.Contains(got, "Never use emoji") || !strings.Contains(got, "Use bullet points") {
+		t.Fatalf("the review replaced a section changed meanwhile: %q", got)
+	}
+	if strings.Contains(got, "Short answers") {
+		t.Fatalf("a stale replacement was applied: %q", got)
+	}
+	if !strings.Contains(got, "## Tools\n- Uses Jira.") {
+		t.Fatalf("an unrelated update was dropped: %q", got)
+	}
+}

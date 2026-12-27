@@ -1046,18 +1046,27 @@ func TestBotHandoffsProcessLocal(t *testing.T) {
 }
 
 // TestBotLeadNameInOldPacks: a pack copied when the lead was called the
-// Employee is rendered with "Lead", so an existing Bot sees one name.
+// Employee is rendered with "Lead" in the built-in sentence only; role names
+// and descriptions (expanded from {{roles}}) are never rewritten.
 func TestBotLeadNameInOldPacks(t *testing.T) {
-	in := "You are the Employee of a Bot: an Employee plans; the Employee's team. employees stay."
-	want := "You are the Lead of a Bot: a Lead plans; the Lead's team. employees stay."
-	if got := botLeadName(in); got != want {
-		t.Fatalf("botLeadName = %q, want %q", got, want)
-	}
 	p, err := process.Builtin("assistant")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(process.RenderPlaybook(p), "Employee") {
 		t.Fatal("the built-in Bot pack still names the Employee")
+	}
+	old := *p
+	old.Playbook = strings.Replace(old.Playbook, "You are the Lead of a Bot:", botLegacyLeadSentence, 1)
+	if old.Playbook == p.Playbook {
+		t.Fatal("fixture did not restore the legacy sentence")
+	}
+	old.Roles = append(append([]process.RoleSpec(nil), old.Roles...), process.RoleSpec{ID: "onboarding", Name: "Employee Onboarding", Description: "Welcomes each new Employee."})
+	got := botLeadPlaybook(&old)
+	if strings.Contains(got, botLegacyLeadSentence) || !strings.Contains(got, "You are the Lead of a Bot:") {
+		t.Fatalf("legacy sentence not renamed:\n%s", got)
+	}
+	if !strings.Contains(got, "Employee Onboarding") || !strings.Contains(got, "Welcomes each new Employee.") {
+		t.Fatalf("a role's own text was rewritten:\n%s", got)
 	}
 }

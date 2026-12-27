@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -530,7 +529,7 @@ func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.
 	b.WriteString("\nKeep IDENTITY.md current with the file tools when the user tells you who you are. memory_save writes to MEMORY.md (the Bot's own memory); there is no shared memory for a Bot.\n")
 	b.WriteString(botSkillsSection(skills))
 	b.WriteString("\n")
-	b.WriteString(botLeadName(process.RenderPlaybook(&run.Pack)))
+	b.WriteString(botLeadPlaybook(&run.Pack))
 	b.WriteString("\n\n## Board\n" + codeBoardText(run))
 	if p := run.PendingProposal(); p != nil {
 		fmt.Fprintf(&b, "\n\nA role proposal waits for the user's answer: %s (%s).", p.Role.Name, p.ID)
@@ -544,23 +543,20 @@ func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.
 	return b.String()
 }
 
-// botLeadName renames the Bot's lead agent in pack text copied before it was
-// called the Lead ("Employee"), so a Bot made earlier gets one name for its
-// lead in every turn without rewriting its stored pack. The word is only
-// replaced as a capitalised whole word, the way packs name the role.
-func botLeadName(text string) string {
-	return botEmployeeRe.ReplaceAllStringFunc(text, func(m string) string {
-		switch m {
-		case "an Employee":
-			return "a Lead"
-		case "Employees":
-			return "Leads"
-		}
-		return strings.Replace(m, "Employee", "Lead", 1)
-	})
-}
+// botLegacyLeadSentence is the one sentence of the built-in assistant
+// playbook that named the Bot's lead "Employee" before it was called the
+// Lead. Packs copied by earlier Bots still carry it.
+const botLegacyLeadSentence = "You are the Employee of a Bot:"
 
-var botEmployeeRe = regexp.MustCompile(`\ban Employee\b|\bEmployees\b|\bEmployee\b`)
+// botLeadPlaybook renders the pack's playbook with that legacy sentence
+// renamed. Only the exact built-in sentence is rewritten, in the raw
+// playbook before {{roles}} and the other tables are expanded, so role
+// names and descriptions the user or the Lead wrote are never changed.
+func botLeadPlaybook(p *process.Pack) string {
+	cp := *p
+	cp.Playbook = strings.Replace(cp.Playbook, botLegacyLeadSentence, "You are the Lead of a Bot:", 1)
+	return process.RenderPlaybook(&cp)
+}
 
 // botResponsibilityNote is the Lead's mandate. It is in the per-turn
 // context, not only in the pack's playbook, so Bots whose pack was copied

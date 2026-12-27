@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"google.golang.org/adk/model"
+	"google.golang.org/genai"
+	"iter"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/SAP/astonish/pkg/agentteam"
 	"github.com/SAP/astonish/pkg/process"
@@ -223,5 +228,64 @@ func TestCodeTeamOrchestratorTurnBoundToPassContext(t *testing.T) {
 	runCodeTurnThroughEnv(t, acc, codeTurnSpec{SessionID: id, Message: "reports", Stop: got.Stop})
 	if n := len(llm.Calls) - before; n != 0 {
 		t.Fatalf("an Orchestrator turn past its lease called the model %d time(s)", n)
+	}
+}
+
+// TestCodeTeamActiveLeadRunnerStopsOnPassCancel: the takeover case. A Lead
+// (Orchestrator) turn whose runner is already active is stopped when the
+// pass context ends (the lease lost or about to expire), and runCodeTurn
+// returns.
+func TestCodeTeamActiveLeadRunnerStopsOnPassCancel(t *testing.T) {
+	// The first model call answers (the session is created); later calls
+	// block until their context ends, like a model that is still working.
+	answerFirst := &firstThenBlockLLM{}
+	acc := setupMemoryHTTPAcceptance(t, &MockLLM{turnIndex: -1, funcLLM: answerFirst}, nil)
+	old := codeTurnAppName
+	codeTurnAppName = studioChatAppName
+	t.Cleanup(func() { codeTurnAppName = old })
+	events := acc.Turn(t, "", "hello", false)
+	id := toString(assertHasEvent(t, events, "session").Data["sessionId"])
+	pass, cancel := context.WithCancel(context.Background())
+	registered := make(chan *ChatRunner, 1)
+	prev := codeTurnObserverHook
+	codeTurnObserverHook = func(cr *ChatRunner) { registered <- cr }
+	t.Cleanup(func() { codeTurnObserverHook = prev })
+	done := make(chan codeTurnResult, 1)
+	go func() {
+		done <- runCodeTurnThroughEnv(t, acc, codeTurnSpec{SessionID: id, Message: "reports", Stop: pass})
+	}()
+	var runner *ChatRunner
+	select {
+	case runner = <-registered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the Lead turn never started")
+	}
+	time.Sleep(100 * time.Millisecond) // the runner is working (blocked in the model)
+	if runner.IsDone() {
+		t.Fatal("the runner finished before the pass was cancelled")
+	}
+	cancel() // the lease is lost
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the active Lead runner kept running after the pass was cancelled")
+	}
+	if !runner.IsDone() {
+		t.Fatal("runner still active")
+	}
+}
+
+// firstThenBlockLLM answers its first call with text and blocks every later
+// call until the call's context is cancelled.
+type firstThenBlockLLM struct{ calls atomic.Int32 }
+
+func (l *firstThenBlockLLM) GenerateContent(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	return func(yield func(*model.LLMResponse, error) bool) {
+		if l.calls.Add(1) == 1 {
+			yield(&model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "hello"}}}, TurnComplete: true}, nil)
+			return
+		}
+		<-ctx.Done()
+		yield(nil, ctx.Err())
 	}
 }

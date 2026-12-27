@@ -350,8 +350,8 @@ export interface BotHandoffsState {
   processLocal: boolean
 }
 
-export async function listBotHandoffsState(id: string): Promise<BotHandoffsState> {
-  const data = await json<{ handoffs?: BotHandoff[]; processLocal?: boolean }>(await teamFetch(botPath(id, '/handoffs')))
+export async function listBotHandoffsState(id: string, opts: { signal?: AbortSignal } = {}): Promise<BotHandoffsState> {
+  const data = await json<{ handoffs?: BotHandoff[]; processLocal?: boolean }>(await teamFetch(botPath(id, '/handoffs'), { signal: opts.signal }))
   return { handoffs: Array.isArray(data?.handoffs) ? data.handoffs : [], processLocal: data?.processLocal === true }
 }
 

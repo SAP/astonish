@@ -46,9 +46,12 @@ export interface BotCompute {
 }
 
 type HandoffApi = {
-  list: (botId: string) => Promise<BotHandoff[] | BotHandoffsState>
+  list: (botId: string, opts?: { signal?: AbortSignal }) => Promise<BotHandoff[] | BotHandoffsState>
   finish: (botId: string, handoff: Pick<BotHandoff, 'id' | 'sessionId'>, opts?: { signal?: AbortSignal }) => Promise<void>
 }
+/** A handoff list request gives up after this long (the next poll retries). */
+export const BOT_HANDOFF_LIST_TIMEOUT_MS = 10_000
+
 /** Done gives up (and the list is re-read) after this long. */
 export const BOT_HANDOFF_DONE_TIMEOUT_MS = 15_000
 
@@ -94,7 +97,11 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
     if (busy.current && !force) return
     const token = ++owner.current
     busy.current = true
-    api.list(botId)
+    // A list request has its own deadline: a stalled one is aborted and
+    // frees the slot, so the next tick polls again.
+    const abort = new AbortController()
+    const timer = window.setTimeout(() => abort.abort(), BOT_HANDOFF_LIST_TIMEOUT_MS)
+    api.list(botId, { signal: abort.signal })
       .then(res => {
         if (token !== owner.current) return
         const list = Array.isArray(res) ? res : res.handoffs
@@ -102,7 +109,10 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
         setHandoffs(list.filter(h => !finished.current.has(h.id)))
       })
       .catch(() => { /* keep the last state; the next poll retries */ })
-      .finally(() => { if (token === owner.current) busy.current = false })
+      .finally(() => {
+        window.clearTimeout(timer)
+        if (token === owner.current) busy.current = false
+      })
   }, [api, botId])
   const reload = useCallback(() => load(false), [load])
   // Read on open, on browser activity, and on a short poll while open.

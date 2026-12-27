@@ -955,11 +955,19 @@ func TestDriverInterruptWriteFailureReleasesLease(t *testing.T) {
 			if ref, err := Interrupt(ctx, mem, "m", hid, "redirect", "focus"); err != nil || ref != nil {
 				t.Errorf("interrupt: %v %v", err, ref)
 			}
+			stopSeen := false
 			for i := 0; i < 400; i++ {
 				if _, ok := fh.stopped.Load(spec.SessionID); ok {
+					stopSeen = true
 					break
 				}
 				time.Sleep(5 * time.Millisecond)
+			}
+			// The driver must have acted on the interrupt (stopped this
+			// turn) before the write fails, so the test exercises the
+			// interrupt path, not an ordinary completion failure.
+			if !stopSeen {
+				t.Error("the interrupt was never observed (no StopTurn)")
 			}
 			cs.failCAS.Store(true) // applying the interrupt fails
 			return TurnResult{}

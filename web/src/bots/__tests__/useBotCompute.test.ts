@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { BotHandoff } from '@/api/bots'
 import type { AgentRunView } from '@/agents/types'
 import type { ChatMsg } from '@/components/chat/chatTypes'
-import useBotCompute, { BOT_HANDOFF_DONE_TIMEOUT_MS } from '../useBotCompute'
+import useBotCompute, { BOT_HANDOFF_DONE_TIMEOUT_MS, BOT_HANDOFF_LIST_TIMEOUT_MS } from '../useBotCompute'
 
 const call = (toolName: string) => ({ type: 'tool_call', toolName, toolArgs: {} }) as unknown as ChatMsg
 
@@ -177,6 +177,30 @@ describe('useBotCompute', () => {
       expect(result.current.finishing).toBe(false)
       expect(api.list.mock.calls.length).toBeGreaterThan(callsBefore)
       expect(result.current.request?.id).toBe('h2')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a list request that never answers is aborted at its deadline and the next poll runs', async () => {
+    vi.useFakeTimers()
+    try {
+      const signals: AbortSignal[] = []
+      const api = {
+        list: vi.fn((_b: string, opts?: { signal?: AbortSignal }) => {
+          if (opts?.signal) signals.push(opts.signal)
+          if (signals.length === 1) {
+            return new Promise<BotHandoff[]>((_res, rej) => { opts?.signal?.addEventListener('abort', () => rej(new Error('aborted'))) })
+          }
+          return Promise.resolve([handoff('role-sess', 'Log in', 'h1')])
+        }),
+        finish: vi.fn(),
+      }
+      const { result } = renderHook(() => useBotCompute('b1', [], null, false, true, api))
+      await act(async () => { await vi.advanceTimersByTimeAsync(BOT_HANDOFF_LIST_TIMEOUT_MS + 5_000) })
+      expect(signals[0]?.aborted).toBe(true)
+      expect(api.list.mock.calls.length).toBeGreaterThan(1)
+      expect(result.current.request?.id).toBe('h1')
     } finally {
       vi.useRealTimers()
     }

@@ -37,6 +37,15 @@ describe('Bot uploads', () => {
     ])
     expect(msg).toContain('(zip extracted to /w/uploads/k, 3 files); saved as the Bot\'s own skill (used instead of any platform skill with the same name): skills/cinematic-explainer')
   })
+
+  it('says a zip with an existing skill did not replace it', () => {
+    const msg = botAttachmentMessage('', [
+      { name: 'k.zip', path: '/w/uploads/k.zip', relPath: 'uploads/k.zip', size: 1, extractedTo: '/w/uploads/k (2)', extractedFiles: 2,
+        pendingSkills: [{ name: 'cinematic-explainer', path: '/w/uploads/k (2)/cinematic-explainer', relPath: 'uploads/k (2)/cinematic-explainer' }] },
+    ])
+    expect(msg).toContain('new version of your existing skill cinematic-explainer at /w/uploads/k (2)/cinematic-explainer — not installed (your skills/cinematic-explainer is unchanged)')
+    expect(msg).not.toContain('saved as the Bot')
+  })
 })
 
 describe('Bot file download', () => {

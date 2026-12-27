@@ -142,7 +142,9 @@ func (p *Provider) generateResponsesStream(ctx context.Context, req openai.Creat
 		streaming.ReportUpstreamActivity(ctx)
 		switch event.Type {
 		case openai.ResponseStreamEventOutputTextDelta:
-			outputSeen = outputSeen || event.Delta != ""
+			// Retry is suppressed only once output actually reached the
+			// caller; an internal delta (partials off) keeps it retryable.
+			outputSeen = outputSeen || (emitPartials && event.Delta != "")
 			if emitPartials && event.Delta != "" && !yield(&model.LLMResponse{
 				Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: event.Delta}}},
 				Partial: true,
@@ -159,7 +161,7 @@ func (p *Provider) generateResponsesStream(ctx context.Context, req openai.Creat
 				thinkingReported = true
 				streaming.Report(ctx, streaming.Progress{Phase: streaming.PhaseThinking})
 			}
-			outputSeen = outputSeen || event.Delta != ""
+			outputSeen = outputSeen || (emitPartials && event.Delta != "")
 			if emitPartials && event.Delta != "" && !yield(&model.LLMResponse{
 				Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: event.Delta, Thought: true}}},
 				Partial: true,

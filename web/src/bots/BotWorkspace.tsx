@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
-import { BOT_APP, botAttachmentMessage, startBotBrowser, finishBotHumanStep, deleteBot, downloadBotFile, listBotFiles, pauseBot, readBotFile, resumeBot, type BotView } from '@/api/bots'
+import { BOT_APP, botAttachmentMessage, startBotBrowser, deleteBot, downloadBotFile, listBotFiles, pauseBot, readBotFile, resumeBot, type BotView } from '@/api/bots'
 import { fetchCodeBrowserStatus, roleSessionId as roleSessionIdOf } from '@/api/code'
 import AgentTabs, { LEAD_TAB } from '@/agents/AgentTabs'
 import AgentWorkspaceLayout, { type AgentPanelTab } from '@/agents/AgentWorkspaceLayout'
@@ -68,20 +68,6 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
   })
   const roleChat = useAgentChat<BotTurnOpts>(roleSessionId, { appName: BOT_APP, readOnly: true, watch: true, reloadKey: run?.updatedAt })
 
-  // Computer: the Code Cloud Computer pane on the Bot's container. A human
-  // step opens it with its reason and Done.
-  const compute = useBotCompute(chat.messages, run, chat.loading)
-  const computeApi = useMemo(() => ({ status: fetchCodeBrowserStatus, start: () => startBotBrowser(initial.id) }), [initial.id])
-  // Browser activity only marks the tab (the user's panel is not taken over);
-  // a human step opens it.
-  const browserLive = compute.signal > 0 && panelTab !== BotPanelTab.Computer
-  const requestKey = compute.request?.key ?? null
-  const [seenRequest, setSeenRequest] = useState<string | null>(null)
-  if (requestKey !== seenRequest) {
-    setSeenRequest(requestKey)
-    if (requestKey) { setPanelOpen(true); setPanelTab(BotPanelTab.Computer) }
-  }
-
   const [input, setInput] = useState('')
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [busy, setBusy] = useState<null | 'pause' | 'resume' | 'delete'>(null)
@@ -89,6 +75,21 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
   const [confirmDelete, setConfirmDelete] = useState(false)
   const paused = bot.status === 'paused' || sessionStatus === 'paused'
   const starting = !!bot.session && startupVisible(bot.session)
+
+  // Computer: the Code Cloud Computer pane on the Bot's container. A human
+  // step opens it with its reason and Done.
+  const compute = useBotCompute(bot.id, chat.messages, run, chat.loading, !paused)
+  const computeApi = useMemo(() => ({ status: fetchCodeBrowserStatus, start: () => startBotBrowser(initial.id) }), [initial.id])
+  // Browser activity only marks the tab (the user's panel is not taken over);
+  // a human step opens it.
+  const browserLive = compute.signal > 0 && panelTab !== BotPanelTab.Computer
+  const requestKey = compute.request?.sessionId ?? null
+  const [seenRequest, setSeenRequest] = useState<string | null>(null)
+  if (requestKey !== seenRequest) {
+    setSeenRequest(requestKey)
+    if (requestKey) { setPanelOpen(true); setPanelTab(BotPanelTab.Computer) }
+  }
+
 
   const prefill = useCallback((text: string) => {
     setTab(LEAD_TAB)
@@ -140,15 +141,10 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
     if (paused) window.setTimeout(live.reloadBot, 500)
   }
 
-  // The user finished the requested step: end the visual share (as the chat
-  // browser panel's Done does) and tell the Employee so the work continues.
-  const humanDone = () => {
-    const req = compute.request
-    compute.dismiss()
-    void finishBotHumanStep()
-    // A specialist watches the page itself; the Employee is told in chat.
-    if (req?.from === 'lead') chat.send(`Done: I finished the step in the browser (${req.reason}).`, NO_OPTS)
-  }
+  // The user finished the requested step: end exactly that share on the
+  // server. The agent that asked watches the page and continues; nothing
+  // starts a new chat turn here (that could replace one still running).
+  const humanDone = () => { void compute.finish() }
 
   const open = openItemCount(run)
   const panelTabs: AgentPanelTab[] = panelOpen ? [
@@ -169,6 +165,8 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
         activitySignal={compute.signal}
         humanRequest={compute.request?.reason}
         onHumanDone={humanDone}
+        humanDoneBusy={compute.finishing}
+        humanDoneError={compute.finishError}
         api={computeApi}
       />
     ) },

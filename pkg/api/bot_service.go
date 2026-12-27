@@ -16,6 +16,7 @@ import (
 	"google.golang.org/adk/session"
 
 	"github.com/SAP/astonish/pkg/agentteam"
+	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/process"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -690,6 +691,8 @@ func registerBotRoutes(router *mux.Router) {
 	router.HandleFunc("/api/studio/bots/{id}/files/{action:content|download}", BotFilesHandler).Methods(http.MethodGet)
 	router.HandleFunc("/api/studio/bots/{id}/files/upload", BotFileUploadHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/browser", BotBrowserStartHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/studio/bots/{id}/handoffs", BotHandoffsHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/studio/bots/{id}/handoffs/done", BotHandoffDoneHandler).Methods(http.MethodPost)
 	registerBotTeamRoutes(router)
 	registerBotRoutineRoutes(router)
 }
@@ -709,6 +712,61 @@ func BotBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	startSessionComputeBrowser(w, r, t.bot.SessionID)
+}
+
+// botSessionSet is the Bot's main session and every role session (all works).
+func botSessionSet(r *http.Request, t *botTeam) map[string]bool {
+	set := map[string]bool{t.bot.SessionID: true}
+	if rec, _ := t.stores.Runs.Get(r.Context(), t.bot.SessionID); rec != nil {
+		if run, _ := botDecodeRun(rec); run != nil {
+			for _, rs := range run.Roles {
+				if rs != nil {
+					for _, sid := range rs.AllSessions() {
+						set[sid] = true
+					}
+				}
+			}
+		}
+	}
+	return set
+}
+
+// BotHandoffsHandler handles GET /api/studio/bots/{id}/handoffs: the live
+// browser handoffs (browser_request_human) of this Bot's agents, newest
+// first, as the Computer view shows them. Only the caller's own handoffs on
+// this Bot's sessions are listed.
+func BotHandoffsHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	owner, ok := execution.PrincipalFromContext(r.Context())
+	if !ok {
+		respondJSON(w, http.StatusOK, map[string]any{"handoffs": []ScopedHandoffView{}})
+		return
+	}
+	list := activeScopedHandoffs(owner, botSessionSet(r, t))
+	if list == nil {
+		list = []ScopedHandoffView{}
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"handoffs": list})
+}
+
+// BotHandoffDoneHandler handles POST /api/studio/bots/{id}/handoffs/done
+// ?session_id=: the user finished the step one specific handoff asked for.
+// The session must belong to this Bot; the shared Done route then ends that
+// handoff only (never another session's).
+func BotHandoffDoneHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	sid := r.URL.Query().Get("session_id")
+	if sid == "" || !botSessionSet(r, t)[sid] {
+		respondError(w, http.StatusNotFound, "browser handoff not found")
+		return
+	}
+	BrowserHandoffDoneHandler(w, r)
 }
 
 // BotFilesHandler handles GET /api/studio/bots/{id}/files?path=,

@@ -308,8 +308,10 @@ export interface BotUploadResult {
   extractedRelPath?: string
   extractedFiles?: number
   extractError?: string
-  /** Bot skills installed from the zip (skills/<name>). */
+  /** Bot skills installed from the zip (skills/<name>): only new names. */
   skills?: string[]
+  /** Skills in the zip the Bot already has: not installed (an upload never replaces a Bot skill). */
+  pendingSkills?: Array<{ name: string; path: string; relPath: string }>
 }
 
 /** Largest file the Bot upload accepts (matches the server cap). */
@@ -324,12 +326,27 @@ export async function startBotBrowser(id: string): Promise<CodeBrowserStatus> {
   return json<CodeBrowserStatus>(await teamFetch(botPath(id, '/browser'), post))
 }
 
+/** A live browser handoff (browser_request_human) of one of the Bot's agents. */
+export interface BotHandoff {
+  /** The session of the agent that opened it. */
+  sessionId: string
+  reason: string
+  created: string
+}
+
+/** The Bot's live browser handoffs, newest first. */
+export async function listBotHandoffs(id: string): Promise<BotHandoff[]> {
+  const data = await json<{ handoffs?: BotHandoff[] }>(await teamFetch(botPath(id, '/handoffs')))
+  return Array.isArray(data?.handoffs) ? data.handoffs : []
+}
+
 /**
- * Ends the visual share an agent opened with browser_request_human (the same
- * Done as the chat browser panel). Best effort: the share may have expired.
+ * Ends exactly one handoff: the one the agent of sessionId opened. Rejects
+ * when the server does not acknowledge it (the card then stays).
  */
-export async function finishBotHumanStep(): Promise<void> {
-  try { await teamFetch('/api/browser/handoff-done', { method: 'POST' }) } catch { /* expired or already done */ }
+export async function finishBotHandoff(id: string, sessionId: string): Promise<void> {
+  const response = await teamFetch(`${botPath(id, '/handoffs/done')}?${new URLSearchParams({ session_id: sessionId }).toString()}`, post)
+  if (!response.ok) throw await errorFrom(response)
 }
 
 export async function uploadBotFile(id: string, file: File, opts: { extract?: boolean; signal?: AbortSignal } = {}): Promise<BotUploadResult> {
@@ -356,6 +373,9 @@ export function botAttachmentMessage(text: string, uploads: BotUploadResult[]): 
     if (u.extractedTo) line += ` (zip extracted to ${u.extractedTo}, ${u.extractedFiles ?? 0} files)`
     if (u.skills?.length) line += `; saved as the Bot's own skill${u.skills.length > 1 ? 's' : ''} (used instead of any platform skill with the same name): ${u.skills.join(', ')}`
     else if (u.extractError) line += ` (zip kept packed: ${u.extractError})`
+    for (const p of u.pendingSkills ?? []) {
+      line += `; contains a new version of your existing skill ${p.name} at ${p.path} — not installed (your skills/${p.name} is unchanged); replace it only if I ask you to`
+    }
     return line
   })
   const head = uploads.length === 1 ? 'I attached a file. It is saved in your computer at:' : `I attached ${uploads.length} files. They are saved in your computer at:`

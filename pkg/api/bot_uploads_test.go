@@ -74,8 +74,8 @@ func runUploadScript(t *testing.T, ws, name string, data []byte, extract bool) [
 	if err != nil {
 		t.Fatalf("script: %v: %s", err, out)
 	}
-	f := strings.SplitN(strings.TrimRight(string(out), "\n"), "\t", 5)
-	for len(f) < 5 {
+	f := strings.SplitN(strings.TrimRight(string(out), "\n"), "\t", 6)
+	for len(f) < 6 {
 		f = append(f, "")
 	}
 	return f
@@ -339,11 +339,22 @@ func TestBotUploadScriptInstallsSkills(t *testing.T) {
 			t.Fatalf("missing %s: %v", rel, err)
 		}
 	}
-	// A re-upload replaces the installed copy.
+	// A re-upload never replaces the Bot's skill (it may hold the Bot's own
+	// improvements): the installed copy is untouched and the new one is
+	// reported as pending, left in the extracted folder.
 	data = testZip(t, map[string]string{"cinematic-explainer/SKILL.md": "---\nname: cinematic-explainer\ndescription: v2\n---\n"})
-	runUploadScript(t, ws, "cinematic-explainer.zip", data, true)
-	if _, err := os.Stat(filepath.Join(ws, "skills/cinematic-explainer/references")); !os.IsNotExist(err) {
-		t.Fatal("old skill files must be replaced")
+	f = runUploadScript(t, ws, "cinematic-explainer.zip", data, true)
+	if _, err := os.Stat(filepath.Join(ws, "skills/cinematic-explainer/references/workflow.md")); err != nil {
+		t.Fatalf("an upload replaced the existing skill: %v", err)
+	}
+	if body, _ := os.ReadFile(filepath.Join(ws, "skills/cinematic-explainer/SKILL.md")); !strings.Contains(string(body), "Rafael's workflow") {
+		t.Fatalf("existing SKILL.md changed: %q", body)
+	}
+	if f[4] != "" || !strings.HasPrefix(f[5], "cinematic-explainer=") || !strings.Contains(f[5], "uploads/cinematic-explainer (2)") {
+		t.Fatalf("re-upload must report the skill as pending, not installed: %q", f)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(ws, "skills")); len(entries) != 1 {
+		t.Fatalf("staging left files in skills/: %v", entries)
 	}
 	// No SKILL.md: nothing is installed.
 	f = runUploadScript(t, ws, "data.zip", testZip(t, map[string]string{"a.csv": "1"}), true)

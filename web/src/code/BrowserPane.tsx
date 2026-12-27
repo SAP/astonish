@@ -23,6 +23,10 @@ export interface BrowserPaneProps {
   humanRequest?: string
   /** The user finished the requested step. */
   onHumanDone?: () => void
+  /** Done is being acknowledged by the server. */
+  humanDoneBusy?: boolean
+  /** Done was not acknowledged (the request stays). */
+  humanDoneError?: string | null
   /** Injectable for tests. */
   api?: { status: (id: string) => Promise<CodeBrowserStatus>; start: (id: string) => Promise<CodeBrowserStatus> }
 }
@@ -37,7 +41,7 @@ const isRunning = (s: CodeBrowserStatus | null) => !!s && s.state === 'running' 
  * same one the agent's browser tools drive, so their actions show here live.
  * The user can launch it without a tool call to test inside the container.
  */
-export default function BrowserPane({ sessionId, visible, running = true, activitySignal = 0, humanRequest, onHumanDone, api = DEFAULT_API }: BrowserPaneProps) {
+export default function BrowserPane({ sessionId, visible, running = true, activitySignal = 0, humanRequest, onHumanDone, humanDoneBusy = false, humanDoneError = null, api = DEFAULT_API }: BrowserPaneProps) {
   const [status, setStatus] = useState<CodeBrowserStatus | null>(null)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -165,7 +169,8 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
       {humanRequest && running && (
         <div className="flex flex-wrap items-center gap-2 border-b border-border bg-[color:var(--warning-soft,var(--item-hover))] px-3 py-2 text-xs" role="status" data-testid="browser-human-request">
           <span className="min-w-0 flex-1 text-foreground"><span className="font-medium">Your turn:</span> {humanRequest}</span>
-          {onHumanDone && <Button size="sm" onClick={onHumanDone}>Done</Button>}
+          {humanDoneError && <span className="text-destructive" role="alert">{humanDoneError}</span>}
+          {onHumanDone && <Button size="sm" onClick={onHumanDone} disabled={humanDoneBusy}>{humanDoneBusy ? <Loader2 className="animate-spin" aria-hidden /> : null} Done</Button>}
         </div>
       )}
 

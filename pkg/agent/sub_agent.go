@@ -1338,10 +1338,7 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 	// Must run BEFORE compaction so the compactor sees reasonable-sized content.
 	beforeModelCallbacks = append(beforeModelCallbacks, TruncateToolResponsesCallback())
 
-	// Tool-result images (view_image, screenshots) reach the child model on
-	// its next call; the child's stored events keep only a placeholder.
 	childImageRing := &modelImageRing{}
-	beforeModelCallbacks = append(beforeModelCallbacks, attachToolImagesCallback(childImageRing))
 
 	if m.Compactor != nil {
 		// Per-task clone: isolate summary cache / counters from other sub-agents
@@ -1365,6 +1362,10 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		}
 		beforeModelCallbacks = append(beforeModelCallbacks, taskCompactor.BeforeModelCallback())
 	}
+	// Tool-result images (view_image, screenshots) reach the child model on
+	// its next call, attached after compaction so they are never persisted;
+	// the child's stored events keep only a placeholder.
+	beforeModelCallbacks = append(beforeModelCallbacks, attachToolImagesCallback(childImageRing))
 
 	trace := NewExecutionTrace(task.Description)
 	var progressMu sync.Mutex

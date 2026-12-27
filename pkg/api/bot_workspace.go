@@ -25,6 +25,10 @@ func newBotContainerWorkspace(pool sandbox.ToolNodePool, mainSessionID string) t
 	return &botContainerWorkspace{backend: pool.GetBackend(), sessionID: mainSessionID, root: strings.TrimRight(codeWorkspace(pool), "/")}
 }
 
+// WorkspaceKey identifies the Bot computer (its main session): every
+// workspace value of one Bot shares the MEMORY.md write lock.
+func (w *botContainerWorkspace) WorkspaceKey() string { return w.sessionID }
+
 // abs maps a workspace-relative path to its absolute path; it refuses
 // absolute paths and any ".." segment.
 func (w *botContainerWorkspace) abs(rel string) (string, error) {
@@ -40,13 +44,21 @@ func (w *botContainerWorkspace) abs(rel string) (string, error) {
 	return w.root + "/" + rel, nil
 }
 
+// confined runs body with $P set to target resolved (symlinks included)
+// only when it stays inside the workspace; otherwise it exits 3.
+func (w *botContainerWorkspace) confined(target, body string) string {
+	return codeConfinedPathScript(w.root, target, body)
+}
+
 func (w *botContainerWorkspace) ReadFile(ctx context.Context, rel string, max int) (string, bool, error) {
 	f, err := w.abs(rel)
 	if err != nil {
 		return "", false, err
 	}
-	// Refuse symlinks so a skill file cannot point outside the workspace.
-	out, code, err := codeExecScript(ctx, w.backend, w.sessionID, fmt.Sprintf(`f=%s; [ -L "$f" ] && exit 4; [ -f "$f" ] || exit 3; head -c %d "$f"`, shellQuote(f), max))
+	// Refuse symlinks, and resolve every component: a file (or a folder on
+	// its path) that points outside the workspace is not read.
+	out, code, err := codeExecScript(ctx, w.backend, w.sessionID, fmt.Sprintf(`f=%s; [ -e "$f" ] || [ -L "$f" ] || exit 3; [ -L "$f" ] && exit 4; %s`,
+		shellQuote(f), w.confined(f, fmt.Sprintf(`[ -f "$P" ] || exit 3; head -c %d -- "$P"`, max))))
 	switch {
 	case err != nil:
 		return "", false, err
@@ -66,8 +78,12 @@ func (w *botContainerWorkspace) WriteFile(ctx context.Context, rel, content stri
 		return err
 	}
 	dir := f[:strings.LastIndex(f, "/")]
-	tmp := f + ".astonish-tmp"
-	out, code, err := codeExecScript(ctx, w.backend, w.sessionID, "mkdir -p "+shellQuote(dir)+" && printf '%s' "+shellQuote(content)+" > "+shellQuote(tmp)+" && mv -f "+shellQuote(tmp)+" "+shellQuote(f))
+	// The folder must resolve inside the workspace; the target must not be
+	// a symlink; the content goes to an exclusively created temp file in
+	// that folder and replaces the target in one rename.
+	body := fmt.Sprintf(`[ -L %[1]s ] && exit 4; T=$(mktemp "$P/.astonish-XXXXXX") || exit 5; printf '%%s' %[2]s > "$T" && mv -f -- "$T" %[1]s || { rm -f -- "$T"; exit 5; }`,
+		shellQuote(f), shellQuote(content))
+	out, code, err := codeExecScript(ctx, w.backend, w.sessionID, "mkdir -p -- "+shellQuote(dir)+" && "+w.confined(dir, body))
 	if err == nil && code != 0 {
 		err = fmt.Errorf("write %s: %s", rel, strings.TrimSpace(out))
 	}
@@ -79,7 +95,8 @@ func (w *botContainerWorkspace) ListFiles(ctx context.Context, dir string, max i
 	if err != nil {
 		return nil, err
 	}
-	out, code, err := codeExecScript(ctx, w.backend, w.sessionID, fmt.Sprintf(`d=%s; [ -d "$d" ] || exit 0; cd "$d" && find . -type f -not -path '*/.*' 2>/dev/null | head -n %d`, shellQuote(d), max))
+	out, code, err := codeExecScript(ctx, w.backend, w.sessionID, fmt.Sprintf(`d=%s; [ -d "$d" ] || exit 0; %s`,
+		shellQuote(d), w.confined(d, fmt.Sprintf(`cd "$P" && find . -type f -not -path '*/.*' 2>/dev/null | head -n %d`, max))))
 	if err != nil {
 		return nil, err
 	}

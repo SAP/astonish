@@ -385,6 +385,28 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 	// Map from function name to tool call ID
 	lastToolCallIDs := make(map[string]string)
 
+	// OpenAI tool messages cannot carry images, so tool-result images go in
+	// one user message after the tool results. It waits until every tool
+	// result of the batch is out (parallel results may arrive as separate
+	// contents): a user message between tool messages of one assistant
+	// tool_calls batch is rejected.
+	var pendingImageTools []string
+	var pendingImageParts []openai.ChatMessagePart
+	flushImages := func() {
+		if len(pendingImageParts) == 0 {
+			return
+		}
+		multi := []openai.ChatMessagePart{{
+			Type: openai.ChatMessagePartTypeText,
+			Text: "Image(s) returned by tool " + strings.Join(pendingImageTools, ", ") + ":",
+		}}
+		messages = append(messages, openai.ChatCompletionMessage{
+			Role:         openai.ChatMessageRoleUser,
+			MultiContent: append(multi, pendingImageParts...),
+		})
+		pendingImageTools, pendingImageParts = nil, nil
+	}
+
 	for _, c := range req.Contents {
 		role := openai.ChatMessageRoleUser
 		if c.Role == "model" {
@@ -402,10 +424,11 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 			}
 		}
 
+		if role != openai.ChatMessageRoleTool {
+			flushImages()
+		}
 		if role == openai.ChatMessageRoleTool {
 			// Handle tool outputs
-			var imageTools []string
-			var imageParts []openai.ChatMessagePart
 			for _, part := range c.Parts {
 				if part.FunctionResponse != nil {
 					var content string
@@ -447,9 +470,9 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 						ToolCallID: id,
 					})
 					if images := functionResponseImages(part.FunctionResponse); len(images) > 0 {
-						imageTools = append(imageTools, part.FunctionResponse.Name)
+						pendingImageTools = append(pendingImageTools, part.FunctionResponse.Name)
 						for _, img := range images {
-							imageParts = append(imageParts, openai.ChatMessagePart{
+							pendingImageParts = append(pendingImageParts, openai.ChatMessagePart{
 								Type: openai.ChatMessagePartTypeImageURL,
 								ImageURL: &openai.ChatMessageImageURL{
 									URL:    "data:" + img.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(img.Data),
@@ -459,18 +482,6 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 						}
 					}
 				}
-			}
-			// OpenAI tool messages cannot carry images: deliver them in one
-			// user message right after this content's tool results.
-			if len(imageParts) > 0 {
-				multi := []openai.ChatMessagePart{{
-					Type: openai.ChatMessagePartTypeText,
-					Text: "Image(s) returned by tool " + strings.Join(imageTools, ", ") + ":",
-				}}
-				messages = append(messages, openai.ChatCompletionMessage{
-					Role:         openai.ChatMessageRoleUser,
-					MultiContent: append(multi, imageParts...),
-				})
 			}
 		} else {
 			// User or Assistant
@@ -574,6 +585,7 @@ func (p *Provider) toOpenAIMessages(req *model.LLMRequest) []openai.ChatCompleti
 			messages = append(messages, msg)
 		}
 	}
+	flushImages()
 
 	// Post-process: merge consecutive messages with the same role.
 	// OpenAI requires strict user/assistant alternation. Consecutive user

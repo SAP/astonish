@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -920,24 +921,7 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 			respondError(w, http.StatusBadRequest, "invalid path")
 			return
 		}
-		// Confined read: 4 = not a regular file.
-		body := `test -f "$P" || exit 4; cat -- "$P"`
-		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", codeConfinedPathScript(codeWorkspace(pool), target, body)}})
-		switch {
-		case err != nil || res == nil:
-			slog.Warn("workspace file download", "session", m.ID, "error", err)
-			respondError(w, http.StatusBadGateway, "Could not read the file; try again")
-			return
-		case res.ExitCode != 0:
-			respondError(w, http.StatusNotFound, "file not found")
-			return
-		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "private, no-store")
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(rel)}))
-		w.Header().Set("Content-Length", strconv.Itoa(len(res.Stdout)))
-		_, _ = w.Write(res.Stdout)
+		codeStreamWorkspaceFile(ctx, w, backend, m.ID, codeWorkspace(pool), target, rel)
 		return
 	case codeFilesList:
 	default:
@@ -951,6 +935,70 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"path": rel, "entries": parseCodeFileListing(string(res.Stdout), rel)})
+}
+
+// codeStreamWorkspaceFile sends a workspace file as an attachment without
+// holding it in memory: a confined stat gives the size (and a 404 for a
+// missing file or a path outside the workspace), then the confined read is
+// streamed from the container to the response. A read that fails after the
+// headers went out aborts the connection, so a client never keeps a
+// truncated file as complete.
+func codeStreamWorkspaceFile(ctx context.Context, w http.ResponseWriter, backend sandbox.Backend, sessionID, workspace, target, rel string) {
+	// Confined stat: 4 = not a regular file.
+	res, err := backend.Exec(ctx, sessionID, sandbox.ExecSpec{Command: []string{"sh", "-c",
+		codeConfinedPathScript(workspace, target, `test -f "$P" || exit 4; stat -c %s -- "$P"`)}})
+	switch {
+	case err != nil || res == nil:
+		slog.Warn("workspace file download", "session", sessionID, "error", err)
+		respondError(w, http.StatusBadGateway, "Could not read the file; try again")
+		return
+	case res.ExitCode != 0:
+		respondError(w, http.StatusNotFound, "file not found")
+		return
+	}
+	size, err := strconv.ParseInt(strings.TrimSpace(string(res.Stdout)), 10, 64)
+	if err != nil || size < 0 {
+		respondError(w, http.StatusBadGateway, "Could not read the file; try again")
+		return
+	}
+	var stderr bytes.Buffer
+	stream, err := backend.ExecStreaming(ctx, sessionID, sandbox.ExecStreamSpec{
+		Command:        []string{"sh", "-c", codeConfinedPathScript(workspace, target, `test -f "$P" || exit 4; exec cat -- "$P"`)},
+		SeparateStderr: &limitedWriter{w: &stderr, n: 4 << 10},
+	})
+	if err != nil {
+		slog.Warn("workspace file download", "session", sessionID, "error", err)
+		respondError(w, http.StatusBadGateway, "Could not read the file; try again")
+		return
+	}
+	defer stream.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(rel)}))
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.WriteHeader(http.StatusOK)
+	n, copyErr := io.Copy(w, io.LimitReader(stream, size))
+	code, waitErr := stream.Wait()
+	if copyErr != nil || waitErr != nil || code != 0 || n != size {
+		slog.Warn("workspace file download interrupted", "session", sessionID, "sent", n, "size", size, "exit", code, "error", errors.Join(copyErr, waitErr), "stderr", strings.TrimSpace(stderr.String()))
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// limitedWriter keeps at most n bytes and discards the rest.
+type limitedWriter struct {
+	w io.Writer
+	n int
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if l.n > 0 {
+		k := min(len(p), l.n)
+		_, _ = l.w.Write(p[:k])
+		l.n -= k
+	}
+	return len(p), nil
 }
 
 // codeConfinedPathScript resolves target with symlinks (realpath) and runs

@@ -265,3 +265,57 @@ func TestSubAgentToolImageReachesModel(t *testing.T) {
 		t.Fatalf("child second request image parts = %+v", parts)
 	}
 }
+
+// TestCompactionNeverPersistsToolImages: a turn whose request compacts
+// (with persistence) still sends the tool image to the model, but what
+// compaction persists holds no image bytes, because images are attached
+// after compaction.
+func TestCompactionNeverPersistsToolImages(t *testing.T) {
+	service := session.InMemoryService()
+	llm := &memoryCaptureModel{respond: func(_ context.Context, i int, _ *model.LLMRequest) (*model.LLMResponse, error) {
+		content := genai.NewContentFromText("I see it", genai.RoleModel)
+		if i == 0 {
+			content = &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "img1", Name: "view_image", Args: map[string]any{}}}}}
+		}
+		return &model.LLMResponse{Content: content, TurnComplete: true}, nil
+	}}
+	chat := NewChatAgent(llm, []tool.Tool{imageFixtureTool(t)}, nil, service, &SystemPromptBuilder{CustomPrompt: "CORE"}, false, false)
+	compactor := astonishsession.NewCompactor(400) // tiny window: every call compacts
+	compactor.Threshold = 0.01
+	var persisted [][]*genai.Content
+	compactor.SetPersistCompacted(func(_ context.Context, _ string, compacted []*genai.Content) error {
+		persisted = append(persisted, compacted)
+		return nil
+	})
+	chat.Compactor = compactor
+	r := memoryTestRunner(t, chat, service)
+	for _, err := range r.Run(context.Background(), "u", "s", genai.NewContentFromText(strings.Repeat("look at the picture please ", 40), genai.RoleUser), adkagent.RunConfig{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(llm.requests) != 2 {
+		t.Fatalf("model calls = %d", len(llm.requests))
+	}
+	if parts := requestImageParts(llm.requests[1]); len(parts) != 1 {
+		t.Fatalf("the model did not get the image: %+v", parts)
+	}
+	if len(persisted) == 0 {
+		t.Fatal("compaction did not run; the test does not exercise persistence")
+	}
+	for _, contents := range persisted {
+		for _, c := range contents {
+			for _, p := range c.Parts {
+				if p != nil && (p.InlineData != nil || (p.FunctionResponse != nil && len(p.FunctionResponse.Parts) > 0)) {
+					t.Fatalf("compaction persisted image bytes: %+v", p)
+				}
+			}
+		}
+	}
+	for _, c := range []*genai.Content{{Role: "user", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "x", Name: "view_image",
+		Parts: []*genai.FunctionResponsePart{{InlineData: &genai.FunctionResponseBlob{MIMEType: "image/png", Data: testImageBytes}}}}}}}} {
+		if got := astonishsession.WithoutInlineMedia(c); len(got.Parts[0].FunctionResponse.Parts) != 0 || len(c.Parts[0].FunctionResponse.Parts) != 1 {
+			t.Fatal("WithoutInlineMedia must strip a copy and leave the original intact")
+		}
+	}
+}

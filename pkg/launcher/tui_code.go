@@ -1986,7 +1986,7 @@ func contentsToSessionEvents(contents []*genai.Content) []*session.Event {
 			ID:          fmt.Sprintf("compact-%d", i),
 			Author:      author,
 			Timestamp:   time.Now(),
-			LLMResponse: adkmodel.LLMResponse{Content: c},
+			LLMResponse: adkmodel.LLMResponse{Content: persistentsession.WithoutInlineMedia(c)},
 		}
 		if agent.IsTurnContextContent(c) {
 			agent.MarkTurnContextEvent(event)

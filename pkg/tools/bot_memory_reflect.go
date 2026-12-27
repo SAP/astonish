@@ -47,6 +47,28 @@ const (
 // botMemoryLocks serializes reflections per workspace key (one Bot).
 var botMemoryLocks sync.Map
 
+// botMemoryWriteLocks serializes read-modify-write of one workspace's
+// MEMORY.md (memory_save and the post-turn review).
+var botMemoryWriteLocks sync.Map
+
+// BotWorkspaceKeyer is implemented by workspaces that identify the Bot
+// computer they belong to, so writes to its MEMORY.md share one lock.
+type BotWorkspaceKeyer interface {
+	WorkspaceKey() string
+}
+
+// lockBotMemory locks ws's MEMORY.md for a read-modify-write and returns the
+// unlock function. Workspaces without a key share a lock by identity.
+func lockBotMemory(ws BotWorkspace) func() {
+	var key any = ws
+	if k, ok := ws.(BotWorkspaceKeyer); ok && k.WorkspaceKey() != "" {
+		key = k.WorkspaceKey()
+	}
+	mu, _ := botMemoryWriteLocks.LoadOrStore(key, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	return mu.(*sync.Mutex).Unlock
+}
+
 const botMemoryReflectPrompt = `You maintain MEMORY.md, the long-term memory of an AI assistant ("the Bot") that works for one user with a team of agents. The Bot reads MEMORY.md at the start of every conversation. Conversations are short-lived; MEMORY.md is how the Bot remembers the user.
 
 You get the current MEMORY.md, the Bot's own skills (name and description), and the user's latest message with the Bot's reply. Decide what, if anything, the Bot must remember for future, unrelated requests.
@@ -72,23 +94,33 @@ func ReflectBotMemory(ctx context.Context, llm model.LLM, ws BotWorkspace, key s
 	if llm == nil || ws == nil || strings.TrimSpace(ex.UserText) == "" {
 		return 0, nil
 	}
+	// Reviews of one Bot never overlap.
 	mu, _ := botMemoryLocks.LoadOrStore(key, &sync.Mutex{})
 	mu.(*sync.Mutex).Lock()
 	defer mu.(*sync.Mutex).Unlock()
 
 	ctx, cancel := context.WithTimeout(ctx, botMemoryReflectTimeout)
 	defer cancel()
-	current, _, err := ws.ReadFile(ctx, BotMemoryFile, BotMemoryMaxBytes*4)
+	snapshot, _, err := ws.ReadFile(ctx, BotMemoryFile, BotMemoryMaxBytes*4)
 	if err != nil {
 		return 0, fmt.Errorf("read %s: %w", BotMemoryFile, err)
 	}
-	text, err := generateText(ctx, llm, botMemoryReflectPrompt, botMemoryReflectInput(current, ex))
+	text, err := generateText(ctx, llm, botMemoryReflectPrompt, botMemoryReflectInput(snapshot, ex))
 	if err != nil {
 		return 0, err
 	}
 	updates, err := parseBotMemoryUpdates(text)
 	if err != nil || len(updates) == 0 {
 		return 0, err
+	}
+	// The model call can take a while: apply the updates to MEMORY.md as it
+	// is now, under the workspace's memory lock shared with memory_save, so
+	// a save made meanwhile is never overwritten by the older snapshot.
+	unlock := lockBotMemory(ws)
+	defer unlock()
+	current, _, err := ws.ReadFile(ctx, BotMemoryFile, BotMemoryMaxBytes*4)
+	if err != nil {
+		return 0, fmt.Errorf("read %s: %w", BotMemoryFile, err)
 	}
 	next := current
 	written := 0

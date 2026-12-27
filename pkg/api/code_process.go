@@ -383,13 +383,16 @@ func codeExecScript(ctx context.Context, backend sandbox.Backend, sessionID, scr
 	return string(res.Stdout) + string(res.Stderr), res.ExitCode, nil
 }
 
-// codeRunSessionIDs lists the main session and every role session of run.
+// codeRunSessionIDs lists the main session and every role session of run:
+// the role's legacy session and its per-work sessions (a Bot specialist runs
+// named work in RoleState.Sessions), so pause and delete stop and wait for
+// every runner.
 func codeRunSessionIDs(mainID string, run *process.Run) []string {
 	ids := []string{mainID}
 	if run != nil {
 		for _, rs := range run.Roles {
-			if rs != nil && rs.SessionID != "" {
-				ids = append(ids, rs.SessionID)
+			if rs != nil {
+				ids = append(ids, rs.AllSessions()...)
 			}
 		}
 	}

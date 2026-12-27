@@ -62,8 +62,13 @@ type BotUploadResult struct {
 	ExtractedRelPath string `json:"extractedRelPath,omitempty"`
 	ExtractedFiles   int    `json:"extractedFiles,omitempty"`
 	ExtractError     string `json:"extractError,omitempty"`
-	// Skills lists the Bot skills installed from the zip (skills/<name>).
+	// Skills lists the Bot skills installed from the zip (skills/<name>):
+	// only skills the Bot did not have yet.
 	Skills []string `json:"skills,omitempty"`
+	// PendingSkills are skills in the zip whose name the Bot already has.
+	// An upload never replaces a Bot skill; these stay in the extracted
+	// folder until the Employee installs one on purpose.
+	PendingSkills []BotPendingSkill `json:"pendingSkills,omitempty"`
 }
 
 // botUploadName reduces a client file name to one safe path element.
@@ -182,10 +187,13 @@ if [ "$X" = 1 ]; then
   fi
   if [ -n "$ERR" ]; then rm -rf -- "$E"; E=""; else C=$(find "$E" -type f | wc -l | tr -d ' '); fi
 fi
-S=""
+S=""; P=""
 if [ -n "$E" ]; then
-  # Install every skill (a folder with SKILL.md, at most two levels deep) as
-  # a Bot skill: skills/<name>/ where <name> is the frontmatter name.
+  # Install every new skill (a folder with SKILL.md, at most two levels deep)
+  # as a Bot skill: skills/<name>/ where <name> is the frontmatter name. An
+  # existing skill is never replaced by an upload: it is listed as pending
+  # (name=folder) for the Employee to install on purpose. A new skill is
+  # staged and moved into place in one step, so a failed copy leaves nothing.
   find "$E" -maxdepth 3 -name SKILL.md -type f 2>/dev/null | head -n 20 > "$E.skills" || true
   while IFS= read -r SK; do
     SRC=$(dirname -- "$SK")
@@ -193,12 +201,14 @@ if [ -n "$E" ]; then
     [ -n "$SN" ] || SN=$(basename -- "$SRC" | tr -c 'A-Za-z0-9._\n-' '-' | sed 's/^[-.]*//; s/-*$//')
     [ -n "$SN" ] || continue
     DST="$W/%s/$SN"
-    mkdir -p -- "$W/%s" && rm -rf -- "$DST" && cp -R -- "$SRC" "$DST" && S="$S${S:+,}%s/$SN"
+    if [ -e "$DST" ]; then P="$P${P:+,}$SN=$SRC"; continue; fi
+    STG="$W/%s/.$SN.upload.$$"
+    mkdir -p -- "$W/%s" && rm -rf -- "$STG" && cp -R -- "$SRC" "$STG" && mv -- "$STG" "$DST" && S="$S${S:+,}%s/$SN" || rm -rf -- "$STG"
   done < "$E.skills"
   rm -f -- "$E.skills"
 fi
-printf '%%s\t%%s\t%%s\t%%s\t%%s\n' "$D" "$E" "$C" "$ERR" "$S"
-`, shellQuote(workspace), shellQuote(tmp), shellQuote(name), x, botUnzipMaxBytes, botUnzipMaxEntries, BotUploadsDir, tools.BotSkillsDir, tools.BotSkillsDir, tools.BotSkillsDir)
+printf '%%s\t%%s\t%%s\t%%s\t%%s\t%%s\n' "$D" "$E" "$C" "$ERR" "$S" "$P"
+`, shellQuote(workspace), shellQuote(tmp), shellQuote(name), x, botUnzipMaxBytes, botUnzipMaxEntries, BotUploadsDir, tools.BotSkillsDir, tools.BotSkillsDir, tools.BotSkillsDir, tools.BotSkillsDir)
 }
 
 // botZipCheck inspects a zip's central directory and reports why it must not
@@ -353,8 +363,8 @@ func botStoreUpload(ctx context.Context, pool sandbox.ToolNodePool, sessionID, n
 		}
 		return nil, fmt.Errorf("save %s in the uploads folder: %w", name, err)
 	}
-	fields := strings.SplitN(strings.TrimRight(string(out.Stdout), "\r\n"), "\t", 5)
-	for len(fields) < 5 {
+	fields := strings.SplitN(strings.TrimRight(string(out.Stdout), "\r\n"), "\t", 6)
+	for len(fields) < 6 {
 		fields = append(fields, "")
 	}
 	res := &BotUploadResult{Name: path.Base(fields[0]), Path: fields[0], RelPath: botWorkspaceRel(ws, fields[0]), Size: r.ContentLength, ExtractError: fields[3]}
@@ -369,10 +379,23 @@ func botStoreUpload(ctx context.Context, pool sandbox.ToolNodePool, sessionID, n
 	if fields[4] != "" {
 		res.Skills = strings.Split(fields[4], ",")
 	}
+	for _, kv := range strings.Split(fields[5], ",") {
+		if n, src, ok := strings.Cut(kv, "="); ok && n != "" {
+			res.PendingSkills = append(res.PendingSkills, BotPendingSkill{Name: n, Path: src, RelPath: botWorkspaceRel(ws, src)})
+		}
+	}
 	if refused != "" {
 		res.ExtractError = "not extracted because " + refused
 	}
 	return res, nil
+}
+
+// BotPendingSkill is a skill in an uploaded zip that was not installed
+// because the Bot already has a skill with that name.
+type BotPendingSkill struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	RelPath string `json:"relPath"`
 }
 
 // botWorkspaceRel returns p relative to the workspace (p when outside it).

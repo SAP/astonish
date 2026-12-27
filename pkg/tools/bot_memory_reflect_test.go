@@ -123,3 +123,45 @@ func TestReflectBotMemoryCreatesMissingFile(t *testing.T) {
 		t.Fatalf("MEMORY.md = %q", ws.files[BotMemoryFile])
 	}
 }
+
+// blockingLLM waits on release before answering, so a test can write to
+// MEMORY.md while the review's model call is in flight.
+type blockingLLM struct {
+	reply   string
+	started chan struct{}
+	release chan struct{}
+}
+
+func (l *blockingLLM) Name() string { return "blocking" }
+
+func (l *blockingLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	return func(yield func(*model.LLMResponse, error) bool) {
+		close(l.started)
+		<-l.release
+		yield(&model.LLMResponse{Content: &genai.Content{Parts: []*genai.Part{{Text: l.reply}}}}, nil)
+	}
+}
+
+// TestReflectBotMemoryKeepsConcurrentSave: a memory_save that lands while
+// the review waits for the model is not overwritten by the review.
+func TestReflectBotMemoryKeepsConcurrentSave(t *testing.T) {
+	ws := &fakeBotWorkspace{files: map[string]string{BotMemoryFile: "# Memory\n"}}
+	llm := &blockingLLM{reply: `{"updates":[{"section":"Style","content":"- Short answers."}]}`, started: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := ReflectBotMemory(context.Background(), llm, ws, "b-race", BotMemoryExchange{UserText: "keep answers short", Reply: "ok"})
+		done <- err
+	}()
+	<-llm.started
+	if res, err := MemorySave()(botCtx(ws), MemorySaveArgs{Category: "People", Content: "- Dots reviews my scripts."}); err != nil || !res.Saved {
+		t.Fatalf("save during review: %+v %v", res, err)
+	}
+	close(llm.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got := ws.files[BotMemoryFile]
+	if !strings.Contains(got, "Dots reviews my scripts") || !strings.Contains(got, "Short answers") {
+		t.Fatalf("the review overwrote a concurrent save: %q", got)
+	}
+}

@@ -276,7 +276,9 @@ func botDeliveredFiles(run *process.Run, summary string) []string {
 	seen := map[string]bool{}
 	for _, it := range run.Items {
 		rep := latest[it.ID]
-		if rep == nil || (it.DoneSeq > 0 && it.DoneSeq <= run.DeliveredSeq) {
+		// Only items finished as done since the previous delivery: a
+		// blocked, cancelled or still-open item never contributes a draft.
+		if rep == nil || it.Status != process.ItemDone || it.DoneSeq <= run.DeliveredSeq {
 			continue
 		}
 		for _, a := range rep.Artifacts {

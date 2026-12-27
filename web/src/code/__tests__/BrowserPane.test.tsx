@@ -11,15 +11,22 @@ const stopped = { state: 'stopped', view_available: false, proxy_url: '/api/brow
 
 describe('viewerUrlFor', () => {
   it('points KasmVNC at the proxied websocket and scales locally', () => {
-    const url = new URL(viewerUrlFor('/api/browser/vnc/s1/', 'http://h'))
+    const url = new URL(viewerUrlFor('/api/browser/vnc/s1/', 'http://h', null))
     expect(url.pathname).toBe('/api/browser/vnc/s1/')
     expect(url.searchParams.get('path')).toBe('api/browser/vnc/s1/websockify')
     expect(url.hash).toContain('resize=scale')
   })
 
   it('keeps an explicit path', () => {
-    const url = new URL(viewerUrlFor('/api/browser/vnc/s1/?path=x/websockify', 'http://h'))
+    const url = new URL(viewerUrlFor('/api/browser/vnc/s1/?path=x/websockify', 'http://h', null))
     expect(url.searchParams.get('path')).toBe('x/websockify')
+  })
+
+  it('carries the selected team to the viewer page and its websocket', () => {
+    const url = new URL(viewerUrlFor('/api/browser/vnc/s1/', 'http://h', 'design'))
+    expect(url.searchParams.get('team')).toBe('design')
+    expect(url.searchParams.get('path')).toBe('api/browser/vnc/s1/websockify?team=design')
+    expect(new URL(viewerUrlFor('/api/browser/vnc/s1/', 'http://h', null)).searchParams.has('team')).toBe(false)
   })
 })
 

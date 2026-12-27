@@ -62,6 +62,10 @@ type MockBackend struct {
 	// stream that echoes stdin to stdout and exits with code 0 on Close.
 	ExecStreamFn func(sessionID string, spec sandbox.PTYSpec) (sandbox.ExecStream, error)
 
+	// ExecStreamingFn, when non-nil, generates the stream for an
+	// ExecStreaming call (non-interactive exec). When nil, a stub stream.
+	ExecStreamingFn func(sessionID string, spec sandbox.ExecStreamSpec) (sandbox.ExecStream, error)
+
 	// PullFileFn, when non-nil, generates the content returned by
 	// PullFile. When nil, PullFile returns os.ErrNotExist unless the
 	// file was previously pushed via PushFile.
@@ -512,9 +516,13 @@ func (m *MockBackend) ExecStreaming(ctx context.Context, sessionID string, opts 
 	}
 	m.mu.Lock()
 	_, exists := m.sessions[sessionID]
+	fn := m.ExecStreamingFn
 	m.mu.Unlock()
 	if !exists {
 		return nil, fmt.Errorf("mock.ExecStreaming: session %q not found", sessionID)
+	}
+	if fn != nil {
+		return fn(sessionID, opts)
 	}
 	return newStubExecStream(), nil
 }

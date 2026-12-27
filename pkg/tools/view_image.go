@@ -8,6 +8,7 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"strings"
 
@@ -26,6 +27,11 @@ const (
 	modelImageMinSide      = 256
 	viewImageMaxFiles      = 4
 	viewImageMaxInputBytes = 40 << 20
+	// modelImageMaxPixels and modelImageMaxDim bound the decoded raster,
+	// checked from the header before decoding: a small compressed file can
+	// declare dimensions whose raster would exhaust memory.
+	modelImageMaxPixels = 64 << 20 // 64 megapixels
+	modelImageMaxDim    = 20000
 )
 
 const viewImageFormats = "supported formats are png, jpg, jpeg, gif, webp"
@@ -63,6 +69,18 @@ type ViewImageResult struct {
 func ModelImageFromBytes(data []byte, maxSide int) (ModelImage, image.Point, image.Point, error) {
 	if maxSide <= 0 {
 		maxSide = ModelImageDefaultSide
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return ModelImage{}, image.Point{}, image.Point{}, fmt.Errorf("decode image: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return ModelImage{}, image.Point{}, image.Point{}, fmt.Errorf("image has no pixels")
+	}
+	if cfg.Width > modelImageMaxDim || cfg.Height > modelImageMaxDim || int64(cfg.Width)*int64(cfg.Height) > modelImageMaxPixels {
+		return ModelImage{}, image.Point{X: cfg.Width, Y: cfg.Height}, image.Point{}, fmt.Errorf(
+			"image is too large to view (%dx%d; limit %d megapixels, %d px a side): resize it first, e.g. with ffmpeg or ImageMagick",
+			cfg.Width, cfg.Height, modelImageMaxPixels>>20, modelImageMaxDim)
 	}
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -154,7 +172,7 @@ func ViewImage(_ tool.Context, args ViewImageArgs) (ViewImageResult, error) {
 		if info.Size() > viewImageMaxInputBytes {
 			return ViewImageResult{}, fmt.Errorf("%s is too large (%d bytes, limit %d)", p, info.Size(), viewImageMaxInputBytes)
 		}
-		data, err := os.ReadFile(path)
+		data, err := readFileLimited(path, viewImageMaxInputBytes)
 		if err != nil {
 			return ViewImageResult{}, fmt.Errorf("%s: %w", p, err)
 		}
@@ -169,4 +187,22 @@ func ViewImage(_ tool.Context, args ViewImageArgs) (ViewImageResult, error) {
 		result.ModelImages = append(result.ModelImages, img)
 	}
 	return result, nil
+}
+
+// readFileLimited reads at most limit bytes of path; a file that grew past
+// limit after it was checked is refused, not read into memory.
+func readFileLimited(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("too large (over %d bytes)", limit)
+	}
+	return data, nil
 }

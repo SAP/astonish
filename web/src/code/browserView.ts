@@ -1,16 +1,22 @@
 import { CodeApiError } from '@/api/code'
+import { getActiveTeam } from '@/api/teamContext'
 
 /**
  * KasmVNC viewer URL for a proxy URL. KasmVNC builds its WebSocket URL from
  * the `path` query parameter; without it the client dials `/websockify` at
  * the site root and never connects (only its background renders). Remote
  * resize is rejected by the fixed sandbox display, so scale locally.
+ *
+ * An iframe cannot send the team header, so the selected team rides as
+ * `?team` on the page and on the WebSocket path; the server keeps it for the
+ * viewer's own asset requests in a cookie scoped to the viewer's path.
  */
-export function viewerUrlFor(proxyUrl: string, origin = window.location.origin): string {
+export function viewerUrlFor(proxyUrl: string, origin = window.location.origin, team: string | null = getActiveTeam()): string {
   const url = new URL(proxyUrl, origin)
+  if (team && !url.searchParams.has('team')) url.searchParams.set('team', team)
   if (!url.searchParams.has('path')) {
     const base = url.pathname.replace(/^\/+/, '').replace(/\/?$/, '/')
-    url.searchParams.set('path', `${base}websockify`)
+    url.searchParams.set('path', team ? `${base}websockify?${new URLSearchParams({ team }).toString()}` : `${base}websockify`)
   }
   const settings = new URLSearchParams(url.hash.slice(1))
   settings.set('resize', 'scale')

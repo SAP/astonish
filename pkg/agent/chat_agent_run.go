@@ -1063,9 +1063,6 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 		// Truncate oversized tool responses before they reach the model.
 		beforeModelCallbacks = append(beforeModelCallbacks, TruncateToolResponsesCallback())
 
-		// Attach the newest tool-result images to copies of their responses.
-		beforeModelCallbacks = append(beforeModelCallbacks, attachToolImagesCallback(imageRing))
-
 		if c.Compactor != nil {
 			compact := c.Compactor.BeforeModelCallback()
 			if !promptBuilder.CodeMode {
@@ -1078,6 +1075,11 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 				return response, err
 			})
 		}
+
+		// Attach tool-result images last, after compaction: compaction (and
+		// its persistence hook) only ever sees text, and the images exist
+		// only in this outbound request.
+		beforeModelCallbacks = append(beforeModelCallbacks, attachToolImagesCallback(imageRing))
 
 		// Resolve LLM: prefer per-request override from context (set by channel
 		// manager or other per-message provider resolution), fall back to the

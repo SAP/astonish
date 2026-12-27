@@ -3,6 +3,8 @@ package tools
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
@@ -106,5 +108,27 @@ func TestViewImagePathAlias(t *testing.T) {
 	}
 	if len(res.Images) != 1 || res.Images[0].Width != 10 || res.Images[0].Height != 20 {
 		t.Fatalf("unexpected result: %+v", res.Images)
+	}
+}
+
+// TestModelImageRefusesHugeRasterBeforeDecode: a tiny compressed PNG whose
+// header declares a huge raster is refused from its header, before the full
+// decode would allocate it.
+func TestModelImageRefusesHugeRasterBeforeDecode(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	// IHDR width/height live at bytes 16..23; declare 30000x30000 and fix the CRC.
+	binary.BigEndian.PutUint32(data[16:], 30000)
+	binary.BigEndian.PutUint32(data[20:], 30000)
+	binary.BigEndian.PutUint32(data[29:], crc32.ChecksumIEEE(data[12:29]))
+	_, orig, _, err := ModelImageFromBytes(data, 0)
+	if err == nil || !strings.Contains(err.Error(), "too large to view") {
+		t.Fatalf("huge raster not refused before decode: %v", err)
+	}
+	if orig.X != 30000 || orig.Y != 30000 {
+		t.Fatalf("declared size not reported: %v", orig)
 	}
 }

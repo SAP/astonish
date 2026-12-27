@@ -983,3 +983,53 @@ func TestBotEmployeeOwnsDecisionsAndQuality(t *testing.T) {
 		}
 	}
 }
+
+// TestCodeRunSessionIDsIncludesWorkSessions: pause and delete stop and wait
+// for every runner of a run, including a specialist's per-work sessions.
+func TestCodeRunSessionIDsIncludesWorkSessions(t *testing.T) {
+	rs := &process.RoleState{}
+	run := &process.Run{Roles: map[process.RoleID]*process.RoleState{"researcher": rs}}
+	rs.SetSession("", "legacy")
+	rs.SetSession("report", "work-report")
+	rs.SetSession("trip", "work-trip")
+	got := map[string]bool{}
+	for _, id := range codeRunSessionIDs("main", run) {
+		got[id] = true
+	}
+	for _, want := range []string{"main", "legacy", "work-report", "work-trip"} {
+		if !got[want] {
+			t.Fatalf("codeRunSessionIDs misses %s: %v", want, got)
+		}
+	}
+}
+
+// TestBotDeliveredFilesSkipsBlockedThenCancelled: a blocked report's draft
+// is not delivered after its item is cancelled (or while it stays blocked).
+func TestBotDeliveredFilesSkipsBlockedThenCancelled(t *testing.T) {
+	p, err := process.Builtin("assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	run := process.NewRun(p, "run-1", "video", "bot", nil, "outputs", now)
+	it, _ := run.CreateItem("TASK", "Draft", "", "generalist", "", now)
+	h, _ := run.Assign("generalist", []string{it.ID}, "draft it", now)
+	_ = run.StartHandoff(h.ID, now)
+	attempt := run.Handoff(h.ID).Attempt
+	if err := run.SubmitReport(h.ID, attempt, process.Report{Status: process.ReportBlocked, Summary: "need a decision",
+		Artifacts: []process.ArtifactRef{{Name: "draft/narration.md"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.FinishHandoff(h.ID, attempt, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if got := botDeliveredFiles(run, ""); len(got) != 0 {
+		t.Fatalf("a blocked item delivered its draft: %v", got)
+	}
+	if err := run.CancelItems([]string{it.ID}, "not needed", now); err != nil {
+		t.Fatal(err)
+	}
+	if got := botDeliveredFiles(run, ""); len(got) != 0 {
+		t.Fatalf("a cancelled item delivered its draft: %v", got)
+	}
+}

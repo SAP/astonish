@@ -426,14 +426,18 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 		finish("could not open the "+role.Name+" session: "+err.Error(), process.Usage{}, nil)
 		return
 	}
-	if rs := run.Roles[h.Role]; sid != existing || (work != "" && (rs == nil || rs.Work != work)) {
+	// With sessions per work, RoleState.Work is the work of the role's
+	// current conversation, also "" (the unlabeled session), so the UI opens
+	// the session the role is really working in.
+	perWork := t.cfg().SessionPerWork
+	if rs := run.Roles[h.Role]; sid != existing || (perWork && (rs == nil || rs.Work != work)) {
 		_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
 			rs := cur.Role(h.Role)
-			if rs == nil || (rs.SessionFor(work) == sid && (work == "" || rs.Work == work)) {
+			if rs == nil || (rs.SessionFor(work) == sid && (!perWork || rs.Work == work)) {
 				return false, nil
 			}
 			rs.SetSession(work, sid)
-			if work != "" {
+			if perWork {
 				rs.Work = work
 			}
 			return true, nil

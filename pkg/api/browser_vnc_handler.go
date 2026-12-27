@@ -10,7 +10,9 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -137,6 +139,32 @@ func getVNCDialFuncForBackend(r *http.Request, sessionID string, kind sandbox.Ba
 	return dialFn, httpTransport, nil
 }
 
+// vncProxyPrefix is the path prefix of the browser viewer proxy.
+const vncProxyPrefix = "/api/browser/vnc/"
+
+// vncTeamCookie carries the team a viewer was opened for to its own
+// sub-resource and WebSocket requests (an iframe cannot add the team
+// header, and relative requests drop the page's ?team query). It is set
+// only after the request was authorized for that team and is scoped to the
+// viewer's container path.
+const vncTeamCookie = "astonish_vnc_team"
+
+// setVNCTeamCookie remembers an explicit ?team for this viewer's path.
+func setVNCTeamCookie(w http.ResponseWriter, r *http.Request, containerName string) {
+	team := r.URL.Query().Get("team")
+	if team == "" {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     vncTeamCookie,
+		Value:    team,
+		Path:     vncProxyPrefix + containerName + "/",
+		HttpOnly: true,
+		Secure:   r.TLS != nil,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
 func authorizeVNCContainer(w http.ResponseWriter, r *http.Request, containerName string) (string, bool) {
 	reg, err := sandboxSessionRegistryForRequest(r)
 	if err != nil {
@@ -182,6 +210,7 @@ func BrowserVNCProxyHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	setVNCTeamCookie(w, r, containerName)
 
 	// Opening the shared view brings an idle-released session browser back.
 	sb := sessionBrowserForRequest(r, sessionID)
@@ -345,6 +374,7 @@ type scopedBrowserHandoff struct {
 	owner     execution.Principal
 	sessionID string
 	container string
+	reason    string
 	manager   *browser.Manager
 	created   time.Time
 	detached  bool
@@ -372,7 +402,47 @@ func BindScopedBrowserHandoff(ctx context.Context, sessionID string, mgr *browse
 // owner-scoped registry on turn cleanup. Done/expiry disposes that detached
 // manager; no tool invocation may outlive the original request authority.
 func BindPersistentScopedBrowserHandoff(ctx context.Context, sessionID string, mgr *browser.Manager, dispose func()) (func(string, string) (string, error), func() bool, error) {
-	return bindScopedBrowserHandoff(ctx, sessionID, mgr, dispose)
+	register, release, err := bindScopedBrowserHandoff(ctx, sessionID, mgr, dispose)
+	if err == nil {
+		mgr.HandoffReasonFunc = func(reason string) { setScopedHandoffReason(sessionID, mgr, reason) }
+	}
+	return register, release, err
+}
+
+// setScopedHandoffReason records the reason on the active handoff of
+// sessionID and mgr.
+func setScopedHandoffReason(sessionID string, mgr *browser.Manager, reason string) {
+	scopedBrowserHandoffs.Lock()
+	defer scopedBrowserHandoffs.Unlock()
+	for e := range scopedBrowserHandoffs.active {
+		if e.sessionID == sessionID && e.manager == mgr {
+			e.reason = strings.TrimSpace(reason)
+		}
+	}
+}
+
+// ScopedHandoffView is an active browser handoff as the UI shows it.
+type ScopedHandoffView struct {
+	SessionID string    `json:"sessionId"`
+	Reason    string    `json:"reason"`
+	Created   time.Time `json:"created"`
+}
+
+// activeScopedHandoffs lists the owner's live handoffs whose session is in
+// sessions (newest first).
+func activeScopedHandoffs(owner execution.Principal, sessions map[string]bool) []ScopedHandoffView {
+	scopedBrowserHandoffs.Lock()
+	defer scopedBrowserHandoffs.Unlock()
+	var out []ScopedHandoffView
+	for e := range scopedBrowserHandoffs.active {
+		if e.owner.Subject != owner.Subject || e.owner.OrgSlug != owner.OrgSlug || e.owner.TeamSlug != owner.TeamSlug ||
+			!sessions[e.sessionID] || time.Since(e.created) > 30*time.Minute {
+			continue
+		}
+		out = append(out, ScopedHandoffView{SessionID: e.sessionID, Reason: e.reason, Created: e.created})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
+	return out
 }
 
 func bindScopedBrowserHandoff(ctx context.Context, sessionID string, mgr *browser.Manager, dispose func()) (func(string, string) (string, error), func() bool, error) {

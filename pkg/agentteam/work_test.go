@@ -130,3 +130,17 @@ func TestDriverOneSessionWithoutSessionPerWork(t *testing.T) {
 		t.Fatalf("role state %+v", rs)
 	}
 }
+
+// TestDriverWorkReturnsToUnlabeled: named → unlabeled → named. The role's
+// current work follows the session it runs in, also when it is "", so the
+// UI never keeps showing the previous work's conversation.
+func TestDriverWorkReturnsToUnlabeled(t *testing.T) {
+	s := assistantStore(t)
+	got := driveWorks(t, s, true, []string{"a", ""})
+	if len(got) != 2 || got[0] != "s-generalist-a" || got[1] != "s-generalist" {
+		t.Fatalf("sessions %v", got)
+	}
+	if rs := s.run(t).Roles["generalist"]; rs == nil || rs.Work != "" || rs.SessionFor(rs.Work) != "s-generalist" {
+		t.Fatalf("after unlabeled work the role must point at its unlabeled session: %+v", rs)
+	}
+}

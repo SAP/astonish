@@ -95,6 +95,8 @@ func botMemorySave(ctx context.Context, ws BotWorkspace, args MemorySaveArgs, co
 	if kind := strings.TrimSpace(args.Kind); kind != "" {
 		category = kind + ": " + category
 	}
+	unlock := lockBotMemory(ws)
+	defer unlock()
 	current, _, err := ws.ReadFile(ctx, BotMemoryFile, BotMemoryMaxBytes*4)
 	if err != nil {
 		return MemorySaveResult{}, fmt.Errorf("read the Bot's %s: %w", BotMemoryFile, err)

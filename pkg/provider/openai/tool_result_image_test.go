@@ -59,3 +59,46 @@ func TestToOpenAIMessagesToolResultWithoutImage(t *testing.T) {
 		t.Fatalf("no image message expected: %+v", messages)
 	}
 }
+
+// TestToOpenAIMessagesParallelToolImagesAfterAllResults: with parallel tool
+// calls whose results arrive as separate contents, the image message comes
+// after every tool result of the batch, never between them.
+func TestToOpenAIMessagesParallelToolImagesAfterAllResults(t *testing.T) {
+	p := &Provider{model: "test"}
+	img := func(id string) *genai.Content {
+		return &genai.Content{Role: "user", Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{
+			ID: id, Name: "view_image", Response: map[string]any{"images": 1},
+			Parts: []*genai.FunctionResponsePart{{InlineData: &genai.FunctionResponseBlob{MIMEType: "image/png", Data: []byte{1}}}},
+		}}}}
+	}
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{
+			{Role: "user", Parts: []*genai.Part{{Text: "look"}}},
+			{Role: "model", Parts: []*genai.Part{
+				{FunctionCall: &genai.FunctionCall{ID: "c1", Name: "view_image"}},
+				{FunctionCall: &genai.FunctionCall{ID: "c2", Name: "view_image"}},
+			}},
+			img("c1"),
+			img("c2"),
+			{Role: "model", Parts: []*genai.Part{{Text: "I see both"}}},
+		},
+		Config: &genai.GenerateContentConfig{},
+	}
+	messages := p.toOpenAIMessages(req)
+	var roles []string
+	for _, m := range messages {
+		roles = append(roles, m.Role)
+	}
+	want := []string{"user", "assistant", "tool", "tool", "user", "assistant"}
+	if len(roles) != len(want) {
+		t.Fatalf("roles %v, want %v", roles, want)
+	}
+	for i := range want {
+		if roles[i] != want[i] {
+			t.Fatalf("roles %v, want %v", roles, want)
+		}
+	}
+	if n := len(messages[4].MultiContent); n != 3 { // label + two images
+		t.Fatalf("one image message for the batch, got %d parts", n)
+	}
+}

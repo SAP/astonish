@@ -249,6 +249,38 @@ func TestResolveTeamSlug(t *testing.T) {
 	}
 }
 
+// TestResolveTeamSlugVNCCookie: the browser viewer's own asset and
+// WebSocket requests use the team cookie set for that viewer; any other path
+// ignores it, and an explicit header or query still wins.
+func TestResolveTeamSlugVNCCookie(t *testing.T) {
+	claims := &PlatformClaims{DefaultTeamSlug: "general"}
+	req := func(path string) *http.Request {
+		r := httptest.NewRequest("GET", path, nil)
+		r.AddCookie(&http.Cookie{Name: vncTeamCookie, Value: "design"})
+		return r
+	}
+	if got := resolveTeamSlug(req("/api/browser/vnc/s1/core/rfb.js"), claims); got != "design" {
+		t.Fatalf("viewer asset team = %q, want design", got)
+	}
+	if got := resolveTeamSlug(req("/api/studio/bots"), claims); got != "general" {
+		t.Fatalf("the viewer cookie leaked to another path: %q", got)
+	}
+	if got := resolveTeamSlug(req("/api/browser/vnc/s1/?team=ops"), claims); got != "ops" {
+		t.Fatalf("explicit ?team must win over the cookie: %q", got)
+	}
+	w := httptest.NewRecorder()
+	setVNCTeamCookie(w, httptest.NewRequest("GET", "/api/browser/vnc/s1/?team=design", nil), "s1")
+	c := w.Result().Cookies()
+	if len(c) != 1 || c[0].Value != "design" || c[0].Path != "/api/browser/vnc/s1/" || !c[0].HttpOnly || c[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("viewer team cookie %+v", c)
+	}
+	w = httptest.NewRecorder()
+	setVNCTeamCookie(w, httptest.NewRequest("GET", "/api/browser/vnc/s1/", nil), "s1")
+	if len(w.Result().Cookies()) != 0 {
+		t.Fatal("no cookie without an explicit ?team")
+	}
+}
+
 func TestResolveCredentialHeader(t *testing.T) {
 	tests := []struct {
 		name        string

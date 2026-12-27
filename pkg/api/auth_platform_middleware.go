@@ -207,6 +207,15 @@ func resolveTeamSlug(r *http.Request, claims *PlatformClaims) string {
 	if qTeam := r.URL.Query().Get("team"); qTeam != "" && teamSlug == claims.DefaultTeamSlug {
 		teamSlug = qTeam
 	}
+	// The browser viewer (an iframe) loads its scripts, styles and its
+	// WebSocket without the page's query: the team the viewer was opened
+	// for rides in a cookie scoped to that viewer's path (vncTeamCookie).
+	// Membership is still checked by checkTeamAccess.
+	if teamSlug == claims.DefaultTeamSlug && strings.HasPrefix(r.URL.Path, vncProxyPrefix) {
+		if c, err := r.Cookie(vncTeamCookie); err == nil && c.Value != "" {
+			teamSlug = c.Value
+		}
+	}
 	return teamSlug
 }
 

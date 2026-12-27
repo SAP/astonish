@@ -17,7 +17,7 @@ func TestChatCompletionReasoningAndInvalidTools(t *testing.T) {
 	}{
 		{"reasoning_length", "length", map[string]any{"reasoning_content": "private thought"}, true},
 		{"reasoning_stop", "stop", map[string]any{"reasoning_content": "private thought"}, true},
-		{"bad_tool_arguments", "tool_calls", map[string]any{"tool_calls": []any{map[string]any{"id": "a", "function": map[string]any{"name": "lookup", "arguments": "null"}}}}, false},
+		{"bad_tool_arguments", "tool_calls", map[string]any{"tool_calls": []any{map[string]any{"id": "a", "function": map[string]any{"name": "lookup", "arguments": `{"q":`}}}}, false},
 		{"legacy_tool", "stop", map[string]any{"function_call": map[string]any{"name": "lookup", "arguments": "{}"}}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

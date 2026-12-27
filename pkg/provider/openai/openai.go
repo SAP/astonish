@@ -349,13 +349,21 @@ func (p *Provider) GenerateContent(ctx context.Context, req *model.LLMRequest, s
 }
 
 // validatedFunctionCall rejects incomplete identities and anything other than a JSON object.
-// Errors deliberately omit argument payloads and tool names.
+// Empty or null arguments mean "no arguments": OpenAI-compatible gateways (for
+// example Claude via Bedrock) stream "" for zero-argument calls such as
+// browser_snapshot, so they normalize to an empty object. Malformed JSON and
+// non-object values are still rejected. Errors deliberately omit argument
+// payloads and tool names.
 func validatedFunctionCall(id, name, arguments string) (*genai.FunctionCall, error) {
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(name) == "" {
 		return nil, fmt.Errorf("OpenAI function call is missing its ID or name")
 	}
+	trimmed := strings.TrimSpace(arguments)
+	if trimmed == "" || trimmed == "null" {
+		return &genai.FunctionCall{ID: id, Name: name, Args: map[string]any{}}, nil
+	}
 	var args map[string]any
-	if err := json.Unmarshal([]byte(arguments), &args); err != nil || args == nil {
+	if err := json.Unmarshal([]byte(trimmed), &args); err != nil || args == nil {
 		return nil, fmt.Errorf("OpenAI function arguments must be a valid JSON object")
 	}
 	return &genai.FunctionCall{ID: id, Name: name, Args: args}, nil

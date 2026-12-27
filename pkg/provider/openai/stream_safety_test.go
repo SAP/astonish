@@ -98,9 +98,9 @@ func TestOpenAIStreamSafetyInvalid(t *testing.T) {
 		{"max_tokens", "max_tokens", "{}", "call", "lookup"},
 		{"filtered", "content_filter", "{}", "call", "lookup"},
 		{"malformed", "tool_calls", "{", "call", "lookup"},
-		{"null", "tool_calls", "null", "call", "lookup"},
+		{"scalar", "tool_calls", `"x"`, "call", "lookup"},
 		{"array", "tool_calls", "[]", "call", "lookup"},
-		{"empty", "tool_calls", "", "call", "lookup"},
+		{"truncated", "tool_calls", `{"q":`, "call", "lookup"},
 		{"missing_id", "tool_calls", "{}", "", "lookup"},
 		{"missing_name", "tool_calls", "{}", "call", " "},
 	} {
@@ -157,7 +157,7 @@ func TestOpenAIStreamSafetyYieldFalse(t *testing.T) {
 }
 func TestResponsesStreamSafetyInvalid(t *testing.T) {
 	for _, tt := range []struct{ name, args, id, tool string }{
-		{"null", "null", "call", "lookup"}, {"empty", "", "call", "lookup"}, {"malformed", "{", "call", "lookup"}, {"missing_id", "{}", "", "lookup"}, {"missing_name", "{}", "call", ""},
+		{"array", "[]", "call", "lookup"}, {"scalar", `"x"`, "call", "lookup"}, {"malformed", "{", "call", "lookup"}, {"missing_id", "{}", "", "lookup"}, {"missing_name", "{}", "call", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			body := safetyEvent(map[string]any{"type": "response.completed", "response": map[string]any{"status": "completed", "output": []any{map[string]any{"type": "function_call", "call_id": tt.id, "name": tt.tool, "arguments": tt.args}}}})
@@ -176,7 +176,7 @@ func TestOpenAIStreamSafetyTerminalAndBatch(t *testing.T) {
 		"reasoning_eof":    safetyChat(map[string]any{"reasoning_content": "private"}, ""),
 		"no_tool":          safetyChat(nil, "tool_calls"),
 		"missing_index":    safetyChat(map[string]any{"tool_calls": []any{map[string]any{"id": "a", "function": map[string]any{"name": "lookup", "arguments": "{}"}}}}, "tool_calls"),
-		"invalid_second":   tool + safetyChat(map[string]any{"tool_calls": []any{safetyTool(1, "b", "lookup", "null")}}, "tool_calls"),
+		"invalid_second":   tool + safetyChat(map[string]any{"tool_calls": []any{safetyTool(1, "b", "lookup", `{"q":`)}}, "tool_calls"),
 		"identity_changed": tool + safetyChat(map[string]any{"tool_calls": []any{safetyTool(0, "b", "", "")}}, "tool_calls"),
 		"late_length":      tool + safetyChat(nil, "tool_calls") + safetyChat(nil, "length"),
 		"late_delta":       tool + safetyChat(nil, "tool_calls") + safetyChat(map[string]any{"content": "late"}, ""),
@@ -193,6 +193,28 @@ func TestOpenAIStreamSafetyTerminalAndBatch(t *testing.T) {
 	rs, es := safetyCollect(p, context.Background())
 	if len(es) != 0 || safetyCalls(rs) != 1 || rs[len(rs)-1].Content.Parts[0].Text != "preamble" {
 		t.Fatalf("responses=%v errors=%v", rs, es)
+	}
+}
+
+// Zero-argument tools (browser_snapshot, browser_take_screenshot) stream ""
+// arguments through some OpenAI-compatible gateways; the batch must still run.
+func TestOpenAIStreamZeroArgumentToolBatch(t *testing.T) {
+	body := safetyChat(map[string]any{"tool_calls": []any{safetyTool(0, "a", "browser_snapshot", "")}}, "") +
+		safetyChat(map[string]any{"tool_calls": []any{safetyTool(1, "b", "browser_navigate", `{"url":"http://localhost:8765"}`)}}, "tool_calls")
+	p, _ := safetyProvider(body, false)
+	rs, es := safetyCollect(p, context.Background())
+	if len(es) != 0 || safetyCalls(rs) != 2 {
+		t.Fatalf("errors=%v tools=%d", es, safetyCalls(rs))
+	}
+	for _, r := range rs {
+		if r.Content == nil {
+			continue
+		}
+		for _, part := range r.Content.Parts {
+			if part.FunctionCall != nil && part.FunctionCall.Args == nil {
+				t.Fatalf("call %s has nil args", part.FunctionCall.ID)
+			}
+		}
 	}
 }
 

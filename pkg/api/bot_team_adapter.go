@@ -566,7 +566,7 @@ func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.
 		fmt.Fprintf(&b, "\n\nA role proposal waits for the user's answer: %s (%s).", p.Role.Name, p.ID)
 	}
 	b.WriteString("\n\nUse process_create_items, process_assign, process_status, process_cancel_items, process_interrupt and process_deliver for the team's work, " +
-		"team_propose_role / team_update_role / team_remove_role for the team, routine_create / routine_update / routine_pause for schedules, " +
+		"team_propose_role / team_update_role / team_remove_role for the team, routine_create / routine_update / routine_pause / routine_delete for schedules, " +
 		"bot_handoff to give a request to another of the user's Bots, and code_request (when available) to have Code Cloud build a change. " +
 		"Answer the user yourself when that is enough. While agents work you keep talking to the user; you are woken with their reports.")
 	b.WriteString("\n\n" + botWorksNote)

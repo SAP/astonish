@@ -267,6 +267,26 @@ func botSetRoutinePaused(ctx context.Context, t *botTeam, id string, paused bool
 	return j, nil
 }
 
+// errBotRoutineNotFound reports an unknown routine id.
+var errBotRoutineNotFound = errors.New("routine not found")
+
+// botDeleteRoutine permanently removes one routine of the Bot. Its run
+// history (Run.Events) stays on the team run.
+func botDeleteRoutine(ctx context.Context, t *botTeam, id string) (*store.ScheduledJob, error) {
+	j := botFindRoutine(ctx, t, id)
+	if j == nil {
+		return nil, errBotRoutineNotFound
+	}
+	ss := botScheduler(ctx, t.stores.Scope)
+	if ss == nil {
+		return nil, errors.New("schedules are not available for this Bot")
+	}
+	if err := ss.Remove(ctx, j.ID); err != nil {
+		return nil, err
+	}
+	return j, nil
+}
+
 // botDeleteRoutines removes every routine of a Bot (Bot deletion).
 func botDeleteRoutines(ctx context.Context, t *botTeam) {
 	ss := botScheduler(ctx, t.stores.Scope)
@@ -366,6 +386,7 @@ func BotRoutineRun(ctx context.Context, job *scheduler.Job) (string, error) {
 
 func registerBotRoutineRoutes(router *mux.Router) {
 	router.HandleFunc("/api/studio/bots/{id}/routines", BotRoutinesListHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/studio/bots/{id}/routines/{rid}", BotRoutineDeleteHandler).Methods(http.MethodDelete)
 	router.HandleFunc("/api/studio/bots/{id}/routines/{rid}/test", BotRoutineTestHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/routines/{rid}/pause", BotRoutinePauseHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/routines/{rid}/resume", BotRoutinePauseHandler).Methods(http.MethodPost)
@@ -393,6 +414,39 @@ func BotRoutinesListHandler(w http.ResponseWriter, r *http.Request) {
 		out = append(out, botRoutineView(j, run))
 	}
 	respondJSON(w, http.StatusOK, out)
+}
+
+// BotRoutineDeleteHandler handles DELETE .../routines/{rid}: removes the
+// routine for good (it no longer runs) and answers 204.
+func BotRoutineDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	j, err := botDeleteRoutine(r.Context(), t, mux.Vars(r)["rid"])
+	if errors.Is(err, errBotRoutineNotFound) {
+		respondError(w, http.StatusNotFound, "routine not found")
+		return
+	}
+	if err != nil {
+		botInternalError(w, "delete routine", err)
+		return
+	}
+	botNoticeRoutineDeleted(r.Context(), t, j)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// botNoticeRoutineDeleted tells the Lead (next turn) that the user removed
+// a routine, so it does not refer to it or recreate it unasked.
+func botNoticeRoutineDeleted(ctx context.Context, t *botTeam, j *store.ScheduledJob) {
+	name := strings.TrimPrefix(j.Name, t.bot.Name+" · ")
+	_, err := agentteam.Update(ctx, t.runStore(), t.bot.SessionID, func(run *process.Run) (bool, error) {
+		run.Notices = append(run.Notices, fmt.Sprintf("The user deleted the routine %q (%s); it no longer runs.", name, j.Payload.BotRoutineID))
+		return true, nil
+	})
+	if err != nil {
+		slog.Warn("bot routine delete: notice", "bot", t.bot.ID, "error", err)
+	}
 }
 
 // BotRoutineTestHandler handles POST .../routines/{rid}/test: runs it once now.
@@ -487,7 +541,7 @@ func BotRoutineTestCreateHandler(w http.ResponseWriter, r *http.Request) {
 
 // BotRoutineArgs creates or changes a routine.
 type BotRoutineArgs struct {
-	ID          string `json:"id,omitempty" jsonschema:"routine_update/routine_pause: the routine id (rt-...)."`
+	ID          string `json:"id,omitempty" jsonschema:"routine_update/routine_pause/routine_delete: the routine id (rt-...)."`
 	Name        string `json:"name" jsonschema:"Short name, e.g. Weekly competitor scan."`
 	Cron        string `json:"cron" jsonschema:"When, as a 5-field cron expression (minute hour day-of-month month day-of-week), e.g. 0 9 * * 1 for Mondays at 09:00."`
 	TZ          string `json:"tz,omitempty" jsonschema:"IANA time zone, e.g. Europe/Berlin (default: the server's)."`
@@ -577,6 +631,16 @@ func botRoutineTools(t *botTeam) []tool.Tool {
 			return map[string]any{"ok": false, "refused": true, "reason": err.Error()}, nil
 		}
 		return map[string]any{"ok": true, "routine": j.Payload.BotRoutineID, "paused": !j.Enabled}, nil
+	}))
+	add(functiontool.New(functiontool.Config{
+		Name:        "routine_delete",
+		Description: "Delete a routine for good when the user asks to remove it (use routine_pause to stop it for a while).",
+	}, func(ctx tool.Context, args BotRoutineArgs) (map[string]any, error) {
+		j, err := botDeleteRoutine(ctx, t, args.ID)
+		if err != nil {
+			return map[string]any{"ok": false, "refused": true, "reason": err.Error()}, nil
+		}
+		return map[string]any{"ok": true, "routine": j.Payload.BotRoutineID, "deleted": true}, nil
 	}))
 	return out
 }

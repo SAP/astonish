@@ -255,6 +255,18 @@ func routineStage(h *harness) error {
 		return h.fail("routine-pause", fmt.Errorf("HTTP %d %s", code, data))
 	}
 	h.pass("routine-pause")
+	code, data, _ = h.request(http.MethodDelete, "/api/studio/bots/"+b.ID+"/routines/"+rt.ID, nil)
+	if code != http.StatusNoContent {
+		return h.fail("routine-delete", fmt.Errorf("HTTP %d %s", code, data))
+	}
+	code, data, _ = h.request(http.MethodGet, "/api/studio/bots/"+b.ID+"/routines", nil)
+	if code != http.StatusOK || strings.TrimSpace(string(data)) != "[]" {
+		return h.fail("routine-delete", fmt.Errorf("after delete: HTTP %d %s", code, data))
+	}
+	if code, _, _ = h.request(http.MethodDelete, "/api/studio/bots/"+b.ID+"/routines/"+rt.ID, nil); code != http.StatusNotFound {
+		return h.fail("routine-delete", fmt.Errorf("second delete HTTP %d", code))
+	}
+	h.pass("routine-delete")
 	return nil
 }
 

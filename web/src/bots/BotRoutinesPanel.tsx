@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, FlaskConical, Loader2, Pause, Play, RotateCcw } from 'lucide-react'
+import { AlertCircle, FlaskConical, Loader2, Pause, Play, RotateCcw, Trash2 } from 'lucide-react'
 
-import { listBotRoutines, pauseBotRoutine, resumeBotRoutine, setBotRoutineNotify, testBotRoutine, type BotRoutine } from '@/api/bots'
+import { deleteBotRoutine, listBotRoutines, pauseBotRoutine, resumeBotRoutine, setBotRoutineNotify, testBotRoutine, type BotRoutine } from '@/api/bots'
 import { listLinkedChannels } from '@/api/channelLink'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -19,7 +19,7 @@ function fmtTime(iso?: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
 }
 
-type Busy = { id: string; action: 'test' | 'pause' | 'resume' | 'notify' } | null
+type Busy = { id: string; action: 'test' | 'pause' | 'resume' | 'notify' | 'delete' } | null
 
 const CHANNEL_LABEL: Record<string, string> = { telegram: 'Telegram', slack: 'Slack', email: 'Email' }
 const channelLabel = (c: string) => CHANNEL_LABEL[c] ?? c
@@ -31,12 +31,13 @@ function routineTargetText(r: BotRoutine, botName: string): string {
   return `Results: this conversation and ${chans}`
 }
 
-/** The Bot's routines: plain-words When, next run, Pause/Resume, Test, Run history. */
+/** The Bot's routines: plain-words When, next run, Pause/Resume, Test, Delete, Run history. */
 export default function BotRoutinesPanel({ botId, botName, visible, refreshSignal = 0 }: BotRoutinesPanelProps) {
   const [routines, setRoutines] = useState<BotRoutine[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<Busy>(null)
   const [linked, setLinked] = useState<string[]>([])
+  const [confirming, setConfirming] = useState<string | null>(null)
   useEffect(() => {
     if (!visible) return
     listLinkedChannels()
@@ -63,6 +64,20 @@ export default function BotRoutinesPanel({ botId, botName, visible, refreshSigna
         ? await setBotRoutineNotify(botId, r.id, notify!.on, notify!.channels)
         : await (action === 'test' ? testBotRoutine : action === 'pause' ? pauseBotRoutine : resumeBotRoutine)(botId, r.id)
       setRoutines(prev => (prev ?? []).map(x => (x.id === next.id ? next : x)))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const remove = async (r: BotRoutine) => {
+    setBusy({ id: r.id, action: 'delete' })
+    setError(null)
+    try {
+      await deleteBotRoutine(botId, r.id)
+      setConfirming(null)
+      setRoutines(prev => (prev ?? []).filter(x => x.id !== r.id))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -143,7 +158,29 @@ export default function BotRoutinesPanel({ botId, botName, visible, refreshSigna
               <Button size="sm" variant="ghost" className="h-7" disabled={isBusy} onClick={() => { void act(r, 'test') }}>
                 {isBusy && busy?.action === 'test' ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <FlaskConical className="size-3.5" aria-hidden />} Test
               </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="ml-auto h-7 text-muted-foreground hover:text-destructive"
+                disabled={isBusy}
+                aria-label={`Delete routine ${r.name}`}
+                data-testid={`bot-routine-delete-${r.id}`}
+                onClick={() => setConfirming(r.id)}
+              >
+                <Trash2 className="size-3.5" aria-hidden /> Delete
+              </Button>
             </div>
+            {confirming === r.id && (
+              <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-2" data-testid={`bot-routine-confirm-${r.id}`}>
+                <p className="text-foreground">Delete this routine? It stops running for good. Past results stay in the conversation.</p>
+                <div className="flex gap-1">
+                  <Button size="sm" variant="destructive" className="h-7" disabled={isBusy} onClick={() => { void remove(r) }}>
+                    {isBusy && busy?.action === 'delete' && <Loader2 className="size-3.5 animate-spin" aria-hidden />} Delete routine
+                  </Button>
+                  <Button size="sm" variant="ghost" className="h-7" disabled={isBusy} onClick={() => setConfirming(null)}>Cancel</Button>
+                </div>
+              </div>
+            )}
             <div>
               <h4 className="mb-1 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Run history</h4>
               {r.history.length === 0 ? <p className="text-muted-foreground">Not run yet</p> : (

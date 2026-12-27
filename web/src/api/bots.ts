@@ -252,6 +252,12 @@ export const testBotRoutine = (id: string, rid: string) => routineAction(id, rid
 export const pauseBotRoutine = (id: string, rid: string) => routineAction(id, rid, 'pause')
 export const resumeBotRoutine = (id: string, rid: string) => routineAction(id, rid, 'resume')
 
+/** Deletes a routine for good: it no longer runs. */
+export async function deleteBotRoutine(id: string, rid: string): Promise<void> {
+  const response = await teamFetch(botPath(id, `/routines/${encodeURIComponent(rid)}`), { method: 'DELETE' })
+  if (!response.ok) throw await errorFrom(response)
+}
+
 /** Sets whether a routine's result is also sent to the owner's linked channels. */
 export async function setBotRoutineNotify(id: string, rid: string, notify: boolean, channels: string[] = []): Promise<BotRoutine> {
   const path = botPath(id, `/routines/${encodeURIComponent(rid)}/notify`)

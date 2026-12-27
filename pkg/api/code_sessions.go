@@ -938,38 +938,64 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 	respondJSON(w, http.StatusOK, map[string]any{"path": rel, "entries": parseCodeFileListing(string(res.Stdout), rel)})
 }
 
-// codeDownloadPy opens a workspace file with confinement enforced during
-// resolution: starting from the workspace directory it opens each path
-// component relative to the previous one with O_NOFOLLOW (a symlink
-// anywhere, or "..", is refused), and the final file with O_NONBLOCK too,
-// so a FIFO or device swapped in can never block the open. fstat on the
-// opened descriptor then requires a regular file. It prints the size on the
-// first line and sends exactly that many bytes from that descriptor (a file
-// that grows is cut at the size; one replaced after the open is not mixed
-// in). Exit 3 = outside the workspace or a symlink in the way, 4 = missing
-// or not a regular file.
-const codeDownloadPy = `import os, stat, sys
+// codeDownloadPy opens a workspace file with confinement enforced by the
+// kernel during resolution: openat2(2) relative to the workspace directory
+// with RESOLVE_BENEATH (no step may leave it, also when a directory on the
+// path is moved meanwhile), RESOLVE_NO_SYMLINKS and RESOLVE_NO_MAGICLINKS,
+// and O_NONBLOCK so a FIFO or device never blocks the open. Kernels without
+// openat2 (before 5.6) fall back to a component-by-component O_NOFOLLOW
+// walk. fstat on the opened descriptor then requires a regular file. It
+// prints the size on the first line and sends exactly that many bytes from
+// that descriptor (a file that grows is cut at the size; one replaced after
+// the open is not mixed in). Exit 3 = outside the workspace or a symlink in
+// the way, 4 = missing or not a regular file.
+const codeDownloadPy = `import ctypes, errno, os, stat, sys
 ws, rel = sys.argv[1], sys.argv[2]
 parts = [p for p in rel.split("/") if p not in ("", ".")]
 if not parts or ".." in parts:
     sys.exit(3)
-F = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+CLO = getattr(os, "O_CLOEXEC", 0)
 try:
     # The workspace root is server configuration (it may itself be a
     # symlink); everything below it is resolved without following links.
-    d = os.open(ws, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+    d = os.open(ws, os.O_RDONLY | os.O_DIRECTORY | CLO)
 except OSError:
     sys.exit(3)
-try:
+def walk():
+    F = os.O_RDONLY | os.O_NOFOLLOW | CLO
+    cur = d
     for p in parts[:-1]:
-        n = os.open(p, F | os.O_DIRECTORY, dir_fd=d)
-        os.close(d)
-        d = n
-    fd = os.open(parts[-1], F | os.O_NONBLOCK, dir_fd=d)
-except FileNotFoundError:
-    sys.exit(4)
-except OSError:
-    sys.exit(3)
+        n = os.open(p, F | os.O_DIRECTORY, dir_fd=cur)
+        if cur != d:
+            os.close(cur)
+        cur = n
+    return os.open(parts[-1], F | os.O_NONBLOCK, dir_fd=cur)
+class OpenHow(ctypes.Structure):
+    _fields_ = [("flags", ctypes.c_uint64), ("mode", ctypes.c_uint64), ("resolve", ctypes.c_uint64)]
+RESOLVE = 0x08 | 0x04 | 0x02  # BENEATH | NO_SYMLINKS | NO_MAGICLINKS
+fd, err = -1, errno.ENOSYS
+if sys.platform.startswith("linux"):
+    # openat2 is syscall 437 on every Linux architecture.
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.syscall.restype = ctypes.c_long
+        how = OpenHow(os.O_RDONLY | os.O_NONBLOCK | CLO, 0, RESOLVE)
+        fd = libc.syscall(ctypes.c_long(437), d, "/".join(parts).encode(), ctypes.byref(how), ctypes.c_size_t(ctypes.sizeof(how)))
+        err = ctypes.get_errno() if fd < 0 else 0
+    except OSError:
+        fd, err = -1, errno.ENOSYS
+if fd < 0:
+    if err in (errno.ENOSYS, errno.EPERM):
+        try:
+            fd = walk()
+        except FileNotFoundError:
+            sys.exit(4)
+        except OSError:
+            sys.exit(3)
+    elif err == errno.ENOENT:
+        sys.exit(4)
+    else:
+        sys.exit(3)  # EXDEV (escape), ELOOP (symlink), ENOTDIR, EACCES...
 st = os.fstat(fd)
 if not stat.S_ISREG(st.st_mode):
     sys.exit(4)
@@ -986,10 +1012,19 @@ while left > 0:
 out.flush()
 `
 
-// codeDownloadCommand is the exec command of a workspace download.
+// codeDownloadCommand is the exec command of a workspace download. argv[0]
+// is absolute (/bin/sh): managed Docker/Kubernetes exec hands the command to
+// the run supervisor, which only launches an absolute executable. The shell
+// finds python3 on PATH (every Astonish sandbox image has it) and runs the
+// confined opener; the program and the path are positional arguments, never
+// interpolated. An image without python3 exits 6 (a 502 with a clear log).
 func codeDownloadCommand(workspace, rel string) []string {
-	return []string{"python3", "-c", codeDownloadPy, workspace, rel}
+	return []string{"/bin/sh", "-c", codeDownloadShim, "astonish-download", codeDownloadPy, workspace, rel}
 }
+
+// codeDownloadShim runs the opener with python3 from PATH ($1 program,
+// $2 workspace, $3 relative path).
+const codeDownloadShim = `command -v python3 >/dev/null 2>&1 || { echo "python3 is required to download workspace files" >&2; exit 6; }; exec python3 -c "$1" "$2" "$3"`
 
 // codeDownloadHeaderMax bounds the size line read before the body.
 const codeDownloadHeaderMax = 32

@@ -123,4 +123,34 @@ describe('useBotCompute', () => {
       vi.useRealTimers()
     }
   })
+
+  it('a poll started during Done cannot overwrite the list read after it', async () => {
+    let resolveDone: () => void = () => {}
+    const api = {
+      list: vi.fn().mockResolvedValue([handoff('role-sess', 'Log in', 'h1')]),
+      finish: vi.fn(() => new Promise<void>(res => { resolveDone = res })),
+    }
+    const { result, rerender } = renderHook(({ m }) => useBotCompute('b1', m, null, false, true, api), { initialProps: { m: [] as ChatMsg[] } })
+    await waitFor(() => expect(result.current.request?.id).toBe('h1'))
+    let finishing: Promise<void> = Promise.resolve()
+    act(() => { finishing = result.current.finish() })
+    // While Done is pending, browser activity asks for a refresh: it is not
+    // started (Done owns the slot), so nothing can land after the post-Done
+    // read.
+    const callsBefore = api.list.mock.calls.length
+    rerender({ m: [call('browser_snapshot')] })
+    await act(async () => { await Promise.resolve() })
+    expect(api.list.mock.calls.length).toBe(callsBefore)
+    // Done finishes; the post-Done read shows the replacement and owns it.
+    api.list.mockResolvedValue([handoff('role-sess', 'Solve the CAPTCHA', 'h2')])
+    await act(async () => { resolveDone(); await finishing })
+    await waitFor(() => expect(result.current.request?.id).toBe('h2'))
+    expect(api.list.mock.calls.length).toBe(callsBefore + 1)
+  })
+
+  it('reports a process-local handoff registry from the server', async () => {
+    const api = { list: vi.fn().mockResolvedValue({ handoffs: [], processLocal: true }), finish: vi.fn() }
+    const { result } = renderHook(() => useBotCompute('b1', [], null, false, true, api))
+    await waitFor(() => expect(result.current.processLocal).toBe(true))
+  })
 })

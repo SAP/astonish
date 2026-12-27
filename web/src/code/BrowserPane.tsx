@@ -27,6 +27,8 @@ export interface BrowserPaneProps {
   humanDoneBusy?: boolean
   /** Done was not acknowledged (the request stays). */
   humanDoneError?: string | null
+  /** Shown under the toolbar: a limit of human steps on this deployment. */
+  humanNotice?: string | null
   /** Injectable for tests. */
   api?: { status: (id: string) => Promise<CodeBrowserStatus>; start: (id: string) => Promise<CodeBrowserStatus> }
 }
@@ -41,7 +43,7 @@ const isRunning = (s: CodeBrowserStatus | null) => !!s && s.state === 'running' 
  * same one the agent's browser tools drive, so their actions show here live.
  * The user can launch it without a tool call to test inside the container.
  */
-export default function BrowserPane({ sessionId, visible, running = true, activitySignal = 0, humanRequest, onHumanDone, humanDoneBusy = false, humanDoneError = null, api = DEFAULT_API }: BrowserPaneProps) {
+export default function BrowserPane({ sessionId, visible, running = true, activitySignal = 0, humanRequest, onHumanDone, humanDoneBusy = false, humanDoneError = null, humanNotice = null, api = DEFAULT_API }: BrowserPaneProps) {
   const [status, setStatus] = useState<CodeBrowserStatus | null>(null)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -165,6 +167,10 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
           )}
         </div>
       </div>
+
+      {humanNotice && running && (
+        <div className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground" role="note" data-testid="browser-human-notice">{humanNotice}</div>
+      )}
 
       {humanRequest && running && (
         <div className="flex flex-wrap items-center gap-2 border-b border-border bg-[color:var(--warning-soft,var(--item-hover))] px-3 py-2 text-xs" role="status" data-testid="browser-human-request">

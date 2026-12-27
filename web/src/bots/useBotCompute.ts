@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { finishBotHandoff, listBotHandoffs, type BotHandoff } from '@/api/bots'
+import { finishBotHandoff, listBotHandoffsState, type BotHandoff, type BotHandoffsState } from '@/api/bots'
 import type { AgentRunView } from '@/agents/types'
 import { isBrowserTool } from '@/code/sandboxTabs'
 import type { ChatMsg } from '@/components/chat/chatTypes'
@@ -38,16 +38,18 @@ export interface BotCompute {
   request: HumanRequest | null
   /** Ends that handoff on the server; resolves once it is acknowledged. */
   finish: () => Promise<void>
+  /** The server keeps handoffs per API process with several replicas. */
+  processLocal: boolean
   /** Set when the last Done was not acknowledged. */
   finishError: string | null
   finishing: boolean
 }
 
 type HandoffApi = {
-  list: (botId: string) => Promise<BotHandoff[]>
+  list: (botId: string) => Promise<BotHandoff[] | BotHandoffsState>
   finish: (botId: string, handoff: Pick<BotHandoff, 'id' | 'sessionId'>) => Promise<void>
 }
-const DEFAULT_API: HandoffApi = { list: listBotHandoffs, finish: finishBotHandoff }
+const DEFAULT_API: HandoffApi = { list: listBotHandoffsState, finish: finishBotHandoff }
 
 /**
  * Drives the Bot's Computer view. Browser activity comes from what the page
@@ -73,27 +75,33 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
   }, [activity, loading])
 
   const [handoffs, setHandoffs] = useState<BotHandoff[]>([])
-  // Polls run one at a time (a tick while one is in flight is skipped), so
-  // each reply applies however slow the connection is. A Done bumps the
-  // epoch: a reply to a poll that started before it is dropped, and the
-  // next poll reads the state after Done.
-  const inFlight = useRef(false)
-  const doneEpoch = useRef(0)
+  const [processLocal, setProcessLocal] = useState(false)
+  // One list request owns the slot at a time (a tick while it is held is
+  // skipped), so each reply applies however slow the connection is. Every
+  // request gets a token; only the current owner's reply applies and only
+  // it frees the slot. Done takes the slot over (its refresh gets a new
+  // token), so a reply to any poll started before or during Done is
+  // dropped and can never overwrite the list read after it.
+  const owner = useRef(0)
+  const busy = useRef(false)
   // Registrations the user finished: never shown again, even by a response
   // that was already in flight (a replacement has a new id).
   const finished = useRef(new Set<string>())
-  const reload = useCallback(() => {
-    if (inFlight.current) return
-    inFlight.current = true
-    const epoch = doneEpoch.current
+  const load = useCallback((force: boolean) => {
+    if (busy.current && !force) return
+    const token = ++owner.current
+    busy.current = true
     api.list(botId)
-      .then(list => {
-        if (epoch !== doneEpoch.current) return
+      .then(res => {
+        if (token !== owner.current) return
+        const list = Array.isArray(res) ? res : res.handoffs
+        if (!Array.isArray(res)) setProcessLocal(res.processLocal)
         setHandoffs(list.filter(h => !finished.current.has(h.id)))
       })
       .catch(() => { /* keep the last state; the next poll retries */ })
-      .finally(() => { inFlight.current = false })
+      .finally(() => { if (token === owner.current) busy.current = false })
   }, [api, botId])
+  const reload = useCallback(() => load(false), [load])
   // Read on open, on browser activity, and on a short poll while open.
   useEffect(() => {
     if (!active) return
@@ -117,8 +125,10 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
     const target = request.id
     setFinishing(target)
     setFailure(null)
-    // A poll started before Done must not apply after it.
-    doneEpoch.current++
+    // Take the slot: no poll started from here until the refresh below
+    // owns it, and a reply to one started before is dropped.
+    const doneToken = ++owner.current
+    busy.current = true
     try {
       await api.finish(botId, { id: target, sessionId: request.sessionId })
       finished.current.add(target)
@@ -127,13 +137,12 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
       setFailure({ id: target, message: err instanceof Error ? err.message : String(err) })
     } finally {
       setFinishing(cur => (cur === target ? null : cur))
-      // Read the state after Done (a poll still in flight is from before
-      // it and is dropped, so do not wait for it).
-      inFlight.current = false
-      reload()
+      // Read the state after Done, unless something newer already owns
+      // the slot.
+      if (owner.current === doneToken) load(true)
     }
-  }, [api, botId, request, reload])
+  }, [api, botId, request, load])
   const finishError = failure && request && failure.id === request.id ? failure.message : null
 
-  return { signal, request, finish, finishError, finishing: !!request && finishing === request.id }
+  return { signal, request, finish, finishError, finishing: !!request && finishing === request.id, processLocal }
 }

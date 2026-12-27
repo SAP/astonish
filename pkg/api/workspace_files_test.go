@@ -126,6 +126,10 @@ func TestWorkspaceFileDownload(t *testing.T) {
 	if script != "outputs/report final.zip" {
 		t.Fatalf("download command path argument = %q", script)
 	}
+	// Managed exec launches only an absolute executable (run supervisor).
+	if cmd := sandbox.ManagedOverlayCommand(codeDownloadCommand("/root/workspace", "a")); !filepath.IsAbs(cmd[0]) {
+		t.Fatalf("managed download argv[0] %q is not absolute", cmd[0])
+	}
 	// A missing file (or one outside the workspace) is a 404.
 	for _, code := range []int{3, 4} {
 		if w, _ := botDownloadRequest(t, "missing.txt", func(string) *fileStream { return newFileStream("", code) }); w.Code != http.StatusNotFound {
@@ -259,12 +263,63 @@ func TestCodeDownloadConfinedOpen(t *testing.T) {
 	if out, code := run("sub/a.txt"); code != 0 || out != "5\nhello" {
 		t.Fatalf("download = %q exit %d", out, code)
 	}
+	if out, code := run("sub/./a.txt"); code != 0 || out != "5\nhello" {
+		t.Fatalf("download = %q exit %d", out, code)
+	}
 	for rel, want := range map[string]int{
 		"escape/secret": 3, "file-link": 3, "inner-link/a.txt": 3, "../outside/secret": 3, "sub/../../outside/secret": 3,
 		"fifo": 4, "missing.txt": 4, "sub": 4,
 	} {
 		if out, code := run(rel); code != want || strings.Contains(out, "secret") || out != "" {
 			t.Errorf("%s: %q exit %d, want exit %d and no output", rel, out, code, want)
+		}
+	}
+}
+
+// TestCodeDownloadConfinedAgainstRelocation: a directory on the path that
+// is replaced by a symlink pointing outside, concurrently with downloads,
+// never yields a byte of the outside file (openat2 RESOLVE_BENEATH on
+// Linux; the per-component O_NOFOLLOW walk elsewhere).
+func TestCodeDownloadConfinedAgainstRelocation(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
+	}
+	root := t.TempDir()
+	ws := filepath.Join(root, "ws")
+	outside := filepath.Join(root, "outside")
+	for _, d := range []string{filepath.Join(ws, "d"), outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, "d", "f"), []byte("inside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "f"), []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	go func() {
+		// Swap ws/d between the real folder and a symlink to outside.
+		real := filepath.Join(ws, "d.real")
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = os.Rename(filepath.Join(ws, "d"), real)
+			_ = os.Symlink(outside, filepath.Join(ws, "d"))
+			_ = os.Remove(filepath.Join(ws, "d"))
+			_ = os.Rename(real, filepath.Join(ws, "d"))
+		}
+	}()
+	defer close(stop)
+	cmd := codeDownloadCommand(ws, "d/f")
+	for i := 0; i < 60; i++ {
+		out, _ := exec.Command(cmd[0], cmd[1:]...).Output()
+		if strings.Contains(string(out), "SECRET") {
+			t.Fatalf("a download read the outside file: %q", out)
 		}
 	}
 }

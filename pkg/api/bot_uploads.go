@@ -171,25 +171,39 @@ case "$N" in
   .*.*|[!.]*.*) base="${N%%.*}"; ext=".${N##*.}" ;;
   *) base="$N"; ext="" ;;
 esac
-# Claim a unique name atomically (noclobber create): concurrent uploads of
-# the same name never pick the same file. The claimed empty file is then
-# replaced by the upload.
+# Publish under a unique name. Each candidate is claimed with an exclusive
+# create that never opens what is there (mkdir of "<name>.claim": atomic, and
+# a FIFO, device or symlink in the way just fails it), so concurrent uploads
+# of the same name never pick the same one. The upload is then published with
+# a no-replace hard link (ln fails when the name exists, of any type) and the
+# claim removed.
+# The pushed temp file may be on another filesystem: it is first moved into
+# a private staging folder inside the uploads folder, so the link is local.
+STG=$(mktemp -d "$U/.upload.XXXXXX") || exit 5
+mv -f -- "$T" "$STG/f" || { rm -rf -- "$STG"; exit 5; }
 D="$U/$N"; i=2
-until (set -C; : > "$D") 2>/dev/null; do
-  [ "$i" -le 1000 ] || exit 5
+while :; do
+  if [ ! -e "$D" ] && [ ! -L "$D" ] && mkdir -- "$D.claim" 2>/dev/null; then
+    if ln -- "$STG/f" "$D" 2>/dev/null; then rmdir -- "$D.claim"; break; fi
+    rmdir -- "$D.claim"
+  fi
+  [ "$i" -le 1000 ] || { rm -rf -- "$STG"; exit 5; }
   D="$U/$base ($i)$ext"; i=$((i+1))
 done
-mv -f -- "$T" "$D" || { rm -f -- "$D"; exit 5; }
+rm -rf -- "$STG"
 chmod 0644 -- "$D" 2>/dev/null
 E=""; C=0; ERR=""
 if [ "$X" = 1 ]; then
-  # Claim the extraction folder atomically (mkdir fails when it exists).
+  # Claim the extraction folder atomically (mkdir fails when anything is
+  # there). The archive is already saved: if no folder can be claimed, the
+  # upload still succeeds and reports why it was not extracted.
   E="$U/$base"; i=2
   until mkdir -- "$E" 2>/dev/null; do
-    [ "$i" -le 1000 ] || exit 5
+    if [ "$i" -gt 1000 ]; then E=""; ERR="no free folder name to extract it into"; break; fi
     E="$U/$base ($i)"; i=$((i+1))
   done
-  if command -v python3 >/dev/null 2>&1; then
+  if [ -z "$E" ]; then :
+  elif command -v python3 >/dev/null 2>&1; then
     OUT=$(python3 -c "$PYX" "$D" "$E" "$L" "$M" 2>&1) || ERR="$(printf '%%s' "$OUT" | tail -n 1 | head -c 300 | tr '\n\t' '  ')"
   else
     ERR="python3 is not available in the Bot's computer"

@@ -417,3 +417,59 @@ func TestBotUploadConcurrentSkillInstallOneWins(t *testing.T) {
 		t.Fatalf("staging left files in skills/: %v", entries)
 	}
 }
+
+// TestBotUploadScriptNeverOpensWhatIsInTheWay: a FIFO (or a symlink) at the
+// upload's name is skipped without being opened (no hang, nothing written
+// through it), and when no extraction folder can be claimed the saved
+// archive is still returned with extractError.
+func TestBotUploadScriptNeverOpensWhatIsInTheWay(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
+	}
+	ws := t.TempDir()
+	up := filepath.Join(ws, "uploads")
+	if err := os.MkdirAll(up, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("mkfifo", filepath.Join(up, "notes.txt")).Run(); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "target")
+	if err := os.Symlink(outside, filepath.Join(up, "notes (2).txt")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan []string, 1)
+	go func() { done <- runUploadScript(t, ws, "notes.txt", []byte("hello"), false) }()
+	var f []string
+	select {
+	case f = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the upload blocked on a FIFO at its name")
+	}
+	if f[0] != filepath.Join(up, "notes (3).txt") {
+		t.Fatalf("upload saved as %q, want notes (3).txt", f[0])
+	}
+	if got, _ := os.ReadFile(f[0]); string(got) != "hello" {
+		t.Fatalf("saved %q", got)
+	}
+	if _, err := os.Stat(outside); err == nil {
+		t.Fatal("the upload wrote through a symlink")
+	}
+	// No folder left to extract into: the zip is kept and reported.
+	for i := 1; i <= 1001; i++ {
+		name := "pack"
+		if i > 1 {
+			name = fmt.Sprintf("pack (%d)", i)
+		}
+		if err := os.WriteFile(filepath.Join(up, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f = runUploadScript(t, ws, "pack.zip", testZip(t, map[string]string{"a.txt": "1"}), true)
+	if f[0] == "" || f[1] != "" || !strings.Contains(f[3], "no free folder") {
+		t.Fatalf("archive must be saved with extractError: %q", f)
+	}
+	if _, err := os.Stat(f[0]); err != nil {
+		t.Fatalf("archive not saved: %v", err)
+	}
+}

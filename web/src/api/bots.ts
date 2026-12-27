@@ -338,8 +338,21 @@ export interface BotHandoff {
 
 /** The Bot's live browser handoffs, newest first. */
 export async function listBotHandoffs(id: string): Promise<BotHandoff[]> {
-  const data = await json<{ handoffs?: BotHandoff[] }>(await teamFetch(botPath(id, '/handoffs')))
-  return Array.isArray(data?.handoffs) ? data.handoffs : []
+  return (await listBotHandoffsState(id)).handoffs
+}
+
+export interface BotHandoffsState {
+  handoffs: BotHandoff[]
+  /**
+   * The server keeps handoffs per API process and several replicas serve
+   * requests: a human step may not show here (or Done may not find it).
+   */
+  processLocal: boolean
+}
+
+export async function listBotHandoffsState(id: string): Promise<BotHandoffsState> {
+  const data = await json<{ handoffs?: BotHandoff[]; processLocal?: boolean }>(await teamFetch(botPath(id, '/handoffs')))
+  return { handoffs: Array.isArray(data?.handoffs) ? data.handoffs : [], processLocal: data?.processLocal === true }
 }
 
 /**

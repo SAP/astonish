@@ -400,6 +400,7 @@ func (t *Team) startHandoff(ctx context.Context, id string, results chan<- strin
 func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt, epoch int, msg string) {
 	h := run.Handoff(id)
 	role := run.Pack.Role(h.Role)
+	var roleSessionID atomic.Pointer[string]
 	turnCtx, cancelCtx := context.WithCancel(ctx)
 	// stopCtx ends only when this turn is stopped (or has ended), not when
 	// the driver's pass ends: the host stops the turn's runner when it is
@@ -407,9 +408,29 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 	stopCtx, cancelStop := context.WithCancel(context.WithoutCancel(ctx))
 	cancelTurn := func() { cancelCtx(); cancelStop() }
 	defer cancelTurn()
+	// The pass's context ends when this process loses the run's lease (or
+	// shuts down). Lease loss must stop the runner: another owner recovers
+	// the attempt, and two owners must never work on it. Shutdown leaves the
+	// turn to be cut off by the server (its handoff stays Running for
+	// recovery), so only a lease loss stops it here.
+	stopOnLeaseLoss := context.AfterFunc(ctx, func() {
+		if !t.shuttingDown() {
+			cancelStop()
+			if sid := roleSessionID.Load(); sid != nil {
+				t.Host.StopTurn(*sid)
+			}
+		}
+	})
+	defer stopOnLeaseLoss()
 	var stopped atomic.Bool
 	finish := func(reason string, usage process.Usage, rep *process.Report) {
 		cancelTurn()
+		if ctx.Err() != nil && !t.shuttingDown() {
+			// This process lost the run's lease: the new owner recovers the
+			// attempt, so nothing is written here (a cut-off turn's error
+			// must not fail the attempt the new owner re-runs).
+			return
+		}
 		if t.shuttingDown() {
 			// Cut off by shutdown: neither finished nor failed. The handoff
 			// stays running (with any report the role already submitted)
@@ -467,6 +488,7 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 			return true, nil
 		})
 	}
+	roleSessionID.Store(&sid)
 	if msg == "" {
 		msg = t.Prompts.HandoffMessage(run, h)
 	}
@@ -580,6 +602,11 @@ func (t *Team) watchRole(ctx context.Context, id string, attempt, epoch int, sid
 // state stays unreadable, so the caller resolves the attempt instead of
 // leaving it running without a turn.
 func (t *Team) admission(ctx context.Context, id string, attempt, epoch int) (bool, error) {
+	if ctx.Err() != nil {
+		// The pass lost the run's lease (or the server is shutting down):
+		// this process no longer owns the attempt.
+		return false, nil
+	}
 	ctx = context.WithoutCancel(ctx)
 	var err error
 	for i := 0; i < admissionReads; i++ {
@@ -807,7 +834,13 @@ func (t *Team) orchestratorTurn(ctx context.Context, run *process.Run) bool {
 		cur.AddUsage("", turn.Usage)
 		if turn.Err != nil && cur.Status == process.RunRunning && cur.Epoch == epoch {
 			cur.Error = "Orchestrator turn failed: " + turn.Err.Error()
-			cur.Rest(time.Now())
+			// A run with a persisted Running handoff is never rested: a
+			// waiting run is not recovered, so that attempt would be
+			// stranded. The run stays Running; the driver (or, when this
+			// pass ends, the recovery sweep) resolves the handoff first.
+			if len(cur.RunningHandoffs()) == 0 && !t.unresolved.Load() {
+				cur.Rest(time.Now())
+			}
 		}
 		return true, nil
 	})

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -749,7 +751,16 @@ func BotHandoffsHandler(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []ScopedHandoffView{}
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"handoffs": list})
+	respondJSON(w, http.StatusOK, map[string]any{"handoffs": list, "processLocal": botHandoffsProcessLocal()})
+}
+
+// botHandoffsProcessLocal reports whether browser handoffs may be invisible
+// to this request: the registry is per API process, and several API
+// replicas serve requests (ASTONISH_API_REPLICAS, set by the Helm chart).
+// The Computer view then tells the user that a human step may not show.
+func botHandoffsProcessLocal() bool {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ASTONISH_API_REPLICAS")))
+	return err == nil && n > 1
 }
 
 // BotHandoffDoneHandler handles POST /api/studio/bots/{id}/handoffs/done

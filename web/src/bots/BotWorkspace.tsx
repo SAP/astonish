@@ -167,6 +167,7 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
         onHumanDone={humanDone}
         humanDoneBusy={compute.finishing}
         humanDoneError={compute.finishError}
+        humanNotice={compute.processLocal ? 'This deployment runs several API servers: a step an agent asks you to do in the browser may not show here. Human browser steps need a single API server.' : null}
         api={computeApi}
       />
     ) },

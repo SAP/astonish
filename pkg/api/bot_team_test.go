@@ -1033,3 +1033,14 @@ func TestBotDeliveredFilesSkipsBlockedThenCancelled(t *testing.T) {
 		t.Fatalf("a cancelled item delivered its draft: %v", got)
 	}
 }
+
+// TestBotHandoffsProcessLocal: with several API replicas the handoff list
+// says it is per process, so the Computer view can tell the user.
+func TestBotHandoffsProcessLocal(t *testing.T) {
+	for v, want := range map[string]bool{"": false, "1": false, "2": true, "x": false} {
+		t.Setenv("ASTONISH_API_REPLICAS", v)
+		if got := botHandoffsProcessLocal(); got != want {
+			t.Fatalf("ASTONISH_API_REPLICAS=%q: %v, want %v", v, got, want)
+		}
+	}
+}

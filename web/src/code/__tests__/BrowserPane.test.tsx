@@ -71,6 +71,14 @@ describe('BrowserPane', () => {
     expect(onHumanDone).toHaveBeenCalledTimes(1)
   })
 
+  it('shows a deployment notice about human steps when given one', () => {
+    const api = { start: vi.fn().mockResolvedValue(ready), status: vi.fn().mockResolvedValue(stopped) }
+    const { rerender } = render(<BrowserPane sessionId="s1" visible humanNotice="Human browser steps need a single API server." api={api} />)
+    expect(screen.getByTestId('browser-human-notice')).toHaveTextContent('single API server')
+    rerender(<BrowserPane sessionId="s1" visible api={api} />)
+    expect(screen.queryByTestId('browser-human-notice')).toBeNull()
+  })
+
   it('does not start while paused', () => {
     const api = { start: vi.fn().mockResolvedValue(ready), status: vi.fn().mockResolvedValue(ready) }
     render(<BrowserPane sessionId="s1" visible running={false} activitySignal={1} api={api} />)

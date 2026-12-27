@@ -374,13 +374,14 @@ func TestCodePreviewRewritesOwnOriginOnly(t *testing.T) {
 // Behind a load balancer the preview host may reach an API replica that did
 // not list the ports: the signed token (shared key) rebuilds the route.
 func TestResolveCodePreviewTargetFromToken(t *testing.T) {
-	host := "astn-b0b0d730-edb1-4636-981-3f9a2c1d0e4b-8080-preview.localhost"
-	tok := issueScopedPreviewToken(previewClaims{Session: "sess-x", Host: host, User: "u", Org: "default", Team: "general"}, time.Minute)
+	const container = "astn-b0b0d730-edb1-4636-981-3f9a2c1d0e4b"
+	host := codePreviewHostname(container, 8080, "localhost")
+	tok := issueScopedPreviewToken(previewClaims{Session: "sess-x", Host: host, User: "u", Org: "default", Team: "general", Container: container, Port: 8080}, time.Minute)
 	t.Cleanup(func() { GetSubdomainRouter().UnregisterHost(host) })
 
 	req := httptest.NewRequest(http.MethodGet, "http://"+host+":9494"+previewExchangePath+"?t="+tok, nil)
 	target, ok := ResolveCodePreviewTarget(req)
-	if !ok || target.SessionID != "sess-x" || target.ContainerPort != 8080 || target.ContainerName != "astn-b0b0d730-edb1-4636-981-3f9a2c1d0e4b" || !target.RequireToken {
+	if !ok || target.SessionID != "sess-x" || target.ContainerPort != 8080 || target.ContainerName != container || !target.RequireToken {
 		t.Fatalf("target %+v %v", target, ok)
 	}
 	if got, ok := GetSubdomainRouter().LookupTarget(host); !ok || got.SessionID != "sess-x" {
@@ -389,11 +390,19 @@ func TestResolveCodePreviewTargetFromToken(t *testing.T) {
 
 	// Cookie on a later request works too; unsigned or foreign tokens do not.
 	req = httptest.NewRequest(http.MethodGet, "http://"+host+":9494/", nil)
-	req.AddCookie(&http.Cookie{Name: previewCookieName, Value: issueScopedPreviewToken(previewClaims{Session: "sess-x", Host: host}, time.Minute)})
+	req.AddCookie(&http.Cookie{Name: previewCookieName, Value: issueScopedPreviewToken(previewClaims{Session: "sess-x", Host: host, Container: container, Port: 8080}, time.Minute)})
 	if _, ok := ResolveCodePreviewTarget(req); !ok {
 		t.Fatal("cookie not accepted")
 	}
-	for _, bad := range []string{"garbage", issuePreviewToken("sess-x", "other-8080-preview.localhost", "", time.Minute)} {
+	for _, bad := range []string{
+		"garbage",
+		issuePreviewToken("sess-x", "other-8080-preview.localhost", "", time.Minute),
+		// Signed for this host but without a target (old token), or naming a
+		// target the host was not minted for.
+		issueScopedPreviewToken(previewClaims{Session: "sess-x", Host: host}, time.Minute),
+		issueScopedPreviewToken(previewClaims{Session: "sess-x", Host: host, Container: "astn-other", Port: 8080}, time.Minute),
+		issueScopedPreviewToken(previewClaims{Session: "sess-x", Host: host, Container: container, Port: 9090}, time.Minute),
+	} {
 		req = httptest.NewRequest(http.MethodGet, "http://"+host+":9494"+previewExchangePath+"?t="+bad, nil)
 		if _, ok := ResolveCodePreviewTarget(req); ok {
 			t.Fatalf("accepted %q", bad)
@@ -401,6 +410,51 @@ func TestResolveCodePreviewTargetFromToken(t *testing.T) {
 	}
 	if _, ok := ResolveCodePreviewTarget(httptest.NewRequest(http.MethodGet, "http://studio.example.com/", nil)); ok {
 		t.Fatal("non-preview host resolved")
+	}
+}
+
+// Preview labels stay valid DNS labels (at most 63 characters) for every
+// backend's container naming and every port, and differ per container/port.
+func TestCodePreviewHostnameLabelBounded(t *testing.T) {
+	docker := "astonish-session-" + strings.Repeat("a", 20) + "-0123456789ab" // the Docker shape: 50 characters
+	k8s := "astn-sess-95e79f3d-005f-4367-9523-2abad66d5ccc-e7cb6899ab2f"
+	seen := map[string]bool{}
+	for _, c := range []string{docker, k8s, "short"} {
+		for _, port := range []int{1, 80, 5173, 65535} {
+			h := codePreviewHostname(c, port, "studio.example.com")
+			label, rest, _ := strings.Cut(h, ".")
+			if len(label) > 63 || rest != "studio.example.com" || !codePreviewLabelRE.MatchString(label) || !IsCodePreviewHost(strings.Replace(h, "studio.example.com", "localhost", 1)) {
+				t.Errorf("%s:%d -> %q (label %d chars)", c, port, h, len(label))
+			}
+			if seen[h] {
+				t.Errorf("collision %q", h)
+			}
+			seen[h] = true
+		}
+	}
+	if len(docker) != 50 {
+		t.Fatalf("docker shape %d", len(docker))
+	}
+}
+
+// Old versions left untokened "<container>-<port>.<base>" aliases and a
+// stored base domain; registering a Code preview retires both, and the
+// legacy listing does not restore them.
+func TestRetireLegacyCodePreviewRoutes(t *testing.T) {
+	router := GetSubdomainRouter()
+	const container = "astonish-session-legacy-0123456789ab"
+	legacy := SubdomainHostname(container, 5173, "studio.example.com")
+	token := codePreviewHostname(container, 5173, "studio.example.com")
+	router.RegisterHost(legacy, container, "sess-legacy", 5173)
+	router.RegisterTokenHost(token, container, "sess-legacy", 5173)
+	t.Cleanup(func() { router.UnregisterAllForContainer(container) })
+
+	retireLegacyCodePreviewRoutes(nil, container)
+	if _, ok := router.LookupTarget(legacy); ok {
+		t.Fatal("legacy untokened alias still routed")
+	}
+	if got, ok := router.LookupTarget(token); !ok || !got.RequireToken {
+		t.Fatalf("token-gated preview removed: %+v %v", got, ok)
 	}
 }
 

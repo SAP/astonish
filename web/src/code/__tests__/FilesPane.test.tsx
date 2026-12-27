@@ -75,4 +75,25 @@ describe('FilesPane', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Preview' }))
     expect(screen.getByTestId('file-markdown')).toBeInTheDocument()
   })
+
+  it('a slower earlier read never shows its content under the current file', async () => {
+    let resolveFirst: (v: string) => void = () => {}
+    const read = vi.fn()
+      .mockImplementationOnce(() => new Promise<string>(r => { resolveFirst = r }))
+      .mockImplementationOnce(() => Promise.resolve('# Second'))
+    const list = vi.fn().mockResolvedValue({ path: '', entries: [
+      { name: 'a.md', path: 'a.md', dir: false, size: 1 },
+      { name: 'b.md', path: 'b.md', dir: false, size: 1 },
+    ] })
+    const openA = { path: 'a.md', seq: 1 }
+    const { rerender } = render(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={read} download={vi.fn()} openPath={openA} />)
+    rerender(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={read} download={vi.fn()} openPath={{ path: 'b.md', seq: 2 }} />)
+    expect(await screen.findByRole('heading', { name: 'Second' })).toBeInTheDocument()
+    resolveFirst('# First')
+    await new Promise(r => setTimeout(r, 20))
+    expect(screen.getByTestId('files-path')).toHaveTextContent('workspace/b.md')
+    expect(screen.queryByRole('heading', { name: 'First' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Second' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Download b.md' })).toBeInTheDocument()
+  })
 })

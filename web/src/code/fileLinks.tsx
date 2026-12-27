@@ -8,24 +8,48 @@ import WorkspaceFileLink from './WorkspaceFileLink'
 
 const WORKSPACE_PREFIXES = ['/root/workspace/', '/sandbox/workspace/', 'workspace/', './']
 
+/** Removes a trailing line (and column) reference: `src/app.ts:12:4` → `src/app.ts`. */
+function stripLineRef(p: string): string {
+  return p.replace(/:\d+(:\d+)?$/, '')
+}
+
+/** Whether a workspace-relative path names a file worth opening (a document or known source type). */
+function openablePath(p: string): boolean {
+  if (!p || p.startsWith('/') || p.split('/').includes('..')) return false
+  const name = p.split('/').pop() || ''
+  if (!/^[^/]+\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(name) && !/^(Makefile|Dockerfile|README|LICENSE)$/.test(name)) return false
+  // A bare "name.ext" counts only for known document/source types (not "e.g." or "v1.2").
+  return p.includes('/') || /\.(md|markdown|txt)$/i.test(name) || !!languageFor(name)
+}
+
 /**
- * The workspace-relative file a chat link or inline code names, or null.
- * Accepts relative paths (`docs/x/requirements.md`, `src/app.ts`) and paths
- * under the container workspace; URLs, anchors and bare words are not files.
+ * The workspace-relative file inline code names, or null. Accepts relative
+ * paths (`docs/x/requirements.md`, `src/app.ts:12`) and paths under the
+ * container workspace; URLs, anchors and bare words are not files.
  */
 export function workspaceFileRef(raw: string): string | null {
   let p = raw.trim()
   if (!p || p.length > 300 || /\s/.test(p) || /^[a-z][a-z0-9+.-]*:/i.test(p) || p.startsWith('#') || p.startsWith('//')) return null
-  p = p.replace(/[#?].*$/, '').replace(/:\d+(:\d+)?$/, '')
+  p = stripLineRef(p.replace(/[#?].*$/, ''))
   for (const prefix of WORKSPACE_PREFIXES) {
     if (p.startsWith(prefix)) { p = p.slice(prefix.length); break }
   }
-  if (!p || p.startsWith('/') || p.split('/').includes('..')) return null
-  const name = p.split('/').pop() || ''
-  if (!/^[\w@.+-]+\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(name) && !/^(Makefile|Dockerfile|README|LICENSE)$/.test(name)) return null
-  // A bare "name.ext" counts only for known document/source types (not "e.g." or "v1.2").
-  if (!p.includes('/') && !/\.(md|markdown|txt)$/i.test(name) && !languageFor(name)) return null
-  return p
+  return /^[\w@.+/-]+$/.test(p) && openablePath(p) ? p : null
+}
+
+/**
+ * The workspace file a markdown link targets: the query and fragment are cut
+ * from the raw href first (so an encoded `%23` stays part of the name), the
+ * rest is decoded and resolved against the workspace, and a trailing line
+ * reference is dropped. `explicit` is true for `workspace:` links.
+ */
+export function linkedWorkspaceFile(href: string | undefined, workspace?: string): { path: string; explicit: boolean } | null {
+  const raw = href?.trim() ?? ''
+  if (!raw) return null
+  const path = workspaceFilePath(raw.split(/[?#]/)[0], workspace)
+  if (!path) return null
+  const file = stripLineRef(path)
+  return file ? { path: file, explicit: raw.startsWith(WORKSPACE_LINK_SCHEME) } : null
 }
 
 /** What agent messages can do with the workspace files they name. */
@@ -56,9 +80,9 @@ export function fileLinkComponents({ onOpenFile, download, workspace }: FileLink
   return {
     ...markdownComponents,
     a({ href, children, node: _node, ...props }) {
-      const path = workspaceFilePath(href, workspace)
-      const explicit = !!href && href.trim().startsWith(WORKSPACE_LINK_SCHEME)
-      if (path && onOpenFile && !isBinaryFileName(path) && (explicit || workspaceFileRef(path))) {
+      const linked = linkedWorkspaceFile(href, workspace)
+      const path = linked?.path
+      if (linked && path && onOpenFile && !isBinaryFileName(path) && (linked.explicit || openablePath(path))) {
         return (
           <a href={`#file:${path}`} onClick={e => { e.preventDefault(); onOpenFile(path) }} title={`Open ${path}`} data-file-link={path} {...props}>
             {children}

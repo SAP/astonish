@@ -137,6 +137,16 @@ describe('SandboxPanel', () => {
     expect(screen.queryByText('Container stopped')).toBeNull()
   })
 
+  it('a link into a closed panel reads the file once', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    const { readCodeFileContent } = await import('@/api/code')
+    vi.mocked(readCodeFileContent).mockClear()
+    render(<SandboxPanel {...base} running focus={{ tab: 'files', seq: 3, path: 'docs/c/requirements.md' }} />)
+    expect(await screen.findByTestId('file-markdown')).toHaveTextContent('Requirements')
+    await new Promise(r => setTimeout(r, 20))
+    expect(readCodeFileContent).toHaveBeenCalledTimes(1)
+  })
+
   it('a file link opens that file directly in the Files tab', async () => {
     fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
     const { rerender } = render(<SandboxPanel {...base} running />)

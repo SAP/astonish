@@ -983,3 +983,43 @@ func TestPlatformRegistryFailsClosedWithoutGlobalFallback(t *testing.T) {
 		t.Fatal("unexpected sandbox_sessions.json created in SQLite dataDir")
 	}
 }
+
+// A Code Cloud session never gets an untokened public subdomain alias: the
+// generic expose route refuses one, and a base domain an older version
+// stored is not turned back into a route by the container listing.
+func TestCodeSessionRefusesLegacyPublicPreviewAlias(t *testing.T) {
+	fix := newOwnershipFixture(t)
+	owner := withSandboxRegistry(fix.ownerReq, fix.registry)
+	ps := newMemCodeProjects()
+	if err := ps.EnsureStandaloneBinding(context.Background(), "chat-owner", "user-owner"); err != nil {
+		t.Fatal(err)
+	}
+	saved := codeProjectStoreOverride
+	codeProjectStoreOverride = ps
+	t.Cleanup(func() { codeProjectStoreOverride = saved })
+
+	const container = "astonish-session-owner"
+	rec := httptest.NewRecorder()
+	SandboxExposePortHandler(rec, portRouteRequest(owner, http.MethodPost, "/api/sandbox/containers/"+container+"/expose",
+		`{"port":3000,"base_domain":"studio.example.com"}`, map[string]string{"id": container}))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("public alias for a Code session: %d %s", rec.Code, rec.Body.String())
+	}
+	legacy := SubdomainHostname(container, 3000, "studio.example.com")
+	if _, ok := GetSubdomainRouter().LookupTarget(legacy); ok {
+		t.Fatal("legacy alias registered")
+	}
+
+	// The same request still works for a sandbox that is not a Code session.
+	codeProjectStoreOverride = newMemCodeProjects()
+	rec = httptest.NewRecorder()
+	SandboxExposePortHandler(rec, portRouteRequest(owner, http.MethodPost, "/api/sandbox/containers/"+container+"/expose",
+		`{"port":3000,"base_domain":"studio.example.com"}`, map[string]string{"id": container}))
+	t.Cleanup(func() { GetSubdomainRouter().UnregisterAllForContainer(container) })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("plain sandbox alias: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := GetSubdomainRouter().LookupTarget(legacy); !ok {
+		t.Fatal("plain sandbox alias not registered")
+	}
+}

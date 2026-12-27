@@ -1736,32 +1736,57 @@ button:not(:disabled),
   z-index: 1;
 }
 
-/* Code Cloud code/diff views: lezer classHighlighter tokens (codeHighlight.ts). */
+/* Code Cloud code/diff views: lezer classHighlighter tokens (codeHighlight.ts).
+   Dedicated syntax colors (not the brand/status tokens): each is at least
+   4.5:1 against the page and the tinted added/removed diff rows, in both
+   modes (11 px text). */
+.code-hl {
+  --hl-keyword: #b3261e;
+  --hl-string: #0a3069;
+  --hl-number: #0550ae;
+  --hl-comment: #57606a;
+  --hl-type: #8a3b00;
+  --hl-property: #0550ae;
+  --hl-definition: #6639ba;
+  --hl-link: #0a3069;
+  --hl-invalid: #b3261e;
+}
+html.dark .code-hl {
+  --hl-keyword: #ff7b72;
+  --hl-string: #a5d6ff;
+  --hl-number: #79c0ff;
+  --hl-comment: #9da7b3;
+  --hl-type: #ffa657;
+  --hl-property: #79c0ff;
+  --hl-definition: #d2a8ff;
+  --hl-link: #a5d6ff;
+  --hl-invalid: #ff7b72;
+}
 .code-hl .tok-keyword,
 .code-hl .tok-modifier,
 .code-hl .tok-operatorKeyword,
-.code-hl .tok-controlKeyword { color: var(--info); }
+.code-hl .tok-controlKeyword { color: var(--hl-keyword); }
 .code-hl .tok-string,
 .code-hl .tok-string2,
-.code-hl .tok-inserted { color: var(--success); }
+.code-hl .tok-inserted { color: var(--hl-string); }
 .code-hl .tok-number,
 .code-hl .tok-bool,
 .code-hl .tok-atom,
-.code-hl .tok-literal { color: var(--warning); }
+.code-hl .tok-literal { color: var(--hl-number); }
 .code-hl .tok-comment,
-.code-hl .tok-meta { color: var(--muted-foreground); font-style: italic; }
+.code-hl .tok-meta { color: var(--hl-comment); font-style: italic; }
 .code-hl .tok-typeName,
 .code-hl .tok-className,
-.code-hl .tok-namespace { color: var(--accent2); }
+.code-hl .tok-namespace { color: var(--hl-type); }
 .code-hl .tok-propertyName,
 .code-hl .tok-attributeName,
-.code-hl .tok-labelName { color: var(--primary); }
+.code-hl .tok-labelName { color: var(--hl-property); }
 .code-hl .tok-definition,
-.code-hl .tok-macroName { font-weight: 600; }
-.code-hl .tok-heading { color: var(--primary); font-weight: 600; }
+.code-hl .tok-macroName { color: var(--hl-definition); }
+.code-hl .tok-heading { color: var(--hl-definition); font-weight: 600; }
 .code-hl .tok-link,
-.code-hl .tok-url { color: var(--info); text-decoration: underline; }
+.code-hl .tok-url { color: var(--hl-link); text-decoration: underline; }
 .code-hl .tok-deleted,
-.code-hl .tok-invalid { color: var(--destructive); }
+.code-hl .tok-invalid { color: var(--hl-invalid); }
 .code-hl .tok-emphasis { font-style: italic; }
 .code-hl .tok-strong { font-weight: 600; }

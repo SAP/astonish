@@ -79,8 +79,9 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
   const [mounted, setMounted] = useState<Set<SandboxTabId>>(() => new Set([initial]))
 
   // The file the Files tab opens next (links from chat, cards and the board).
-  const [filesOpen, setFilesOpen] = useState<{ path: string; seq: number } | undefined>(
-    () => (focus?.tab === SandboxTab.Files && focus.path ? { path: focus.path, seq: focus.seq } : undefined))
+  // Only the focus effect below sets it, also for the focus the panel opens
+  // with, so a link into a closed panel reads the file once.
+  const [filesOpen, setFilesOpen] = useState<{ path: string; seq: number } | undefined>()
 
   const select = (id: SandboxTabId) => {
     setTab(id)

@@ -69,12 +69,13 @@ func uiGatesStage(h *harness) error {
 
 	step = "ui-gates-doc-link-opens-file"
 	// The card's document chip opens the document itself in the Files tab,
-	// rendered as markdown (not the file list, not plain text).
+	// rendered as markdown (not the file list, not plain text): the PO's
+	// requirements.md ("# Requirements" + the request).
 	chip := `(()=>{const b=[...document.querySelectorAll('[data-testid="session-gates"] [data-testid="process-gate-card"] button')].find(x=>x.title&&x.title.endsWith('requirements.md'));if(!b||b.disabled)return '';b.click();return 'ok'})()`
 	if _, err := waitJS(page, 30*time.Second, chip); err != nil {
 		return h.fail(step, err)
 	}
-	opened := `(()=>{const p=document.querySelector('[data-testid="files-path"]');const m=document.querySelector('[data-testid="file-markdown"]');const t=[...document.querySelectorAll('[role="tab"]')].find(x=>x.textContent.trim().startsWith('Files'));return p&&p.textContent.endsWith('requirements.md')&&m&&m.querySelector('h1,h2,p')&&t&&t.getAttribute('aria-selected')==='true'?'ok':''})()`
+	opened := `(()=>{const p=document.querySelector('[data-testid="files-path"]');const m=document.querySelector('[data-testid="file-markdown"]');const t=[...document.querySelectorAll('[role="tab"]')].find(x=>x.textContent.trim().startsWith('Files'));return p&&p.textContent.endsWith('requirements.md')&&m&&m.querySelector('h1')&&m.querySelector('h1').textContent.includes('Requirements')&&m.innerText.includes('Add a contact page')&&t&&t.getAttribute('aria-selected')==='true'?'ok':''})()`
 	if _, err := waitJS(page, 60*time.Second, opened); err != nil {
 		return h.fail(step, err)
 	}

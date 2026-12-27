@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, Download, File, FileArchive, FileText, Folder, Loader2, RefreshCw } from 'lucide-react'
 
 import { downloadCodeFile, listCodeFiles, readCodeFileContent, type CodeFileEntry, type CodeFileListing } from '@/api/code'
@@ -78,10 +78,19 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
     if (visible) void load(dir)
   }, [visible, dir, load, refreshSignal])
 
+  // Every read gets a number; only the latest may update the view, so a slow
+  // read of an earlier file never shows its content under the current one.
+  const readSeq = useRef(0)
+  const closeFile = useCallback(() => {
+    readSeq.current++
+    setOpen(null)
+    setContentLoading(false)
+  }, [])
+
   const openFile = useCallback(async (entry: CodeFileEntry) => {
     if (entry.dir) {
+      closeFile()
       setDir(entry.path)
-      setOpen(null)
       return
     }
     setDownloadError(null)
@@ -90,6 +99,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
       void save(entry)
       return
     }
+    const seq = ++readSeq.current
     setOpen(entry)
     setBinary(false)
     setContent('')
@@ -97,17 +107,19 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
     setContentError(null)
     try {
       const file = await read(sessionId, entry.path)
+      if (seq !== readSeq.current) return
       setContent(typeof file === 'string' ? file : file.content)
       setTruncated(typeof file === 'string' ? false : file.truncated)
     } catch (err) {
+      if (seq !== readSeq.current) return
       setContent('')
       setTruncated(false)
       if (notText(err)) setBinary(true)
       else setContentError(err instanceof Error ? err.message : String(err))
     } finally {
-      setContentLoading(false)
+      if (seq === readSeq.current) setContentLoading(false)
     }
-  }, [sessionId, read, save])
+  }, [sessionId, read, save, closeFile])
 
   // Links elsewhere (chat, approval cards, the Process board) open a file directly.
   useEffect(() => {
@@ -118,7 +130,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
   }, [openPath?.seq, openPath?.path]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const up = () => {
-    setOpen(null)
+    closeFile()
     setDir(d => d.split('/').slice(0, -1).join('/'))
   }
 
@@ -126,7 +138,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         {(dir || open) && (
-          <button type="button" onClick={() => (open ? setOpen(null) : up())} aria-label="Back"
+          <button type="button" onClick={() => (open ? closeFile() : up())} aria-label="Back"
             className="rounded-md p-1 text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground">
             <ChevronLeft className="size-3.5" aria-hidden />
           </button>

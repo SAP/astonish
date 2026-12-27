@@ -31,6 +31,7 @@ vi.mock('@/api/bots', async (orig) => ({
   listBotRoutines: vi.fn().mockResolvedValue([]),
   listBotFiles: vi.fn().mockResolvedValue({ path: '', entries: [] }),
   readBotFile: vi.fn().mockRejectedValue(new Error('not found')),
+  readBotFileContent: vi.fn().mockRejectedValue(new Error('not found')),
 }))
 
 import BotWorkspace from '../BotWorkspace'

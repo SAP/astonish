@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { parseUnifiedDiff } from '../gitDiffParse'
+import { diffFileNeedsRaw, parseUnifiedDiff, unquoteGitPath } from '../gitDiffParse'
 import GitDiffView from '../GitDiffView'
 import { highlightLines, languageFor } from '../codeHighlight'
-import { fileLinkComponents, workspaceFileRef } from '../fileLinks'
+import { fileLinkComponents, linkedWorkspaceFile, workspaceFileRef } from '../fileLinks'
 import ReactMarkdown from 'react-markdown'
 
 const DIFF = `diff --git a/src/app.ts b/src/app.ts
@@ -47,6 +47,32 @@ describe('parseUnifiedDiff', () => {
   })
 })
 
+describe('parseUnifiedDiff edge cases', () => {
+  it('keeps mode-only changes and their mode metadata', () => {
+    const d = parseUnifiedDiff('diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n')
+    expect(d.files).toHaveLength(1)
+    expect(d.files[0]).toMatchObject({ path: 'run.sh', oldMode: '100644', newMode: '100755', hunks: [] })
+    expect(diffFileNeedsRaw(d.files[0])).toBe(false)
+  })
+
+  it('reads paths with spaces and C-quoted paths', () => {
+    const spaced = parseUnifiedDiff('diff --git a/my file.txt b/my file.txt\nold mode 100644\nnew mode 100755\n')
+    expect(spaced.files[0].path).toBe('my file.txt')
+    const bin = parseUnifiedDiff('diff --git a/assets/big logo.png b/assets/big logo.png\nindex 1..2 100644\nBinary files a/assets/big logo.png and b/assets/big logo.png differ\n')
+    expect(bin.files[0]).toMatchObject({ path: 'assets/big logo.png', binary: true })
+    const quoted = parseUnifiedDiff('diff --git "a/caf\\303\\251 x.txt" "b/caf\\303\\251 x.txt"\n--- "a/caf\\303\\251 x.txt"\n+++ "b/caf\\303\\251 x.txt"\n@@ -1 +1 @@\n-a\n+b\n')
+    expect(quoted.files[0].path).toBe('café x.txt')
+    expect(unquoteGitPath('"tab\\there"')).toBe('tab\there')
+  })
+
+  it('falls back to the raw patch when the header cannot be parsed', () => {
+    const d = parseUnifiedDiff('diff --git weird-header\nsomething git printed\n')
+    expect(d.files[0].unparsed).toBe(true)
+    expect(diffFileNeedsRaw(d.files[0])).toBe(true)
+    expect(d.files[0].raw).toEqual(['diff --git weird-header', 'something git printed'])
+  })
+})
+
 describe('GitDiffView', () => {
   it('renders each file with counts, gutters and colored rows', async () => {
     render(<GitDiffView diff={DIFF} />)
@@ -67,6 +93,24 @@ describe('GitDiffView', () => {
   it('highlights code by the file language', async () => {
     render(<GitDiffView diff={DIFF} />)
     await waitFor(() => expect(screen.getAllByTestId('git-diff-file')[0].querySelector('.tok-keyword')).not.toBeNull())
+  })
+
+  it('shows a mode change and a raw fallback', () => {
+    const { unmount } = render(<GitDiffView diff={'diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n'} />)
+    expect(screen.getByTestId('git-diff-mode')).toHaveTextContent('mode 100644 → 100755')
+    expect(screen.getByTestId('git-diff-file')).toHaveTextContent('File mode changed; no content changes')
+    unmount()
+    render(<GitDiffView diff={'diff --git weird-header\nsomething git printed\n'} />)
+    expect(screen.getByTestId('git-diff-raw')).toHaveTextContent('something git printed')
+  })
+
+  it('highlights old and new sides separately', async () => {
+    // Removing a comment opener must not make the added code look commented out.
+    const diff = 'diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -1,2 +1,2 @@\n-/* old\n+const x = 1\n const y = 2\n'
+    render(<GitDiffView diff={diff} />)
+    const added = screen.getAllByTestId('git-diff-file')[0].querySelector('tr[data-diff="add"]')!
+    await waitFor(() => expect(added.querySelector('.tok-keyword')).not.toBeNull())
+    expect(added.querySelector('.tok-comment')).toBeNull()
   })
 
   it('shows a non-diff text (an error) as is', () => {
@@ -96,6 +140,21 @@ describe('workspace file links', () => {
     for (const bad of ['https://example.com/a.md', 'e.g.', 'v1.2', '/etc/passwd', '../x.md', 'two words.md', '#anchor', 'npm']) {
       expect(workspaceFileRef(bad)).toBeNull()
     }
+  })
+
+  it('resolves markdown link targets like inline paths', () => {
+    expect(linkedWorkspaceFile('src/app.ts:12')).toEqual({ path: 'src/app.ts', explicit: false })
+    expect(linkedWorkspaceFile('docs/req.md#acceptance-criteria')).toEqual({ path: 'docs/req.md', explicit: false })
+    expect(linkedWorkspaceFile('docs/a%23b.md')).toEqual({ path: 'docs/a#b.md', explicit: false })
+    expect(linkedWorkspaceFile('workspace:outputs/r.md?x=1')).toEqual({ path: 'outputs/r.md', explicit: true })
+    expect(linkedWorkspaceFile('https://example.com/a.md')).toBeNull()
+  })
+
+  it('a link with a line reference opens the file without it', async () => {
+    const open = vi.fn()
+    render(<ReactMarkdown components={fileLinkComponents({ onOpenFile: open })}>{'See [app](src/app.ts:12).'}</ReactMarkdown>)
+    await userEvent.click(screen.getByText('app'))
+    expect(open).toHaveBeenCalledWith('src/app.ts')
   })
 
   it('makes links and inline paths open the file', async () => {

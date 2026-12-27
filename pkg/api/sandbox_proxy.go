@@ -655,6 +655,22 @@ func (sr *SubdomainRouter) UnregisterHost(hostname string) {
 	}
 }
 
+// UnregisterUntokenedForContainer removes the container's hostname mappings
+// that are not token-gated (legacy public routes), returning how many.
+func (sr *SubdomainRouter) UnregisterUntokenedForContainer(containerName string) int {
+	sr.mu.Lock()
+	defer sr.mu.Unlock()
+	n := 0
+	for host, target := range sr.hostMap {
+		if target.containerName == containerName && !target.requireToken {
+			delete(sr.hostMap, host)
+			n++
+			slog.Info("unregistered subdomain route", "component", "sandbox-proxy", "hostname", host)
+		}
+	}
+	return n
+}
+
 // UnregisterAllForContainer removes all hostname mappings for a container.
 func (sr *SubdomainRouter) UnregisterAllForContainer(containerName string) int {
 	sr.mu.Lock()

@@ -258,10 +258,15 @@ export async function listBotFiles(id: string, path = ''): Promise<CodeFileListi
 
 /** Reads a Bot workspace file as text. */
 export async function readBotFile(id: string, path: string): Promise<string> {
+  return (await readBotFileContent(id, path)).content
+}
+
+/** Reads a Bot workspace file as text; `truncated` when only its start was sent. */
+export async function readBotFileContent(id: string, path: string): Promise<{ content: string; truncated: boolean }> {
   const query = new URLSearchParams({ path }).toString()
   const response = await teamFetch(`${botPath(id, '/files/content')}?${query}`)
   if (!response.ok) throw await errorFrom(response)
-  return response.text()
+  return { content: await response.text(), truncated: response.headers.get('X-Astonish-Truncated') === '1' }
 }
 
 /** Downloads a Bot workspace file (any type) and saves it in the browser. */

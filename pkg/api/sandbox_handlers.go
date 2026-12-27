@@ -376,7 +376,14 @@ func SandboxContainerListHandler(w http.ResponseWriter, r *http.Request) {
 					hostPorts[portStr] = hp
 				}
 
-				// Auto-recover subdomain routes only for a container this caller owns.
+				// Auto-recover subdomain routes only for a container this caller
+				// owns, and never for a Code Cloud session: its previews are
+				// token-gated, and a base domain stored by an older version is
+				// a stale untokened alias (retired here).
+				if e.BaseDomain != "" && codeBinding(r, e.SessionID) != nil {
+					retireLegacyCodePreviewRoutes(sessRegistry, e.ContainerName)
+					e.BaseDomain = ""
+				}
 				if e.BaseDomain != "" {
 					hostname := SubdomainHostname(e.ContainerName, port, e.BaseDomain)
 					if _, _, _, ok := sr.Lookup(hostname); !ok && status == "running" {
@@ -876,6 +883,12 @@ func SandboxExposePortHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := sess.SessionID
+	// Code Cloud sessions only get token-gated previews (GET
+	// …/code/sessions/{id}/ports), never an untokened public alias.
+	if req.BaseDomain != "" && codeBinding(r, sessionID) != nil {
+		respondError(w, http.StatusConflict, "Code Cloud sessions publish previews through the session's Preview tab; public subdomain routes are not available")
+		return
+	}
 
 	added, err := sessRegistry.ExposePort(containerName, req.Port)
 	if err != nil {
@@ -893,7 +906,7 @@ func SandboxExposePortHandler(w http.ResponseWriter, r *http.Request) {
 		slog.Error("failed to start port listener", "component", "sandbox-proxy", "container", containerName, "port", req.Port, "error", proxyErr)
 	}
 
-	// Register subdomain proxy route if base_domain was provided
+	// Register subdomain proxy route if base_domain was provided.
 	var proxyHost string
 	if req.BaseDomain != "" {
 		// Persist the base domain so it can be recovered after daemon restart

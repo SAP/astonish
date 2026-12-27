@@ -42,7 +42,19 @@ export function workspaceFilePath(href: string | undefined, workspace = '/root/w
   return p
 }
 
-/** react-markdown URL transform that keeps workspace: links (others: default). */
+/**
+ * A relative file reference with a line number (`main.go:12`, `src/a.ts:3:1`):
+ * looks like a URL scheme to URL sanitizers, but is not one. Narrow on
+ * purpose: a bare path of word characters ending in `.ext:line[:col]`.
+ */
+const FILE_LINE_HREF_RE = /^(?:\.\/)?[\w@.+-]+(?:\/[\w@.+-]+)*\.[A-Za-z][A-Za-z0-9]{0,9}:\d+(?::\d+)?$/
+
+export function isFileLineHref(url: string): boolean {
+  return FILE_LINE_HREF_RE.test(url.trim())
+}
+
+/** react-markdown URL transform that keeps workspace: and file:line links (others: default). */
 export function keepWorkspaceLinks(url: string, fallback: (url: string) => string): string {
-  return url.trim().startsWith(WORKSPACE_LINK_SCHEME) ? url : fallback(url)
+  const u = url.trim()
+  return u.startsWith(WORKSPACE_LINK_SCHEME) || isFileLineHref(u) ? url : fallback(url)
 }

@@ -10,6 +10,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -298,6 +299,73 @@ func sandboxRegistryFromRequest(r *http.Request) *sandbox.SessionRegistry {
 	}
 	reg, _ := r.Context().Value(sandboxRegistryKey{}).(*sandbox.SessionRegistry)
 	return reg
+}
+
+// errSandboxKindUnknown: the sandbox's chat session could not be classified
+// (lookup failed or the row is gone).
+var errSandboxKindUnknown = errors.New("cannot tell whether this sandbox belongs to a Code Cloud session")
+
+// sandboxIsCodeCloud reports whether a sandbox session belongs to a Code
+// Cloud session (standalone or project), from authoritative records: the
+// chat session's app name, or a Code session binding. It fails closed with
+// errSandboxKindUnknown when neither can be read. Server-derived sandboxes
+// (team templates, app MCP, slides PDF) are never Code sessions.
+func sandboxIsCodeCloud(r *http.Request, sess *store.SandboxSession) (bool, error) {
+	if sess == nil {
+		return false, errSandboxKindUnknown
+	}
+	if _, synthetic := syntheticSandboxVisible(r, sess.SessionID); synthetic {
+		return false, nil
+	}
+	chatID := sess.ChatSessionID
+	if chatID == "" {
+		chatID = sess.SessionID
+	}
+	if ps := codeProjectStore(r); ps != nil {
+		b, err := ps.GetBinding(r.Context(), chatID)
+		if err != nil {
+			return false, fmt.Errorf("%w: %v", errSandboxKindUnknown, err)
+		}
+		if b != nil {
+			return true, nil
+		}
+	}
+	meta, err := chatSessionMetaErr(r, chatID)
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", errSandboxKindUnknown, err)
+	}
+	if meta == nil {
+		return false, errSandboxKindUnknown
+	}
+	return IsCodeCloudApp(meta.AppName), nil
+}
+
+// chatSessionMetaErr is chatSessionMeta with lookup errors reported
+// (nil, nil: no such session).
+func chatSessionMetaErr(r *http.Request, sessionID string) (*store.SessionMeta, error) {
+	if r == nil || sessionID == "" {
+		return nil, nil
+	}
+	if fn, ok := r.Context().Value(sandboxAccessMetaKey{}).(func(context.Context, string) (*store.SessionMeta, error)); ok && fn != nil {
+		return fn(r.Context(), sessionID)
+	}
+	svc := store.FromRequest(r)
+	if svc == nil {
+		return nil, errors.New("no session store")
+	}
+	for _, ss := range []store.SessionStore{svc.PersonalSessions, svc.Sessions} {
+		if ss == nil {
+			continue
+		}
+		meta, err := ss.GetSessionMeta(r.Context(), sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if meta != nil {
+			return meta, nil
+		}
+	}
+	return nil, nil
 }
 
 func chatSessionMeta(r *http.Request, sessionID string) *store.SessionMeta {

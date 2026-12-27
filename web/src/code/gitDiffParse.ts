@@ -55,7 +55,11 @@ export function unquoteGitPath(p: string): string {
   for (let i = 0; i < body.length; i++) {
     const ch = body[i]
     if (ch !== '\\') {
-      bytes.push(...new TextEncoder().encode(ch))
+      // Literal characters by code point (a non-BMP character is two UTF-16 units).
+      const cp = body.codePointAt(i)!
+      const lit = String.fromCodePoint(cp)
+      bytes.push(...new TextEncoder().encode(lit))
+      i += lit.length - 1
       continue
     }
     const next = body[i + 1] ?? ''

@@ -380,8 +380,7 @@ func SandboxContainerListHandler(w http.ResponseWriter, r *http.Request) {
 				// owns, and never for a Code Cloud session: its previews are
 				// token-gated, and a base domain stored by an older version is
 				// a stale untokened alias (retired here).
-				if e.BaseDomain != "" && codeBinding(r, e.SessionID) != nil {
-					retireLegacyCodePreviewRoutes(sessRegistry, e.ContainerName)
+				if e.BaseDomain != "" && !restorableSubdomainRoute(r, sessRegistry, e.SessionID, e.ContainerName) {
 					e.BaseDomain = ""
 				}
 				if e.BaseDomain != "" {
@@ -885,9 +884,16 @@ func SandboxExposePortHandler(w http.ResponseWriter, r *http.Request) {
 	sessionID := sess.SessionID
 	// Code Cloud sessions only get token-gated previews (GET
 	// …/code/sessions/{id}/ports), never an untokened public alias.
-	if req.BaseDomain != "" && codeBinding(r, sessionID) != nil {
-		respondError(w, http.StatusConflict, "Code Cloud sessions publish previews through the session's Preview tab; public subdomain routes are not available")
-		return
+	if req.BaseDomain != "" {
+		code, kindErr := sandboxIsCodeCloud(r, sess)
+		if kindErr != nil {
+			respondError(w, http.StatusServiceUnavailable, "cannot publish a subdomain route: "+kindErr.Error())
+			return
+		}
+		if code {
+			respondError(w, http.StatusConflict, "Code Cloud sessions publish previews through the session's Preview tab; public subdomain routes are not available")
+			return
+		}
 	}
 
 	added, err := sessRegistry.ExposePort(containerName, req.Port)
@@ -1291,4 +1297,23 @@ func sandboxOpenShellHealth(appCfg *config.AppConfig) *sandbox.BackendHealth {
 		}
 	}
 	return health
+}
+
+// restorableSubdomainRoute reports whether the listing may re-register the
+// stored untokened subdomain route of a sandbox. Code Cloud sessions (with or
+// without a project) never get one: their old aliases are retired instead.
+// A sandbox that cannot be classified gets none either (fail closed).
+func restorableSubdomainRoute(r *http.Request, reg *sandbox.SessionRegistry, sessionID, container string) bool {
+	rec, _ := lookupSandboxSession(reg, sessionID)
+	if rec == nil {
+		rec = &store.SandboxSession{SessionID: sessionID}
+	}
+	code, err := sandboxIsCodeCloud(r, rec)
+	if code {
+		retireLegacyCodePreviewRoutes(reg, container)
+	}
+	if err != nil {
+		slog.Warn("sandbox listing: not restoring a subdomain route", "session", sessionID, "error", err)
+	}
+	return !code && err == nil
 }

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
+import type { CodeFileListing } from '@/api/code'
 import FilesPane from '../FilesPane'
 
 const listing = {
@@ -95,5 +96,22 @@ describe('FilesPane', () => {
     expect(screen.queryByRole('heading', { name: 'First' })).toBeNull()
     expect(screen.getByRole('heading', { name: 'Second' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Download b.md' })).toBeInTheDocument()
+  })
+
+  it('Back after a direct link shows the parent folder, not a slower root listing', async () => {
+    let resolveRoot: (v: CodeFileListing) => void = () => {}
+    const list = vi.fn((_: string, path: string): Promise<CodeFileListing> => (path === ''
+      ? new Promise<CodeFileListing>(r => { resolveRoot = r })
+      : Promise.resolve({ path, entries: [{ name: 'req.md', path: 'docs/c/req.md', dir: false, size: 1 }, { name: 'ux.md', path: 'docs/c/ux.md', dir: false, size: 1 }] })))
+    const read = vi.fn().mockResolvedValue('# Req')
+    const { rerender } = render(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={read} download={vi.fn()} />)
+    rerender(<FilesPane sessionId="s1" visible refreshSignal={0} list={list} read={read} download={vi.fn()} openPath={{ path: 'docs/c/req.md', seq: 1 }} />)
+    expect(await screen.findByRole('heading', { name: 'Req' })).toBeInTheDocument()
+    resolveRoot({ path: '', entries: [{ name: 'root-only.txt', path: 'root-only.txt', dir: false, size: 1 }] })
+    await new Promise(r => setTimeout(r, 20))
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByTestId('files-path')).toHaveTextContent('workspace/docs/c')
+    expect(await screen.findByText('ux.md')).toBeInTheDocument()
+    expect(screen.queryByText('root-only.txt')).toBeNull()
   })
 })

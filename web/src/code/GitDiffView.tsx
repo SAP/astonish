@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, FileDiff } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import { CodeSpans } from './CodeSpans'
-import { highlightLines, plainLines, type CodeLine } from './codeHighlight'
+import { HIGHLIGHT_MAX_CHARS, highlightLines, plainLines, type CodeLine } from './codeHighlight'
 import { diffFileNeedsRaw, parseUnifiedDiff, type DiffFile, type DiffHunk } from './gitDiffParse'
 
 export interface GitDiffViewProps {
@@ -20,7 +20,7 @@ const STATUS_LABEL: Record<DiffFile['status'], string> = { modified: 'modified',
  * hunk, so a removed comment opener never makes new code look commented out
  * and no parser state crosses the lines omitted between hunks.
  */
-async function highlightHunk(hunk: DiffHunk, path: string): Promise<CodeLine[]> {
+async function highlightHunk(hunk: DiffHunk, oldPath: string, newPath: string): Promise<CodeLine[]> {
   const oldIdx: number[] = []
   const newIdx: number[] = []
   hunk.rows.forEach((r, i) => {
@@ -28,8 +28,8 @@ async function highlightHunk(hunk: DiffHunk, path: string): Promise<CodeLine[]> 
     if (r.kind !== 'del' && r.kind !== 'note') newIdx.push(i)
   })
   const [oldLines, newLines] = await Promise.all([
-    highlightLines(oldIdx.map(i => hunk.rows[i].text).join('\n'), path),
-    highlightLines(newIdx.map(i => hunk.rows[i].text).join('\n'), path),
+    highlightLines(oldIdx.map(i => hunk.rows[i].text).join('\n'), oldPath),
+    highlightLines(newIdx.map(i => hunk.rows[i].text).join('\n'), newPath),
   ])
   const out: CodeLine[] = hunk.rows.map(r => plainLines(r.text)[0] ?? [])
   oldIdx.forEach((rowIdx, k) => { if (hunk.rows[rowIdx].kind === 'del') out[rowIdx] = oldLines[k] ?? out[rowIdx] })
@@ -37,14 +37,28 @@ async function highlightHunk(hunk: DiffHunk, path: string): Promise<CodeLine[]> 
   return out
 }
 
-/** Per-hunk highlighted lines (plain text until the language loads). */
+/** The path whose language highlights a side ('' when that side does not exist). */
+function sidePath(p: string, fallback: string): string {
+  return p && p !== '/dev/null' ? p : fallback
+}
+
+/**
+ * Per-hunk highlighted lines (plain text until the language loads). The old
+ * side uses the old path's language and the new side the new path's (a
+ * rename can change the extension). Large diffs stay plain: the whole file's
+ * changed text is bounded, not each hunk.
+ */
 function useHunkHighlights(file: DiffFile): CodeLine[][] {
   const plain = useMemo(() => file.hunks.map(h => h.rows.map(r => plainLines(r.text)[0] ?? [])), [file])
   const [lines, setLines] = useState<CodeLine[][]>(plain)
   useEffect(() => {
     let live = true
     setLines(plain)
-    void Promise.all(file.hunks.map(h => highlightHunk(h, file.path))).then(l => { if (live) setLines(l) })
+    const total = file.hunks.reduce((n, h) => n + h.rows.reduce((m, r) => m + r.text.length + 1, 0), 0)
+    if (total > HIGHLIGHT_MAX_CHARS) return () => { live = false }
+    const oldPath = sidePath(file.oldPath, file.path)
+    const newPath = sidePath(file.newPath, file.path)
+    void Promise.all(file.hunks.map(h => highlightHunk(h, oldPath, newPath))).then(l => { if (live) setLines(l) })
     return () => { live = false }
   }, [file, plain])
   return lines

@@ -61,16 +61,22 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
     }
   }, [sessionId, download])
 
+  // Directory listings follow the same latest-request rule as file reads:
+  // a slower listing of an earlier folder never replaces the current one.
+  const listSeq = useRef(0)
   const load = useCallback(async (path: string) => {
+    const seq = ++listSeq.current
     setLoading(true)
     try {
       const listing = await list(sessionId, path)
+      if (seq !== listSeq.current) return
       setEntries(listing.entries)
       setError(null)
     } catch (err) {
+      if (seq !== listSeq.current) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (seq === listSeq.current) setLoading(false)
     }
   }, [sessionId, list])
 

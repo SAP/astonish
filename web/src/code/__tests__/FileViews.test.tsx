@@ -6,7 +6,8 @@ import { diffFileNeedsRaw, parseUnifiedDiff, unquoteGitPath } from '../gitDiffPa
 import GitDiffView from '../GitDiffView'
 import { highlightLines, languageFor } from '../codeHighlight'
 import { fileLinkComponents, linkedWorkspaceFile, workspaceFileRef } from '../fileLinks'
-import ReactMarkdown from 'react-markdown'
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
+import { isFileLineHref, keepWorkspaceLinks } from '../fileKinds'
 
 const DIFF = `diff --git a/src/app.ts b/src/app.ts
 index 1111111..2222222 100644
@@ -63,6 +64,7 @@ describe('parseUnifiedDiff edge cases', () => {
     const quoted = parseUnifiedDiff('diff --git "a/caf\\303\\251 x.txt" "b/caf\\303\\251 x.txt"\n--- "a/caf\\303\\251 x.txt"\n+++ "b/caf\\303\\251 x.txt"\n@@ -1 +1 @@\n-a\n+b\n')
     expect(quoted.files[0].path).toBe('café x.txt')
     expect(unquoteGitPath('"tab\\there"')).toBe('tab\there')
+    expect(unquoteGitPath('"emoji 😀 \\303\\251.txt"')).toBe('emoji 😀 é.txt')
   })
 
   it('falls back to the raw patch when the header cannot be parsed', () => {
@@ -102,6 +104,14 @@ describe('GitDiffView', () => {
     unmount()
     render(<GitDiffView diff={'diff --git weird-header\nsomething git printed\n'} />)
     expect(screen.getByTestId('git-diff-raw')).toHaveTextContent('something git printed')
+  })
+
+  it('a rename across languages highlights each side with its own language', async () => {
+    const diff = 'diff --git a/conf.txt b/conf.ts\nsimilarity index 80%\nrename from conf.txt\nrename to conf.ts\n--- a/conf.txt\n+++ b/conf.ts\n@@ -1 +1 @@\n-const a = 1\n+const a = 2\n'
+    render(<GitDiffView diff={diff} />)
+    const file = screen.getAllByTestId('git-diff-file')[0]
+    await waitFor(() => expect(file.querySelector('tr[data-diff="add"] .tok-keyword')).not.toBeNull())
+    expect(file.querySelector('tr[data-diff="del"] .tok-keyword')).toBeNull()
   })
 
   it('highlights old and new sides separately', async () => {
@@ -148,6 +158,10 @@ describe('workspace file links', () => {
     expect(linkedWorkspaceFile('docs/a%23b.md')).toEqual({ path: 'docs/a#b.md', explicit: false })
     expect(linkedWorkspaceFile('workspace:outputs/r.md?x=1')).toEqual({ path: 'outputs/r.md', explicit: true })
     expect(linkedWorkspaceFile('https://example.com/a.md')).toBeNull()
+    expect(linkedWorkspaceFile('main.go:12')).toEqual({ path: 'main.go', explicit: false })
+    expect(linkedWorkspaceFile('src/a.ts:3:1')).toEqual({ path: 'src/a.ts', explicit: false })
+    expect(linkedWorkspaceFile('workspace:outputs/report.md%3A12')).toEqual({ path: 'outputs/report.md:12', explicit: true })
+    expect(linkedWorkspaceFile('https://example.com:8080')).toBeNull()
   })
 
   it('a link with a line reference opens the file without it', async () => {
@@ -155,6 +169,18 @@ describe('workspace file links', () => {
     render(<ReactMarkdown components={fileLinkComponents({ onOpenFile: open })}>{'See [app](src/app.ts:12).'}</ReactMarkdown>)
     await userEvent.click(screen.getByText('app'))
     expect(open).toHaveBeenCalledWith('src/app.ts')
+  })
+
+  it('a root-level file:line link survives URL sanitizing and opens the file', async () => {
+    const open = vi.fn()
+    render(<ReactMarkdown components={fileLinkComponents({ onOpenFile: open })} urlTransform={u => keepWorkspaceLinks(u, defaultUrlTransform)}>
+      {'See [main](main.go:12) and [bad](javascript:alert(1)).'}
+    </ReactMarkdown>)
+    await userEvent.click(screen.getByText('main'))
+    expect(open).toHaveBeenCalledWith('main.go')
+    expect(screen.getByText('bad').getAttribute('href') ?? '').not.toContain('javascript')
+    expect(isFileLineHref('main.go:12')).toBe(true)
+    for (const u of ['javascript:alert(1)', 'mailto:a@b.c', 'https://x.io:443', 'data:text/html,1']) expect(isFileLineHref(u)).toBe(false)
   })
 
   it('makes links and inline paths open the file', async () => {

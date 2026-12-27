@@ -13,6 +13,14 @@ function stripLineRef(p: string): string {
   return p.replace(/:\d+(:\d+)?$/, '')
 }
 
+/** `name.ext:12[:4]` at the end of an href: a file with a line reference. */
+const FILE_LINE_RE = /(\.[A-Za-z][A-Za-z0-9]{0,9}):\d+(?::\d+)?$/
+
+/** Removes a line reference that follows a file extension (only a literal colon). */
+export function stripFileLineRef(href: string): string {
+  return href.replace(FILE_LINE_RE, '$1')
+}
+
 /** Whether a workspace-relative path names a file worth opening (a document or known source type). */
 function openablePath(p: string): boolean {
   if (!p || p.startsWith('/') || p.split('/').includes('..')) return false
@@ -46,10 +54,11 @@ export function workspaceFileRef(raw: string): string | null {
 export function linkedWorkspaceFile(href: string | undefined, workspace?: string): { path: string; explicit: boolean } | null {
   const raw = href?.trim() ?? ''
   if (!raw) return null
-  const path = workspaceFilePath(raw.split(/[?#]/)[0], workspace)
-  if (!path) return null
-  const file = stripLineRef(path)
-  return file ? { path: file, explicit: raw.startsWith(WORKSPACE_LINK_SCHEME) } : null
+  // The line reference is cut from the raw (still encoded) href, before the
+  // scheme check: `main.go:12` is a file and line, not a "main.go:" URL, and
+  // an encoded literal colon (`report.md%3A12`) stays part of the name.
+  const path = workspaceFilePath(stripFileLineRef(raw.split(/[?#]/)[0]), workspace)
+  return path ? { path, explicit: raw.startsWith(WORKSPACE_LINK_SCHEME) } : null
 }
 
 /** What agent messages can do with the workspace files they name. */

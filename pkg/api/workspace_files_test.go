@@ -123,10 +123,8 @@ func TestWorkspaceFileDownload(t *testing.T) {
 	if w.Header().Get("Content-Type") != "application/octet-stream" || w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Content-Length") != strconv.Itoa(len(zipBytes)) {
 		t.Fatalf("headers %v", w.Header())
 	}
-	for _, want := range []string{"realpath -e", "'/root/workspace/outputs/report final.zip'", `exec 3< "$P"`, `readlink -e "/proc/$$/fd/3"`, `exec head -c "$S" <&3`} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("script %q missing %q", script, want)
-		}
+	if script != "outputs/report final.zip" {
+		t.Fatalf("download command path argument = %q", script)
 	}
 	// A missing file (or one outside the workspace) is a 404.
 	for _, code := range []int{3, 4} {
@@ -194,7 +192,7 @@ func TestWorkspaceFileDownloadMissingWaitsForExit(t *testing.T) {
 		return &lateExitStream{code: 4, delay: 50 * time.Millisecond, closed: make(chan struct{})}, nil
 	}
 	w := httptest.NewRecorder()
-	codeStreamWorkspaceFile(context.Background(), w, backend, "s", "/root/workspace", "/root/workspace/gone", "gone")
+	codeStreamWorkspaceFile(context.Background(), w, backend, "s", "/root/workspace", "gone")
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("missing file: %d %s, want 404", w.Code, w.Body.String())
 	}
@@ -202,36 +200,55 @@ func TestWorkspaceFileDownloadMissingWaitsForExit(t *testing.T) {
 		return newFileStream("not-a-size", 0), nil
 	}
 	w = httptest.NewRecorder()
-	codeStreamWorkspaceFile(context.Background(), w, backend, "s", "/root/workspace", "/root/workspace/x", "x")
+	codeStreamWorkspaceFile(context.Background(), w, backend, "s", "/root/workspace", "x")
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("malformed framing: %d, want 502", w.Code)
 	}
 }
 
-// TestCodeDownloadScriptConfinesOpenedFile runs the real download script:
-// a regular file streams with its size line; a file that is a symlink out of
-// the workspace by the time it is opened is refused on the opened
-// descriptor (exit 3), even when the path check before it passed.
-func TestCodeDownloadScriptConfinesOpenedFile(t *testing.T) {
-	if _, err := os.Stat("/proc/self/fd"); err != nil {
-		t.Skip("needs /proc (Linux), as in the Bot's container")
-	}
-	if err := exec.Command("realpath", "-e", "/").Run(); err != nil {
-		t.Skip("realpath -e is not available")
+// TestCodeDownloadConfinedOpen runs the real download program: a regular
+// file streams with its size line; a symlink anywhere on the path (file or
+// folder, even one pointing back inside), "..", a FIFO and a missing file
+// are refused during the open itself, and a FIFO never blocks it.
+func TestCodeDownloadConfinedOpen(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
 	}
 	root := t.TempDir()
 	ws := filepath.Join(root, "ws")
-	if err := os.MkdirAll(ws, 0o755); err != nil {
+	for _, d := range []string{"ws/sub", "outside"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(p, body string) {
+		if err := os.WriteFile(filepath.Join(root, p), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("ws/sub/a.txt", "hello")
+	write("outside/secret", "secret")
+	for link, to := range map[string]string{"ws/escape": "../outside", "ws/file-link": "../outside/secret", "ws/inner-link": "sub"} {
+		if err := os.Symlink(to, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := exec.Command("mkfifo", filepath.Join(ws, "fifo")).Run(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("hello"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "secret"), []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	run := func(script string) (string, int) {
-		out, err := exec.Command("sh", "-c", script).Output()
+	run := func(rel string) (string, int) {
+		cmd := codeDownloadCommand(ws, rel)
+		c := exec.Command(cmd[0], cmd[1:]...)
+		done := make(chan struct{})
+		var out []byte
+		var err error
+		go func() { out, err = c.Output(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			_ = c.Process.Kill()
+			t.Fatalf("download of %q blocked", rel)
+		}
 		code := 0
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
@@ -239,19 +256,48 @@ func TestCodeDownloadScriptConfinesOpenedFile(t *testing.T) {
 		}
 		return string(out), code
 	}
-	if out, code := run(codeConfinedPathScript(ws, filepath.Join(ws, "a.txt"), codeDownloadScript)); code != 0 || out != "5\nhello" {
+	if out, code := run("sub/a.txt"); code != 0 || out != "5\nhello" {
 		t.Fatalf("download = %q exit %d", out, code)
 	}
-	// The path check passes on a.txt, then (as a concurrent swap would) the
-	// script opens a symlink out of the workspace: the descriptor check
-	// refuses it.
-	if err := os.Symlink(filepath.Join(root, "secret"), filepath.Join(ws, "swap")); err != nil {
-		t.Fatal(err)
+	for rel, want := range map[string]int{
+		"escape/secret": 3, "file-link": 3, "inner-link/a.txt": 3, "../outside/secret": 3, "sub/../../outside/secret": 3,
+		"fifo": 4, "missing.txt": 4, "sub": 4,
+	} {
+		if out, code := run(rel); code != want || strings.Contains(out, "secret") || out != "" {
+			t.Errorf("%s: %q exit %d, want exit %d and no output", rel, out, code, want)
+		}
 	}
-	swapped := strings.Replace(codeDownloadScript, `exec 3< "$P"`, `P="$W/swap"; exec 3< "$P"`, 1)
-	out, code := run(codeConfinedPathScript(ws, filepath.Join(ws, "a.txt"), swapped))
-	if code != 3 || strings.Contains(out, "secret") {
-		t.Fatalf("swapped open: %q exit %d, want exit 3 and no bytes", out, code)
+}
+
+// blockingCloseStream is a download stream whose Close blocks.
+type blockingCloseStream struct{ *fileStream }
+
+func (s blockingCloseStream) Close() error { select {} }
+
+// TestWorkspaceFileDownloadBoundsClose: a backend whose Close blocks on
+// cleanup cannot hold the download handler.
+func TestWorkspaceFileDownloadBoundsClose(t *testing.T) {
+	old := codeDownloadExitWait
+	codeDownloadExitWait = 50 * time.Millisecond
+	t.Cleanup(func() { codeDownloadExitWait = old })
+	backend := mock.New()
+	backend.SeedSession(&sandbox.Session{SessionID: "s", State: sandbox.SessionStateRunning})
+	backend.ExecStreamingFn = func(string, sandbox.ExecStreamSpec) (sandbox.ExecStream, error) {
+		return blockingCloseStream{newFileStream("2\nok", 0)}, nil
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		codeStreamWorkspaceFile(context.Background(), w, backend, "s", "/root/workspace", "a")
+		done <- w
+	}()
+	select {
+	case w := <-done:
+		if w.Code != http.StatusOK || w.Body.String() != "ok" {
+			t.Fatalf("download %d %q", w.Code, w.Body.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a blocking Close held the handler")
 	}
 }
 
@@ -271,7 +317,7 @@ func TestWorkspaceFileDownloadClientGone(t *testing.T) {
 	done := make(chan any, 1)
 	go func() {
 		defer func() { done <- recover() }()
-		codeStreamWorkspaceFile(context.Background(), failingWriter{httptest.NewRecorder()}, backend, "s", "/root/workspace", "/root/workspace/a", "a")
+		codeStreamWorkspaceFile(context.Background(), failingWriter{httptest.NewRecorder()}, backend, "s", "/root/workspace", "a")
 	}()
 	select {
 	case r := <-done:

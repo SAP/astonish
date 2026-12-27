@@ -103,6 +103,10 @@ type Team struct {
 	Shutdown context.Context
 	// Log is a short tag for log lines (e.g. "code process").
 	Log string
+
+	// unresolved is set when an attempt could not be resolved because the
+	// store stayed unreadable: the pass then ends without resting the run.
+	unresolved atomic.Bool
 }
 
 func (t *Team) cfg() Config { return t.Config.withDefaults() }
@@ -203,6 +207,7 @@ func (t *Team) Drive(parent context.Context) {
 			}
 		}
 	}()
+	t.unresolved.Store(false)
 	results := make(chan string, 64)
 	inFlight := 0
 	defer func() {
@@ -235,6 +240,11 @@ func (t *Team) Drive(parent context.Context) {
 		// handoff running for recovery, which must not be read as idle.
 		if ctx.Err() != nil || t.shuttingDown() {
 			return // lease lost or shutting down: leave the run as it is
+		}
+		if t.unresolved.Load() {
+			// An attempt could not be resolved (store unreadable): stop
+			// without resting so the run stays Running for recovery.
+			return
 		}
 		run, err := t.load(ctx)
 		if err != nil || run == nil || run.Status != process.RunRunning {
@@ -281,7 +291,7 @@ func (t *Team) Drive(parent context.Context) {
 			}
 			continue
 		}
-		if ctx.Err() != nil || t.shuttingDown() {
+		if ctx.Err() != nil || t.shuttingDown() || t.unresolved.Load() {
 			return
 		}
 		run, err = t.load(ctx)
@@ -484,17 +494,31 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 		finish(reason, process.Usage{}, rep)
 		return
 	}
+	// Final fence at runner registration. It fails closed: a turn whose
+	// attempt cannot be verified does no work and is resolved below.
+	var refused atomic.Bool
+	var admitErr error
 	turn := t.Host.RunTurn(stopCtx, TurnSpec{
 		SessionID: sid, MainSessionID: t.MainID, Role: h.Role, Handoff: id, Attempt: attempt,
 		Message: msg, SystemContext: t.Prompts.RoleSystemContext(run, role), Model: role.Model,
 		ToolGroups: append([]string(nil), role.ToolGroups...),
-		// Final fence at runner registration. A read error admits: the
-		// watcher keeps checking and stops the turn if the run moved on.
 		Admit: func() bool {
 			ok, err := t.admission(ctx, id, attempt, epoch)
-			return ok || err != nil
+			if !ok {
+				admitErr = err
+				refused.Store(true)
+			}
+			return ok
 		},
 	})
+	if refused.Load() {
+		if admitErr != nil {
+			t.failUnreadable(ctx, id, h.Role, attempt, epoch, "the run state could not be read: "+admitErr.Error())
+		}
+		// Otherwise the run moved on (paused, cancelled, deleted): the
+		// attempt stays as the new state left it.
+		return
+	}
 	reason := ""
 	if turn.Err != nil {
 		reason = "the " + role.Name + " turn failed: " + turn.Err.Error()
@@ -600,6 +624,10 @@ func (t *Team) failUnreadable(ctx context.Context, id string, roleID process.Rol
 		time.Sleep(wait)
 		wait = min(wait*2, 10*time.Second)
 	}
+	// Still Running in the store and nothing runs it: this pass must not
+	// rest the run (a waiting run is not recovered). The driver stops with
+	// the run left Running, and the recovery sweep re-runs the attempt.
+	t.unresolved.Store(true)
 	slog.Error(t.tag()+": attempt left for recovery: the run state stays unreadable", "session", t.MainID, "handoff", id, "attempt", attempt)
 }
 

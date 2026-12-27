@@ -899,6 +899,13 @@ func (cr *ChatRunner) Run(
 		}
 	}()
 
+	// A runner stopped before it ran (a server-started turn refused at
+	// registration: its run was paused or deleted, or its admission could not
+	// be verified) does no agent work at all: no model call, no tool.
+	if cr.ctx.Err() != nil {
+		close(cr.titleDone) // no title work: the deferred cleanup must not wait
+		return
+	}
 	// Preserve an explicitly bound nil runtime; never borrow another session's plan.
 	if runtime, bound := agent.PlanRuntimeFromContext(cr.ctx); bound {
 		defer chatAgent.BindSessionPlanRuntime(cr.SessionID, runtime)()

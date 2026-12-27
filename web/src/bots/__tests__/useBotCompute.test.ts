@@ -103,4 +103,24 @@ describe('useBotCompute', () => {
     expect(result.current.finishError).toBeNull()
     expect(result.current.finishing).toBe(false)
   })
+
+  it('replies slower than the poll interval still apply (polls do not supersede each other)', async () => {
+    vi.useFakeTimers()
+    try {
+      const slow = (list: BotHandoff[]) => () => new Promise<BotHandoff[]>(res => setTimeout(() => res(list), 10_000))
+      const api = { list: vi.fn(slow([handoff('role-sess', 'Log in', 'h1')])), finish: vi.fn() }
+      const { result } = renderHook(() => useBotCompute('b1', [], null, false, true, api))
+      // Several poll ticks pass while the first reply is still on its way.
+      await act(async () => { await vi.advanceTimersByTimeAsync(12_000) })
+      expect(result.current.request?.id).toBe('h1')
+      // Every later reply is slow as well; the replacement still shows.
+      api.list.mockImplementation(slow([handoff('role-sess', 'Solve the CAPTCHA', 'h2')]))
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(result.current.request?.id).toBe('h2')
+      // One poll at a time: no pile-up of requests.
+      expect(api.list.mock.calls.length).toBeLessThanOrEqual(5)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -72,7 +72,8 @@ type TurnSpec struct {
 	// runner at once. Checking after registration closes the window
 	// between the driver's last admission check and registration: a pause
 	// either commits before this check (the turn stops here) or after it
-	// (its stop scan sees the registered runner).
+	// (its stop scan sees the registered runner). It fails closed: an
+	// attempt it cannot verify is refused, and the driver resolves it.
 	Admit func() bool
 }
 

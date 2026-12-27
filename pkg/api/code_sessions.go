@@ -922,7 +922,7 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 			respondError(w, http.StatusBadRequest, "invalid path")
 			return
 		}
-		codeStreamWorkspaceFile(ctx, w, backend, m.ID, codeWorkspace(pool), target, rel)
+		codeStreamWorkspaceFile(ctx, w, backend, m.ID, codeWorkspace(pool), rel)
 		return
 	case codeFilesList:
 	default:
@@ -938,37 +938,76 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 	respondJSON(w, http.StatusOK, map[string]any{"path": rel, "entries": parseCodeFileListing(string(res.Stdout), rel)})
 }
 
-// codeDownloadScript opens the file once (fd 3) and enforces confinement
-// on the open descriptor, not only on the path checked before: the real
-// path of the opened file (/proc/$$/fd/3) must still be a regular file
-// inside the workspace ($W, from codeConfinedPathScript). A path swapped
-// for a symlink or moved after the pathname check is refused. It then
-// prints the size on the first line and sends exactly that many bytes from
-// the same descriptor: a file replaced after the open is not mixed in, and
-// one that grows is cut at the announced size.
-// Exit 3 = outside the workspace, 4 = not a regular file.
-const codeDownloadScript = `test -f "$P" || exit 4; exec 3< "$P" || exit 4; ` +
-	`R=$(readlink -e "/proc/$$/fd/3") || exit 4; case "$R" in "$W"/*) ;; *) exit 3;; esac; ` +
-	`[ -f "/proc/$$/fd/3" ] || exit 4; S=$(stat -L -c %s "/proc/$$/fd/3") || exit 4; ` +
-	`printf '%s\n' "$S"; exec head -c "$S" <&3`
+// codeDownloadPy opens a workspace file with confinement enforced during
+// resolution: starting from the workspace directory it opens each path
+// component relative to the previous one with O_NOFOLLOW (a symlink
+// anywhere, or "..", is refused), and the final file with O_NONBLOCK too,
+// so a FIFO or device swapped in can never block the open. fstat on the
+// opened descriptor then requires a regular file. It prints the size on the
+// first line and sends exactly that many bytes from that descriptor (a file
+// that grows is cut at the size; one replaced after the open is not mixed
+// in). Exit 3 = outside the workspace or a symlink in the way, 4 = missing
+// or not a regular file.
+const codeDownloadPy = `import os, stat, sys
+ws, rel = sys.argv[1], sys.argv[2]
+parts = [p for p in rel.split("/") if p not in ("", ".")]
+if not parts or ".." in parts:
+    sys.exit(3)
+F = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+try:
+    # The workspace root is server configuration (it may itself be a
+    # symlink); everything below it is resolved without following links.
+    d = os.open(ws, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+except OSError:
+    sys.exit(3)
+try:
+    for p in parts[:-1]:
+        n = os.open(p, F | os.O_DIRECTORY, dir_fd=d)
+        os.close(d)
+        d = n
+    fd = os.open(parts[-1], F | os.O_NONBLOCK, dir_fd=d)
+except FileNotFoundError:
+    sys.exit(4)
+except OSError:
+    sys.exit(3)
+st = os.fstat(fd)
+if not stat.S_ISREG(st.st_mode):
+    sys.exit(4)
+os.set_blocking(fd, True)
+out = sys.stdout.buffer
+out.write(b"%d\n" % st.st_size)
+left = st.st_size
+while left > 0:
+    b = os.read(fd, min(left, 1 << 16))
+    if not b:
+        break
+    out.write(b)
+    left -= len(b)
+out.flush()
+`
+
+// codeDownloadCommand is the exec command of a workspace download.
+func codeDownloadCommand(workspace, rel string) []string {
+	return []string{"python3", "-c", codeDownloadPy, workspace, rel}
+}
 
 // codeDownloadHeaderMax bounds the size line read before the body.
 const codeDownloadHeaderMax = 32
 
 // codeStreamWorkspaceFile sends a workspace file as an attachment without
-// holding it in memory, in one confined exec (codeDownloadScript): the
+// holding it in memory, in one confined exec (codeDownloadPy): the
 // size line sets Content-Length, then the body is copied from the
 // container to the response with the exec's own backpressure. A missing
 // file or a path outside the workspace is a 404. When the copy fails (the
 // client went away, or the read ended short) the exec is closed at once so
 // the producer is never left blocked, and the connection is aborted so a
 // client never keeps a truncated file as complete.
-func codeStreamWorkspaceFile(ctx context.Context, w http.ResponseWriter, backend sandbox.Backend, sessionID, workspace, target, rel string) {
+func codeStreamWorkspaceFile(ctx context.Context, w http.ResponseWriter, backend sandbox.Backend, sessionID, workspace, rel string) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var stderr bytes.Buffer
 	stream, err := backend.ExecStreaming(ctx, sessionID, sandbox.ExecStreamSpec{
-		Command:        []string{"sh", "-c", codeConfinedPathScript(workspace, target, codeDownloadScript)},
+		Command:        codeDownloadCommand(workspace, rel),
 		SeparateStderr: &limitedWriter{w: &stderr, n: 4 << 10},
 	})
 	if err != nil {
@@ -976,7 +1015,7 @@ func codeStreamWorkspaceFile(ctx context.Context, w http.ResponseWriter, backend
 		respondError(w, http.StatusBadGateway, "Could not read the file; try again")
 		return
 	}
-	defer stream.Close()
+	defer codeCloseWithin(stream, codeDownloadExitWait)
 	br := bufio.NewReaderSize(io.LimitReader(stream, 1<<40), 64<<10)
 	size, framing := codeReadDownloadSize(br)
 	switch framing {
@@ -1071,10 +1110,23 @@ func codeWaitWithin(stream sandbox.ExecStream, d time.Duration) (int, error) {
 }
 
 // cancelAndClose ends an exec stream now: the context first (unblocks a
-// backend waiting on the request), then the stream itself.
+// backend waiting on the request), then the stream itself, bounded so a
+// backend whose Close blocks on cleanup cannot hold the handler.
 func cancelAndClose(cancel context.CancelFunc, stream sandbox.ExecStream) {
 	cancel()
-	_ = stream.Close()
+	codeCloseWithin(stream, codeDownloadExitWait)
+}
+
+// codeCloseWithin closes stream, waiting at most d for the backend's
+// cleanup (Close is idempotent; a slow one finishes in the background).
+func codeCloseWithin(stream sandbox.ExecStream, d time.Duration) {
+	done := make(chan struct{})
+	go func() { _ = stream.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(d):
+		slog.Warn("workspace file download: exec close still running", "after", d)
+	}
 }
 
 // limitedWriter keeps at most n bytes and discards the rest.

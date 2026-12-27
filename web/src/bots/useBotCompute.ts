@@ -73,20 +73,26 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
   }, [activity, loading])
 
   const [handoffs, setHandoffs] = useState<BotHandoff[]>([])
-  // Each poll is numbered; only the newest one started applies, so a slow
-  // response from before a Done cannot bring the finished card back.
-  const pollSeq = useRef(0)
+  // Polls run one at a time (a tick while one is in flight is skipped), so
+  // each reply applies however slow the connection is. A Done bumps the
+  // epoch: a reply to a poll that started before it is dropped, and the
+  // next poll reads the state after Done.
+  const inFlight = useRef(false)
+  const doneEpoch = useRef(0)
   // Registrations the user finished: never shown again, even by a response
   // that was already in flight (a replacement has a new id).
   const finished = useRef(new Set<string>())
   const reload = useCallback(() => {
-    const seq = ++pollSeq.current
+    if (inFlight.current) return
+    inFlight.current = true
+    const epoch = doneEpoch.current
     api.list(botId)
       .then(list => {
-        if (seq !== pollSeq.current) return
+        if (epoch !== doneEpoch.current) return
         setHandoffs(list.filter(h => !finished.current.has(h.id)))
       })
       .catch(() => { /* keep the last state; the next poll retries */ })
+      .finally(() => { inFlight.current = false })
   }, [api, botId])
   // Read on open, on browser activity, and on a short poll while open.
   useEffect(() => {
@@ -112,7 +118,7 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
     setFinishing(target)
     setFailure(null)
     // A poll started before Done must not apply after it.
-    pollSeq.current++
+    doneEpoch.current++
     try {
       await api.finish(botId, { id: target, sessionId: request.sessionId })
       finished.current.add(target)
@@ -121,6 +127,9 @@ export default function useBotCompute(botId: string, messages: ChatMsg[], run: A
       setFailure({ id: target, message: err instanceof Error ? err.message : String(err) })
     } finally {
       setFinishing(cur => (cur === target ? null : cur))
+      // Read the state after Done (a poll still in flight is from before
+      // it and is dropped, so do not wait for it).
+      inFlight.current = false
       reload()
     }
   }, [api, botId, request, reload])

@@ -242,6 +242,10 @@ func runCodeTurn(tc codeTurnContext, spec codeTurnSpec) codeTurnResult {
 		// it in the registry. One that landed before shows in the admission
 		// check or the attempt context, and stops it here.
 		if spec.Stop != nil {
+			// Synchronously first: an attempt already stopped never starts.
+			if spec.Stop.Err() != nil {
+				r.Stop()
+			}
 			stopAfter = context.AfterFunc(spec.Stop, r.Stop)
 		}
 		if spec.Admit != nil && !spec.Admit() {

@@ -168,3 +168,26 @@ func TestRunCodeTurnStopsRunnerRegisteredAfterStop(t *testing.T) {
 		})
 	}
 }
+
+// TestRunCodeTurnRefusedRunnerDoesNoWork: a runner refused at registration
+// (admission could not verify its attempt) never calls the model.
+func TestRunCodeTurnRefusedRunnerDoesNoWork(t *testing.T) {
+	llm := NewMockLLM(TextTurn("hello"), TextTurn("must not run"))
+	env := setupMemoryHTTPAcceptance(t, llm, nil)
+	old := codeTurnAppName
+	codeTurnAppName = studioChatAppName
+	t.Cleanup(func() { codeTurnAppName = old })
+	events := env.Turn(t, "", "hello", false)
+	id := toString(assertHasEvent(t, events, "session").Data["sessionId"])
+	before := len(llm.Calls)
+	runCodeTurnThroughEnv(t, env, codeTurnSpec{SessionID: id, Message: "work", Admit: func() bool { return false }})
+	if got := len(llm.Calls) - before; got != 0 {
+		t.Fatalf("a refused turn called the model %d time(s)", got)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	runCodeTurnThroughEnv(t, env, codeTurnSpec{SessionID: id, Message: "work", Stop: ctx})
+	if got := len(llm.Calls) - before; got != 0 {
+		t.Fatalf("an already-stopped turn called the model %d time(s)", got)
+	}
+}

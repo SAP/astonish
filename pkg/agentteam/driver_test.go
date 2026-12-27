@@ -623,3 +623,96 @@ func TestDriverAdmissionReadErrorNeverStrandsHandoff(t *testing.T) {
 		})
 	}
 }
+
+// TestDriverFinalAdmissionFailsClosed: when the final check at runner
+// registration cannot read the run state, the turn is refused (no agent
+// work) and the attempt is resolved, not admitted unverified.
+func TestDriverFinalAdmissionFailsClosed(t *testing.T) {
+	old := admissionBackoff
+	admissionBackoff = time.Millisecond
+	t.Cleanup(func() { admissionBackoff = old })
+	mem, ctx := oneHandoffRun(t)
+	fs := &flakyStore{memStore: mem}
+	h := &admitHost{fakeHost: &fakeHost{store: mem}}
+	h.beforeRegister = func() {
+		// Unreadable through the whole final admission, then back.
+		fs.failAll.Store(true)
+		time.AfterFunc(time.Duration(admissionReads)*admissionBackoff*8, func() { fs.failAll.Store(false) })
+	}
+	team := newTeam(mem, h.fakeHost)
+	team.Store, team.Host = fs, h
+	done := make(chan struct{})
+	go func() { team.Drive(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("driver did not finish")
+	}
+	if h.ran.Load() != 0 || h.refused.Load() != 1 {
+		t.Fatalf("ran=%d refused=%d: an unverified turn must not run", h.ran.Load(), h.refused.Load())
+	}
+	if hs := mem.run(t).Handoffs; hs[0].Status != process.HandoffFailed || !strings.Contains(hs[0].Error, "could not be read") {
+		t.Fatalf("attempt not resolved: %+v", hs[0])
+	}
+}
+
+// casFailStore fails every CAS while failCAS is set (reads work).
+type casFailStore struct {
+	*flakyStore
+	failCAS atomic.Bool
+}
+
+func (c *casFailStore) CAS(ctx context.Context, id string, rev int64, run *process.Run) (int64, error) {
+	if c.failCAS.Load() {
+		return 0, errTransient
+	}
+	return c.memStore.CAS(ctx, id, rev, run)
+}
+
+// TestDriverUnresolvedAttemptLeavesRunRunning: when admission cannot read
+// the state and every write resolving the attempt fails too, the pass ends
+// without resting the run (a waiting run is never recovered). It stays
+// Running with the attempt Running; once the store works again, recovery
+// re-runs the attempt.
+func TestDriverUnresolvedAttemptLeavesRunRunning(t *testing.T) {
+	old := admissionBackoff
+	admissionBackoff = time.Millisecond
+	t.Cleanup(func() { admissionBackoff = old })
+	mem, ctx := oneHandoffRun(t)
+	cs := &casFailStore{flakyStore: &flakyStore{memStore: mem}}
+	var ran atomic.Int32
+	fh := &fakeHost{store: mem}
+	fh.role = func(spec TurnSpec) TurnResult { ran.Add(1); return doneReport(mem, spec) }
+	var armed atomic.Bool
+	h := &armingHost{fakeHost: fh, arm: func() {
+		if armed.CompareAndSwap(false, true) {
+			// Reads fail for the admission retries; writes keep failing.
+			cs.failAll.Store(true)
+			cs.failCAS.Store(true)
+			time.AfterFunc(time.Duration(admissionReads)*admissionBackoff*8, func() { cs.failAll.Store(false) })
+		}
+	}}
+	team := newTeam(mem, fh)
+	team.Store, team.Host = cs, h
+	done := make(chan struct{})
+	go func() { team.Drive(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("driver did not finish")
+	}
+	got := mem.run(t)
+	if got.Status != process.RunRunning || got.Handoffs[0].Status != process.HandoffRunning || ran.Load() != 0 {
+		t.Fatalf("status %s, handoff %s, ran %d: the run must stay Running for recovery", got.Status, got.Handoffs[0].Status, ran.Load())
+	}
+	// The store recovers; the next pass (the recovery sweep) re-runs it.
+	cs.failCAS.Store(false)
+	team2 := newTeam(mem, fh)
+	team2.Drive(ctx)
+	if ran.Load() != 1 {
+		t.Fatalf("recovery did not re-run the attempt (ran=%d)", ran.Load())
+	}
+	if h := mem.run(t).Handoffs[0]; h.Status != process.HandoffDone || h.Attempt != 2 {
+		t.Fatalf("after recovery: %+v", h)
+	}
+}

@@ -171,15 +171,24 @@ case "$N" in
   .*.*|[!.]*.*) base="${N%%.*}"; ext=".${N##*.}" ;;
   *) base="$N"; ext="" ;;
 esac
+# Claim a unique name atomically (noclobber create): concurrent uploads of
+# the same name never pick the same file. The claimed empty file is then
+# replaced by the upload.
 D="$U/$N"; i=2
-while [ -e "$D" ]; do D="$U/$base ($i)$ext"; i=$((i+1)); done
-mv -f -- "$T" "$D" || exit 5
+until (set -C; : > "$D") 2>/dev/null; do
+  [ "$i" -le 1000 ] || exit 5
+  D="$U/$base ($i)$ext"; i=$((i+1))
+done
+mv -f -- "$T" "$D" || { rm -f -- "$D"; exit 5; }
 chmod 0644 -- "$D" 2>/dev/null
 E=""; C=0; ERR=""
 if [ "$X" = 1 ]; then
+  # Claim the extraction folder atomically (mkdir fails when it exists).
   E="$U/$base"; i=2
-  while [ -e "$E" ]; do E="$U/$base ($i)"; i=$((i+1)); done
-  mkdir -p -- "$E"
+  until mkdir -- "$E" 2>/dev/null; do
+    [ "$i" -le 1000 ] || exit 5
+    E="$U/$base ($i)"; i=$((i+1))
+  done
   if command -v python3 >/dev/null 2>&1; then
     OUT=$(python3 -c "$PYX" "$D" "$E" "$L" "$M" 2>&1) || ERR="$(printf '%%s' "$OUT" | tail -n 1 | head -c 300 | tr '\n\t' '  ')"
   else

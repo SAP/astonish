@@ -160,3 +160,18 @@ func TestChildItemsInheritParentWork(t *testing.T) {
 		t.Fatalf("findings handoff work %v, %v", h2, err)
 	}
 }
+
+// TestSetItemWorkCreatesNoRecord: labelling an item does not add a work
+// record by itself; records come from EnsureWork (or the backfill when the
+// run is normalized next).
+func TestSetItemWorkCreatesNoRecord(t *testing.T) {
+	r := workRun(t)
+	workItem(t, r, "one", "trip")
+	if len(r.Works) != 0 {
+		t.Fatalf("works %+v", r.Works)
+	}
+	r.normalize()
+	if r.Work("trip") == nil {
+		t.Fatal("backfill missing")
+	}
+}

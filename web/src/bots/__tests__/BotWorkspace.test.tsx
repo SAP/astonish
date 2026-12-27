@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 
 import type { ChatMsg } from '@/components/chat/chatTypes'
-import { makeBot, makeRun, makeTeam } from './fixtures'
+import { makeBot, makeRun, makeTeam, makeWorksRun } from './fixtures'
 
 const chat = {
   messages: [] as ChatMsg[], isStreaming: false, loading: false, error: null, lastUserText: null,
@@ -130,6 +130,24 @@ describe('BotWorkspace', () => {
     await userEvent.click(await screen.findByRole('tab', { name: /Researcher/ }))
     const role = chatCalls.filter(c => c.opts.readOnly).pop()
     expect(role).toMatchObject({ sessionId: 'role-trip', opts: { appName: 'astonish_bot', readOnly: true } })
+  })
+
+  it("opens a work's own specialist conversation from the works board", async () => {
+    const run = makeWorksRun({ roles: { researcher: {
+      sessionId: '', sessions: { lisbon: 'role-lisbon', porto: 'role-porto' }, work: 'porto',
+      status: 'idle', usage: { inputTokens: 1, outputTokens: 1, seconds: 1 }, turns: 2,
+    } } })
+    getBotTeam.mockResolvedValue(makeTeam({ run }))
+    renderWs()
+    const lisbon = await screen.findByTestId('bot-work-lisbon')
+    await userEvent.click(within(lisbon).getByRole('button', { name: 'Open Researcher conversation' }))
+    await waitFor(() => expect(chatCalls.filter(c => c.opts.readOnly).pop()).toMatchObject({ sessionId: 'role-lisbon' }))
+    expect(screen.getByTestId('bot-role-work')).toHaveTextContent('Lisbon trip')
+    // Choosing the tab directly goes back to the role's current work.
+    await userEvent.click(screen.getByRole('tab', { name: /Lead/ }))
+    await userEvent.click(screen.getByRole('tab', { name: /Researcher/ }))
+    await waitFor(() => expect(chatCalls.filter(c => c.opts.readOnly).pop()).toMatchObject({ sessionId: 'role-porto' }))
+    expect(screen.queryByTestId('bot-role-work')).toBeNull()
   })
 
   it("shows the agent's brief above its conversation", async () => {

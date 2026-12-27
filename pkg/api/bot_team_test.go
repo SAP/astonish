@@ -277,7 +277,8 @@ func TestBotTeamProposeRoleApproval(t *testing.T) {
 	if run.Status != process.RunDelivered {
 		t.Fatalf("status %s err %q", run.Status, run.Error)
 	}
-	if run.Roles["researcher"].SessionID == "" || run.Roles["researcher"].Turns == 0 {
+	// A scripted task without a work runs in the default work's session.
+	if run.Roles["researcher"].SessionFor(codeScriptDefaultWork) == "" || run.Roles["researcher"].Turns == 0 {
 		t.Fatalf("researcher state %+v", run.Roles["researcher"])
 	}
 	final := e.transcript(bt.bot.SessionID)
@@ -845,12 +846,11 @@ func TestBotAssignMixedWorksRefused(t *testing.T) {
 	items, err := agentteam.CreateItemsWithWork(ctx, bt.runStore(), main, []agentteam.ItemArg{
 		{Kind: "TASK", Title: "a", Owner: "generalist", Work: "report"},
 		{Kind: "TASK", Title: "b", Owner: "generalist", Work: "trip"},
-		{Kind: "TASK", Title: "c", Owner: "generalist"},
 	}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ids := range [][]string{{items[0].ID, items[1].ID}, {items[0].ID, items[2].ID}} {
+	for _, ids := range [][]string{{items[0].ID, items[1].ID}} {
 		h, ref, err := agentteam.Assign(ctx, bt.runStore(), main, "generalist", ids, "go")
 		if err != nil || h != nil || ref == nil || ref.Rule != "work" {
 			t.Fatalf("mixed handoff %v: h=%v ref=%+v err=%v", ids, h, ref, err)
@@ -924,8 +924,8 @@ func TestBotOrchestratorContextExplainsWorks(t *testing.T) {
 	if _, err := agentteam.CreateItemsWithWork(ctx, bt.runStore(), bt.bot.SessionID, []agentteam.ItemArg{{Kind: "TASK", Title: "a", Owner: "generalist", Work: "market-report"}}, true); err != nil {
 		t.Fatal(err)
 	}
-	got := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", nil)
-	for _, want := range []string{"work label on process_create_items", "fresh conversation per work", "Hand off one work at a time", "MEMORY.md", "· work market-report"} {
+	got := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", "", nil)
+	for _, want := range []string{"Every task belongs to a work", "own conversation per work", "one handoff covers one work", "MEMORY.md", "· work market-report"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("context lacks %q:\n%s", want, got)
 		}
@@ -940,7 +940,7 @@ func TestBotLeadOwnsDecisionsAndQuality(t *testing.T) {
 	f := newBotFixture(t)
 	bt := f.newBot(store.BotScopePersonal, "Helper", false, nil)
 	ctx := f.request(f.user).Context()
-	got := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", nil)
+	got := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", "", nil)
 	for _, want := range []string{
 		"## Your responsibility",
 		"Decide yourself",
@@ -1068,5 +1068,97 @@ func TestBotLeadNameInOldPacks(t *testing.T) {
 	}
 	if !strings.Contains(got, "Employee Onboarding") || !strings.Contains(got, "Welcomes each new Employee.") {
 		t.Fatalf("a role's own text was rewritten:\n%s", got)
+	}
+}
+
+// TestBotLeadContextListsWorksAndLibrary: the Lead sees its active works and
+// the library index, and is told to route each message to the right work and
+// to copy reusable content into the library instead of pointing at a work.
+func TestBotLeadContextListsWorksAndLibrary(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Trips", false, nil)
+	ctx := f.request(f.user).Context()
+	if _, err := agentteam.CreateItemsWithWork(ctx, bt.runStore(), bt.bot.SessionID, []agentteam.ItemArg{
+		{Kind: "TASK", Title: "a", Owner: "generalist", Work: "lisbon", WorkTitle: "Lisbon trip"},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	index := "# Library\n\n- `examples/trip-plan.md` — format the user liked (from work lisbon, 2026-12-27)"
+	got := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", index, nil)
+	for _, want := range []string{
+		"## Works", "- lisbon — Lisbon trip · open 1, done 0",
+		"## Reference library (library/INDEX.md)", "examples/trip-plan.md", "format the user liked",
+		"decide which work it belongs to", "a new request starts a new work", "Several works can be active at once",
+		"never point a handoff at another work's files", "library_add", "love that format",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("context lacks %q:\n%s", want, got)
+		}
+	}
+	if empty := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", "", nil); !strings.Contains(empty, "## Reference library (library/INDEX.md)\nEmpty.") {
+		t.Fatalf("empty library: %s", empty)
+	}
+	if sys := BotSystemContext("/root/workspace", ""); !strings.Contains(sys, "/root/workspace/library") || !strings.Contains(sys, "outlive any work") {
+		t.Fatalf("system context: %s", sys)
+	}
+}
+
+// TestBotHandoffMessageNamesWorkFolder: a specialist is told the work's title,
+// its folder and the library, and its system context saves into outputs/<work>/.
+func TestBotHandoffMessageNamesWorkFolder(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Trips", false, nil)
+	ctx := f.request(f.user).Context()
+	items, err := agentteam.CreateItemsWithWork(ctx, bt.runStore(), bt.bot.SessionID, []agentteam.ItemArg{
+		{Kind: "TASK", Title: "a", Owner: "generalist", Work: "lisbon", WorkTitle: "Lisbon trip"},
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, ref, err := agentteam.Assign(ctx, bt.runStore(), bt.bot.SessionID, "generalist", []string{items[0].ID}, "Plan it.")
+	if err != nil || ref != nil {
+		t.Fatalf("assign %v %v", err, ref)
+	}
+	run := f.run(bt)
+	msg := botPrompts{bot: bt.bot}.HandoffMessage(run, run.Handoff(h.ID))
+	for _, want := range []string{"**Work:** lisbon (Lisbon trip)", "outputs/lisbon/", "library/", "do not use another work's outputs as a template"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("handoff lacks %q:\n%s", want, msg)
+		}
+	}
+	sys := botPrompts{bot: bt.bot}.RoleSystemContext(run, run.Pack.Role("generalist"))
+	if !strings.Contains(sys, "outputs/<work>/") || !strings.Contains(sys, "<work>/Report.md") || !strings.Contains(sys, "library/") {
+		t.Fatalf("role context: %s", sys)
+	}
+}
+
+// TestBotOrchestratorMessageTagsWork: each result line names its work.
+func TestBotOrchestratorMessageTagsWork(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Trips", false, nil)
+	ctx := f.request(f.user).Context()
+	items, err := agentteam.CreateItemsWithWork(ctx, bt.runStore(), bt.bot.SessionID, []agentteam.ItemArg{
+		{Kind: "TASK", Title: "a", Owner: "generalist", Work: "porto"},
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agentteam.Update(ctx, bt.runStore(), bt.bot.SessionID, func(run *process.Run) (bool, error) {
+		run.OrchPending = false
+		h, err := run.Assign("generalist", []string{items[0].ID}, "go", time.Now())
+		if err != nil {
+			return false, err
+		}
+		if err := run.StartHandoff(h.ID, time.Now()); err != nil {
+			return false, err
+		}
+		_, err = run.ApplyReport(h.ID, process.Report{Status: process.ReportDone, Summary: "Porto plan ready."}, time.Now())
+		return true, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msg := botPrompts{bot: bt.bot}.OrchestratorMessage(f.run(bt))
+	if !strings.Contains(msg, "[work porto] "+items[0].ID) {
+		t.Fatalf("result line lacks its work:\n%s", msg)
 	}
 }

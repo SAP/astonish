@@ -122,6 +122,8 @@ export interface AgentItemView {
   verdict?: string
   interrupts?: number
   external?: AgentExternalRef
+  /** Bots: the work this item belongs to. */
+  work?: string
 }
 
 /** Runtime state of one pack role. */
@@ -140,6 +142,8 @@ export interface AgentHandoffView {
   id: string
   role: string
   items: string[]
+  /** Bots: the work this handoff belongs to. */
+  work?: string
   status: 'pending' | 'running' | 'done' | 'failed'
   attempt: number
   report?: string
@@ -178,6 +182,46 @@ export interface AgentRunView {
   recoveredAt?: string
   recoveries?: number
   interruptReason?: string
+  /** Bots: the run's works (active first, newest activity first). */
+  works?: AgentWorkView[]
+}
+
+/** Derived status of a Bot work. */
+export const AgentWorkStatus = { Active: 'active', Done: 'done' } as const
+// eslint-disable-next-line no-redeclare -- const + type pair (same pattern as api/code.ts)
+export type AgentWorkStatus = typeof AgentWorkStatus[keyof typeof AgentWorkStatus]
+
+/** One work of a Bot: its own tasks, specialist conversations and folder. */
+export interface AgentWorkView {
+  id: string
+  title: string
+  status: AgentWorkStatus
+  open: number
+  done: number
+  total: number
+  roles: string[]
+  createdAt: string
+  updatedAt: string
+}
+
+/** A work with its items; work is null for the General group (no work). */
+export interface AgentWorkGroup {
+  work: AgentWorkView | null
+  items: AgentItemView[]
+}
+
+/**
+ * The run's items grouped by work, in run.works order. Items without a work
+ * (or with one the list does not know) go to a trailing General group, present
+ * only when it has items.
+ */
+export function groupWorks(run: Pick<AgentRunView, 'items' | 'works'>): AgentWorkGroup[] {
+  const works = run.works ?? []
+  const known = new Set(works.map(w => w.id))
+  const out: AgentWorkGroup[] = works.map(w => ({ work: w, items: run.items.filter(it => it.work === w.id) }))
+  const general = run.items.filter(it => !it.work || !known.has(it.work))
+  if (general.length > 0) out.push({ work: null, items: general })
+  return out
 }
 
 /** A work-item interrupt the lead requested on an open handoff. */

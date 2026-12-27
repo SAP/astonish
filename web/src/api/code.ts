@@ -1183,6 +1183,8 @@ export interface CodeProcessHandoff {
   id: string
   role: string
   items: string[]
+  /** Bot handoffs: the work they belong to. */
+  work?: string
   status: 'pending' | 'running' | 'done' | 'failed'
   attempt: number
   report?: string
@@ -1247,6 +1249,22 @@ export interface CodeProcessRun {
   pendingGates?: number
   /** The highest risk a role reported. */
   risk?: 'low' | 'medium' | 'high'
+  /** Bot runs: the works, active first, newest activity first (Code Cloud: absent). */
+  works?: CodeProcessWork[]
+}
+
+/** One work of a Bot run; its status comes from its tasks. */
+export interface CodeProcessWork {
+  id: string
+  title: string
+  status: 'active' | 'done'
+  open: number
+  done: number
+  total: number
+  /** Roles with a conversation in this work. */
+  roles: string[]
+  createdAt: string
+  updatedAt: string
 }
 
 export interface CodeProcessHistoryItem {

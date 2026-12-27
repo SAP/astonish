@@ -317,6 +317,9 @@ type codeProcessEnv struct {
 	log     string
 	// propose records a role proposal (scripted propose_role; Bots only).
 	propose func(ctx context.Context, spec process.RoleSpec) error
+	// libraryAdd copies a workspace file into the Bot's reference library
+	// (scripted library_add; Bots only).
+	libraryAdd func(ctx context.Context, src, name, note string) error
 	// orchWhileWorking lets the Orchestrator answer queued input while
 	// roles work (Bots).
 	orchWhileWorking bool

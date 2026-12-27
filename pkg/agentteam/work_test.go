@@ -2,6 +2,7 @@ package agentteam
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -55,6 +56,92 @@ func TestCreateItemsWithoutWorksDropsLabel(t *testing.T) {
 	}
 	if got[0].Work != "" || s.run(t).Item(got[0].ID).Work != "" {
 		t.Fatalf("work must be dropped: %+v", got[0])
+	}
+	if len(s.run(t).Works) != 0 {
+		t.Fatalf("no work records without works: %+v", s.run(t).Works)
+	}
+}
+
+func worksRequiredStore(t *testing.T) *memStore {
+	t.Helper()
+	p, err := process.Builtin("assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := process.NewRun(p, "r1", "research", "request", nil, "f", time.Now())
+	r.WorksRequired = true
+	s := &memStore{}
+	s.put(t, r)
+	return s
+}
+
+// TestCreateItemsRequiresWorkForBots: a Bot task needs a work or a parent;
+// the refusal names the active works so the Lead can pick one, and nothing
+// is created.
+func TestCreateItemsRequiresWorkForBots(t *testing.T) {
+	s := worksRequiredStore(t)
+	ctx := context.Background()
+	_, err := CreateItemsWithWork(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "a", Owner: "generalist"}}, true)
+	if err == nil || !strings.Contains(err.Error(), "every task needs a work") || !strings.Contains(err.Error(), "new short slug") {
+		t.Fatalf("no-work task: %v", err)
+	}
+	first, err := CreateItemsWithWork(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "a", Owner: "generalist", Work: "lisbon", WorkTitle: "Lisbon trip"}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A batch with one bad item creates nothing.
+	_, err = CreateItemsWithWork(ctx, s, "m", []ItemArg{
+		{Kind: "TASK", Title: "ok", Owner: "generalist", Work: "porto"},
+		{Kind: "TASK", Title: "bad", Owner: "generalist"},
+	}, true)
+	if err == nil || !strings.Contains(err.Error(), "lisbon (Lisbon trip)") {
+		t.Fatalf("refusal must list active works: %v", err)
+	}
+	if n := len(s.run(t).Items); n != 1 {
+		t.Fatalf("refused batch created items: %d", n)
+	}
+	child, err := CreateItemsWithWork(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "b", Owner: "generalist", Parent: first[0].ID}}, true)
+	if err != nil || child[0].Work != "lisbon" {
+		t.Fatalf("parent inherited: %+v %v", child, err)
+	}
+	// Code Cloud tools (works=false) never refuse.
+	if _, err := CreateItems(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "c", Owner: "generalist"}}); err != nil {
+		t.Fatalf("works=false refused: %v", err)
+	}
+}
+
+func TestCreateItemsRecordsWorkTitle(t *testing.T) {
+	s := worksRequiredStore(t)
+	ctx := context.Background()
+	if _, err := CreateItemsWithWork(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "a", Owner: "generalist", Work: "Market Report", WorkTitle: "Q3 market report"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateItemsWithWork(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "b", Owner: "generalist", Work: "porto"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	run := s.run(t)
+	if w := run.Work("market-report"); w == nil || w.Title != "Q3 market report" {
+		t.Fatalf("titled work %+v", run.Works)
+	}
+	if w := run.Work("porto"); w == nil || w.Title != "Porto" {
+		t.Fatalf("default title %+v", run.Works)
+	}
+}
+
+func TestStatusResultListsWorks(t *testing.T) {
+	s := worksRequiredStore(t)
+	ctx := context.Background()
+	if _, err := CreateItemsWithWork(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "a", Owner: "generalist", Work: "lisbon", WorkTitle: "Lisbon trip"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	st := StatusResult(s.run(t), nil)
+	works, ok := st["works"].([]map[string]any)
+	if !ok || len(works) != 1 || works[0]["id"] != "lisbon" || works[0]["title"] != "Lisbon trip" || works[0]["status"] != process.WorkActive || works[0]["open"] != 1 {
+		t.Fatalf("works %v", st["works"])
+	}
+	// Code Cloud runs (no works) keep the old shape.
+	if _, has := StatusResult(assistantStore(t).run(t), nil)["works"]; has {
+		t.Fatal("works listed for a run without works")
 	}
 }
 

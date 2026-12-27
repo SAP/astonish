@@ -119,14 +119,15 @@ func teamStage(h *harness) error {
 		return h.fail("delivers", fmt.Errorf("delivery must link only the deliverable, once: %s", msgs))
 	}
 	rs := v.Run.Roles["researcher"]
-	role, _ := h.messages(rs.SessionID)
+	sid := rs.current()
+	role, _ := h.messages(sid)
 	if !strings.Contains(role, "Find cheap flights to Lisbon") || strings.Contains(role, "Find me cheap flights to Lisbon in May") {
 		return h.fail("role-session-holds-handoff", fmt.Errorf("researcher transcript: %s", role))
 	}
 	h.pass("delivers")
 	h.pass("role-session-holds-handoff")
 	// A browser post into the role session is refused.
-	code, data, _ := h.request(http.MethodPost, "/api/studio/chat", map[string]any{"sessionId": rs.SessionID, "message": "hi", "appName": "astonish_bot"})
+	code, data, _ := h.request(http.MethodPost, "/api/studio/chat", map[string]any{"sessionId": sid, "message": "hi", "appName": "astonish_bot"})
 	if code != http.StatusForbidden || !strings.Contains(string(data), "talk to the Lead") {
 		return h.fail("role-session-forbidden", fmt.Errorf("HTTP %d %s", code, data))
 	}
@@ -180,7 +181,7 @@ func restartStage(h *harness) error {
 		return h.fail("kill9-mid-handoff-recovers", fmt.Errorf("H-1 %+v recoveredAt %v", h1, v.Run.RecoveredAt))
 	}
 	h.pass("kill9-mid-handoff-recovers")
-	role, _ := h.messages(v.Run.Roles["generalist"].SessionID)
+	role, _ := h.messages(v.Run.Roles["generalist"].current())
 	if !strings.Contains(role, "interrupted by a server restart") {
 		return h.fail("restart-note", fmt.Errorf("generalist transcript: %s", role))
 	}

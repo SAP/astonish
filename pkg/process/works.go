@@ -1,0 +1,311 @@
+package process
+
+import (
+	"errors"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Works group a Bot's tasks. A work is a record on the run (a slug id and a
+// readable title); whether it is active or done is derived from its items,
+// never stored, so it cannot go stale. Code Cloud runs have no works.
+
+// WorkStatus is the derived state of a work.
+type WorkStatus string
+
+const (
+	// WorkActive: the work has items that are not done or cancelled.
+	WorkActive WorkStatus = "active"
+	// WorkDone: every item of the work is done or cancelled.
+	WorkDone WorkStatus = "done"
+)
+
+// MaxWorkTitleLen bounds a work's title.
+const MaxWorkTitleLen = 120
+
+// Work is one piece of work a Bot keeps: its own tasks, its own specialist
+// conversations and its own outputs folder.
+type Work struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// ErrUnknownWork is returned for a work the run does not know.
+var ErrUnknownWork = errors.New("process: unknown work")
+
+// ErrWorkBusy is returned when a work cannot be deleted because an agent is
+// on it (a pending or running handoff, or an active item).
+var ErrWorkBusy = errors.New("process: work is busy")
+
+// WorkTitleFromID is the default title of a work: its slug with '-' and '_'
+// as spaces and the first letter upper case.
+func WorkTitleFromID(id string) string {
+	t := strings.TrimSpace(strings.NewReplacer("-", " ", "_", " ").Replace(id))
+	if t == "" {
+		return ""
+	}
+	r, n := utf8.DecodeRuneInString(t)
+	return string(unicode.ToUpper(r)) + t[n:]
+}
+
+func clipWorkTitle(t string) string {
+	t = strings.Join(strings.Fields(t), " ")
+	if utf8.RuneCountInString(t) <= MaxWorkTitleLen {
+		return t
+	}
+	rs := []rune(t)
+	return strings.TrimSpace(string(rs[:MaxWorkTitleLen]))
+}
+
+// Work returns the work with id, or nil.
+func (r *Run) Work(id string) *Work {
+	for i := range r.Works {
+		if r.Works[i].ID == id {
+			return &r.Works[i]
+		}
+	}
+	return nil
+}
+
+// EnsureWork returns the work with id, creating it when missing. A given
+// title replaces only the default title (a later item of the work never
+// renames it). UpdatedAt is bumped either way.
+func (r *Run) EnsureWork(id, title string, now time.Time) (*Work, error) {
+	w, err := NormalizeWork(id)
+	if err != nil {
+		return nil, err
+	}
+	if w == "" {
+		return nil, errors.New("a work needs a name")
+	}
+	title = clipWorkTitle(title)
+	if cur := r.Work(w); cur != nil {
+		if title != "" && cur.Title == WorkTitleFromID(w) {
+			cur.Title = title
+		}
+		cur.UpdatedAt = now
+		return cur, nil
+	}
+	if title == "" {
+		title = WorkTitleFromID(w)
+	}
+	r.Works = append(r.Works, Work{ID: w, Title: title, CreatedAt: now, UpdatedAt: now})
+	return &r.Works[len(r.Works)-1], nil
+}
+
+// WorkSummary is a work with its derived status and progress.
+type WorkSummary struct {
+	Work
+	Status WorkStatus
+	// Open counts items not done or cancelled, Done the done ones; Total
+	// excludes cancelled items.
+	Open, Done, Total int
+	// Roles are the roles with a conversation in this work (sorted).
+	Roles []RoleID
+}
+
+// WorkSummaries lists the run's works: active ones first, then done ones,
+// each newest activity first.
+func (r *Run) WorkSummaries() []WorkSummary {
+	out := make([]WorkSummary, 0, len(r.Works))
+	for _, w := range r.Works {
+		s := WorkSummary{Work: w}
+		for _, it := range r.Items {
+			if it.Work != w.ID {
+				continue
+			}
+			switch it.Status {
+			case ItemCancelled:
+				continue
+			case ItemDone:
+				s.Done++
+			default:
+				s.Open++
+			}
+			s.Total++
+		}
+		for id, rs := range r.Roles {
+			if rs != nil && rs.Sessions[w.ID] != "" {
+				s.Roles = append(s.Roles, id)
+			}
+		}
+		sort.Slice(s.Roles, func(i, j int) bool { return s.Roles[i] < s.Roles[j] })
+		s.Status = WorkDone
+		if s.Open > 0 {
+			s.Status = WorkActive
+		}
+		out = append(out, s)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if (out[i].Status == WorkActive) != (out[j].Status == WorkActive) {
+			return out[i].Status == WorkActive
+		}
+		return out[i].UpdatedAt.After(out[j].UpdatedAt)
+	})
+	return out
+}
+
+// WorkRemoval is what DeleteWork removed from the run; the caller deletes
+// the sessions and files.
+type WorkRemoval struct {
+	Work     Work
+	Items    []string
+	Sessions []string
+	// Files are report paths (relative to the outputs folder) that only
+	// the removed handoffs reported.
+	Files []string
+}
+
+// DeleteWork removes a work and everything on the board that belongs to it:
+// its items, its handoffs, the gates of its items and the roles' sessions
+// for it. It is refused (ErrWorkBusy) while an agent is on the work.
+func (r *Run) DeleteWork(id string, now time.Time) (*WorkRemoval, error) {
+	r.normalize()
+	w, err := NormalizeWork(id)
+	if err != nil || w == "" {
+		return nil, ErrUnknownWork
+	}
+	rec := r.Work(w)
+	known := rec != nil
+	for _, it := range r.Items {
+		if it.Work == w {
+			known = true
+			if it.Status == ItemActive {
+				return nil, ErrWorkBusy
+			}
+		}
+	}
+	if !known {
+		return nil, ErrUnknownWork
+	}
+	for _, h := range r.Handoffs {
+		if h.Work == w && (h.Status == HandoffPending || h.Status == HandoffRunning) {
+			return nil, ErrWorkBusy
+		}
+	}
+	rem := &WorkRemoval{Work: Work{ID: w, Title: WorkTitleFromID(w)}}
+	if rec != nil {
+		rem.Work = *rec
+	}
+
+	removedItem := map[string]bool{}
+	items := r.Items[:0]
+	for _, it := range r.Items {
+		if it.Work == w {
+			removedItem[it.ID] = true
+			rem.Items = append(rem.Items, it.ID)
+			continue
+		}
+		items = append(items, it)
+	}
+	r.Items = items
+
+	reported := func(h *Handoff, add func(string)) {
+		for _, rep := range []*Report{h.Report, h.Pending} {
+			if rep == nil {
+				continue
+			}
+			for _, d := range rep.Docs {
+				add(d)
+			}
+			for _, a := range rep.Artifacts {
+				add(a.Name)
+			}
+		}
+	}
+	kept := map[string]bool{}
+	var files []string
+	seen := map[string]bool{}
+	handoffs := r.Handoffs[:0]
+	for i := range r.Handoffs {
+		h := r.Handoffs[i]
+		if h.Work == w {
+			reported(&h, func(p string) {
+				if !seen[p] {
+					seen[p] = true
+					files = append(files, p)
+				}
+			})
+			continue
+		}
+		reported(&h, func(p string) { kept[p] = true })
+		handoffs = append(handoffs, h)
+	}
+	r.Handoffs = handoffs
+	for _, f := range files {
+		if !kept[f] {
+			rem.Files = append(rem.Files, f)
+		}
+	}
+
+	removedGate := map[string]bool{}
+	gates := r.Gates[:0]
+	for _, g := range r.Gates {
+		if g.Item != "" && removedItem[g.Item] {
+			removedGate[g.ID] = true
+			continue
+		}
+		gates = append(gates, g)
+	}
+	r.Gates = gates
+	for spec, a := range r.Approvals {
+		if a != nil && removedGate[a.Gate] {
+			delete(r.Approvals, spec)
+		}
+	}
+
+	for _, rs := range r.Roles {
+		if rs == nil {
+			continue
+		}
+		if sid := rs.Sessions[w]; sid != "" {
+			rem.Sessions = append(rem.Sessions, sid)
+		}
+		delete(rs.Sessions, w)
+		if rs.Work == w {
+			rs.Work = ""
+		}
+	}
+	sort.Strings(rem.Sessions)
+
+	works := r.Works[:0]
+	for _, x := range r.Works {
+		if x.ID != w {
+			works = append(works, x)
+		}
+	}
+	r.Works = works
+	r.UpdatedAt = now
+	return rem, nil
+}
+
+// backfillWorks gives every work label on the board a record (runs created
+// before works were records).
+func (r *Run) backfillWorks() {
+	first := map[string]time.Time{}
+	var order []string
+	for _, it := range r.Items {
+		if it.Work == "" {
+			continue
+		}
+		at, ok := first[it.Work]
+		if !ok {
+			order = append(order, it.Work)
+		}
+		if !ok || it.CreatedAt.Before(at) {
+			first[it.Work] = it.CreatedAt
+		}
+	}
+	for _, id := range order {
+		if r.Work(id) != nil {
+			continue
+		}
+		at := first[id]
+		r.Works = append(r.Works, Work{ID: id, Title: WorkTitleFromID(id), CreatedAt: at, UpdatedAt: at})
+	}
+}

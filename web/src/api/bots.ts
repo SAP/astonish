@@ -171,6 +171,7 @@ function normalizeTeam(view: Partial<BotTeamView> | null | undefined): BotTeamVi
       roles: run.roles ?? {},
       handoffs: run.handoffs ?? [],
       refusals: run.refusals ?? [],
+      works: run.works ?? [],
     } : null,
     history: Array.isArray(view?.history) ? view.history : [],
     proposals: Array.isArray(view?.proposals) ? view.proposals : [],
@@ -210,6 +211,14 @@ export async function pauseBot(id: string): Promise<BotView> {
 
 export async function resumeBot(id: string): Promise<BotView> {
   return json<BotView>(await teamFetch(botPath(id, '/resume'), post))
+}
+
+/**
+ * Deletes one work of a Bot for good: its tasks, the agents' conversations for
+ * it and its outputs/<work>/ folder. Refused (409) while an agent works on it.
+ */
+export async function deleteBotWork(id: string, work: string): Promise<BotTeamView> {
+  return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, `/works/${encodeURIComponent(work)}`), { method: 'DELETE' })))
 }
 
 export async function getBotTeam(id: string): Promise<BotTeamView> {

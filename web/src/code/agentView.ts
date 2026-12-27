@@ -24,6 +24,7 @@ export function fromCodeRun(run: CodeProcessRun): AgentRunView {
     recoveredAt: run.recoveredAt,
     recoveries: run.recoveries,
     interruptReason: run.interruptReason,
+    works: run.works,
   }
 }
 

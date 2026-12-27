@@ -92,10 +92,12 @@ func (c codeTeam) RunTurn(ctx context.Context, spec agentteam.TurnSpec) agenttea
 		Kind: codeTurnNormal, SystemContext: spec.SystemContext, Model: spec.Model,
 		ToolGroups: spec.ToolGroups, Admit: spec.Admit,
 	}
-	if spec.Role != "" {
-		// A role turn's attempt context: cancelling it stops the runner.
-		cs.Stop = ctx
-	}
+	// Every server-started turn is bound to the context the engine runs it
+	// with: a role's attempt context, or the driver pass's context for an
+	// Orchestrator turn. Cancelling it (a stop, the lease lost or about to
+	// expire) stops the runner, also one that registers afterwards, so no
+	// turn keeps executing after this process stopped owning the run.
+	cs.Stop = ctx
 	res := c.e.turn(cs)
 	err := res.Err
 	if errors.Is(err, errCodeTurnBusy) {

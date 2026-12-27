@@ -319,6 +319,14 @@ func (t *Team) Drive(parent context.Context) {
 		if err != nil || run == nil || run.Status != process.RunRunning {
 			return
 		}
+		if len(run.RunningHandoffs()) > 0 {
+			// Nothing runs locally (no turn in flight), yet a handoff is
+			// persisted Running: its result write failed somewhere. Spinning
+			// here would keep renewing the lease and block recovery; end the
+			// pass so the lease is released and the recovery sweep re-runs it.
+			slog.Warn(t.tag()+": running handoff with no local turn; leaving it to recovery", "session", t.MainID)
+			return
+		}
 		if run.DeliverRequested {
 			t.doDeliver(ctx)
 			continue
@@ -721,6 +729,10 @@ func (t *Team) applyInterrupt(ctx context.Context, id string, roleID process.Rol
 		return true, nil
 	})
 	if err != nil {
+		// The interrupt is not recorded and no local turn runs the handoff:
+		// end the pass without resting so the lease is released and the
+		// recovery sweep resolves the persisted Running handoff.
+		t.unresolved.Store(true)
 		slog.Error(t.tag()+": apply interrupt", "session", t.MainID, "handoff", id, "error", err)
 	}
 }

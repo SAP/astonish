@@ -174,12 +174,36 @@ func botUploadID(tmp string) string {
 	return id
 }
 
+// botUploadCleanup removes what an interrupted upload left. It runs
+// independently of the request (which may already be cancelled) but is
+// bounded: the exec gets a deadline, and the caller stops waiting at that
+// deadline even when a backend does not honour it, so a stalled cleanup
+// never holds the upload slot.
+func botUploadCleanup(ctx context.Context, backend sandbox.Backend, sessionID, ws, tmp string) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), botUploadCleanupTimeout)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = backend.Exec(cctx, sessionID, sandbox.ExecSpec{Command: []string{"/bin/sh", "-c", botUploadCleanupScript(ws, tmp)}})
+	}()
+	select {
+	case <-done:
+	case <-cctx.Done():
+		slog.Warn("bot upload: cleanup did not finish in time", "session", sessionID)
+	}
+}
+
+// botUploadCleanupTimeout bounds the cleanup of an interrupted upload.
+var botUploadCleanupTimeout = 15 * time.Second
+
 // botUploadCleanupScript removes what an interrupted upload left: the temp
 // file, its staging folder and any claim folders it holds.
 func botUploadCleanupScript(workspace, tmp string) string {
 	id := botUploadID(tmp)
-	return fmt.Sprintf(`rm -f -- %s; U=%s; rm -rf -- "$U/.upload-%s"; for c in "$U"/*.claim-%s; do [ -d "$c" ] && rmdir -- "$c"; done; exit 0`,
-		shellQuote(tmp), shellQuote(workspace+"/"+BotUploadsDir), id, id)
+	// Claims of dot-prefixed names (".env.claim-<id>") are matched too.
+	return fmt.Sprintf(`rm -f -- %s; U=%s; rm -rf -- "$U/.upload-%s"; for c in "$U"/*.claim-%s "$U"/.*.claim-%s; do [ -d "$c" ] && rmdir -- "$c"; done; exit 0`,
+		shellQuote(tmp), shellQuote(workspace+"/"+BotUploadsDir), id, id, id)
 }
 
 func botUploadScriptID(workspace, tmp, name string, extract bool, id string) string {
@@ -409,9 +433,7 @@ func botStoreUpload(ctx context.Context, pool sandbox.ToolNodePool, sessionID, n
 		body = f
 	}
 	tmp := "/tmp/astonish-upload-" + uuid.NewString()
-	cleanup := func() {
-		_, _ = backend.Exec(context.WithoutCancel(ctx), sessionID, sandbox.ExecSpec{Command: []string{"/bin/sh", "-c", botUploadCleanupScript(ws, tmp)}})
-	}
+	cleanup := func() { botUploadCleanup(ctx, backend, sessionID, ws, tmp) }
 	if err := backend.PushFile(ctx, sessionID, tmp, body, 0o644); err != nil {
 		cleanup() // a partial push may have left the temp file
 		return nil, fmt.Errorf("copy %s into the Bot's computer: %w", name, err)

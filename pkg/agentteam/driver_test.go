@@ -939,3 +939,54 @@ func TestDriverCompletionWriteFailureNeverParksRun(t *testing.T) {
 		t.Fatalf("after recovery: %+v (ran %d)", h, ran.Load())
 	}
 }
+
+// TestDriverInterruptWriteFailureReleasesLease: when the write that
+// applies an Orchestrator interrupt fails, the pass ends (no spinning on a
+// persisted Running handoff with no local turn) and releases the lease, so
+// recovery can take the run over; once the store works, recovery re-runs it.
+func TestDriverInterruptWriteFailureReleasesLease(t *testing.T) {
+	mem, ctx := oneHandoffRun(t)
+	cs := &casFailStore{flakyStore: &flakyStore{memStore: mem}}
+	hid := mem.run(t).Handoffs[0].ID
+	var ran atomic.Int32
+	fh := &fakeHost{store: mem}
+	fh.role = func(spec TurnSpec) TurnResult {
+		if ran.Add(1) == 1 {
+			if ref, err := Interrupt(ctx, mem, "m", hid, "redirect", "focus"); err != nil || ref != nil {
+				t.Errorf("interrupt: %v %v", err, ref)
+			}
+			for i := 0; i < 400; i++ {
+				if _, ok := fh.stopped.Load(spec.SessionID); ok {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			cs.failCAS.Store(true) // applying the interrupt fails
+			return TurnResult{}
+		}
+		return doneReport(mem, spec)
+	}
+	team := newTeam(mem, fh)
+	team.Store = cs
+	done := make(chan struct{})
+	go func() { team.Drive(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the driver kept the pass (and its lease) after the interrupt write failed")
+	}
+	mem.mu.Lock()
+	owner := mem.leaseOwner
+	mem.mu.Unlock()
+	if owner != "" {
+		t.Fatalf("lease still held by %q", owner)
+	}
+	if got := mem.run(t); got.Status != process.RunRunning || got.Handoffs[0].Status != process.HandoffRunning {
+		t.Fatalf("run %s handoff %s, want both Running for recovery", got.Status, got.Handoffs[0].Status)
+	}
+	cs.failCAS.Store(false)
+	newTeam(mem, fh).Drive(ctx)
+	if h := mem.run(t).Handoffs[0]; h.Status != process.HandoffDone {
+		t.Fatalf("after recovery: %+v", h)
+	}
+}

@@ -524,7 +524,7 @@ func TestBotUploadCleanupRemovesStagingAndClaims(t *testing.T) {
 	ws := t.TempDir()
 	up := filepath.Join(ws, "uploads")
 	tmp := filepath.Join(t.TempDir(), "astonish-upload-abc123")
-	for _, d := range []string{".upload-abc123", "notes.txt.claim-abc123", "other.txt.claim-zzz", "keep"} {
+	for _, d := range []string{".upload-abc123", "notes.txt.claim-abc123", ".env.claim-abc123", "other.txt.claim-zzz", "keep"} {
 		if err := os.MkdirAll(filepath.Join(up, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -548,5 +548,30 @@ func TestBotUploadCleanupRemovesStagingAndClaims(t *testing.T) {
 	}
 	if _, err := os.Stat(tmp); err == nil {
 		t.Fatal("temp file left")
+	}
+}
+
+// TestBotUploadCleanupHasADeadline: a cleanup exec that stalls is cut off,
+// so it never holds the upload slot.
+func TestBotUploadCleanupHasADeadline(t *testing.T) {
+	old := botUploadCleanupTimeout
+	botUploadCleanupTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { botUploadCleanupTimeout = old })
+	f, bt, backend, _ := botUploadEnv(t, "")
+	backend.ErrForMethod = func(m string) error {
+		if m == "PushFile" {
+			return errors.New("broken pipe")
+		}
+		return nil
+	}
+	backend.ExecResultFn = func(_ string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
+		select {} // the cleanup exec never answers (and ignores its context)
+	}
+	done := make(chan struct{})
+	go func() { botUpload(f, bt, f.user, "notes.txt", []byte("hello")); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stalled cleanup held the upload request")
 	}
 }

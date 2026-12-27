@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SAP/astonish/pkg/agentteam"
 	"github.com/SAP/astonish/pkg/process"
 )
 
@@ -189,5 +190,38 @@ func TestRunCodeTurnRefusedRunnerDoesNoWork(t *testing.T) {
 	runCodeTurnThroughEnv(t, env, codeTurnSpec{SessionID: id, Message: "work", Stop: ctx})
 	if got := len(llm.Calls) - before; got != 0 {
 		t.Fatalf("an already-stopped turn called the model %d time(s)", got)
+	}
+}
+
+// TestCodeTeamOrchestratorTurnBoundToPassContext: through the production
+// adapter, an Orchestrator turn (no role) is bound to the context the
+// engine runs it with: once that context ends (the lease lost or about to
+// expire), its runner is stopped and calls no model.
+func TestCodeTeamOrchestratorTurnBoundToPassContext(t *testing.T) {
+	var got codeTurnSpec
+	env := &codeProcessEnv{turn: func(spec codeTurnSpec) codeTurnResult { got = spec; return codeTurnResult{} }}
+	ctx, cancel := context.WithCancel(context.Background())
+	codeTeam{e: env}.RunTurn(ctx, agentteam.TurnSpec{SessionID: "main", MainSessionID: "main", Message: "reports"})
+	if got.Stop == nil {
+		t.Fatal("the Orchestrator turn is not bound to the pass context")
+	}
+	cancel()
+	if got.Stop.Err() == nil {
+		t.Fatal("the bound context does not follow the pass")
+	}
+
+	// End to end: an Orchestrator turn whose pass context already ended
+	// never calls the model.
+	llm := NewMockLLM(TextTurn("hello"), TextTurn("must not run"))
+	acc := setupMemoryHTTPAcceptance(t, llm, nil)
+	old := codeTurnAppName
+	codeTurnAppName = studioChatAppName
+	t.Cleanup(func() { codeTurnAppName = old })
+	events := acc.Turn(t, "", "hello", false)
+	id := toString(assertHasEvent(t, events, "session").Data["sessionId"])
+	before := len(llm.Calls)
+	runCodeTurnThroughEnv(t, acc, codeTurnSpec{SessionID: id, Message: "reports", Stop: got.Stop})
+	if n := len(llm.Calls) - before; n != 0 {
+		t.Fatalf("an Orchestrator turn past its lease called the model %d time(s)", n)
 	}
 }

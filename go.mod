@@ -56,7 +56,7 @@ require (
 	k8s.io/api v0.38.0
 	k8s.io/apimachinery v0.38.0
 	k8s.io/client-go v0.38.0
-	modernc.org/sqlite v1.61.0
+	modernc.org/sqlite v1.64.0
 	sigs.k8s.io/yaml v1.6.0
 )
 
@@ -200,7 +200,7 @@ require (
 	k8s.io/kube-openapi v0.0.0-20261014044854-ca3452a79603 // indirect
 	k8s.io/streaming v0.38.0 // indirect
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd // indirect
-	modernc.org/libc v1.79.0 // indirect
+	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 	rsc.io/omap v1.2.0 // indirect

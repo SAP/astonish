@@ -1251,10 +1251,20 @@ export interface CodeProcessRun {
   risk?: 'low' | 'medium' | 'high'
   /** Bot runs: the works, active first, newest activity first (Code Cloud: absent). */
   works?: CodeProcessWork[]
-  /** Bot runs: deleted works whose files are still being removed. */
-  pendingWorkCleanups?: string[]
+  /** Bot runs: deleted works whose files are not removed yet. */
+  workCleanups?: CodeProcessWorkCleanup[]
   /** Bot runs: the folder agents save into (outputs/<work>/). */
   artifactsDir?: string
+}
+
+/** A deleted Bot work whose files are not removed yet. */
+export interface CodeProcessWorkCleanup {
+  work: string
+  attempts?: number
+  lastError?: string
+  nextAt?: string
+  /** Retrying cannot help: waits for the user to fix and dismiss it. */
+  blocked?: boolean
 }
 
 /** One work of a Bot run; its status comes from its tasks. */

@@ -104,6 +104,10 @@ func TestCreateItemsRequiresWorkForBots(t *testing.T) {
 	if err != nil || child[0].Work != "lisbon" {
 		t.Fatalf("parent inherited: %+v %v", child, err)
 	}
+	// An invalid work with a parent gets the slug error, not the parent one.
+	if _, err := CreateItemsWithWork(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "z", Owner: "generalist", Parent: first[0].ID, Work: "../x"}}, true); err == nil || strings.Contains(err.Error(), "belongs to the work") {
+		t.Fatalf("invalid work with a parent: %v", err)
+	}
 	// A task stays in its parent's work.
 	if _, err := CreateItemsWithWork(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "x", Owner: "generalist", Parent: first[0].ID, Work: "porto"}}, true); err == nil || !strings.Contains(err.Error(), "belongs to the work lisbon") {
 		t.Fatalf("cross-work parent: %v", err)

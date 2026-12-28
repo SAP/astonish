@@ -183,3 +183,64 @@ func TestWorkScriptRejectsUnsafeInput(t *testing.T) {
 		t.Errorf("error does not name the cause: %v", err)
 	}
 }
+
+// An earlier run was killed after moving a shared file aside: the retry
+// finds it in .keep-<work> and puts it back.
+func TestWorkScriptRestoresAfterInterruptedRun(t *testing.T) {
+	ws := realWS(t)
+	writeFiles(t, ws, map[string]string{
+		"outputs/lisbon/Plan.md": "mine",
+		"outputs/.keep-lisbon/0": "porto reports it too",
+		"outputs/porto/Plan.md":  "x",
+	})
+	out, code := runWorkScript(t, ws, process.WorkCleanup{Work: "lisbon", Keep: []string{"lisbon/sub/shared.md"}})
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	b, err := os.ReadFile(filepath.Join(ws, "outputs/lisbon/sub/shared.md"))
+	if err != nil || string(b) != "porto reports it too" {
+		t.Fatalf("shared file not restored: %v %q", err, b)
+	}
+	if exists(filepath.Join(ws, "outputs/.keep-lisbon")) || exists(filepath.Join(ws, "outputs/lisbon/Plan.md")) {
+		t.Fatal("holding folder or the work's own file left")
+	}
+}
+
+// When the holding folder cannot be emptied (here it still holds a file
+// this cleanup does not list, left by an earlier run), the listed shared
+// file is restored, the unlisted one is kept, and the script fails so the
+// cleanup is not dropped.
+func TestWorkScriptFailedRestoreFails(t *testing.T) {
+	ws := realWS(t)
+	writeFiles(t, ws, map[string]string{
+		"outputs/lisbon/Plan.md": "mine",
+		"outputs/lisbon/shared":  "porto reports it too",
+	})
+	writeFiles(t, ws, map[string]string{"outputs/.keep-lisbon/1": "left by an earlier run"})
+	out, code := runWorkScript(t, ws, process.WorkCleanup{Work: "lisbon", Keep: []string{"lisbon/shared"}})
+	if code != 5 || !strings.Contains(out, "could not be restored") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	b, err := os.ReadFile(filepath.Join(ws, "outputs/lisbon/shared"))
+	if err != nil || string(b) != "porto reports it too" {
+		t.Fatalf("listed shared file lost: %v %q", err, b)
+	}
+	if !exists(filepath.Join(ws, "outputs/.keep-lisbon/1")) {
+		t.Fatal("an unlisted held file was dropped")
+	}
+}
+
+// A symlinked holding folder is refused (exit 3, permanent).
+func TestWorkScriptRefusesSymlinkedHoldingFolder(t *testing.T) {
+	ws := realWS(t)
+	writeFiles(t, ws, map[string]string{"outputs/lisbon/x": "x", "library/INDEX.md": "keep"})
+	if err := os.Symlink(filepath.Join(ws, "library"), filepath.Join(ws, "outputs", ".keep-lisbon")); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runWorkScript(t, ws, process.WorkCleanup{Work: "lisbon", Keep: []string{"lisbon/x"}}); code != 3 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if !exists(filepath.Join(ws, "library/INDEX.md")) || !exists(filepath.Join(ws, "outputs/lisbon/x")) {
+		t.Fatal("followed the symlinked holding folder")
+	}
+}

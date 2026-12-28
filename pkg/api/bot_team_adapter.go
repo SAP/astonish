@@ -693,8 +693,8 @@ func botTurnContext(r *http.Request, sessionID string, pool sandbox.ToolNodePool
 		return ""
 	}
 	if len(run.WorkCleanups) > 0 {
-		// Files of deleted works whose removal failed are removed before the
-		// Lead turn, so the Lead never sees them.
+		// Due removals of deleted works' files are retried in the background;
+		// the turn does not wait for them.
 		botRetryWorkCleanups(r, t, run)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)

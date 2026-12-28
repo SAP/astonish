@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -25,16 +26,26 @@ import (
 const errBotWorkBusy = "An agent is working on this work. Wait for its report or ask the Lead to stop it, then delete."
 
 // botWorkFilesHeader tells the client whether the work's files were removed
-// ("false": the removal failed and is retried before the Lead's next turn).
+// ("false": the removal failed; see the run's pendingWorkCleanups).
 const botWorkFilesHeader = "X-Bot-Files-Removed"
+
+// errBotWorkCleanupPermanent marks a removal failure that retrying cannot
+// fix (an unsafe outputs folder or input): the cleanup is blocked and shown
+// to the user instead of being retried.
+var errBotWorkCleanupPermanent = errors.New("permanent")
+
+// botWorkCleanupExitBlocked is the script's exit code for an outputs folder
+// that is a symlink or outside the workspace.
+const botWorkCleanupExitBlocked = 3
 
 // BotWorkDeleteHandler handles DELETE /api/studio/bots/{id}/works/{work}.
 //
 // Order: one compare-and-set write removes the work from the run and records
 // a WorkCleanup (the id stays reserved, so the Lead cannot reuse it while the
 // files are removed); the sessions are deleted; the files are removed in the
-// computer; the cleanup is then dropped. A failed removal stays recorded and
-// is retried before the Lead's next turn (botRetryWorkCleanups).
+// computer; the cleanup is then dropped. A failed removal is recorded with
+// its error: a temporary one is retried in the background with a growing
+// delay (botRetryWorkCleanups), a permanent one is blocked and shown.
 func BotWorkDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	t, ok := botFromRequest(w, r)
 	if !ok {
@@ -68,6 +79,35 @@ func BotWorkDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	botRespondTeam(w, r, t)
 }
 
+// BotWorkCleanupDismissHandler handles DELETE
+// /api/studio/bots/{id}/works/{work}/cleanup: the user stops waiting for a
+// deleted work's file removal (for example after fixing or removing the
+// files by hand). The work's id is released.
+func BotWorkCleanupDismissHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	wk, err := process.NormalizeWork(mux.Vars(r)["work"])
+	if err != nil || wk == "" {
+		respondError(w, http.StatusBadRequest, "invalid work")
+		return
+	}
+	found := false
+	if _, err := agentteam.Update(r.Context(), t.runStore(), t.bot.SessionID, func(run *process.Run) (bool, error) {
+		found = run.FinishWorkCleanup(wk)
+		return found, nil
+	}); err != nil {
+		botInternalError(w, "dismiss work cleanup", err)
+		return
+	}
+	if !found {
+		respondError(w, http.StatusNotFound, "no pending file removal for this work")
+		return
+	}
+	botRespondTeam(w, r, t)
+}
+
 // botDeleteWork removes the work from the run in one compare-and-set write
 // and queues a notice for the Lead.
 func botDeleteWork(ctx context.Context, t *botTeam, wk string) (*process.WorkRemoval, string, error) {
@@ -97,30 +137,66 @@ func botDeleteWork(ctx context.Context, t *botTeam, wk string) (*process.WorkRem
 }
 
 // botRunWorkCleanup removes a deleted work's files and, on success, drops
-// its WorkCleanup from the run (releasing the work's id).
+// its WorkCleanup from the run (releasing the work's id). On failure the
+// attempt and its error are recorded (FailWorkCleanup).
 func botRunWorkCleanup(r *http.Request, t *botTeam, artifactsDir string, c process.WorkCleanup) error {
-	if err := botRemoveWorkFilesFor(r, t, artifactsDir, c); err != nil {
-		return err
-	}
+	rmErr := botRemoveWorkFilesFor(r, t, artifactsDir, c)
+	now := time.Now()
 	_, err := agentteam.Update(r.Context(), t.runStore(), t.bot.SessionID, func(run *process.Run) (bool, error) {
-		return run.FinishWorkCleanup(c.Work), nil
+		if rmErr == nil {
+			return run.FinishWorkCleanup(c.Work), nil
+		}
+		return run.FailWorkCleanup(c.Work, botCleanupReason(rmErr), errors.Is(rmErr, errBotWorkCleanupPermanent), now), nil
 	})
+	if rmErr != nil {
+		return rmErr
+	}
 	return err
 }
 
-// botRetryWorkCleanups retries the file removals of deleted works that did
-// not finish (the computer was unavailable). It runs before a Lead turn.
+// botCleanupReason is the user-facing text of a removal failure.
+func botCleanupReason(err error) string {
+	return strings.TrimPrefix(err.Error(), errBotWorkCleanupPermanent.Error()+": ")
+}
+
+// botCleanupRetrying holds the Bots whose cleanup retry is running, so turns
+// never start a second one.
+var botCleanupRetrying sync.Map
+
+// botRetryWorkCleanups retries, in the background, the file removals of
+// deleted works that failed and are due again. It is called before a Lead
+// turn but never makes the turn wait; one retry runs per Bot at a time, and
+// blocked or not-yet-due cleanups are skipped.
 func botRetryWorkCleanups(r *http.Request, t *botTeam, run *process.Run) {
-	if run == nil || len(run.WorkCleanups) == 0 {
+	if run == nil {
+		return
+	}
+	due := run.DueWorkCleanups(time.Now())
+	if len(due) == 0 {
+		return
+	}
+	if _, busy := botCleanupRetrying.LoadOrStore(t.bot.ID, true); busy {
 		return
 	}
 	dir := run.Pack.ArtifactsDir()
-	for _, c := range append([]process.WorkCleanup(nil), run.WorkCleanups...) {
-		if err := botRunWorkCleanup(r, t, dir, c); err != nil {
-			slog.Warn("bot work cleanup: retry", "bot", t.bot.ID, "work", c.Work, "error", err)
+	r2 := r.Clone(context.WithoutCancel(r.Context()))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer botCleanupRetrying.Delete(t.bot.ID)
+		for _, c := range due {
+			if err := botRunWorkCleanup(r2, t, dir, c); err != nil {
+				slog.Warn("bot work cleanup: retry", "bot", t.bot.ID, "work", c.Work, "error", err)
+			}
 		}
+	}()
+	if botCleanupRetryWait != nil {
+		botCleanupRetryWait(done)
 	}
 }
+
+// botCleanupRetryWait lets tests wait for the background retry.
+var botCleanupRetryWait func(done <-chan struct{})
 
 // botDeleteWorkSessions stops and deletes the work's role sessions.
 func botDeleteWorkSessions(r *http.Request, sessions []string) {
@@ -160,11 +236,18 @@ var botRemoveWorkFilesFor = func(r *http.Request, t *botTeam, artifactsDir strin
 func botRemoveWorkFiles(ctx context.Context, backend sandbox.Backend, ws, sessionID, artifactsDir string, c process.WorkCleanup) error {
 	script, err := botRemoveWorkScript(ws, artifactsDir, c)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errBotWorkCleanupPermanent, err)
 	}
 	out, code, err := codeExecScript(ctx, backend, sessionID, script)
 	if err == nil && code != 0 {
-		err = fmt.Errorf("exit %d: %s", code, strings.TrimSpace(out))
+		msg := strings.TrimSpace(out)
+		if msg == "" {
+			msg = fmt.Sprintf("exit %d", code)
+		}
+		if code == botWorkCleanupExitBlocked {
+			return fmt.Errorf("%w: %s", errBotWorkCleanupPermanent, msg)
+		}
+		return fmt.Errorf("file removal failed (exit %d): %s", code, msg)
 	}
 	return err
 }
@@ -212,21 +295,30 @@ func botRemoveWorkScript(ws, artifactsDir string, c process.WorkCleanup) (string
 			keep = append(keep, strings.TrimPrefix(p, wk+"/"))
 		}
 	}
+	// Shared files (regular files inside the work's real folder) are moved
+	// aside into a fixed folder per work (.keep-<work>, so a retry after an
+	// interrupted run finds them), the work's folder is removed, then they
+	// are put back. Each kept file is stored under its index; a file already
+	// there from an earlier run is restored, not overwritten. The holding
+	// folder is removed only when every restore succeeded, else the script
+	// fails (exit 5) and the cleanup is retried.
+	lines = append(lines, `K="$O"/`+shellQuote(".keep-"+wk))
+	lines = append(lines, `if [ -L "$K" ]; then echo 'holding folder is a symlink' >&2; exit 3; fi`)
 	if len(keep) > 0 {
-		// Shared files (regular files inside the work's real folder) are
-		// moved aside, the folder is removed, then they are put back.
-		lines = append(lines, `K=''`, `if [ -d "$D" ] && [ ! -L "$D" ]; then K=$(mktemp -d "$O"/.keep-XXXXXX) || exit 4; fi`)
+		lines = append(lines, `if [ -d "$D" ] && [ ! -L "$D" ]; then mkdir -p -- "$K" || exit 4; fi`)
 		for i, rel := range keep {
-			lines = append(lines, fmt.Sprintf(`[ -n "$K" ] && f=$(realpath -e -- "$D"/%s 2>/dev/null) && [ -f "$f" ] && case "$f" in "$D"/*) mv -- "$f" "$K"/%d;; esac`, shellQuote(rel), i))
+			lines = append(lines, fmt.Sprintf(`[ -d "$K" ] && [ ! -e "$K"/%d ] && f=$(realpath -e -- "$D"/%s 2>/dev/null) && [ -f "$f" ] && case "$f" in "$D"/*) mv -- "$f" "$K"/%d || exit 4;; esac`, i, shellQuote(rel), i))
 		}
-		lines = append(lines, removeDir)
-		for i, rel := range keep {
-			lines = append(lines, fmt.Sprintf(`if [ -n "$K" ] && [ -f "$K"/%d ]; then t="$D"/%s; mkdir -p -- "$(dirname -- "$t")" && mv -- "$K"/%d "$t"; fi`, i, shellQuote(rel), i))
-		}
-		lines = append(lines, `[ -z "$K" ] || rm -rf -- "$K"`)
-	} else {
-		lines = append(lines, removeDir)
 	}
+	lines = append(lines, removeDir)
+	lines = append(lines, `R=0`)
+	for i, rel := range keep {
+		lines = append(lines, fmt.Sprintf(`if [ -f "$K"/%d ] && [ ! -L "$K"/%d ]; then t="$D"/%s; { mkdir -p -- "$(dirname -- "$t")" && mv -- "$K"/%d "$t"; } || R=1; fi`, i, i, shellQuote(rel), i))
+	}
+	// A holding folder left by an earlier run with files this cleanup no
+	// longer lists keeps them (R=1) rather than losing them silently.
+	lines = append(lines,
+		`if [ -d "$K" ]; then if [ "$R" = 0 ] && [ -z "$(ls -A -- "$K")" ]; then rmdir -- "$K"; else echo 'shared files could not be restored' >&2; exit 5; fi; fi`)
 	for _, p := range c.Files {
 		if !process.ValidArtifactPath(p) || strings.HasPrefix(p, wk+"/") {
 			continue

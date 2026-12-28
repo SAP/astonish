@@ -239,9 +239,9 @@ type CodeProcessRunView struct {
 	// Works are a Bot run's works with their derived status and progress
 	// (active first, newest activity first). Code Cloud runs have none.
 	Works []CodeProcessWorkView `json:"works,omitempty"`
-	// PendingWorkCleanups are deleted works (Bots) whose files are still
-	// being removed; the removal is retried before the Lead's next turn.
-	PendingWorkCleanups []string `json:"pendingWorkCleanups,omitempty"`
+	// WorkCleanups are deleted works (Bots) whose files are not removed yet:
+	// retried in the background, or blocked until the user dismisses them.
+	WorkCleanups []CodeProcessWorkCleanupView `json:"workCleanups,omitempty"`
 	// ArtifactsDir is the folder agents save into (Bots: outputs/<work>/).
 	ArtifactsDir string `json:"artifactsDir,omitempty"`
 }
@@ -257,6 +257,16 @@ type CodeProcessWorkView struct {
 	Roles     []string  `json:"roles"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// CodeProcessWorkCleanupView is a deleted work whose files are not removed
+// yet (Bots).
+type CodeProcessWorkCleanupView struct {
+	Work      string     `json:"work"`
+	Attempts  int        `json:"attempts,omitempty"`
+	LastError string     `json:"lastError,omitempty"`
+	NextAt    *time.Time `json:"nextAt,omitempty"`
+	Blocked   bool       `json:"blocked,omitempty"`
 }
 
 // codeWorkViews lists a run's works for the view (nil for runs without works).
@@ -352,7 +362,8 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 	if v.Works != nil {
 		v.ArtifactsDir = run.Pack.ArtifactsDir()
 		for _, c := range run.WorkCleanups {
-			v.PendingWorkCleanups = append(v.PendingWorkCleanups, c.Work)
+			v.WorkCleanups = append(v.WorkCleanups, CodeProcessWorkCleanupView{Work: c.Work, Attempts: c.Attempts,
+				LastError: c.LastError, NextAt: c.NextAt, Blocked: c.Blocked})
 		}
 	}
 	v.Pack = CodeProcessPackView{ID: run.PackID, Name: run.Pack.Name, Version: run.PackVersion, Digest: run.PackDigest,

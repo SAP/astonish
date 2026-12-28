@@ -47,25 +47,88 @@ var ErrWorkDeleting = errors.New("process: work is being deleted")
 // the computer. Files are the paths (relative to the outputs folder) only
 // the work reported; Keep are paths under the work's folder that other works
 // still report, which the cleanup leaves in place.
+//
+// A failed removal is retried with a growing delay (NextAt); after
+// MaxWorkCleanupAttempts, or a failure that cannot succeed by retrying
+// (Blocked), it stops and waits for the user, who sees LastError.
 type WorkCleanup struct {
-	Work  string    `json:"work"`
-	Files []string  `json:"files,omitempty"`
-	Keep  []string  `json:"keep,omitempty"`
-	At    time.Time `json:"at"`
+	Work      string     `json:"work"`
+	Files     []string   `json:"files,omitempty"`
+	Keep      []string   `json:"keep,omitempty"`
+	At        time.Time  `json:"at"`
+	Attempts  int        `json:"attempts,omitempty"`
+	LastError string     `json:"lastError,omitempty"`
+	NextAt    *time.Time `json:"nextAt,omitempty"`
+	Blocked   bool       `json:"blocked,omitempty"`
+}
+
+// MaxWorkCleanupAttempts bounds the automatic retries of one cleanup.
+const MaxWorkCleanupAttempts = 6
+
+// workCleanupDelay is the wait before retry n (1-based): 30s, 1m, 2m, ...
+// capped at one hour.
+func workCleanupDelay(n int) time.Duration {
+	d := 30 * time.Second
+	for i := 1; i < n && d < time.Hour; i++ {
+		d *= 2
+	}
+	return min(d, time.Hour)
 }
 
 // WorkCleanupPending reports whether a deleted work's files are still to be
-// removed.
+// removed automatically; while so its id stays reserved. A blocked cleanup
+// releases the id: nothing removes files any more.
 func (r *Run) WorkCleanupPending(id string) bool {
 	for _, c := range r.WorkCleanups {
-		if c.Work == id {
+		if c.Work == id && !c.Blocked {
 			return true
 		}
 	}
 	return false
 }
 
-// FinishWorkCleanup drops the cleanup of a work once its files are gone.
+// DueWorkCleanups are the cleanups to retry now (not blocked, delay over).
+func (r *Run) DueWorkCleanups(now time.Time) []WorkCleanup {
+	var out []WorkCleanup
+	for _, c := range r.WorkCleanups {
+		if !c.Blocked && (c.NextAt == nil || !now.Before(*c.NextAt)) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// FailWorkCleanup records a failed removal: it is retried later, or blocked
+// when permanent or out of attempts. It reports whether the cleanup exists.
+func (r *Run) FailWorkCleanup(id, reason string, permanent bool, now time.Time) bool {
+	for i := range r.WorkCleanups {
+		c := &r.WorkCleanups[i]
+		if c.Work != id {
+			continue
+		}
+		c.Attempts++
+		c.LastError = clipCleanupError(reason)
+		if permanent || c.Attempts >= MaxWorkCleanupAttempts {
+			c.Blocked, c.NextAt = true, nil
+			return true
+		}
+		next := now.Add(workCleanupDelay(c.Attempts))
+		c.NextAt = &next
+		return true
+	}
+	return false
+}
+
+func clipCleanupError(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 300 {
+		s = s[:300]
+	}
+	return s
+}
+
+// FinishWorkCleanup drops the cleanup of a work once its files are gone (or
+// the user dismissed it).
 func (r *Run) FinishWorkCleanup(id string) bool {
 	out := r.WorkCleanups[:0]
 	found := false

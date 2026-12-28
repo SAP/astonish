@@ -172,7 +172,7 @@ function normalizeTeam(view: Partial<BotTeamView> | null | undefined): BotTeamVi
       handoffs: run.handoffs ?? [],
       refusals: run.refusals ?? [],
       works: run.works ?? [],
-      pendingWorkCleanups: run.pendingWorkCleanups ?? [],
+      workCleanups: run.workCleanups ?? [],
     } : null,
     history: Array.isArray(view?.history) ? view.history : [],
     proposals: Array.isArray(view?.proposals) ? view.proposals : [],
@@ -220,6 +220,11 @@ export async function resumeBot(id: string): Promise<BotView> {
  */
 export async function deleteBotWork(id: string, work: string): Promise<BotTeamView> {
   return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, `/works/${encodeURIComponent(work)}`), { method: 'DELETE' })))
+}
+
+/** Stops waiting for a deleted work's file removal (the work id is released). */
+export async function dismissBotWorkCleanup(id: string, work: string): Promise<BotTeamView> {
+  return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, `/works/${encodeURIComponent(work)}/cleanup`), { method: 'DELETE' })))
 }
 
 export async function getBotTeam(id: string): Promise<BotTeamView> {

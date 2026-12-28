@@ -115,7 +115,6 @@ export default function BotWorksBoard({ botId, run, leadLabel, emptyState, onTea
 
   if (run.items.length === 0) return <>{emptyState}</>
   const groups = groupWorks(run)
-  const pending = run.pendingWorkCleanups ?? []
   const active = groups.filter(g => g.work && g.work.status !== AgentWorkStatus.Done)
   const done = groups.filter(g => g.work && g.work.status === AgentWorkStatus.Done)
   const general = groups.find(g => !g.work)
@@ -124,11 +123,6 @@ export default function BotWorksBoard({ botId, run, leadLabel, emptyState, onTea
   )
   return (
     <div className="space-y-2" data-testid="bot-works">
-      {pending.length > 0 && (
-        <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-muted-foreground" role="status" data-testid="bot-works-cleanup">
-          Files of deleted work {pending.join(', ')} could not be removed yet. They are removed before {leadLabel}&apos;s next turn.
-        </p>
-      )}
       {active.map(g => card(g, true))}
       {done.length > 0 && (
         <section aria-label="Done works" data-testid="bot-works-done">

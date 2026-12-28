@@ -80,7 +80,9 @@ func CreateItemsWithWork(ctx context.Context, s RunStore, mainID string, items [
 						pw := p.Work
 						if w == "" {
 							w = pw
-						} else if nw, _ := process.NormalizeWork(w); pw != "" && nw != pw {
+						} else if nw, err := process.NormalizeWork(w); err != nil {
+							return false, fmt.Errorf("items[%d]: %w", i, err)
+						} else if pw != "" && nw != pw {
 							// A task stays in its parent's work, so deleting one work
 							// never leaves another work's tasks with a missing parent.
 							return false, fmt.Errorf("items[%d]: its parent %s belongs to the work %s; leave work empty or give no parent", i, p.ID, pw)

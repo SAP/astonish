@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -259,6 +260,7 @@ func TestBotWorkDeleteUnknown404AndBadSlug400(t *testing.T) {
 func TestBotWorkDeleteCleanupFailureIsRetried(t *testing.T) {
 	f := newBotFixture(t)
 	bt, _ := twoWorkBot(t, f)
+	waitRetries(t)
 	fail := true
 	var tried []process.WorkCleanup
 	old := botRemoveWorkFilesFor
@@ -278,8 +280,15 @@ func TestBotWorkDeleteCleanupFailureIsRetried(t *testing.T) {
 	if !run.WorkCleanupPending("lisbon") {
 		t.Fatal("failed cleanup not recorded")
 	}
-	if len(run.WorkCleanups) != 1 || len(run.WorkCleanups[0].Files) != 1 || run.WorkCleanups[0].Files[0] != "lisbon/Plan.md" {
+	c := run.WorkCleanups[0]
+	if len(run.WorkCleanups) != 1 || len(c.Files) != 1 || c.Files[0] != "lisbon/Plan.md" || c.Attempts != 1 ||
+		c.LastError != "computer unavailable" || c.NextAt == nil || c.Blocked {
 		t.Fatalf("cleanup %+v", run.WorkCleanups)
+	}
+	var view CodeProcessView
+	_ = json.Unmarshal(w.Body.Bytes(), &view)
+	if view.Run == nil || len(view.Run.WorkCleanups) != 1 || view.Run.WorkCleanups[0].LastError != "computer unavailable" {
+		t.Fatalf("view cleanups: %s", w.Body)
 	}
 	// The id is reserved while the files are still there.
 	ctx := f.request(f.user).Context()
@@ -288,15 +297,156 @@ func TestBotWorkDeleteCleanupFailureIsRetried(t *testing.T) {
 	}, true); err == nil || !strings.Contains(err.Error(), "just deleted") {
 		t.Fatalf("reuse of a deleted work while its files remain: %v", err)
 	}
+	// Not due yet: a Lead turn does not retry.
+	botRetryWorkCleanups(f.request(f.user), bt, f.run(bt))
+	if len(tried) != 1 {
+		t.Fatalf("retried before the delay: %d", len(tried))
+	}
+	makeCleanupsDue(t, f, bt)
 	fail = false
-	botRetryWorkCleanups(f.request(f.user), bt, run)
-	if len(tried) != 2 || f.run(bt).WorkCleanupPending("lisbon") {
+	botRetryWorkCleanups(f.request(f.user), bt, f.run(bt))
+	if len(tried) != 2 || f.run(bt).WorkCleanupPending("lisbon") || len(f.run(bt).WorkCleanups) != 0 {
 		t.Fatalf("retry: tried %d, pending %v", len(tried), f.run(bt).WorkCleanups)
 	}
 	if _, err := agentteam.CreateItemsWithWork(ctx, bt.runStore(), bt.bot.SessionID, []agentteam.ItemArg{
 		{Kind: "TASK", Title: "again", Owner: "generalist", Work: "lisbon"},
 	}, true); err != nil {
 		t.Fatalf("the id stays reserved after the cleanup: %v", err)
+	}
+}
+
+// waitRetries makes botRetryWorkCleanups wait for its background work.
+func waitRetries(t *testing.T) {
+	t.Helper()
+	old := botCleanupRetryWait
+	botCleanupRetryWait = func(done <-chan struct{}) { <-done }
+	t.Cleanup(func() { botCleanupRetryWait = old })
+}
+
+// makeCleanupsDue moves every recorded cleanup's next try into the past.
+func makeCleanupsDue(t *testing.T, f *botFixture, bt *botTeam) {
+	t.Helper()
+	past := time.Now().Add(-time.Minute)
+	if _, err := agentteam.Update(f.request(f.user).Context(), bt.runStore(), bt.bot.SessionID, func(run *process.Run) (bool, error) {
+		for i := range run.WorkCleanups {
+			run.WorkCleanups[i].NextAt = &past
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A failure that retrying cannot fix (an unsafe outputs folder) blocks the
+// cleanup at once: no retries, the id is released, the user sees the reason
+// and can dismiss it.
+func TestBotWorkCleanupPermanentFailureIsBlockedAndDismissable(t *testing.T) {
+	f := newBotFixture(t)
+	bt, _ := twoWorkBot(t, f)
+	waitRetries(t)
+	calls := 0
+	old := botRemoveWorkFilesFor
+	botRemoveWorkFilesFor = func(_ *http.Request, _ *botTeam, _ string, _ process.WorkCleanup) error {
+		calls++
+		return fmt.Errorf("%w: outputs folder is a symlink", errBotWorkCleanupPermanent)
+	}
+	t.Cleanup(func() { botRemoveWorkFilesFor = old })
+	if w := botWorkDelete(f, bt, "lisbon"); w.Code != http.StatusOK {
+		t.Fatalf("HTTP %d", w.Code)
+	}
+	run := f.run(bt)
+	if len(run.WorkCleanups) != 1 || !run.WorkCleanups[0].Blocked || run.WorkCleanups[0].LastError != "outputs folder is a symlink" {
+		t.Fatalf("cleanup %+v", run.WorkCleanups)
+	}
+	if run.WorkCleanupPending("lisbon") {
+		t.Fatal("a blocked cleanup still reserves the id")
+	}
+	makeCleanupsDue(t, f, bt)
+	botRetryWorkCleanups(f.request(f.user), bt, f.run(bt))
+	if calls != 1 {
+		t.Fatalf("a blocked cleanup was retried: %d calls", calls)
+	}
+	base := f.request(f.user)
+	dismiss := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodDelete, "/api/studio/bots/"+bt.bot.ID+"/works/lisbon/cleanup", nil).WithContext(base.Context())
+		r = mux.SetURLVars(r, map[string]string{"id": bt.bot.ID, "work": "lisbon"})
+		w := httptest.NewRecorder()
+		BotWorkCleanupDismissHandler(w, r)
+		return w
+	}
+	if w := dismiss(); w.Code != http.StatusOK || len(f.run(bt).WorkCleanups) != 0 {
+		t.Fatalf("dismiss HTTP %d cleanups %+v", w.Code, f.run(bt).WorkCleanups)
+	}
+	if w := dismiss(); w.Code != http.StatusNotFound {
+		t.Fatalf("second dismiss HTTP %d", w.Code)
+	}
+}
+
+// Retries stop after MaxWorkCleanupAttempts and the cleanup is blocked.
+func TestBotWorkCleanupStopsAfterMaxAttempts(t *testing.T) {
+	f := newBotFixture(t)
+	bt, _ := twoWorkBot(t, f)
+	waitRetries(t)
+	calls := 0
+	old := botRemoveWorkFilesFor
+	botRemoveWorkFilesFor = func(_ *http.Request, _ *botTeam, _ string, _ process.WorkCleanup) error {
+		calls++
+		return errors.New("computer unavailable")
+	}
+	t.Cleanup(func() { botRemoveWorkFilesFor = old })
+	botWorkDelete(f, bt, "lisbon")
+	for i := 0; i < process.MaxWorkCleanupAttempts+3; i++ {
+		makeCleanupsDue(t, f, bt)
+		botRetryWorkCleanups(f.request(f.user), bt, f.run(bt))
+	}
+	run := f.run(bt)
+	if calls != process.MaxWorkCleanupAttempts || len(run.WorkCleanups) != 1 || !run.WorkCleanups[0].Blocked {
+		t.Fatalf("calls %d cleanups %+v", calls, run.WorkCleanups)
+	}
+}
+
+// A Lead turn never waits for a slow retry.
+func TestBotWorkCleanupRetryDoesNotBlockTheTurn(t *testing.T) {
+	f := newBotFixture(t)
+	bt, _ := twoWorkBot(t, f)
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	fail := true
+	old := botRemoveWorkFilesFor
+	botRemoveWorkFilesFor = func(_ *http.Request, _ *botTeam, _ string, _ process.WorkCleanup) error {
+		if fail {
+			return errors.New("computer unavailable")
+		}
+		started <- struct{}{}
+		<-release
+		return nil
+	}
+	t.Cleanup(func() { botRemoveWorkFilesFor = old })
+	botWorkDelete(f, bt, "lisbon")
+	makeCleanupsDue(t, f, bt)
+	fail = false
+	begin := time.Now()
+	botRetryWorkCleanups(f.request(f.user), bt, f.run(bt))
+	if d := time.Since(begin); d > time.Second {
+		t.Fatalf("the turn waited %s for the retry", d)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background retry did not start")
+	}
+	// A second turn while it runs does not start another retry.
+	botRetryWorkCleanups(f.request(f.user), bt, f.run(bt))
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.run(bt).WorkCleanups) != 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(f.run(bt).WorkCleanups) != 0 {
+		t.Fatalf("cleanup not finished: %+v", f.run(bt).WorkCleanups)
+	}
+	if len(started) != 0 {
+		t.Fatal("a second retry ran while the first was running")
 	}
 }
 

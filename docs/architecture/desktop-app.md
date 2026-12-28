@@ -42,6 +42,15 @@ Webview (web/dist-desktop) ── Authorization: Bearer <token>, Origin tauri://
   a fresh 32-byte random token (hex) as the first stdin line, and waits up to
   15 s for the ready line. Termination before ready, or no ready line in time,
   is reported to the UI as "Local engine failed to start" with the last log lines.
+  The timeout path records the failure and kills the child under one lock
+  (`fail_and_stop`), so the reason survives instead of reading as "not running".
+- **Generations.** Every start, stop and timeout bumps a generation counter;
+  stdout, termination and watchdog events from an older generation are
+  ignored, so a restart cannot be confused by the previous child.
+- **Crash after ready.** An unexpected exit emits the Tauri event
+  `engine://terminated`; the UI also treats a network failure (`TypeError`)
+  as a lost engine. Either way it forgets the cached URL/token and shows the
+  failure screen with Retry.
 - **Shutdown:** the engine treats stdin EOF as "the parent is gone" and exits
   (3 s graceful HTTP shutdown). On app exit the supervisor also kills the
   child. Tested by `tests/desktopsmoke/app.sh`: quitting the app leaves no
@@ -51,7 +60,10 @@ Webview (web/dist-desktop) ── Authorization: Bearer <token>, Origin tauri://
   Origin of each request, never headers or bodies. `desktop-engine` is skipped
   by the CLI update check, like `node` and `file-service`.
 - Tauri commands: `engine_info` (waits ≤ 15 s for ready), `engine_logs` (last
-  200 stderr/diagnostic lines), `restart_engine`.
+  200 stderr/diagnostic lines), `restart_engine` (async, off the main thread).
+- **Version.** `desktop/scripts/prepare-sidecar.sh` stamps
+  `cmd/astonish.Version` from `$VERSION` or `git describe`, so the ready line,
+  `/health` and `astonish --version` report a real version.
 
 ## Local API `local/v1`
 
@@ -61,11 +73,11 @@ All routes are JSON; errors are `{"error": msg}`.
 |---|---|
 | `GET /local/v1/health` | `{status:"ok", version, configDir}` |
 | `GET /local/v1/config/summary` | `{configDir, configFile, configExists, defaultProvider, defaultModel, configured, providers[]}`. Provider instance names only; never keys or secrets. `configured` = default provider set and present in `providers` |
-| `GET /local/v1/repositories` | `{repositories:[{id, name, path, branch, remote, isGit, missing, addedAt}]}` sorted by name, then path. Git branch/remote and `missing` are computed on read |
+| `GET /local/v1/repositories` | `{repositories:[{id, name, path, branch, remote, isGit, missing, addedAt}]}` sorted by name, then path. Git branch/remote and `missing` are computed on read (each git call bounded to 2 s, at most 4 repositories in parallel) |
 | `POST /local/v1/repositories {path}` | `201` repository; `400` for an empty, relative, missing or non-directory path; `409 {error:"already added", repository}` for a duplicate (same canonical path, symlinks resolved) |
 | `DELETE /local/v1/repositories/{id}` | `204`, or `404`. Only the list entry is removed; the folder is never touched |
-| `GET /local/v1/cli/status` | `{onPath, pathBinary, pathVersion, isBundledLink, bundledBinary, targetPath, targetExists, targetIsLink}` |
-| `POST /local/v1/cli/install {replace}` | `200` status; `409 {error:"target_is_file", status}` when a non-link file exists and `replace` is false; `400 {error:"cancelled"}` when the admin prompt was cancelled; `501 {error:"unsupported_os"}` outside macOS (Phase 0) |
+| `GET /local/v1/cli/status` | `{onPath, pathBinary, pathVersion, isBundledLink, bundledBinary, targetPath, targetExists, targetIsLink, targetIsDir, targetBroken, bundleTransient}` |
+| `POST /local/v1/cli/install {replace}` | `200` status. `409 {error, status}` with `error` = `target_is_file` (regular file, `replace` false), `target_is_foreign_link` (symlink to another binary or a dangling link, `replace` false), `target_is_directory` (never replaced) or `bundle_not_installed` (app runs from App Translocation, a disk image or a temp dir). `400 {error:"cancelled"}` when the admin prompt was cancelled; `501 {error:"unsupported_os"}` outside macOS (Phase 0) |
 | `GET /local/v1/spike/sse?count=N` | `event: tick` every 500 ms, then `event: done` (N ≤ 600) |
 | `GET /local/v1/spike/ws?token=` | WebSocket echo (browsers cannot send headers on WebSocket upgrades, so the token may be a query parameter here only) |
 
@@ -92,6 +104,12 @@ The UI's single source of truth for this contract is
   origin only, `core:default` + `dialog:allow-open`. JavaScript cannot spawn
   processes; the sidecar is started from Rust.
 - Remote content (later phases) must never reach this engine (D6).
+- `connect-src http://127.0.0.1:*` is broad on purpose in Phase 0 (the engine
+  port is random per launch). When the platform gateway lands (D2/D6), pin the
+  allowed origins to the actual engine and gateway ports at runtime.
+- The `?token=` fallback exists only on the WebSocket spike and is never
+  logged (only the path is logged). Real terminal WebSockets in later phases
+  should use short-lived single-use tickets instead of the launch token.
 
 ## Shared install and configuration
 
@@ -106,13 +124,22 @@ The UI's single source of truth for this contract is
 - **`astonish` command.** `cli/install` links `/usr/local/bin/astonish` to the
   binary bundled in the app. If the directory is not writable, it runs
   `mkdir -p … && ln -sfn …` through the standard macOS administrator prompt
-  (`osascript … with administrator privileges`). An existing link is replaced;
-  an existing **regular file** is replaced only after the user confirms
-  (`replace: true`). Re-installing an existing correct link is a no-op. The
-  TUI then runs the same binary with the same `config.yaml`.
+  (`osascript … with administrator privileges`). Re-installing an existing
+  correct link is a no-op. **Anything else at the target needs explicit
+  confirmation** (`replace: true`): a regular file, a symlink to another binary
+  (for example Homebrew's) or a dangling link. A directory is never replaced.
+  The TUI then runs the same binary with the same `config.yaml`.
+- **Bundle location.** The link target is the running binary. Installing is
+  refused while the app runs from a location that will disappear (macOS App
+  Translocation, `/Volumes/…`, temp dirs); the UI asks the user to move the app
+  to Applications first.
+- **Race guard.** Without `replace`, the direct path uses a plain `symlink(2)`
+  (fails if something appeared) and the elevated command re-checks
+  `[ ! -e target ] && [ ! -L target ]` in the same shell before `ln -sfn`.
 - Test hooks (never set by the app): `ASTONISH_DESKTOP_CLI_DIR` overrides the
   target directory, `ASTONISH_DESKTOP_FAKE_ELEVATOR=1` runs the install command
-  without a prompt, and the hidden `--config-base` flag isolates the config
+  without a prompt, `ASTONISH_DESKTOP_ALLOW_TRANSIENT_BUNDLE=1` allows a binary
+  in a temp dir, and the hidden `--config-base` flag isolates the config
   directory.
 
 ## UI (local-first shell)
@@ -127,15 +154,23 @@ The UI's single source of truth for this contract is
 - Sidebar "Repositories": add (native folder dialog; cancel is a no-op;
   duplicates show "Already added"), branch or "not a git repository", Missing
   badge, inline remove confirmation ("Remove from list? Files are not
-  deleted."). Footer: `Model: provider · model` or "No model configured — run
-  `astonish setup`", and a disabled "Connect to a platform…".
+  deleted."). Footer: `Model: provider · model`, "No model configured — run
+  `astonish setup`", or "The Astonish configuration could not be read" when
+  `config.yaml` exists but is invalid; and a disabled "Connect to a platform…".
 - `CliInstallBanner`: hidden when the command already links to the bundled
   binary; "Terminal uses astonish at … (version)" when another binary is on
-  PATH; otherwise an offer to install, with replace confirmation, cancelled,
+  PATH; "Move Astonish to the Applications folder…" for a transient bundle;
+  otherwise an offer to install, with replace confirmation (file, foreign or
+  broken link), a blocked state for a folder in the way, cancelled,
   error/Retry and installed states. Dismissal is stored in localStorage
   (`astonish-desktop-cli-banner-dismissed`).
 
 ## Build, run and smoke tests
+
+CI: `.github/workflows/desktop.yml` (only when desktop files change) runs a
+version-sync check (`desktop/scripts/check-version.sh`), `cargo check`,
+`cargo test` (supervisor state machine) and `cargo audit` on macOS, and the Go
+engine tests plus `tests/desktopsmoke/engine.sh` on Linux.
 
 ```bash
 make desktop-sidecar      # go build → desktop/src-tauri/binaries/astonish-<rust host triple>

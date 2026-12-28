@@ -14,8 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/SAP/astonish/pkg/gitutil"
 )
 
 // Repository is a local folder the user added to the desktop app.
@@ -130,10 +128,7 @@ func (s *RepositoryStore) List(ctx context.Context) ([]Repository, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Repository, 0, len(f.Repositories))
-	for _, r := range f.Repositories {
-		out = append(out, enrich(ctx, r))
-	}
+	out := enrichAll(ctx, f.Repositories)
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
 		if a != b {
@@ -212,18 +207,50 @@ func enrich(ctx context.Context, r storedRepository) Repository {
 		repo.IsGit = true
 	}
 	if repo.IsGit {
-		repo.Branch = gitutil.DetectBranch(r.Path)
-		repo.Remote = gitRemote(ctx, r.Path)
+		repo.Branch = gitBranch(ctx, r.Path)
+		repo.Remote = gitOutput(ctx, r.Path, "remote", "get-url", "origin")
 	}
 	return repo
 }
 
-func gitRemote(ctx context.Context, dir string) string {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+// gitTimeout bounds each git call so a slow or network-mounted repository
+// cannot block the list.
+const gitTimeout = 2 * time.Second
+
+// gitBranch mirrors gitutil.DetectBranch with a timeout: empty for detached
+// HEAD or on error.
+func gitBranch(ctx context.Context, dir string) string {
+	b := gitOutput(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD")
+	if b == "HEAD" {
+		return ""
+	}
+	return b
+}
+
+func gitOutput(ctx context.Context, dir string, args ...string) string {
+	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "remote", "get-url", "origin").Output()
+	out, err := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Output()
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// enrichAll enriches entries with bounded parallelism, keeping order.
+func enrichAll(ctx context.Context, stored []storedRepository) []Repository {
+	out := make([]Repository, len(stored))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, r := range stored {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, r storedRepository) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			out[i] = enrich(ctx, r)
+		}(i, r)
+	}
+	wg.Wait()
+	return out
 }

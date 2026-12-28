@@ -14,6 +14,8 @@ const engine = vi.hoisted(() => ({
   pickFolder: vi.fn(),
   engineLogs: vi.fn(),
   restartEngine: vi.fn(),
+  resetEngineInfo: vi.fn(),
+  onEngineTerminated: vi.fn(),
   fetchCliStatus: vi.fn(),
   installCli: vi.fn(),
 }))
@@ -42,9 +44,11 @@ beforeEach(() => {
   engine.listRepositories.mockResolvedValue([])
   engine.engineLogs.mockResolvedValue([])
   engine.restartEngine.mockResolvedValue(undefined)
+  engine.onEngineTerminated.mockResolvedValue(() => {})
   engine.fetchCliStatus.mockResolvedValue({
     onPath: true, pathBinary: '/usr/local/bin/astonish', pathVersion: 'v', isBundledLink: true,
     bundledBinary: '/b', targetPath: '/usr/local/bin/astonish', targetExists: true, targetIsLink: true,
+    targetIsDir: false, targetBroken: false, bundleTransient: false,
   })
 })
 
@@ -142,8 +146,35 @@ describe('DesktopApp', () => {
     engine.fetchCliStatus.mockResolvedValue({
       onPath: false, pathBinary: '', pathVersion: '', isBundledLink: false,
       bundledBinary: '/b', targetPath: '/usr/local/bin/astonish', targetExists: false, targetIsLink: false,
+      targetIsDir: false, targetBroken: false, bundleTransient: false,
     })
     render(<DesktopApp />)
     expect(await screen.findByText(/Install the astonish command to use/)).toBeInTheDocument()
+  })
+
+  it('says the configuration could not be read when config.yaml is invalid', async () => {
+    engine.fetchConfigSummary.mockRejectedValue(new Error('the Astonish configuration file could not be parsed'))
+    render(<DesktopApp />)
+    expect(await screen.findByText('The Astonish configuration could not be read')).toBeInTheDocument()
+    expect(screen.queryByText(/No model configured/)).not.toBeInTheDocument()
+  })
+
+  it('returns to the failure screen when the engine exits after Ready', async () => {
+    let terminated: (reason: string) => void = () => {}
+    engine.onEngineTerminated.mockImplementation(async (cb: (r: string) => void) => { terminated = cb; return () => {} })
+    engine.engineLogs.mockResolvedValue(['local engine exited (code Some(2), signal None)'])
+    render(<DesktopApp />)
+    await screen.findByRole('heading', { name: 'Add a folder to start' })
+    terminated('local engine exited (code Some(2), signal None)')
+    expect(await screen.findByText('Local engine failed to start')).toBeInTheDocument()
+    expect(engine.resetEngineInfo).toHaveBeenCalled()
+    expect(screen.getAllByText('local engine exited (code Some(2), signal None)').length).toBeGreaterThan(0)
+  })
+
+  it('treats a network failure as a lost engine, not an inline list error', async () => {
+    engine.listRepositories.mockRejectedValue(new TypeError('Failed to fetch'))
+    render(<DesktopApp />)
+    expect(await screen.findByText('Local engine failed to start')).toBeInTheDocument()
+    expect(screen.getByText('The local engine stopped responding.')).toBeInTheDocument()
   })
 })

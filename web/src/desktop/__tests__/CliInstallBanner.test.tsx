@@ -17,6 +17,7 @@ const base: CliStatus = {
   onPath: false, pathBinary: '', pathVersion: '', isBundledLink: false,
   bundledBinary: '/Applications/Astonish.app/Contents/MacOS/astonish',
   targetPath: '/usr/local/bin/astonish', targetExists: false, targetIsLink: false,
+  targetIsDir: false, targetBroken: false, bundleTransient: false,
 }
 const installed: CliStatus = { ...base, onPath: true, isBundledLink: true, targetExists: true, targetIsLink: true }
 
@@ -98,5 +99,41 @@ describe('CliInstallBanner', () => {
     expect(await screen.findByText('Could not install the astonish command: disk full')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await vi.waitFor(() => expect(container).toBeEmptyDOMElement())
+  })
+
+  it('asks the user to move the app when it runs from a transient location', async () => {
+    engine.fetchCliStatus.mockResolvedValue({ ...base, bundleTransient: true })
+    render(<CliInstallBanner />)
+    expect(await screen.findByText('Move Astonish to the Applications folder and reopen it to install the astonish command.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument()
+  })
+
+  it('maps bundle_not_installed from install to the move-app message', async () => {
+    engine.fetchCliStatus.mockResolvedValue(base)
+    engine.installCli.mockRejectedValueOnce(new EngineError(409, 'bundle_not_installed', { status: { ...base, bundleTransient: true } }))
+    render(<CliInstallBanner />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Install' }))
+    expect(await screen.findByText(/Move Astonish to the Applications folder/)).toBeInTheDocument()
+  })
+
+  it('asks before replacing a foreign symlink (e.g. Homebrew)', async () => {
+    engine.fetchCliStatus.mockResolvedValue(base)
+    engine.installCli
+      .mockRejectedValueOnce(new EngineError(409, 'target_is_foreign_link', { status: { ...base, targetExists: true, targetIsLink: true } }))
+      .mockResolvedValueOnce({ ...base, onPath: true, isBundledLink: true, targetExists: true, targetIsLink: true })
+    render(<CliInstallBanner />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Install' }))
+    expect(await screen.findByText(/points to another astonish installation\s*\. Replace it\?/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Replace' }))
+    expect(engine.installCli).toHaveBeenLastCalledWith({ replace: true })
+  })
+
+  it('explains a folder in the way and offers no replace', async () => {
+    engine.fetchCliStatus.mockResolvedValue(base)
+    engine.installCli.mockRejectedValueOnce(new EngineError(409, 'target_is_directory', { status: { ...base, targetExists: true, targetIsDir: true } }))
+    render(<CliInstallBanner />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Install' }))
+    expect(await screen.findByText('/usr/local/bin/astonish is a folder. Remove or rename it to install the astonish command.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Replace' })).not.toBeInTheDocument()
   })
 })

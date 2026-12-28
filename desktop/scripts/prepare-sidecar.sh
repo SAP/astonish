@@ -16,8 +16,16 @@ if [[ ! -d web/dist ]] || [[ -z "$(ls -A web/dist 2>/dev/null)" ]]; then
   make build-ui
 fi
 
+# Stamp a real version (the engine reports it in its ready line and /health;
+# later phases use it for the server compatibility handshake). The Makefile
+# exports VERSION=dev by default, so fall back to git describe in that case.
+VER="${VERSION:-}"
+if [[ -z "$VER" || "$VER" == "dev" ]]; then
+  VER="$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
+fi
+
 OUT="desktop/src-tauri/binaries/astonish-$TRIPLE"
 mkdir -p "$(dirname "$OUT")"
-echo "Building sidecar $OUT"
-go build -o "$OUT" .
+echo "Building sidecar $OUT (version $VER)"
+go build -ldflags="-X github.com/SAP/astonish/cmd/astonish.Version=$VER" -o "$OUT" .
 echo "Sidecar ready: $OUT"

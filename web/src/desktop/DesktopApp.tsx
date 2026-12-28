@@ -6,8 +6,8 @@ import CliInstallBanner from './CliInstallBanner'
 import DesktopHome from './DesktopHome'
 import RepositoriesSidebar from './RepositoriesSidebar'
 import {
-  addRepository, engineLogs, fetchConfigSummary, fetchHealth, getEngineInfo, listRepositories,
-  pickFolder, removeRepository, restartEngine,
+  addRepository, engineLogs, fetchConfigSummary, fetchHealth, getEngineInfo, isEngineLost, listRepositories,
+  onEngineTerminated, pickFolder, removeRepository, resetEngineInfo, restartEngine,
   type ConfigSummary, type Repository,
 } from './localEngine'
 
@@ -31,6 +31,7 @@ export default function DesktopApp() {
   const [repositories, setRepositories] = useState<Repository[]>([])
   const [loadingRepos, setLoadingRepos] = useState(true)
   const [config, setConfig] = useState<ConfigSummary | null>(null)
+  const [configError, setConfigError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [listError, setListError] = useState<string | null>(null)
@@ -44,6 +45,33 @@ export default function DesktopApp() {
   }, [])
   useEffect(() => () => window.clearTimeout(noticeTimer.current), [])
 
+  // The engine died after it was ready (Tauri event or a network failure):
+  // forget the cached URL/token and show the failure screen with Retry.
+  const engineLost = useCallback(async (reason: string) => {
+    resetEngineInfo()
+    setFailure(reason)
+    setLogs(await engineLogs())
+    setStatus(EngineStatus.Failed)
+  }, [])
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined
+    let disposed = false
+    onEngineTerminated(reason => { void engineLost(reason) })
+      .then(fn => { if (disposed) fn(); else unlisten = fn })
+      .catch(() => {})
+    return () => { disposed = true; unlisten?.() }
+  }, [engineLost])
+
+  // Server answers become inline errors; an unreachable engine is a failure.
+  const handleError = useCallback((err: unknown) => {
+    if (isEngineLost(err)) {
+      void engineLost('The local engine stopped responding.')
+      return
+    }
+    setListError(message(err))
+  }, [engineLost])
+
   const reload = useCallback(async () => {
     setLoadingRepos(true)
     try {
@@ -52,11 +80,11 @@ export default function DesktopApp() {
       setListError(null)
       setSelectedId(prev => (prev && list.some(r => r.id === prev) ? prev : list[0]?.id ?? null))
     } catch (err) {
-      setListError(message(err))
+      handleError(err)
     } finally {
       setLoadingRepos(false)
     }
-  }, [])
+  }, [handleError])
 
   useEffect(() => {
     let cancelled = false
@@ -67,7 +95,11 @@ export default function DesktopApp() {
         await fetchHealth()
         if (cancelled) return
         setStatus(EngineStatus.Ready)
-        fetchConfigSummary().then(c => { if (!cancelled) setConfig(c) }).catch(() => {})
+        setConfig(null)
+        setConfigError(null)
+        fetchConfigSummary()
+          .then(c => { if (!cancelled) setConfig(c) })
+          .catch(err => { if (!cancelled) setConfigError(message(err)) })
         void reload()
       } catch (err) {
         if (cancelled) return
@@ -105,18 +137,18 @@ export default function DesktopApp() {
       await reload()
       setSelectedId(result.repository.id)
     } catch (err) {
-      setListError(message(err))
+      handleError(err)
     }
-  }, [reload, showNotice])
+  }, [reload, showNotice, handleError])
 
   const remove = useCallback(async (id: string) => {
     try {
       await removeRepository(id)
       await reload()
     } catch (err) {
-      setListError(message(err))
+      handleError(err)
     }
-  }, [reload])
+  }, [reload, handleError])
 
   if (status === EngineStatus.Connecting) {
     return (
@@ -151,6 +183,7 @@ export default function DesktopApp() {
         notice={notice}
         error={listError}
         config={config}
+        configError={configError}
         onSelect={setSelectedId}
         onAdd={add}
         onRemove={remove}

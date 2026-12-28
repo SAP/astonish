@@ -1,0 +1,124 @@
+name: Desktop
+
+# Astonish Desktop (Tauri v2): Rust supervisor, version sync and the engine
+# smoke test. Scoped to the files that can affect the desktop app.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'pkg/desktop/**'
+      - 'cmd/astonish/desktop_engine*.go'
+      - 'tests/desktopsmoke/**'
+      - 'web/src/desktop/**'
+      - 'web/desktop.html'
+      - 'web/vite.config.desktop.js'
+      - 'web/package.json'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'pkg/desktop/**'
+      - 'cmd/astonish/desktop_engine*.go'
+      - 'tests/desktopsmoke/**'
+      - 'web/src/desktop/**'
+      - 'web/desktop.html'
+      - 'web/vite.config.desktop.js'
+      - 'web/package.json'
+      - '.github/workflows/desktop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  tauri:
+    name: Tauri check and tests (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Check desktop versions match web/package.json
+        run: bash desktop/scripts/check-version.sh
+
+      - name: Build desktop UI (frontendDist must exist for tauri::generate_context!)
+        working-directory: web
+        run: |
+          npm ci
+          npm run build:desktop
+
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/src-tauri/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+
+      - name: Stub sidecar for compilation
+        # tauri-build checks that externalBin exists; the real Go sidecar is
+        # not needed to compile and unit-test the supervisor.
+        run: |
+          triple="$(rustc -vV | sed -n 's/^host: //p')"
+          mkdir -p desktop/src-tauri/binaries
+          printf '#!/bin/sh\nexit 0\n' > "desktop/src-tauri/binaries/astonish-$triple"
+          chmod +x "desktop/src-tauri/binaries/astonish-$triple"
+
+      - name: cargo check
+        working-directory: desktop/src-tauri
+        run: cargo check --locked
+
+      - name: cargo test
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
+
+      - name: cargo audit
+        working-directory: desktop/src-tauri
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+  engine-smoke:
+    name: Desktop engine smoke (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build Studio UI (embedded by the Go binary)
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Desktop engine tests
+        run: go test ./pkg/desktop/... ./cmd/astonish -run 'Desktop|Engine|Repositor|CLI|Install' -count=1
+
+      - name: Engine smoke (real binary)
+        run: bash tests/desktopsmoke/engine.sh

@@ -14,7 +14,17 @@ import (
 
 // CLI install errors.
 var (
-	ErrTargetIsFile    = errors.New("target_is_file")
+	ErrTargetIsFile = errors.New("target_is_file")
+	// ErrTargetIsForeignLink: the target is a symlink to another binary
+	// (e.g. Homebrew's); replacing it needs explicit confirmation.
+	ErrTargetIsForeignLink = errors.New("target_is_foreign_link")
+	// ErrTargetIsDirectory: a directory named astonish exists; never replaced.
+	ErrTargetIsDirectory = errors.New("target_is_directory")
+	// ErrBundleNotInstalled: the app runs from a translocated, disk-image or
+	// temporary location, so a link would break later.
+	ErrBundleNotInstalled = errors.New("bundle_not_installed")
+	// errTargetChanged: the target appeared between the check and the link.
+	errTargetChanged   = errors.New("the install target changed; try again")
 	ErrCancelled       = errors.New("cancelled")
 	ErrUnsupportedOS   = errors.New("unsupported_os")
 	errNoBundledBinary = errors.New("cannot resolve the bundled astonish binary")
@@ -33,12 +43,20 @@ type CLIStatus struct {
 	TargetPath    string `json:"targetPath"`
 	TargetExists  bool   `json:"targetExists"`
 	TargetIsLink  bool   `json:"targetIsLink"`
+	// TargetIsDir reports a directory at the target path.
+	TargetIsDir bool `json:"targetIsDir"`
+	// TargetBroken reports a symlink at the target whose destination is gone.
+	TargetBroken bool `json:"targetBroken"`
+	// BundleTransient reports that the app runs from a location that will
+	// not persist (App Translocation, a mounted disk image, a temp dir).
+	BundleTransient bool `json:"bundleTransient"`
 }
 
 // InstallOptions controls InstallCLI.
 type InstallOptions struct {
-	// Replace allows replacing an existing regular file at the target. The
-	// UI sets it only after the user explicitly confirmed.
+	// Replace allows replacing an existing target that is not our link (a
+	// regular file or a foreign symlink). The UI sets it only after the user
+	// explicitly confirmed.
 	Replace bool `json:"replace"`
 }
 
@@ -53,6 +71,9 @@ type cliEnv struct {
 	targetDir string
 	goos      string
 	elevator  Elevator
+	// allowTransient disables the transient-bundle guard (tests run the
+	// binary from a temp dir).
+	allowTransient bool
 }
 
 func defaultCLIEnv() (cliEnv, error) {
@@ -71,7 +92,10 @@ func defaultCLIEnv() (cliEnv, error) {
 	if os.Getenv("ASTONISH_DESKTOP_FAKE_ELEVATOR") == "1" {
 		elev = shellElevator{}
 	}
-	return cliEnv{bundled: exe, targetDir: dir, goos: runtime.GOOS, elevator: elev}, nil
+	return cliEnv{
+		bundled: exe, targetDir: dir, goos: runtime.GOOS, elevator: elev,
+		allowTransient: os.Getenv("ASTONISH_DESKTOP_ALLOW_TRANSIENT_BUNDLE") == "1",
+	}, nil
 }
 
 func resolveLink(p string) string {
@@ -83,11 +107,17 @@ func resolveLink(p string) string {
 
 func (e cliEnv) status(ctx context.Context) CLIStatus {
 	s := CLIStatus{BundledBinary: e.bundled, TargetPath: filepath.Join(e.targetDir, "astonish")}
+	s.BundleTransient = !e.allowTransient && isTransientBundlePath(e.bundled)
 	if info, err := os.Lstat(s.TargetPath); err == nil {
 		s.TargetExists = true
 		s.TargetIsLink = info.Mode()&os.ModeSymlink != 0
-		if s.TargetIsLink && resolveLink(s.TargetPath) == e.bundled {
-			s.IsBundledLink = true
+		s.TargetIsDir = info.IsDir()
+		if s.TargetIsLink {
+			if _, err := os.Stat(s.TargetPath); err != nil {
+				s.TargetBroken = true
+			} else if resolveLink(s.TargetPath) == e.bundled {
+				s.IsBundledLink = true
+			}
 		}
 	}
 	if p, err := exec.LookPath("astonish"); err == nil {
@@ -145,18 +175,32 @@ func (e cliEnv) install(ctx context.Context, opts InstallOptions) (CLIStatus, er
 	if e.bundled == "" {
 		return st, errNoBundledBinary
 	}
-	if st.TargetIsLink && resolveLink(st.TargetPath) == e.bundled {
+	if st.BundleTransient {
+		return st, ErrBundleNotInstalled
+	}
+	if st.TargetIsLink && !st.TargetBroken && resolveLink(st.TargetPath) == e.bundled {
 		return st, nil
 	}
-	if st.TargetExists && !st.TargetIsLink && !opts.Replace {
+	if st.TargetIsDir {
+		return st, ErrTargetIsDirectory
+	}
+	if st.TargetExists && !opts.Replace {
+		// Any existing target that is not our link needs confirmation,
+		// including foreign or dangling symlinks (e.g. Homebrew's).
+		if st.TargetIsLink {
+			return st, ErrTargetIsForeignLink
+		}
 		return st, ErrTargetIsFile
 	}
 	if dirWritable(e.targetDir) {
-		if err := linkDirect(e.bundled, st.TargetPath); err != nil {
+		if err := linkDirect(e.bundled, st.TargetPath, opts.Replace); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return e.status(ctx), errTargetChanged
+			}
 			return st, err
 		}
 	} else {
-		cmd := fmt.Sprintf("mkdir -p %s && ln -sfn %s %s", shellQuote(e.targetDir), shellQuote(e.bundled), shellQuote(st.TargetPath))
+		cmd := elevatedLinkCommand(e.targetDir, e.bundled, st.TargetPath, opts.Replace)
 		if e.elevator == nil {
 			return st, errors.New("administrator rights are required")
 		}
@@ -190,9 +234,47 @@ func dirWritable(dir string) bool {
 	return true
 }
 
-func linkDirect(bundled, target string) error {
+// isTransientBundlePath reports bundle locations that do not survive a
+// reboot, eject or cleanup: macOS App Translocation, mounted disk images and
+// temporary directories.
+func isTransientBundlePath(p string) bool {
+	if p == "" {
+		return false
+	}
+	if strings.Contains(p, "/AppTranslocation/") || strings.HasPrefix(p, "/Volumes/") {
+		return true
+	}
+	for _, tmp := range []string{"/private/var/folders/", "/var/folders/", "/tmp/", "/private/tmp/"} {
+		if strings.HasPrefix(p, tmp) {
+			return true
+		}
+	}
+	return false
+}
+
+// elevatedLinkCommand builds the shell command run with administrator rights.
+// It re-checks the target inside the same shell (TOCTOU guard): without
+// replace the target must still be absent; a directory is never replaced.
+func elevatedLinkCommand(dir, bundled, target string, replace bool) string {
+	t := shellQuote(target)
+	guard := fmt.Sprintf("{ [ ! -d %s ] || [ -L %s ]; }", t, t)
+	if !replace {
+		guard = fmt.Sprintf("[ ! -e %s ] && [ ! -L %s ]", t, t)
+	}
+	return fmt.Sprintf("mkdir -p %s && %s && ln -sfn %s %s", shellQuote(dir), guard, shellQuote(bundled), t)
+}
+
+// linkDirect creates target -> bundled. Without replace it uses a plain
+// symlink(2), which fails if anything appeared at target in the meantime.
+func linkDirect(bundled, target string, replace bool) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
+	}
+	if !replace {
+		return os.Symlink(bundled, target)
+	}
+	if info, err := os.Lstat(target); err == nil && info.IsDir() {
+		return ErrTargetIsDirectory
 	}
 	tmp := target + ".astonish-tmp"
 	_ = os.Remove(tmp)

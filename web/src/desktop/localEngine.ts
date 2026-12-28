@@ -3,6 +3,7 @@
 // Go JSON in pkg/desktop/engine. The engine URL and per-launch token come from
 // the Tauri command `engine_info` (or VITE_ASTONISH_ENGINE_* for browser dev).
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
 
 export interface EngineInfo {
@@ -46,6 +47,9 @@ export interface CliStatus {
   targetPath: string
   targetExists: boolean
   targetIsLink: boolean
+  targetIsDir: boolean
+  targetBroken: boolean
+  bundleTransient: boolean
 }
 
 export type AddRepositoryResult =
@@ -154,6 +158,9 @@ export async function removeRepository(id: string): Promise<void> {
 /** Typed CLI install error codes returned by POST /local/v1/cli/install. */
 export const CliInstallError = {
   TargetIsFile: 'target_is_file',
+  TargetIsForeignLink: 'target_is_foreign_link',
+  TargetIsDirectory: 'target_is_directory',
+  BundleNotInstalled: 'bundle_not_installed',
   Cancelled: 'cancelled',
   UnsupportedOs: 'unsupported_os',
 } as const
@@ -164,7 +171,8 @@ export async function fetchCliStatus(): Promise<CliStatus> {
 
 /**
  * Links the astonish command to the bundled binary. Errors surface as
- * EngineError with code target_is_file (409), cancelled (400) or
+ * EngineError with code target_is_file / target_is_foreign_link /
+ * target_is_directory / bundle_not_installed (409), cancelled (400) or
  * unsupported_os (501).
  */
 export async function installCli(opts: { replace?: boolean } = {}): Promise<CliStatus> {
@@ -191,4 +199,24 @@ export async function engineLogs(): Promise<string[]> {
 export async function restartEngine(): Promise<void> {
   resetEngineInfo()
   if (isTauri()) await invoke('restart_engine')
+}
+
+/** Tauri event emitted by the supervisor when a running engine exits. */
+export const ENGINE_TERMINATED_EVENT = 'engine://terminated'
+
+/**
+ * Calls cb when the supervised engine exits unexpectedly. Returns an
+ * unsubscribe function; a no-op outside Tauri.
+ */
+export async function onEngineTerminated(cb: (reason: string) => void): Promise<() => void> {
+  if (!isTauri()) return () => {}
+  return listen<string>(ENGINE_TERMINATED_EVENT, e => cb(typeof e.payload === 'string' ? e.payload : 'local engine exited'))
+}
+
+/**
+ * True when err means the engine itself is unreachable (network failure)
+ * rather than an HTTP error answer from a live engine.
+ */
+export function isEngineLost(err: unknown): boolean {
+  return !(err instanceof EngineError) && err instanceof TypeError
 }

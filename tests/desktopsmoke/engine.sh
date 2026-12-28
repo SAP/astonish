@@ -35,6 +35,8 @@ git -C "$REPO" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
 # CLI install goes to a temp dir with a prompt-free elevator; never /usr/local/bin.
 export ASTONISH_DESKTOP_CLI_DIR="$TMP/bin"
 export ASTONISH_DESKTOP_FAKE_ELEVATOR=1
+# The smoke binary lives in a temp dir, which the transient-bundle guard refuses.
+export ASTONISH_DESKTOP_ALLOW_TRANSIENT_BUNDLE=1
 
 TOKEN="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | xxd -p -c 64)"
 BASE=""
@@ -116,6 +118,11 @@ ID="$(jq -r '.repositories[0].id' <<<"$LIST")"
 [[ "$(curl -s "${AUTH[@]}" "$BASE/repositories" | jq '.repositories | length')" == 0 ]] || fail "not removed"
 pass "remove 204, folder untouched"
 
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  CODE="$(status "${AUTH[@]}" -X POST "$BASE/cli/install")"
+  [[ "$CODE" == 501 ]] || fail "cli install on $(uname -s) returned $CODE, want 501"
+  pass "cli install reports unsupported_os outside macOS (501)"
+else
 CLI_STATUS="$(curl -s "${AUTH[@]}" "$BASE/cli/status")"
 [[ "$(jq -r .targetExists <<<"$CLI_STATUS")" == "false" ]] || fail "cli status before install: $CLI_STATUS"
 [[ "$(jq -r .targetPath <<<"$CLI_STATUS")" == "$TMP/bin/astonish" ]] || fail "cli target: $CLI_STATUS"
@@ -141,6 +148,7 @@ pass "regular file at target: 409, file untouched"
 code="$(status "${AUTH[@]}" -H 'Content-Type: application/json' -d '{"replace":true}' "$BASE/cli/install")"
 [[ "$code" == 200 && -L "$TMP/bin/astonish" ]] || fail "replace install returned $code"
 pass "replace:true installs the link"
+fi
 
 stop_engine_via_stdin
 echo "PASS: desktop engine smoke"

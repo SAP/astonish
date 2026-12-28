@@ -249,8 +249,9 @@ func (s *server) handleCLIInstall(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		log.Printf("desktop-engine: astonish command linked at %s", st.TargetPath)
 		writeJSON(w, http.StatusOK, st)
-	case errors.Is(err, ErrTargetIsFile):
-		writeJSON(w, http.StatusConflict, map[string]any{"error": ErrTargetIsFile.Error(), "status": st})
+	case errors.Is(err, ErrTargetIsFile), errors.Is(err, ErrTargetIsForeignLink),
+		errors.Is(err, ErrTargetIsDirectory), errors.Is(err, ErrBundleNotInstalled):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": conflictCode(err), "status": st})
 	case errors.Is(err, ErrCancelled):
 		writeError(w, http.StatusBadRequest, ErrCancelled.Error())
 	case errors.Is(err, ErrUnsupportedOS):
@@ -259,6 +260,15 @@ func (s *server) handleCLIInstall(w http.ResponseWriter, r *http.Request) {
 		log.Printf("desktop-engine: cli install: %v", err)
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}
+}
+
+func conflictCode(err error) string {
+	for _, e := range []error{ErrTargetIsFile, ErrTargetIsForeignLink, ErrTargetIsDirectory, ErrBundleNotInstalled} {
+		if errors.Is(err, e) {
+			return e.Error()
+		}
+	}
+	return err.Error()
 }
 
 // logRequests records method, path and Origin (never headers or bodies, so the

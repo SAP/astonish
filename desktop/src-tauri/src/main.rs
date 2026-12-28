@@ -26,8 +26,12 @@ fn engine_logs(state: tauri::State<'_, EngineSupervisor>) -> Vec<String> {
 }
 
 #[tauri::command]
-fn restart_engine(app: tauri::AppHandle) {
-    app.state::<EngineSupervisor>().start(&app);
+async fn restart_engine(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<EngineSupervisor>().start(&app);
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 fn main() {

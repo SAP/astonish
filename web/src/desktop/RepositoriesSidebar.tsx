@@ -12,13 +12,15 @@ export interface RepositoriesSidebarProps {
   notice: string | null
   error: string | null
   config: ConfigSummary | null
+  /** Set when the shared configuration exists but could not be read. */
+  configError?: string | null
   onSelect: (id: string) => void
   onAdd: () => void
   onRemove: (id: string) => void
 }
 
 export default function RepositoriesSidebar({
-  repositories, loading, selectedId, notice, error, config, onSelect, onAdd, onRemove,
+  repositories, loading, selectedId, notice, error, config, configError, onSelect, onAdd, onRemove,
 }: RepositoriesSidebarProps) {
   const [confirmId, setConfirmId] = useState<string | null>(null)
 
@@ -103,7 +105,14 @@ export default function RepositoriesSidebar({
       </nav>
 
       <div className="space-y-2 border-t border-border px-4 py-3 text-xs">
-        {config?.configured ? (
+        {configError ? (
+          <p className="flex items-center gap-1.5 text-destructive" role="note" title={configError}>
+            <AlertTriangle className="size-3.5 shrink-0" />
+            <span>The Astonish configuration could not be read</span>
+          </p>
+        ) : !config ? (
+          <p className="text-muted-foreground">Reading configuration…</p>
+        ) : config.configured ? (
           <p className="truncate text-muted-foreground" title={config.configFile}>
             Model: <span className="text-foreground">{config.defaultProvider} · {config.defaultModel || 'default'}</span>
           </p>

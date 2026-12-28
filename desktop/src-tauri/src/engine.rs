@@ -13,13 +13,15 @@ use std::time::{Duration, Instant};
 
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_LOG_LINES: usize = 200;
 const DEV_ORIGIN: &str = "--dev-origin=http://localhost:1420";
+/// Emitted to the webview when a running engine exits unexpectedly.
+pub const ENGINE_TERMINATED_EVENT: &str = "engine://terminated";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,7 +120,16 @@ impl EngineSupervisor {
             self.fail(generation, format!("could not hand the token to the engine: {err}"));
             return;
         }
-        self.state.lock().unwrap().child = Some(child);
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.generation != generation {
+                // stop() or a newer start() won the race; this child is orphaned.
+                drop(st);
+                let _ = child.kill();
+                return;
+            }
+            st.child = Some(child);
+        }
 
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -150,7 +161,10 @@ impl EngineSupervisor {
                             "local engine exited (code {:?}, signal {:?})",
                             payload.code, payload.signal
                         );
-                        sup.on_terminated(generation, msg);
+                        if sup.on_terminated(generation, msg.clone()) {
+                            // Lets the UI leave Ready and show the failure screen.
+                            let _ = handle.emit(ENGINE_TERMINATED_EVENT, msg);
+                        }
                         break;
                     }
                     _ => {}
@@ -168,13 +182,12 @@ impl EngineSupervisor {
                 st.generation == generation && st.status == EngineStatus::Starting
             };
             if starting {
-                sup.stop();
-                sup.fail(generation, "local engine did not report ready within 15 seconds".into());
+                sup.fail_and_stop(generation, "local engine did not report ready within 15 seconds".into());
             }
         });
     }
 
-    fn on_stdout_line(&self, generation: u64, line: &str, token: &str) {
+    pub(crate) fn on_stdout_line(&self, generation: u64, line: &str, token: &str) {
         let mut st = self.state.lock().unwrap();
         if st.generation != generation || line.is_empty() {
             return;
@@ -196,21 +209,25 @@ impl EngineSupervisor {
         push_log(&mut st, format!("stdout: {line}"));
     }
 
-    fn on_terminated(&self, generation: u64, msg: String) {
+    /// Records an unexpected exit of the current engine. Returns true when it
+    /// moved the supervisor to Failed (i.e. it was not a deliberate stop).
+    pub(crate) fn on_terminated(&self, generation: u64, msg: String) -> bool {
         let mut st = self.state.lock().unwrap();
         if st.generation != generation {
-            return;
+            return false;
         }
         push_log(&mut st, msg.clone());
         st.child = None;
         st.info = None;
-        if st.status != EngineStatus::Stopped {
+        let failed = st.status != EngineStatus::Stopped;
+        if failed {
             st.status = EngineStatus::Failed(msg);
         }
         self.changed.notify_all();
+        failed
     }
 
-    fn fail(&self, generation: u64, msg: String) {
+    pub(crate) fn fail(&self, generation: u64, msg: String) {
         let mut st = self.state.lock().unwrap();
         if st.generation != generation {
             return;
@@ -219,6 +236,42 @@ impl EngineSupervisor {
         st.status = EngineStatus::Failed(msg);
         st.info = None;
         self.changed.notify_all();
+    }
+
+    /// Records a failure and stops the current child under one lock, so the
+    /// reason stays visible (status Failed, log line) instead of being
+    /// overwritten by stop(). Bumps the generation so the Terminated event of
+    /// the killed child is ignored.
+    pub(crate) fn fail_and_stop(&self, generation: u64, msg: String) {
+        let child = {
+            let mut st = self.state.lock().unwrap();
+            if st.generation != generation {
+                return;
+            }
+            push_log(&mut st, msg.clone());
+            st.status = EngineStatus::Failed(msg);
+            st.info = None;
+            st.generation += 1;
+            self.changed.notify_all();
+            st.child.take()
+        };
+        if let Some(child) = child {
+            let _ = child.kill();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_for_test(&self) -> u64 {
+        let mut st = self.state.lock().unwrap();
+        st.generation += 1;
+        st.status = EngineStatus::Starting;
+        st.info = None;
+        st.generation
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status(&self) -> EngineStatus {
+        self.state.lock().unwrap().status.clone()
     }
 
     /// Waits until the engine is ready (or failed) and returns its info.
@@ -262,5 +315,101 @@ impl EngineSupervisor {
         if let Some(child) = child {
             let _ = child.kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "tok";
+
+    #[test]
+    fn ready_line_moves_to_ready_with_info() {
+        let sup = EngineSupervisor::default();
+        let gen = sup.begin_for_test();
+        sup.on_stdout_line(gen, r#"{"event":"ready","port":4321,"version":"v","api":"local/v1"}"#, TOKEN);
+        let info = sup.wait_info(Duration::from_millis(10)).expect("ready");
+        assert_eq!(info.base_url, "http://127.0.0.1:4321");
+        assert_eq!(info.token, TOKEN);
+    }
+
+    #[test]
+    fn non_ready_stdout_is_logged_not_ready() {
+        let sup = EngineSupervisor::default();
+        let gen = sup.begin_for_test();
+        sup.on_stdout_line(gen, "hello", TOKEN);
+        assert_eq!(sup.status(), EngineStatus::Starting);
+        assert!(sup.logs().iter().any(|l| l == "stdout: hello"));
+    }
+
+    #[test]
+    fn watchdog_timeout_keeps_failure_reason_and_log() {
+        let sup = EngineSupervisor::default();
+        let gen = sup.begin_for_test();
+        sup.fail_and_stop(gen, "local engine did not report ready within 15 seconds".into());
+        assert_eq!(
+            sup.status(),
+            EngineStatus::Failed("local engine did not report ready within 15 seconds".into())
+        );
+        let err = sup.wait_info(Duration::from_millis(10)).unwrap_err();
+        assert!(err.contains("did not report ready"), "{err}");
+        assert!(sup.logs().iter().any(|l| l.contains("did not report ready")));
+        // The killed child's Terminated event belongs to the old generation.
+        assert!(!sup.on_terminated(gen, "local engine exited (code None, signal Some(9))".into()));
+        assert!(matches!(sup.status(), EngineStatus::Failed(m) if m.contains("did not report ready")));
+    }
+
+    #[test]
+    fn exit_before_ready_fails_with_exit_message() {
+        let sup = EngineSupervisor::default();
+        let gen = sup.begin_for_test();
+        assert!(sup.on_terminated(gen, "local engine exited (code Some(1), signal None)".into()));
+        let err = sup.wait_info(Duration::from_millis(10)).unwrap_err();
+        assert!(err.contains("code Some(1)"), "{err}");
+    }
+
+    #[test]
+    fn crash_after_ready_fails_and_reports() {
+        let sup = EngineSupervisor::default();
+        let gen = sup.begin_for_test();
+        sup.on_stdout_line(gen, r#"{"event":"ready","port":1}"#, TOKEN);
+        assert!(sup.on_terminated(gen, "local engine exited (code Some(2), signal None)".into()));
+        assert!(sup.wait_info(Duration::from_millis(10)).is_err());
+    }
+
+    #[test]
+    fn deliberate_stop_ignores_old_generation_events() {
+        let sup = EngineSupervisor::default();
+        let gen = sup.begin_for_test();
+        sup.stop();
+        assert!(!sup.on_terminated(gen, "exit".into()));
+        sup.on_stdout_line(gen, r#"{"event":"ready","port":1}"#, TOKEN);
+        assert_eq!(sup.status(), EngineStatus::Stopped);
+        sup.fail_and_stop(gen, "late watchdog".into());
+        assert_eq!(sup.status(), EngineStatus::Stopped);
+    }
+
+    #[test]
+    fn restart_supersedes_previous_generation() {
+        let sup = EngineSupervisor::default();
+        let old = sup.begin_for_test();
+        let new = sup.begin_for_test();
+        sup.on_stdout_line(old, r#"{"event":"ready","port":1}"#, TOKEN);
+        assert_eq!(sup.status(), EngineStatus::Starting);
+        sup.on_stdout_line(new, r#"{"event":"ready","port":2}"#, TOKEN);
+        assert_eq!(sup.wait_info(Duration::from_millis(10)).unwrap().base_url, "http://127.0.0.1:2");
+    }
+
+    #[test]
+    fn log_buffer_is_bounded() {
+        let sup = EngineSupervisor::default();
+        let gen = sup.begin_for_test();
+        for i in 0..(MAX_LOG_LINES + 50) {
+            sup.on_stdout_line(gen, &format!("line {i}"), TOKEN);
+        }
+        let logs = sup.logs();
+        assert_eq!(logs.len(), MAX_LOG_LINES);
+        assert_eq!(logs.last().unwrap(), &format!("stdout: line {}", MAX_LOG_LINES + 49));
     }
 }

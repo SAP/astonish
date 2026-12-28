@@ -107,7 +107,12 @@ type PluginEnablement struct {
 	Scope     PluginScope       `json:"scope"`
 	Enabled   bool              `json:"enabled"`
 	Variables map[string]string `json:"variables,omitempty"`
-	UpdatedAt time.Time         `json:"updated_at"`
+	// CachedTools holds the tool lists of this user's signed-in (OAuth) MCP
+	// servers, keyed by the server name the plugin declares. They are
+	// discovered with the user's own token, so they may be personalised and
+	// are never stored on the shared catalog record.
+	CachedTools map[string]json.RawMessage `json:"cached_tools,omitempty"`
+	UpdatedAt   time.Time                  `json:"updated_at"`
 }
 
 // PluginOverride is an org admin's override of a platform plugin in an org.

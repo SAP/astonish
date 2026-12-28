@@ -447,3 +447,74 @@ func TestPluginsOAuthStartSweepsExpiredAttempts(t *testing.T) {
 		t.Fatal("current sign-in attempt removed")
 	}
 }
+
+// TestPluginsOAuthToolsCachedPerUser: tools of a signed-in server are
+// discovered with the user's own token, so they are written to that user's
+// enablement and never to the shared catalog record; a write after the user
+// disconnected (or reconnected with another credential) is dropped, and
+// disconnect clears them.
+func TestPluginsOAuthToolsCachedPerUser(t *testing.T) {
+	p := oauthtest.New(true)
+	defer p.Close()
+	w, key := newPluginOAuthWorld(t, p)
+	ctx := context.Background()
+	credName := PluginOAuthCredentialName(key, "linear")
+	connect := func(u *PlatformUser) {
+		t.Helper()
+		expectStatus(t, w.do(t, u, "POST", "/api/plugins/"+keyPath(key)+"/enable", nil), http.StatusOK, "enable")
+		s := startPluginOAuth(t, w, u, key)
+		code, state, err := p.Approve(s.AuthorizeURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectStatus(t, w.do(t, u, "POST", "/api/plugins/"+keyPath(key)+"/oauth/complete", PluginOAuthCompleteRequest{State: state, Code: code}), http.StatusOK, "complete")
+	}
+	connect(org1User)
+	connect(org1User2)
+
+	signedIn := &service.Contributions{
+		MCPServers:   map[string]config.MCPServerConfig{"plg_linear_linear": {Transport: "streamableHTTP", URL: p.MCPURL(), Env: map[string]string{"Authorization": "Bearer {{CREDENTIAL:" + credName + ":token}}"}}},
+		ServerSource: map[string]string{"plg_linear_linear": "linear"},
+		ServerScope:  map[string]store.PluginScope{"plg_linear_linear": store.PluginScopePlatform},
+	}
+	cacheA := pluginToolCacheFor(w.services(org1User), signedIn, "plg_linear_linear", key, org1User.ID)
+	if _, ok := cacheA.(*pluginUserToolCacheStore); !ok {
+		t.Fatalf("signed-in server cached in %T, want the user's enablement", cacheA)
+	}
+	if err := cacheA.UpdateCachedTools(ctx, "plg_linear_linear", json.RawMessage(`[{"name":"issues_in_workspace_acme"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := w.platform.GetPlugin(ctx, key); rec != nil && len(rec.CachedTools) > 0 {
+		t.Fatalf("personal tool list stored on the shared catalog: %v", rec.CachedTools)
+	}
+	if en, _ := w.ens[org1User.ID].Get(ctx, key); en == nil || !strings.Contains(string(en.CachedTools["linear"]), "acme") {
+		t.Fatalf("user A tools = %+v", en)
+	}
+	if en, _ := w.ens[org1User2.ID].Get(ctx, key); en == nil || len(en.CachedTools) != 0 {
+		t.Fatalf("user B got user A's tools: %+v", en)
+	}
+
+	// Disconnect clears them, and a discovery finishing afterwards is dropped.
+	expectStatus(t, w.do(t, org1User, "DELETE", "/api/plugins/"+keyPath(key)+"/oauth/linear", nil), http.StatusOK, "disconnect")
+	if en, _ := w.ens[org1User.ID].Get(ctx, key); en != nil && len(en.CachedTools["linear"]) > 0 {
+		t.Fatalf("tools kept after disconnect: %s", en.CachedTools["linear"])
+	}
+	if err := cacheA.UpdateCachedTools(ctx, "plg_linear_linear", json.RawMessage(`[{"name":"late"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if en, _ := w.ens[org1User.ID].Get(ctx, key); en != nil && len(en.CachedTools["linear"]) > 0 {
+		t.Fatalf("late discovery written after disconnect: %s", en.CachedTools["linear"])
+	}
+
+	// Servers without sign-in keep using the catalog record.
+	plain := &service.Contributions{
+		MCPServers:   map[string]config.MCPServerConfig{"plg_linear_docs": {Transport: "streamableHTTP", URL: "https://docs.example/mcp"}},
+		ServerSource: map[string]string{"plg_linear_docs": "docs"},
+		ServerScope:  map[string]store.PluginScope{"plg_linear_docs": store.PluginScopePlatform},
+	}
+	if c := pluginToolCacheFor(w.services(org1User), plain, "plg_linear_docs", key, org1User.ID); c == nil {
+		t.Fatal("no cache for a plain server")
+	} else if _, ok := c.(*pluginToolCacheStore); !ok {
+		t.Fatalf("plain server cached in %T, want the catalog", c)
+	}
+}

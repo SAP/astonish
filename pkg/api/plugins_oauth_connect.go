@@ -378,6 +378,8 @@ func PluginOAuthCompleteHandler(w http.ResponseWriter, r *http.Request) {
 		en.Variables = map[string]string{}
 	}
 	en.Variables[service.OAuthVariable(pending.Server)] = credName
+	// A new sign-in may be another account: rediscover its tools.
+	delete(en.CachedTools, pending.Server)
 	en.Variables[service.OAuthURLVariable(pending.Server)] = spec.URL
 	en.UpdatedAt = pluginOAuthNow()
 	if err := svc.PluginEnablements.Save(ctx, en); err != nil {
@@ -418,6 +420,7 @@ func PluginOAuthDisconnectHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	delete(en.Variables, service.OAuthVariable(name))
 	delete(en.Variables, service.OAuthURLVariable(name))
+	delete(en.CachedTools, name)
 	en.UpdatedAt = pluginOAuthNow()
 	if err := svc.PluginEnablements.Save(ctx, en); err != nil {
 		respondPluginError(w, r, http.StatusInternalServerError, "save enablement", err)

@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,15 +83,15 @@ func discoverRemoteMCPTools(ctx context.Context, serverName string, serverCfg co
 	}
 
 	chain := remoteMCPDiscoveryLayerChain(ctx)
-	sessionID := "mcp-discover-" + sanitizeDiscoverySessionPart(serverName)
-	if len(chain) > 0 {
-		top := chain[len(chain)-1]
-		if len(top) > 8 {
-			top = top[:8]
-		}
-		sessionID += "-" + top
+	// Every discovery gets its own session: server names (plg_<plugin>_<server>)
+	// and credential names are the same for every user, so a shared session
+	// ID would let two users' discoveries destroy each other's session or
+	// push one user's credential vault into a session started for another.
+	nonce, err := newDiscoverySessionNonce()
+	if err != nil {
+		return nil, fmt.Errorf("discovery session id: %w", err)
 	}
-	_ = backend.DestroySession(ctx, sessionID)
+	sessionID := "mcp-discover-" + sanitizeDiscoverySessionPart(serverName) + "-" + nonce
 	if _, err := backend.CreateSession(ctx, sandbox.SessionSpec{
 		SessionID:  sessionID,
 		Type:       sandbox.SessionTypeChat,
@@ -188,6 +190,15 @@ func refreshDiscoveryCredentials(ctx context.Context, serverName string, env map
 			slog.Warn("mcp discovery: refresh placeholder credential failed", "server", serverName, "credential", name, "error", err)
 		}
 	}
+}
+
+// newDiscoverySessionNonce returns a random per-call session suffix.
+func newDiscoverySessionNonce() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 
 func sanitizeDiscoverySessionPart(s string) string {

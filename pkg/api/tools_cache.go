@@ -54,12 +54,19 @@ var discoveryInFlight sync.Map
 // carrying only runtime values needed by discovery, such as Network Policy
 // stores and the OpenShell gateway config.
 func asyncDiscoverAndCacheTools(runtimeCtx context.Context, mcpStore store.MCPServerStore, serverName string, serverCfg config.MCPServerConfig, sessRegistry *sandbox.SessionRegistry) {
-	if _, loaded := discoveryInFlight.LoadOrStore(serverName, struct{}{}); loaded {
+	asyncDiscoverAndCacheToolsKeyed(runtimeCtx, mcpStore, serverName, serverName, serverCfg, sessRegistry)
+}
+
+// asyncDiscoverAndCacheToolsKeyed is asyncDiscoverAndCacheTools with an
+// explicit de-duplication key (per-user discoveries of the same server must
+// not suppress each other).
+func asyncDiscoverAndCacheToolsKeyed(runtimeCtx context.Context, mcpStore store.MCPServerStore, serverName, flightKey string, serverCfg config.MCPServerConfig, sessRegistry *sandbox.SessionRegistry) {
+	if _, loaded := discoveryInFlight.LoadOrStore(flightKey, struct{}{}); loaded {
 		slog.Info("MCP discovery already in progress, skipping duplicate", "server", serverName)
 		return
 	}
 	go func() {
-		defer discoveryInFlight.Delete(serverName)
+		defer discoveryInFlight.Delete(flightKey)
 
 		if runtimeCtx == nil {
 			runtimeCtx = context.Background()

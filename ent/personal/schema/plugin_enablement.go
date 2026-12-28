@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"encoding/json"
 	"time"
 
 	"entgo.io/ent"
@@ -37,6 +38,13 @@ func (PluginEnablement) Fields() []ent.Field {
 		field.Bool("enabled").
 			Default(true),
 		field.JSON("variables", map[string]string{}).
+			Optional(),
+		// cached_tools holds tool lists of this user's signed-in (OAuth) MCP
+		// servers, keyed by the server name the plugin declares. They are
+		// discovered with the user's own token and may be personalised, so
+		// they are never stored on the shared catalog record. A server's
+		// entry is replaced on every sign-in and removed on disconnect.
+		field.JSON("cached_tools", map[string]json.RawMessage{}).
 			Optional(),
 		field.Time("created_at").
 			Default(time.Now).

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,7 +55,12 @@ func bearerMCPServer(t *testing.T, token string) (*httptest.Server, *atomic.Int3
 func nodeExecBackend(t *testing.T) *mock.MockBackend {
 	t.Helper()
 	b := mock.New()
+	// Real nodes are separate processes; the in-process emulation shares
+	// tools' process globals, so node runs are serialized.
+	var nodeMu sync.Mutex
 	b.ExecResultFn = func(sessionID string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
+		nodeMu.Lock()
+		defer nodeMu.Unlock()
 		if len(spec.Command) < 2 || spec.Command[1] != "node" {
 			return &sandbox.ExecResult{ExitCode: 0}, nil
 		}
@@ -183,5 +189,49 @@ func TestIsRemoteMCPTransportSpellings(t *testing.T) {
 	}
 	if canonicalRemoteMCPTransport("streamable-http") != "streamableHTTP" || canonicalRemoteMCPTransport("sse") != "sse" {
 		t.Error("canonical transport")
+	}
+}
+
+// TestRemoteMCPDiscoveryIsolatesConcurrentUsers: plugin server and
+// credential names are the same for every user, so two users discovering the
+// same plugin server at once must get separate sessions; each session's
+// vault holds only its own user's token.
+func TestRemoteMCPDiscoveryIsolatesConcurrentUsers(t *testing.T) {
+	const credName = "plugin-cloudflare-openai-curated-oauth-cloudflare-api"
+	srvA, _ := bearerMCPServer(t, "token-user-a")
+	srvB, _ := bearerMCPServer(t, "token-user-b")
+	b := nodeExecBackend(t)
+	withRemoteDiscoverySandbox(t, b)
+	run := func(token, url string) json.RawMessage {
+		cs := sessioncreds.NewStore(map[string]*store.Credential{
+			credName: {Type: store.CredOAuthAuthCode, AccessToken: token, TokenExpiry: time.Now().Add(time.Hour).Format(time.RFC3339)},
+		})
+		cfg := config.MCPServerConfig{Transport: "streamableHTTP", URL: url + "/mcp",
+			Env: map[string]string{"Authorization": "Bearer {{CREDENTIAL:" + credName + ":token}}"}}
+		return discoverMCPToolsForPlatform(store.WithCredentialStore(context.Background(), cs), "plg_cloudflare_cloudflare_api",
+			map[string]config.MCPServerConfig{"plg_cloudflare_cloudflare_api": cfg}, nil)
+	}
+	results := make(chan json.RawMessage, 2)
+	go func() { results <- run("token-user-a", srvA.URL) }()
+	go func() { results <- run("token-user-b", srvB.URL) }()
+	for i := 0; i < 2; i++ {
+		if r := <-results; r == nil {
+			t.Fatal("a concurrent discovery failed (shared session destroyed or wrong vault)")
+		}
+	}
+	sessions := map[string]bool{}
+	for _, c := range b.CreateSessionCalls() {
+		sessions[c.Spec.SessionID] = true
+	}
+	if len(sessions) != 2 {
+		t.Fatalf("sessions = %v, want one per discovery", sessions)
+	}
+	for _, c := range b.PushFileCalls() {
+		if c.Path != sessioncreds.VaultPath {
+			continue
+		}
+		if strings.Contains(string(c.Content), "token-user-a") && strings.Contains(string(c.Content), "token-user-b") {
+			t.Fatal("one vault carries both users' tokens")
+		}
 	}
 }

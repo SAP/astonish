@@ -4,6 +4,7 @@ package personal
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"strings"
 	"time"
@@ -29,6 +30,8 @@ type PluginEnablement struct {
 	Enabled bool `json:"enabled,omitempty"`
 	// Variables holds the value of the "variables" field.
 	Variables map[string]string `json:"variables,omitempty"`
+	// CachedTools holds the value of the "cached_tools" field.
+	CachedTools map[string]jsontext.Value `json:"cached_tools,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// UpdatedAt holds the value of the "updated_at" field.
@@ -41,7 +44,7 @@ func (*PluginEnablement) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case pluginenablement.FieldVariables:
+		case pluginenablement.FieldVariables, pluginenablement.FieldCachedTools:
 			values[i] = new([]byte)
 		case pluginenablement.FieldEnabled:
 			values[i] = new(sql.NullBool)
@@ -102,6 +105,14 @@ func (_m *PluginEnablement) assignValues(columns []string, values []any) error {
 			} else if value != nil && len(*value) > 0 {
 				if err := json.Unmarshal(*value, &_m.Variables); err != nil {
 					return fmt.Errorf("unmarshal field variables: %w", err)
+				}
+			}
+		case pluginenablement.FieldCachedTools:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field cached_tools", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.CachedTools); err != nil {
+					return fmt.Errorf("unmarshal field cached_tools: %w", err)
 				}
 			}
 		case pluginenablement.FieldCreatedAt:
@@ -166,6 +177,9 @@ func (_m *PluginEnablement) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("variables=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Variables))
+	builder.WriteString(", ")
+	builder.WriteString("cached_tools=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CachedTools))
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

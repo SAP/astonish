@@ -4,6 +4,7 @@ package personal
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"time"
@@ -79,6 +80,18 @@ func (_u *PluginEnablementUpdate) SetVariables(v map[string]string) *PluginEnabl
 // ClearVariables clears the value of the "variables" field.
 func (_u *PluginEnablementUpdate) ClearVariables() *PluginEnablementUpdate {
 	_u.mutation.ClearVariables()
+	return _u
+}
+
+// SetCachedTools sets the "cached_tools" field.
+func (_u *PluginEnablementUpdate) SetCachedTools(v map[string]jsontext.Value) *PluginEnablementUpdate {
+	_u.mutation.SetCachedTools(v)
+	return _u
+}
+
+// ClearCachedTools clears the value of the "cached_tools" field.
+func (_u *PluginEnablementUpdate) ClearCachedTools() *PluginEnablementUpdate {
+	_u.mutation.ClearCachedTools()
 	return _u
 }
 
@@ -171,6 +184,12 @@ func (_u *PluginEnablementUpdate) sqlSave(ctx context.Context) (_node int, err e
 	if _u.mutation.VariablesCleared() {
 		_spec.ClearField(pluginenablement.FieldVariables, field.TypeJSON)
 	}
+	if value, ok := _u.mutation.CachedTools(); ok {
+		_spec.SetField(pluginenablement.FieldCachedTools, field.TypeJSON, value)
+	}
+	if _u.mutation.CachedToolsCleared() {
+		_spec.ClearField(pluginenablement.FieldCachedTools, field.TypeJSON)
+	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(pluginenablement.FieldUpdatedAt, field.TypeTime, value)
 	}
@@ -245,6 +264,18 @@ func (_u *PluginEnablementUpdateOne) SetVariables(v map[string]string) *PluginEn
 // ClearVariables clears the value of the "variables" field.
 func (_u *PluginEnablementUpdateOne) ClearVariables() *PluginEnablementUpdateOne {
 	_u.mutation.ClearVariables()
+	return _u
+}
+
+// SetCachedTools sets the "cached_tools" field.
+func (_u *PluginEnablementUpdateOne) SetCachedTools(v map[string]jsontext.Value) *PluginEnablementUpdateOne {
+	_u.mutation.SetCachedTools(v)
+	return _u
+}
+
+// ClearCachedTools clears the value of the "cached_tools" field.
+func (_u *PluginEnablementUpdateOne) ClearCachedTools() *PluginEnablementUpdateOne {
+	_u.mutation.ClearCachedTools()
 	return _u
 }
 
@@ -366,6 +397,12 @@ func (_u *PluginEnablementUpdateOne) sqlSave(ctx context.Context) (_node *Plugin
 	}
 	if _u.mutation.VariablesCleared() {
 		_spec.ClearField(pluginenablement.FieldVariables, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.CachedTools(); ok {
+		_spec.SetField(pluginenablement.FieldCachedTools, field.TypeJSON, value)
+	}
+	if _u.mutation.CachedToolsCleared() {
+		_spec.ClearField(pluginenablement.FieldCachedTools, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(pluginenablement.FieldUpdatedAt, field.TypeTime, value)

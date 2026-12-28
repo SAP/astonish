@@ -232,7 +232,7 @@ func BuildContributions(ctx context.Context, svc *store.Services, opts RuntimeOp
 			c.ServerPlugin[name] = ep.Key
 			c.ServerSource[name] = s.Name
 			c.ServerScope[name] = ep.Scope
-			if tools, ok := ep.Record.CachedTools[s.Name]; ok && len(tools) > 0 {
+			if tools := cachedToolsFor(s, ep); len(tools) > 0 {
 				c.CachedTools[name] = append(json.RawMessage(nil), tools...)
 			}
 		}
@@ -347,6 +347,21 @@ func oauthServerConfig(s plugins.MCPServerSpec, ep EffectivePlugin) (config.MCPS
 		URL:       s.URL,
 		Env:       map[string]string{"Authorization": "Bearer {{CREDENTIAL:" + cred + ":token}}"},
 	}, true
+}
+
+// cachedToolsFor returns the discovered tools of plugin server s for the
+// requesting user. Tool lists of signed-in (OAuth) servers are discovered
+// with that user's token and kept in the user's own enablement, never in the
+// shared catalog record (they can name workspaces, projects or accounts);
+// other servers use the catalog record.
+func cachedToolsFor(s plugins.MCPServerSpec, ep EffectivePlugin) json.RawMessage {
+	if IsOAuthServer(s) {
+		if ep.Enablement == nil {
+			return nil
+		}
+		return ep.Enablement.CachedTools[s.Name]
+	}
+	return ep.Record.CachedTools[s.Name]
 }
 
 // MergeMCP adds c's servers to cfg without overriding existing names.

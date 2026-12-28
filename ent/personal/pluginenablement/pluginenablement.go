@@ -24,6 +24,8 @@ const (
 	FieldEnabled = "enabled"
 	// FieldVariables holds the string denoting the variables field in the database.
 	FieldVariables = "variables"
+	// FieldCachedTools holds the string denoting the cached_tools field in the database.
+	FieldCachedTools = "cached_tools"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// FieldUpdatedAt holds the string denoting the updated_at field in the database.
@@ -40,6 +42,7 @@ var Columns = []string{
 	FieldScope,
 	FieldEnabled,
 	FieldVariables,
+	FieldCachedTools,
 	FieldCreatedAt,
 	FieldUpdatedAt,
 }

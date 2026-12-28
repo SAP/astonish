@@ -4,6 +4,7 @@ package personal
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"sync"
@@ -9789,6 +9790,7 @@ type PluginEnablementMutation struct {
 	scope         *string
 	enabled       *bool
 	variables     *map[string]string
+	cached_tools  *map[string]jsontext.Value
 	created_at    *time.Time
 	updated_at    *time.Time
 	clearedFields map[string]struct{}
@@ -10094,6 +10096,55 @@ func (m *PluginEnablementMutation) ResetVariables() {
 	delete(m.clearedFields, pluginenablement.FieldVariables)
 }
 
+// SetCachedTools sets the "cached_tools" field.
+func (m *PluginEnablementMutation) SetCachedTools(value map[string]jsontext.Value) {
+	m.cached_tools = &value
+}
+
+// CachedTools returns the value of the "cached_tools" field in the mutation.
+func (m *PluginEnablementMutation) CachedTools() (r map[string]jsontext.Value, exists bool) {
+	v := m.cached_tools
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCachedTools returns the old "cached_tools" field's value of the PluginEnablement entity.
+// If the PluginEnablement object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PluginEnablementMutation) OldCachedTools(ctx context.Context) (v map[string]jsontext.Value, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCachedTools is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCachedTools requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCachedTools: %w", err)
+	}
+	return oldValue.CachedTools, nil
+}
+
+// ClearCachedTools clears the value of the "cached_tools" field.
+func (m *PluginEnablementMutation) ClearCachedTools() {
+	m.cached_tools = nil
+	m.clearedFields[pluginenablement.FieldCachedTools] = struct{}{}
+}
+
+// CachedToolsCleared returns if the "cached_tools" field was cleared in this mutation.
+func (m *PluginEnablementMutation) CachedToolsCleared() bool {
+	_, ok := m.clearedFields[pluginenablement.FieldCachedTools]
+	return ok
+}
+
+// ResetCachedTools resets all changes to the "cached_tools" field.
+func (m *PluginEnablementMutation) ResetCachedTools() {
+	m.cached_tools = nil
+	delete(m.clearedFields, pluginenablement.FieldCachedTools)
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (m *PluginEnablementMutation) SetCreatedAt(t time.Time) {
 	m.created_at = &t
@@ -10200,7 +10251,7 @@ func (m *PluginEnablementMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *PluginEnablementMutation) Fields() []string {
-	fields := make([]string, 0, 7)
+	fields := make([]string, 0, 8)
 	if m.user_id != nil {
 		fields = append(fields, pluginenablement.FieldUserID)
 	}
@@ -10215,6 +10266,9 @@ func (m *PluginEnablementMutation) Fields() []string {
 	}
 	if m.variables != nil {
 		fields = append(fields, pluginenablement.FieldVariables)
+	}
+	if m.cached_tools != nil {
+		fields = append(fields, pluginenablement.FieldCachedTools)
 	}
 	if m.created_at != nil {
 		fields = append(fields, pluginenablement.FieldCreatedAt)
@@ -10240,6 +10294,8 @@ func (m *PluginEnablementMutation) Field(name string) (ent.Value, bool) {
 		return m.Enabled()
 	case pluginenablement.FieldVariables:
 		return m.Variables()
+	case pluginenablement.FieldCachedTools:
+		return m.CachedTools()
 	case pluginenablement.FieldCreatedAt:
 		return m.CreatedAt()
 	case pluginenablement.FieldUpdatedAt:
@@ -10263,6 +10319,8 @@ func (m *PluginEnablementMutation) OldField(ctx context.Context, name string) (e
 		return m.OldEnabled(ctx)
 	case pluginenablement.FieldVariables:
 		return m.OldVariables(ctx)
+	case pluginenablement.FieldCachedTools:
+		return m.OldCachedTools(ctx)
 	case pluginenablement.FieldCreatedAt:
 		return m.OldCreatedAt(ctx)
 	case pluginenablement.FieldUpdatedAt:
@@ -10311,6 +10369,13 @@ func (m *PluginEnablementMutation) SetField(name string, value ent.Value) error 
 		}
 		m.SetVariables(v)
 		return nil
+	case pluginenablement.FieldCachedTools:
+		v, ok := value.(map[string]jsontext.Value)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCachedTools(v)
+		return nil
 	case pluginenablement.FieldCreatedAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -10358,6 +10423,9 @@ func (m *PluginEnablementMutation) ClearedFields() []string {
 	if m.FieldCleared(pluginenablement.FieldVariables) {
 		fields = append(fields, pluginenablement.FieldVariables)
 	}
+	if m.FieldCleared(pluginenablement.FieldCachedTools) {
+		fields = append(fields, pluginenablement.FieldCachedTools)
+	}
 	return fields
 }
 
@@ -10374,6 +10442,9 @@ func (m *PluginEnablementMutation) ClearField(name string) error {
 	switch name {
 	case pluginenablement.FieldVariables:
 		m.ClearVariables()
+		return nil
+	case pluginenablement.FieldCachedTools:
+		m.ClearCachedTools()
 		return nil
 	}
 	return fmt.Errorf("unknown PluginEnablement nullable field %s", name)
@@ -10397,6 +10468,9 @@ func (m *PluginEnablementMutation) ResetField(name string) error {
 		return nil
 	case pluginenablement.FieldVariables:
 		m.ResetVariables()
+		return nil
+	case pluginenablement.FieldCachedTools:
+		m.ResetCachedTools()
 		return nil
 	case pluginenablement.FieldCreatedAt:
 		m.ResetCreatedAt()

@@ -53,9 +53,21 @@ func Serialize(ctx context.Context, cs store.CredentialStore) ([]byte, error) {
 			continue
 		}
 		cp := *cred
+		if isPluginSignIn(&cp) {
+			// Plugin sign-ins are refreshed only on the daemon, so the
+			// sandbox (which also runs third-party plugin code) gets the
+			// short-lived access token and never the refresh material.
+			cp.RefreshToken, cp.ClientID, cp.ClientSecret, cp.TokenURL = "", "", "", ""
+			cp.ClientSecretRef, cp.PluginServerURL = "", ""
+		}
 		out[name] = &cp
 	}
 	return json.Marshal(vaultFile{Credentials: out})
+}
+
+// isPluginSignIn reports a daemon-managed plugin sign-in credential.
+func isPluginSignIn(c *store.Credential) bool {
+	return c.Type == store.CredOAuthAuthCode && (c.PluginServerURL != "" || c.ClientSecretRef != "")
 }
 
 // Load reads a vault file and returns an in-memory CredentialStore.

@@ -247,6 +247,20 @@ func TestPluginEnablementPerUser(t *testing.T) {
 	if err := eu.Save(ctx, &store.PluginEnablement{PluginKey: "a@m", Scope: store.PluginScopePlatform, Enabled: false}); err != nil {
 		t.Fatalf("Save update: %v", err)
 	}
+	// Per-user tool cache round-trips and is not visible to another user.
+	if err := eu.Save(ctx, &store.PluginEnablement{PluginKey: "t@m", Scope: store.PluginScopePlatform, Enabled: true,
+		CachedTools: map[string]json.RawMessage{"api": json.RawMessage(`[{"name":"mine"}]`)}}); err != nil {
+		t.Fatalf("Save tools: %v", err)
+	}
+	if got, err := eu.Get(ctx, "t@m"); err != nil || got == nil || !strings.Contains(string(got.CachedTools["api"]), "mine") {
+		t.Fatalf("cached tools = %+v, %v", got, err)
+	}
+	if got, _ := ev.Get(ctx, "t@m"); got != nil {
+		t.Fatalf("other user sees the enablement: %+v", got)
+	}
+	if err := eu.Delete(ctx, "t@m"); err != nil {
+		t.Fatal(err)
+	}
 	got, err := eu.Get(ctx, "a@m")
 	if err != nil || got == nil || got.Enabled || got.Variables != nil {
 		t.Fatalf("Get after update = %+v, %v", got, err)

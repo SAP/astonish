@@ -399,11 +399,11 @@ func init() {
 	// pluginenablement.DefaultEnabled holds the default value on creation for the enabled field.
 	pluginenablement.DefaultEnabled = pluginenablementDescEnabled.Default.(bool)
 	// pluginenablementDescCreatedAt is the schema descriptor for created_at field.
-	pluginenablementDescCreatedAt := pluginenablementFields[6].Descriptor()
+	pluginenablementDescCreatedAt := pluginenablementFields[7].Descriptor()
 	// pluginenablement.DefaultCreatedAt holds the default value on creation for the created_at field.
 	pluginenablement.DefaultCreatedAt = pluginenablementDescCreatedAt.Default.(func() time.Time)
 	// pluginenablementDescUpdatedAt is the schema descriptor for updated_at field.
-	pluginenablementDescUpdatedAt := pluginenablementFields[7].Descriptor()
+	pluginenablementDescUpdatedAt := pluginenablementFields[8].Descriptor()
 	// pluginenablement.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	pluginenablement.DefaultUpdatedAt = pluginenablementDescUpdatedAt.Default.(func() time.Time)
 	// pluginenablement.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

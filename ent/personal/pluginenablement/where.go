@@ -275,6 +275,16 @@ func VariablesNotNil() predicate.PluginEnablement {
 	return predicate.PluginEnablement(sql.FieldNotNull(FieldVariables))
 }
 
+// CachedToolsIsNil applies the IsNil predicate on the "cached_tools" field.
+func CachedToolsIsNil() predicate.PluginEnablement {
+	return predicate.PluginEnablement(sql.FieldIsNull(FieldCachedTools))
+}
+
+// CachedToolsNotNil applies the NotNil predicate on the "cached_tools" field.
+func CachedToolsNotNil() predicate.PluginEnablement {
+	return predicate.PluginEnablement(sql.FieldNotNull(FieldCachedTools))
+}
+
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
 func CreatedAtEQ(v time.Time) predicate.PluginEnablement {
 	return predicate.PluginEnablement(sql.FieldEQ(FieldCreatedAt, v))

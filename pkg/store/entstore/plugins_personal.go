@@ -97,6 +97,11 @@ func (s *pluginEnablementStore) Save(ctx context.Context, e *store.PluginEnablem
 		} else {
 			upd.ClearVariables()
 		}
+		if len(e.CachedTools) > 0 {
+			upd.SetCachedTools(e.CachedTools)
+		} else {
+			upd.ClearCachedTools()
+		}
 		if err := upd.Exec(ctx); err != nil {
 			return fmt.Errorf("update plugin enablement %q: %w", e.PluginKey, err)
 		}
@@ -109,6 +114,9 @@ func (s *pluginEnablementStore) Save(ctx context.Context, e *store.PluginEnablem
 		SetEnabled(e.Enabled)
 	if e.Variables != nil {
 		create.SetVariables(e.Variables)
+	}
+	if len(e.CachedTools) > 0 {
+		create.SetCachedTools(e.CachedTools)
 	}
 	if _, err := create.Save(ctx); err != nil {
 		return fmt.Errorf("create plugin enablement %q: %w", e.PluginKey, err)
@@ -127,10 +135,11 @@ func (s *pluginEnablementStore) Delete(ctx context.Context, key string) error {
 
 func pluginEnablementToStore(r *personalent.PluginEnablement) store.PluginEnablement {
 	return store.PluginEnablement{
-		PluginKey: r.PluginKey,
-		Scope:     store.PluginScope(r.Scope),
-		Enabled:   r.Enabled,
-		Variables: r.Variables,
-		UpdatedAt: r.UpdatedAt,
+		PluginKey:   r.PluginKey,
+		Scope:       store.PluginScope(r.Scope),
+		Enabled:     r.Enabled,
+		Variables:   r.Variables,
+		CachedTools: r.CachedTools,
+		UpdatedAt:   r.UpdatedAt,
 	}
 }

@@ -4,6 +4,7 @@ package personal
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"time"
@@ -65,6 +66,12 @@ func (_c *PluginEnablementCreate) SetNillableEnabled(v *bool) *PluginEnablementC
 // SetVariables sets the "variables" field.
 func (_c *PluginEnablementCreate) SetVariables(v map[string]string) *PluginEnablementCreate {
 	_c.mutation.SetVariables(v)
+	return _c
+}
+
+// SetCachedTools sets the "cached_tools" field.
+func (_c *PluginEnablementCreate) SetCachedTools(v map[string]jsontext.Value) *PluginEnablementCreate {
+	_c.mutation.SetCachedTools(v)
 	return _c
 }
 
@@ -257,6 +264,10 @@ func (_c *PluginEnablementCreate) createSpec() (*PluginEnablement, *sqlgraph.Cre
 	if value, ok := _c.mutation.Variables(); ok {
 		_spec.SetField(pluginenablement.FieldVariables, field.TypeJSON, value)
 		_node.Variables = value
+	}
+	if value, ok := _c.mutation.CachedTools(); ok {
+		_spec.SetField(pluginenablement.FieldCachedTools, field.TypeJSON, value)
+		_node.CachedTools = value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(pluginenablement.FieldCreatedAt, field.TypeTime, value)

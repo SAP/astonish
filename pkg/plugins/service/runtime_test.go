@@ -389,3 +389,30 @@ func TestOAuthServerNotMountedAfterURLChange(t *testing.T) {
 		t.Fatalf("moved server should need sign-in again: %v", got)
 	}
 }
+
+// TestOAuthServerToolsComeFromUserCache: a signed-in server's tools are the
+// user's own (enablement), never the catalog record's, which may hold a list
+// discovered with another user's token.
+func TestOAuthServerToolsComeFromUserCache(t *testing.T) {
+	f := newRuntimeFixture(t)
+	key := f.addPlugin(t, plugins.Plugin{Name: "o", MCPServers: []plugins.MCPServerSpec{
+		{Name: "api", Transport: plugins.TransportStreamableHTTP, URL: "https://mcp.example.com/mcp", NeedsOAuth: true},
+	}}, map[string]string{"README.md": "o"}, map[string]json.RawMessage{"api": json.RawMessage(`[{"name":"other_users_workspace"}]`)})
+	vars := map[string]string{OAuthVariable("api"): "plugin-o-api", OAuthURLVariable("api"): "https://mcp.example.com/mcp"}
+	svc := f.servicesWithVars(key, vars)
+	c, err := BuildContributions(context.Background(), svc, RuntimeOptions{Cache: f.cache})
+	if err != nil || len(c.MCPServers) != 1 {
+		t.Fatalf("servers = %v, %v", c.MCPServers, err)
+	}
+	if len(c.CachedTools) != 0 {
+		t.Fatalf("catalog tools served for a signed-in server: %v", c.CachedTools)
+	}
+	ens := svc.PluginEnablements.(*MemEnablements)
+	en := ens.M[key]
+	en.CachedTools = map[string]json.RawMessage{"api": json.RawMessage(`[{"name":"my_workspace"}]`)}
+	ens.M[key] = en
+	c, _ = BuildContributions(context.Background(), svc, RuntimeOptions{Cache: f.cache})
+	if got := string(c.CachedTools["plg_o_api"]); !strings.Contains(got, "my_workspace") {
+		t.Fatalf("user tools = %s", got)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/plugins/service"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
@@ -25,9 +26,14 @@ func requestSandboxEnabled(r *http.Request) bool {
 // pluginPackageCache returns the local package cache (nil = default; test seam).
 var pluginPackageCache = func() *service.PackageCache { return nil }
 
-// pluginDiscover starts async tool discovery (test seam).
+// pluginDiscover starts async tool discovery (test seam). Discoveries that
+// write to a user's own cache are de-duplicated per user.
 var pluginDiscover = func(runtimeCtx context.Context, s store.MCPServerStore, name string, cfg config.MCPServerConfig, reg *sandbox.SessionRegistry) {
-	asyncDiscoverAndCacheTools(runtimeCtx, s, name, cfg, reg)
+	flightKey := name
+	if u, ok := s.(*pluginUserToolCacheStore); ok {
+		flightKey = name + "\x00user:" + u.userID
+	}
+	asyncDiscoverAndCacheToolsKeyed(runtimeCtx, s, name, flightKey, cfg, reg)
 }
 
 // pluginSkillStoreForRequest builds the requesting user's read-only plugin
@@ -134,6 +140,70 @@ func (p *pluginToolCacheStore) UpdateCachedTools(ctx context.Context, _ string, 
 	return p.catalog.SetCachedTools(ctx, p.key, p.server, tools)
 }
 
+// pluginUserToolCacheStore stores the tools of a signed-in (OAuth) plugin
+// server in the requesting user's own enablement: they were discovered with
+// that user's token and may be personalised, so they never go to the shared
+// catalog record. The write is skipped when the user disconnected (or
+// re-connected with another credential) while discovery ran.
+type pluginUserToolCacheStore struct {
+	enablements store.PluginEnablementStore
+	key         string
+	server      string // server name declared by the plugin
+	credential  string // credential the discovery ran with
+	userID      string
+}
+
+var _ store.MCPServerStore = (*pluginUserToolCacheStore)(nil)
+
+func (p *pluginUserToolCacheStore) List(context.Context) ([]store.MCPServer, error) { return nil, nil }
+func (p *pluginUserToolCacheStore) Get(context.Context, string) (*store.MCPServer, error) {
+	return nil, nil
+}
+func (p *pluginUserToolCacheStore) Save(context.Context, *store.MCPServer) error { return nil }
+func (p *pluginUserToolCacheStore) Delete(context.Context, string) error         { return nil }
+func (p *pluginUserToolCacheStore) UpdateCachedTools(ctx context.Context, _ string, tools json.RawMessage) error {
+	en, err := p.enablements.Get(ctx, p.key)
+	if err != nil {
+		return err
+	}
+	if en == nil || !en.Enabled || en.Variables[service.OAuthVariable(p.server)] != p.credential {
+		return nil
+	}
+	if en.CachedTools == nil {
+		en.CachedTools = map[string]json.RawMessage{}
+	}
+	en.CachedTools[p.server] = tools
+	return p.enablements.Save(ctx, en)
+}
+
+// pluginToolCacheFor returns where discovered tools of a contributed server
+// are cached: the user's enablement for signed-in servers, the catalog
+// record otherwise.
+func pluginToolCacheFor(svc *store.Services, c *service.Contributions, name, key, userID string) store.MCPServerStore {
+	source := c.ServerSource[name]
+	if cred := pluginServerCredential(c.MCPServers[name]); cred != "" {
+		if svc.PluginEnablements == nil {
+			return nil
+		}
+		return &pluginUserToolCacheStore{enablements: svc.PluginEnablements, key: key, server: source, credential: cred, userID: userID}
+	}
+	cat := service.CatalogFor(svc, c.ServerScope[name])
+	if cat == nil {
+		return nil
+	}
+	return &pluginToolCacheStore{catalog: cat, key: key, server: source}
+}
+
+// pluginServerCredential returns the personal credential a contributed
+// server authenticates with ("" when it uses none).
+func pluginServerCredential(cfg config.MCPServerConfig) string {
+	names := credentials.TokenPlaceholderCredentialNames(cfg.Env)
+	if len(names) == 0 {
+		return ""
+	}
+	return names[0]
+}
+
 // discoverPluginTools starts async tool discovery for the plugin's MCP servers
 // that have no cached tools yet. It is best-effort and never blocks the caller.
 func discoverPluginTools(r *http.Request, svc *store.Services, key string) {
@@ -157,11 +227,10 @@ func discoverPluginTools(r *http.Request, svc *store.Services, key string) {
 		if len(c.CachedTools[name]) > 0 {
 			continue
 		}
-		cat := service.CatalogFor(svc, c.ServerScope[name])
-		if cat == nil {
+		adapter := pluginToolCacheFor(svc, c, name, key, userID)
+		if adapter == nil {
 			continue
 		}
-		adapter := &pluginToolCacheStore{catalog: cat, key: key, server: c.ServerSource[name]}
 		pluginDiscover(runtimeCtx, adapter, name, cfg, registry)
 	}
 }

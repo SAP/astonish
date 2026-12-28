@@ -102,6 +102,18 @@
       "test": "TestBotTeamRecoverSweepPicksExpiredRuns",
       "source": "pkg/daemon/bot_team_recover_test.go",
       "rationale": "Composed SQLite platform store with an org, a team and members drives the Bot recovery sweep across personal and team scopes and the owner-scoped recovery identity."
+    },
+    {
+      "package": "./pkg/api",
+      "test": "TestPluginsAcceptanceJourney",
+      "source": "pkg/api/plugins_acceptance_test.go",
+      "rationale": "Composed HTTP plugin handlers + real Syncer against a fake GitHub tarball server + in-memory plugin catalog/enablement stores drive the Agent Plugins journey: platform and org curation, org isolation, per-user enablement, chat runtime inputs (a:skill, plg_a_server, skill_lookup auxiliary file) and MCP Store removal; no live GitHub, compute or provider."
+    },
+    {
+      "package": "./pkg/api",
+      "test": "TestPluginsOAuthAcceptanceJourney",
+      "source": "pkg/api/plugins_oauth_acceptance_test.go",
+      "rationale": "composed HTTP + fake OAuth provider plugin sign-in journey: superadmin static sign-in client, per-user enable/start/complete, runtime bearer placeholder on the user's own oauth_authorization_code credential, isolation from other users and disconnect; no live GitHub or provider."
     }
   ]
 }

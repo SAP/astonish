@@ -186,7 +186,7 @@ mcp_dependencies:
     store_id: github-mcp
 ```
 
-Before execution, the system checks that required MCP servers are available and the specified tools are registered. Sources: `store` (official MCP store), `tap` (flow repository), or `inline` (embedded configuration).
+Before execution, the system checks that required MCP servers are available and the specified tools are registered. Sources: `store`, `tap`, or `inline` (embedded configuration). Only `inline` dependencies can be installed automatically. The `store` and `tap` sources pointed at the former tool catalog, which has been removed (see [plugins.md](./plugins.md)). If one of those servers is missing, the dependency panel shows "Install this server manually in Settings ▸ MCP Servers". The `mcps:` section of tap manifests is ignored with a warning, and taps still provide flows.
 
 ## Latency vs Studio Chat
 

@@ -9,165 +9,64 @@ import (
 	"testing"
 
 	"github.com/SAP/astonish/pkg/config"
-	"github.com/SAP/astonish/pkg/flowstore"
-	"github.com/SAP/astonish/pkg/mcpstore"
 )
 
-// TestResolveMCPDependencies_ExactNameMatching verifies that the dependency
-// resolver only uses exact name matching (case-insensitive) and does not
-// produce false positives from partial matching or signature matching.
-func TestResolveMCPDependencies_ExactNameMatching(t *testing.T) {
+// TestResolveMCPDependencies_NoStoreMatching verifies that, with the MCP Store
+// removed, newly detected servers become inline dependencies, while legacy
+// store/tap dependencies already declared in the flow are kept verbatim.
+func TestResolveMCPDependencies_NoStoreMatching(t *testing.T) {
+	type wantDep struct {
+		server  string
+		source  string
+		storeID string
+	}
 	tests := []struct {
 		name           string
 		toolsSelection []string
 		cachedTools    []ToolInfo
-		storeServers   []mcpstore.Server
 		existingDeps   []config.MCPDependency
-		expectedDeps   []struct {
-			server  string
-			source  string
-			storeID string
-		}
+		expectedDeps   []wantDep
 	}{
 		{
-			name:           "exact match to official store",
+			name:           "newly detected server becomes inline",
 			toolsSelection: []string{"search_web"},
-			cachedTools: []ToolInfo{
-				{Name: "search_web", Source: "tavily-mcp-server"},
-			},
-			storeServers: []mcpstore.Server{
-				{Name: "tavily-mcp-server", McpId: "official/tavily-mcp-server", Source: flowstore.OfficialStoreName},
-			},
-			existingDeps: nil,
-			expectedDeps: []struct {
-				server  string
-				source  string
-				storeID string
-			}{
-				{server: "tavily-mcp-server", source: "store", storeID: "official/tavily-mcp-server"},
-			},
+			cachedTools:    []ToolInfo{{Name: "search_web", Source: "tavily-mcp-server"}},
+			expectedDeps:   []wantDep{{server: "tavily-mcp-server", source: "inline"}},
 		},
 		{
-			name:           "exact match to tap (non-official)",
+			name:           "existing store dependency kept verbatim",
+			toolsSelection: []string{"missing_tool"},
+			cachedTools:    []ToolInfo{},
+			existingDeps: []config.MCPDependency{
+				{Server: "fallback-server", Tools: []string{"missing_tool"}, Source: "store", StoreID: "official/fallback-server"},
+			},
+			expectedDeps: []wantDep{{server: "fallback-server", source: "store", storeID: "official/fallback-server"}},
+		},
+		{
+			name:           "existing tap dependency kept verbatim even when installed",
 			toolsSelection: []string{"custom_tool"},
-			cachedTools: []ToolInfo{
-				{Name: "custom_tool", Source: "my-custom-mcp"},
+			cachedTools:    []ToolInfo{{Name: "custom_tool", Source: "my-custom-mcp"}},
+			existingDeps: []config.MCPDependency{
+				{Server: "my-custom-mcp", Tools: []string{"custom_tool"}, Source: "tap", StoreID: "mytap/my-custom-mcp"},
 			},
-			storeServers: []mcpstore.Server{
-				{Name: "my-custom-mcp", McpId: "mytap/my-custom-mcp", Source: "mytap"},
-			},
-			existingDeps: nil,
-			expectedDeps: []struct {
-				server  string
-				source  string
-				storeID string
-			}{
-				{server: "my-custom-mcp", source: "tap", storeID: "mytap/my-custom-mcp"},
-			},
-		},
-		{
-			name:           "no match falls back to inline",
-			toolsSelection: []string{"unknown_tool"},
-			cachedTools: []ToolInfo{
-				{Name: "unknown_tool", Source: "my-local-server"},
-			},
-			storeServers: []mcpstore.Server{
-				{Name: "completely-different-server", McpId: "official/different", Source: flowstore.OfficialStoreName},
-			},
-			existingDeps: nil,
-			expectedDeps: []struct {
-				server  string
-				source  string
-				storeID string
-			}{
-				{server: "my-local-server", source: "inline", storeID: ""},
-			},
-		},
-		{
-			name:           "case insensitive matching",
-			toolsSelection: []string{"tool1"},
-			cachedTools: []ToolInfo{
-				{Name: "tool1", Source: "GitHub-MCP-Server"},
-			},
-			storeServers: []mcpstore.Server{
-				{Name: "github-mcp-server", McpId: "official/github-mcp-server", Source: flowstore.OfficialStoreName},
-			},
-			existingDeps: nil,
-			expectedDeps: []struct {
-				server  string
-				source  string
-				storeID string
-			}{
-				{server: "GitHub-MCP-Server", source: "store", storeID: "official/github-mcp-server"},
-			},
-		},
-		{
-			name:           "store server with spaces matches installed server with hyphens",
-			toolsSelection: []string{"ytdlp_download_video"},
-			cachedTools: []ToolInfo{
-				// Installed with normalized name: spaces replaced with hyphens
-				{Name: "ytdlp_download_video", Source: "youtube-download"},
-			},
-			storeServers: []mcpstore.Server{
-				// Store has the name with spaces
-				{Name: "YouTube Download", McpId: "official/youtube-download", Source: flowstore.OfficialStoreName},
-			},
-			existingDeps: nil,
-			expectedDeps: []struct {
-				server  string
-				source  string
-				storeID string
-			}{
-				{server: "youtube-download", source: "store", storeID: "official/youtube-download"},
-			},
-		},
-		{
-			name:           "no false positive from partial name match",
-			toolsSelection: []string{"my_tool"},
-			cachedTools: []ToolInfo{
-				{Name: "my_tool", Source: "ui5mcp-server"},
-			},
-			storeServers: []mcpstore.Server{
-				// This should NOT match "ui5mcp-server" - no partial matching!
-				{Name: "browser-tools-mcp", McpId: "official/browser-tools-mcp", Source: flowstore.OfficialStoreName},
-				{Name: "mcp-server-different", McpId: "official/mcp-server-different", Source: flowstore.OfficialStoreName},
-			},
-			existingDeps: nil,
-			expectedDeps: []struct {
-				server  string
-				source  string
-				storeID string
-			}{
-				{server: "ui5mcp-server", source: "inline", storeID: ""},
-			},
+			expectedDeps: []wantDep{{server: "my-custom-mcp", source: "tap", storeID: "mytap/my-custom-mcp"}},
 		},
 		{
 			name:           "empty tools selection returns nil",
 			toolsSelection: []string{},
-			cachedTools:    nil,
-			storeServers:   nil,
-			existingDeps:   nil,
 			expectedDeps:   nil,
 		},
 		{
 			name:           "internal tools are skipped",
 			toolsSelection: []string{"internal_tool"},
-			cachedTools: []ToolInfo{
-				{Name: "internal_tool", Source: "internal"},
-			},
-			storeServers: nil,
-			existingDeps: nil,
-			expectedDeps: nil,
+			cachedTools:    []ToolInfo{{Name: "internal_tool", Source: "internal"}},
+			expectedDeps:   nil,
 		},
 		{
 			name:           "built-in credential tools are skipped even when cache source is category",
 			toolsSelection: []string{"resolve_credential"},
-			cachedTools: []ToolInfo{
-				{Name: "resolve_credential", Source: "credentials"},
-			},
-			storeServers: nil,
-			existingDeps: nil,
-			expectedDeps: nil,
+			cachedTools:    []ToolInfo{{Name: "resolve_credential", Source: "credentials"}},
+			expectedDeps:   nil,
 		},
 		{
 			name:           "built-in flow tools are skipped before MCP fallback",
@@ -178,35 +77,16 @@ func TestResolveMCPDependencies_ExactNameMatching(t *testing.T) {
 				{Name: "resolve_credential", Source: "credentials"},
 				{Name: "browser_navigate", Source: "browser"},
 			},
-			storeServers: nil,
 			existingDeps: []config.MCPDependency{
 				{Server: "credentials", Tools: []string{"resolve_credential"}, Source: "inline"},
 			},
 			expectedDeps: nil,
 		},
-		{
-			name:           "existing deps used as fallback for unknown tools",
-			toolsSelection: []string{"missing_tool"},
-			cachedTools:    []ToolInfo{}, // Not in cache
-			storeServers: []mcpstore.Server{
-				{Name: "fallback-server", McpId: "official/fallback-server", Source: flowstore.OfficialStoreName},
-			},
-			existingDeps: []config.MCPDependency{
-				{Server: "fallback-server", Tools: []string{"missing_tool"}, Source: "store"},
-			},
-			expectedDeps: []struct {
-				server  string
-				source  string
-				storeID string
-			}{
-				{server: "fallback-server", source: "store", storeID: "official/fallback-server"},
-			},
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			deps := ResolveMCPDependencies(tt.toolsSelection, tt.cachedTools, tt.storeServers, tt.existingDeps, nil)
+			deps := ResolveMCPDependencies(tt.toolsSelection, tt.cachedTools, tt.existingDeps, nil)
 
 			if tt.expectedDeps == nil {
 				if len(deps) != 0 {
@@ -214,12 +94,9 @@ func TestResolveMCPDependencies_ExactNameMatching(t *testing.T) {
 				}
 				return
 			}
-
 			if len(deps) != len(tt.expectedDeps) {
-				t.Errorf("expected %d deps, got %d", len(tt.expectedDeps), len(deps))
-				return
+				t.Fatalf("expected %d deps, got %d", len(tt.expectedDeps), len(deps))
 			}
-
 			for i, expected := range tt.expectedDeps {
 				if deps[i].Server != expected.server {
 					t.Errorf("dep[%d].Server = %s, expected %s", i, deps[i].Server, expected.server)
@@ -235,84 +112,67 @@ func TestResolveMCPDependencies_ExactNameMatching(t *testing.T) {
 	}
 }
 
-// TestCheckMCPDependenciesHandler_StoreIDResolution verifies that the check handler
-// correctly resolves store_id for tap/store sources when it's missing from the YAML.
-func TestCheckMCPDependenciesHandler_StoreIDResolution(t *testing.T) {
-	// Note: This is a more integration-style test. For unit testing,
-	// we'd need to mock loadAllServersFromTaps(). This test documents
-	// the expected behavior.
-
-	tests := []struct {
-		name         string
-		dependencies []config.MCPDependency
-		expectPass   bool
-	}{
-		{
-			name: "dependency with store_id should pass through",
-			dependencies: []config.MCPDependency{
-				{
-					Server:  "github-mcp",
-					Source:  "store",
-					StoreID: "official/github-mcp",
-				},
-			},
-			expectPass: true,
-		},
-		{
-			name: "dependency with source tap should pass through",
-			dependencies: []config.MCPDependency{
-				{
-					Server:  "custom-server",
-					Source:  "tap",
-					StoreID: "mytap/custom-server",
-				},
-			},
-			expectPass: true,
-		},
-		{
-			name: "inline dependency with config should pass",
-			dependencies: []config.MCPDependency{
-				{
-					Server: "local-server",
-					Source: "inline",
-					Config: &config.MCPServerConfig{
-						Command: "npx",
-						Args:    []string{"-y", "@my/server"},
-					},
-				},
-			},
-			expectPass: true,
-		},
+// TestResolveMCPDependencies_InlineConfigFromMCPConfig verifies that a newly
+// detected, locally configured server is recorded inline with its launch config
+// and with env values cleared.
+func TestResolveMCPDependencies_InlineConfigFromMCPConfig(t *testing.T) {
+	mcpCfg := &config.MCPConfig{MCPServers: map[string]config.MCPServerConfig{
+		"github-mcp-server": {Command: "npx", Args: []string{"-y", "@gh/mcp"}, Env: map[string]string{"GITHUB_TOKEN": "secret"}, Transport: "stdio"},
+	}}
+	deps := ResolveMCPDependencies([]string{"tool1"}, []ToolInfo{{Name: "tool1", Source: "github-mcp-server"}}, nil, mcpCfg)
+	if len(deps) != 1 {
+		t.Fatalf("expected 1 dep, got %d", len(deps))
 	}
+	d := deps[0]
+	if d.Source != "inline" || d.StoreID != "" {
+		t.Fatalf("expected inline dep without store id, got %+v", d)
+	}
+	if d.Config == nil || d.Config.Command != "npx" || len(d.Config.Args) != 2 || d.Config.Transport != "stdio" {
+		t.Fatalf("expected inline config copied from mcpConfig, got %+v", d.Config)
+	}
+	if v, ok := d.Config.Env["GITHUB_TOKEN"]; !ok || v != "" {
+		t.Fatalf("expected env key kept with cleared value, got %#v", d.Config.Env)
+	}
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			reqBody := CheckMCPDependenciesRequest{
-				Dependencies: tt.dependencies,
-			}
-			body, _ := json.Marshal(reqBody)
+// TestCheckMCPDependenciesHandler_LegacyStoreDepsManualInstall verifies that a
+// missing store/tap dependency is reported as not installable with a manual
+// install message, while inline deps with a config stay installable.
+func TestCheckMCPDependenciesHandler_LegacyStoreDepsManualInstall(t *testing.T) {
+	deps := []config.MCPDependency{
+		{Server: "zz-missing-store-server", Source: "store", StoreID: "official/github-mcp"},
+		{Server: "zz-missing-tap-server", Source: "tap", StoreID: "mytap/custom-server"},
+		{Server: "zz-missing-inline-server", Source: "inline", Config: &config.MCPServerConfig{Command: "npx", Args: []string{"-y", "@my/server"}}},
+	}
+	body, _ := json.Marshal(CheckMCPDependenciesRequest{Dependencies: deps})
+	req := httptest.NewRequest(http.MethodPost, "/api/mcp-dependencies/check", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	CheckMCPDependenciesHandler(rr, req)
 
-			req := httptest.NewRequest(http.MethodPost, "/api/mcp-dependencies/check", bytes.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
-
-			rr := httptest.NewRecorder()
-			CheckMCPDependenciesHandler(rr, req)
-
-			if rr.Code != http.StatusOK {
-				t.Errorf("expected status OK, got %d: %s", rr.Code, rr.Body.String())
-				return
-			}
-
-			var resp CheckMCPDependenciesResponse
-			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-				t.Errorf("failed to parse response: %v", err)
-				return
-			}
-
-			if len(resp.Dependencies) != len(tt.dependencies) {
-				t.Errorf("expected %d deps in response, got %d", len(tt.dependencies), len(resp.Dependencies))
-			}
-		})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected status OK, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp CheckMCPDependenciesResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to parse response: %v", err)
+	}
+	if len(resp.Dependencies) != 3 || resp.Missing != 3 || resp.AllInstalled {
+		t.Fatalf("expected 3 missing deps, got %+v", resp)
+	}
+	for _, st := range resp.Dependencies[:2] {
+		if st.Installable {
+			t.Errorf("%s (%s) should not be installable", st.Server, st.Source)
+		}
+		if st.Message != "Install this server manually in Settings ▸ MCP Servers" {
+			t.Errorf("%s message = %q", st.Server, st.Message)
+		}
+		if st.StoreID == "" {
+			t.Errorf("%s store_id should be passed through verbatim", st.Server)
+		}
+	}
+	if inline := resp.Dependencies[2]; !inline.Installable || inline.Message != "" {
+		t.Errorf("inline dep should be installable without message, got %+v", inline)
 	}
 }
 

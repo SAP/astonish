@@ -1,8 +1,8 @@
 import { useState, useRef, useEffect } from 'react'
 import { Send, X, Sparkles, Loader2, Check, Maximize2, Minimize2 } from 'lucide-react'
-import { sendChatMessage, sendChatMessageStream, searchToolsInStore, searchToolsOnInternet, classifyIntent, extractMCPServerFromURL, installToolFromStore, installInternetMCP } from '../api/aiChat'
+import { sendChatMessage, sendChatMessageStream, searchToolsOnInternet, classifyIntent, extractMCPServerFromURL, installInternetMCP } from '../api/aiChat'
 import { detectToolOfferFromAI, isUserConfirmingToolSearch, isUserRequestingInternetSearch, detectSearchRefinementFeedback } from '../utils/intentDetection'
-import { StoreResultsPanel, InternetResultsPanel } from './AIChatToolCards'
+import { InternetResultsPanel } from './AIChatToolCards'
 import type { ToolInfo, InternetResult } from './AIChatToolCards'
 
 // --- Type definitions ---
@@ -59,7 +59,6 @@ export default function AIChatPanel({
   const [isLoading, setIsLoading] = useState(false)
   const [_pendingYaml, setPendingYaml] = useState<string | null>(null)
   const [isExpanded, setIsExpanded] = useState(false)
-  const [storeResults, setStoreResults] = useState<ToolInfo[] | null>(null) // Store search results
   const [internetResults, setInternetResults] = useState<InternetResult[] | null>(null) // Internet search results
   const [installingTool, setInstallingTool] = useState<string | null>(null) // Tool being installed
   const [pendingToolRequirement, setPendingToolRequirement] = useState<string | null>(null) // Stores requirement when AI asks for confirmation
@@ -76,7 +75,7 @@ export default function AIChatPanel({
   // Scroll to bottom when new messages arrive
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, storeResults])
+  }, [messages])
 
   // Focus input when panel opens
   useEffect(() => {
@@ -89,7 +88,6 @@ export default function AIChatPanel({
   useEffect(() => {
     setFlowMessages([])
     setPendingYaml(null)
-    setStoreResults(null)
   }, [agentId])
 
   // Reset node refiner when focused node changes (fresh start per node)
@@ -97,88 +95,9 @@ export default function AIChatPanel({
     if (focusedNode) {
       setNodeMessages([])
       setPendingYaml(null)
-      setStoreResults(null)
     }
   }, [focusedNode])
 
-  // Handle tool installation
-  const handleInstallTool = async (tool: ToolInfo) => {
-    setInstallingTool(tool.id || null)
-    try {
-      // Pass collected env vars if any
-      const envVars = tool.collectedEnv || {}
-      const result = await installToolFromStore(tool.id || '', tool.name.toLowerCase().replace(/\s+/g, '-'), envVars)
-      if (result.status === 'ok') {
-        setMessages(prev => [...prev, { 
-          role: 'system', 
-          content: `✓ Installed ${tool.name}! ${result.toolsLoaded} tools loaded.`
-        }])
-        setStoreResults(null) // Clear results after successful install
-        
-        // Auto-continue: retry the original request now that tool is installed
-        if (originalRequest) {
-          setMessages(prev => [...prev, { 
-            role: 'system', 
-            content: '↻ Retrying your original request with the new tool...'
-          }])
-          
-          // Small delay to let the message appear, then retry
-          setTimeout(async () => {
-            if (onToolsRefresh) await onToolsRefresh()
-            setIsLoading(true)
-            try {
-              const history = messages.map(m => ({ role: m.role, content: m.content }))
-              const response = await sendChatMessage(
-                originalRequest!,
-                context,
-                currentYaml,
-                selectedNodes,
-                history
-              )
-              
-              if (!response.error && response.proposedYaml && onApplyYaml) {
-                setMessages(prev => [...prev, { 
-                  role: 'assistant', 
-                  content: response.message,
-                  proposedYaml: response.proposedYaml,
-                }])
-                onApplyYaml(response.proposedYaml)
-                setMessages(prev => [...prev, { 
-                  role: 'system', 
-                  content: '✓ Flow created! Use Undo (⌘Z) to revert if needed.' 
-                }])
-              } else if (response.message) {
-                setMessages(prev => [...prev, { 
-                  role: 'assistant', 
-                  content: response.message,
-                }])
-              }
-            } catch (err: any) {
-              console.error('Auto-continue failed:', err)
-            } finally {
-              setIsLoading(false)
-              setOriginalRequest(null)
-            }
-          }, 500)
-        }
-      } else {
-        setMessages(prev => [...prev, { 
-          role: 'system', 
-          content: `⚠️ Installation issue: ${result.toolError || 'Unknown error'}`,
-          isError: true
-        }])
-      }
-    } catch (err: any) {
-      setMessages(prev => [...prev, { 
-        role: 'system', 
-        content: `Error installing tool: ${err.message}`,
-        isError: true
-      }])
-    } finally {
-      setInstallingTool(null)
-    }
-  }
-  
   // Handler for installing MCP server from internet search result
   const handleInstallInternetMCP = async (result: InternetResult, envValues: Record<string, string>) => {
     setInstallingTool(result.name)
@@ -255,56 +174,6 @@ export default function AIChatPanel({
     }
   }
   
-  // Handler for triggering internet search from store results panel
-  const handleSearchOnline = async () => {
-    if (!currentRequirement) return
-    
-    setStoreResults(null) // Clear store results
-    setIsLoading(true)
-    
-    // Show searching message immediately
-    setMessages(prev => [...prev, { 
-      role: 'system', 
-      content: `🔍 Searching for MCP servers...`,
-      isSearching: true
-    }])
-    
-    try {
-      const internetResult = await searchToolsOnInternet(currentRequirement)
-      const toolName = internetResult.toolUsed || 'websearch'
-      const actualQuery = internetResult.searchQuery || currentRequirement
-      
-      if (internetResult.results && internetResult.results.length > 0) {
-        setInternetResults(internetResult.results)
-        setMessages(prev => [...prev, { 
-          role: 'system', 
-          content: `✅ Found ${internetResult.results.length} MCP servers via ${toolName}`,
-          searchInfo: { tool: toolName, query: actualQuery }
-        }])
-      } else if (!internetResult.tavilyAvailable) {
-        setMessages(prev => [...prev, { 
-          role: 'system', 
-          content: internetResult.message || 'No web search tool configured.'
-        }])
-      } else {
-        setMessages(prev => [...prev, { 
-          role: 'system', 
-          content: `No MCP servers found via ${toolName}`,
-          searchInfo: { tool: toolName, query: actualQuery }
-        }])
-      }
-    } catch (err: any) {
-      console.error('Internet search failed:', err)
-      setMessages(prev => [...prev, { 
-        role: 'system', 
-        content: `Internet search failed: ${err.message}`,
-        isError: true
-      }])
-    } finally {
-      setIsLoading(false)
-    }
-  }
-
   const handleSend = async () => {
     if (!input.trim() || isLoading) return
 
@@ -312,7 +181,6 @@ export default function AIChatPanel({
     setInput('')
     setMessages(prev => [...prev, { role: 'user', content: userMessage }])
     setIsLoading(true)
-    setStoreResults(null) // Clear previous store results
 
 
 
@@ -368,55 +236,34 @@ export default function AIChatPanel({
           setCurrentRequirement(intentResult.requirement)
           setOriginalRequest(userMessage)
           
-          // First search the store
           setMessages(prev => [...prev, { 
             role: 'system', 
-            content: `🔍 Searching MCP store for "${intentResult.requirement}"...`
+            content: `No matching tools are installed. Browse Plugins or add an MCP server in Settings. 🌐 Searching the internet for "${intentResult.requirement}"...`
           }])
           
           try {
-            const storeResult = await searchToolsInStore(intentResult.requirement)
-            
-            if (storeResult.results && storeResult.results.length > 0) {
-              setStoreResults(storeResult.results)
+            const internetResult = await searchToolsOnInternet(intentResult.requirement)
+            if (internetResult.results && internetResult.results.length > 0) {
+              setInternetResults(internetResult.results)
+              const toolInfo = internetResult.toolUsed ? ` via ${internetResult.toolUsed}` : ''
               setMessages(prev => [...prev, { 
                 role: 'system', 
-                content: `✅ Found ${storeResult.results.length} matching tools in the store:`
+                content: `✅ Found ${internetResult.results.length} MCP servers online${toolInfo}:`
               }, { 
-                role: 'widget_store', 
-                data: storeResult.results,
+                role: 'widget_internet', 
+                data: internetResult.results,
                 content: ''
               }])
-            } else {
-              // Not found in store, search internet
+            } else if (!internetResult.tavilyAvailable) {
               setMessages(prev => [...prev, { 
                 role: 'system', 
-                content: `Not found in store. 🌐 Searching the internet...`
+                content: internetResult.message || 'No web search tool configured. Go to Settings → General to configure one.'
               }])
-              
-              const internetResult = await searchToolsOnInternet(intentResult.requirement)
-              if (internetResult.results && internetResult.results.length > 0) {
-                setInternetResults(internetResult.results)
-                const toolInfo = internetResult.toolUsed ? ` via ${internetResult.toolUsed}` : ''
-                setMessages(prev => [...prev, { 
-                  role: 'system', 
-                  content: `✅ Found ${internetResult.results.length} MCP servers online${toolInfo}:`
-                }, { 
-                  role: 'widget_internet', 
-                  data: internetResult.results,
-                  content: ''
-                }])
-              } else if (!internetResult.tavilyAvailable) {
-                setMessages(prev => [...prev, { 
-                  role: 'system', 
-                  content: internetResult.message || 'No web search tool configured. Go to Settings → General to configure one.'
-                }])
-              } else {
-                setMessages(prev => [...prev, { 
-                  role: 'system', 
-                  content: `No MCP servers found for "${intentResult.requirement}". Try a different search term or paste a GitHub URL.`
-                }])
-              }
+            } else {
+              setMessages(prev => [...prev, { 
+                role: 'system', 
+                content: `No MCP servers found for "${intentResult.requirement}". Try a different search term or paste a GitHub URL.`
+              }])
             }
           } catch (err: any) {
             console.error('Install search failed:', err)
@@ -431,36 +278,13 @@ export default function AIChatPanel({
           return // Handled
         }
         
-        // Handle browse_mcp_store intent
+        // Handle browse_mcp_store intent (the MCP Store was replaced by Plugins)
         if (intentResult.intent === 'browse_mcp_store') {
           setMessages(prev => [...prev, { 
             role: 'system', 
-            content: `🔍 Browsing available MCP tools...`
+            content: 'No matching tools are installed. Browse Plugins or add an MCP server in Settings.'
           }])
-          
-          try {
-            const storeResult = await searchToolsInStore(intentResult.requirement || 'popular tools')
-            if (storeResult.results && storeResult.results.length > 0) {
-              setStoreResults(storeResult.results)
-              setMessages(prev => [...prev, { 
-                role: 'system', 
-                content: `✅ Found ${storeResult.results.length} tools available:`
-              }])
-            } else {
-              setMessages(prev => [...prev, { 
-                role: 'system', 
-                content: `No tools found. Check Settings → MCP Store to browse all available servers.`
-              }])
-            }
-          } catch (err: any) {
-            setMessages(prev => [...prev, { 
-              role: 'system', 
-              content: `Browse failed: ${err.message}`,
-              isError: true
-            }])
-          } finally {
-            setIsLoading(false)
-          }
+          setIsLoading(false)
           return // Handled
         }
         
@@ -639,45 +463,23 @@ export default function AIChatPanel({
         // User confirmed - search for tools now
         setCurrentRequirement(requirement) // Save requirement for internet search
         setInternetResults(null) // Clear internet results
-        try {
-          const searchResult = await searchToolsInStore(requirement)
-          if (searchResult.results && searchResult.results.length > 0) {
-            setStoreResults(searchResult.results.filter((r: any) => r.installable))
-            setMessages(prev => [...prev, { 
-              role: 'system', 
-              content: `Found ${searchResult.results.length} matching tools! See options below.`
-            }])
-          } else {
-            // No store results - offer internet search
-            setMessages(prev => [...prev, { 
-              role: 'system', 
-              content: 'No matching tools found in the MCP store. Would you like me to search for MCP servers online?'
-            }])
-            // Store the requirement for potential internet search
-            setPendingToolRequirement(requirement)
-          }
-        } catch (err: any) {
-          console.error('Store search failed:', err)
-          setMessages(prev => [...prev, { 
-            role: 'system', 
-            content: 'Failed to search the store.',
-            isError: true
-          }])
-        } finally {
-          setPendingToolRequirement(null) // Clear pending
-          setIsLoading(false)
-        }
+        setMessages(prev => [...prev, { 
+          role: 'system', 
+          content: 'No matching tools are installed. Browse Plugins or add an MCP server in Settings. Would you like me to search for MCP servers online?'
+        }])
+        // Keep the requirement for a potential internet search
+        setPendingToolRequirement(requirement)
+        setIsLoading(false)
         return // Don't send to AI, we handled it
       }
     }
     
-    // Check if user is rejecting store results and wants internet search
-    if ((storeResults && storeResults.length > 0 || currentRequirement) && 
+    // Check if user wants an internet search for the current requirement
+    if (currentRequirement && 
         isUserRequestingInternetSearch(userMessage)) {
-      // User rejected store results or asked for internet search
+      // User asked for internet search
       const requirement = currentRequirement || pendingToolRequirement
       if (requirement) {
-        setStoreResults(null) // Clear store results
         // Show searching message immediately
         setMessages(prev => [...prev, { 
           role: 'system', 
@@ -786,10 +588,7 @@ export default function AIChatPanel({
           } else if (type === 'tool_end') {
             // Check for structured data to check for UI visualization
             if (data.result_data) {
-                if (data.name === 'search_mcp_store' && (data.result_data as any[]).length > 0) {
-                    // Inject widget message
-                    setMessages(prev => [...prev, { role: 'widget_store', data: data.result_data, content: '' }])
-                } else if (data.name === 'search_mcp_internet' && (data.result_data as any[]).length > 0) {
+                if (data.name === 'search_mcp_internet' && (data.result_data as any[]).length > 0) {
                     // Inject widget message
                     setMessages(prev => [...prev, { role: 'widget_internet', data: data.result_data, content: '' }])
                 }
@@ -851,15 +650,8 @@ export default function AIChatPanel({
             setPendingToolRequirement(toolOffer.requirement)
             // Don't search yet, wait for user to say "yes"
           } else {
-            // AI mentioned missing tools but didn't ask - auto-search
-            try {
-              const searchResult = await searchToolsInStore(toolOffer.requirement)
-              if (searchResult.results && searchResult.results.length > 0) {
-                setStoreResults(searchResult.results.filter((r: any) => r.installable))
-              }
-            } catch (err: any) {
-              console.error('Store search failed:', err)
-            }
+            // AI mentioned missing tools but didn't ask - point to Plugins / Settings
+            setMessages(prev => [...prev, { role: 'system', content: 'No matching tools are installed. Browse Plugins or add an MCP server in Settings.' }])
           }
         }
         
@@ -1058,18 +850,6 @@ export default function AIChatPanel({
         )}
         
         {messages.map((msg, idx) => {
-          if (msg.role === 'widget_store') {
-             return (
-               <div key={idx} className="w-full my-4 pl-0 pr-2">
-                  <StoreResultsPanel 
-                    storeResults={msg.data}
-                    installingTool={installingTool}
-                    onInstall={handleInstallTool}
-                    onSearchOnline={currentRequirement ? handleSearchOnline : null}
-                  />
-               </div>
-             )
-          }
           if (msg.role === 'widget_internet') {
              return (
                <div key={idx} className="w-full my-4 pl-0 pr-2">

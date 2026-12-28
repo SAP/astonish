@@ -19,6 +19,10 @@ import (
 	"github.com/SAP/astonish/ent/platform/pendinglinkcode"
 	"github.com/SAP/astonish/ent/platform/platformmcpserver"
 	"github.com/SAP/astonish/ent/platform/platformnetworkpolicy"
+	"github.com/SAP/astonish/ent/platform/platformplugin"
+	"github.com/SAP/astonish/ent/platform/platformpluginmarketplace"
+	"github.com/SAP/astonish/ent/platform/platformpluginoauthclient"
+	"github.com/SAP/astonish/ent/platform/platformpluginpackage"
 	"github.com/SAP/astonish/ent/platform/platformsecret"
 	"github.com/SAP/astonish/ent/platform/platformsetting"
 	"github.com/SAP/astonish/ent/platform/platformskill"
@@ -351,6 +355,232 @@ func init() {
 	platformnetworkpolicyDescID := platformnetworkpolicyFields[0].Descriptor()
 	// platformnetworkpolicy.DefaultID holds the default value on creation for the id field.
 	platformnetworkpolicy.DefaultID = platformnetworkpolicyDescID.Default.(func() uuid.UUID)
+	platformpluginFields := schema.PlatformPlugin{}.Fields()
+	_ = platformpluginFields
+	// platformpluginDescPluginKey is the schema descriptor for plugin_key field.
+	platformpluginDescPluginKey := platformpluginFields[1].Descriptor()
+	// platformplugin.PluginKeyValidator is a validator for the "plugin_key" field. It is called by the builders before save.
+	platformplugin.PluginKeyValidator = platformpluginDescPluginKey.Validators[0].(func(string) error)
+	// platformpluginDescMarketplace is the schema descriptor for marketplace field.
+	platformpluginDescMarketplace := platformpluginFields[2].Descriptor()
+	// platformplugin.MarketplaceValidator is a validator for the "marketplace" field. It is called by the builders before save.
+	platformplugin.MarketplaceValidator = platformpluginDescMarketplace.Validators[0].(func(string) error)
+	// platformpluginDescName is the schema descriptor for name field.
+	platformpluginDescName := platformpluginFields[3].Descriptor()
+	// platformplugin.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	platformplugin.NameValidator = platformpluginDescName.Validators[0].(func(string) error)
+	// platformpluginDescVersion is the schema descriptor for version field.
+	platformpluginDescVersion := platformpluginFields[4].Descriptor()
+	// platformplugin.DefaultVersion holds the default value on creation for the version field.
+	platformplugin.DefaultVersion = platformpluginDescVersion.Default.(string)
+	// platformpluginDescDigest is the schema descriptor for digest field.
+	platformpluginDescDigest := platformpluginFields[5].Descriptor()
+	// platformplugin.DefaultDigest holds the default value on creation for the digest field.
+	platformplugin.DefaultDigest = platformpluginDescDigest.Default.(string)
+	// platformpluginDescPendingDigest is the schema descriptor for pending_digest field.
+	platformpluginDescPendingDigest := platformpluginFields[6].Descriptor()
+	// platformplugin.DefaultPendingDigest holds the default value on creation for the pending_digest field.
+	platformplugin.DefaultPendingDigest = platformpluginDescPendingDigest.Default.(string)
+	// platformpluginDescPendingReason is the schema descriptor for pending_reason field.
+	platformpluginDescPendingReason := platformpluginFields[7].Descriptor()
+	// platformplugin.DefaultPendingReason holds the default value on creation for the pending_reason field.
+	platformplugin.DefaultPendingReason = platformpluginDescPendingReason.Default.(string)
+	// platformpluginDescExecFingerprint is the schema descriptor for exec_fingerprint field.
+	platformpluginDescExecFingerprint := platformpluginFields[8].Descriptor()
+	// platformplugin.DefaultExecFingerprint holds the default value on creation for the exec_fingerprint field.
+	platformplugin.DefaultExecFingerprint = platformpluginDescExecFingerprint.Default.(string)
+	// platformpluginDescPendingExecFingerprint is the schema descriptor for pending_exec_fingerprint field.
+	platformpluginDescPendingExecFingerprint := platformpluginFields[9].Descriptor()
+	// platformplugin.DefaultPendingExecFingerprint holds the default value on creation for the pending_exec_fingerprint field.
+	platformplugin.DefaultPendingExecFingerprint = platformpluginDescPendingExecFingerprint.Default.(string)
+	// platformpluginDescStatus is the schema descriptor for status field.
+	platformpluginDescStatus := platformpluginFields[10].Descriptor()
+	// platformplugin.DefaultStatus holds the default value on creation for the status field.
+	platformplugin.DefaultStatus = platformpluginDescStatus.Default.(string)
+	// platformpluginDescStatusError is the schema descriptor for status_error field.
+	platformpluginDescStatusError := platformpluginFields[11].Descriptor()
+	// platformplugin.DefaultStatusError holds the default value on creation for the status_error field.
+	platformplugin.DefaultStatusError = platformpluginDescStatusError.Default.(string)
+	// platformpluginDescAvailability is the schema descriptor for availability field.
+	platformpluginDescAvailability := platformpluginFields[12].Descriptor()
+	// platformplugin.DefaultAvailability holds the default value on creation for the availability field.
+	platformplugin.DefaultAvailability = platformpluginDescAvailability.Default.(string)
+	// platformpluginDescUpdatedBy is the schema descriptor for updated_by field.
+	platformpluginDescUpdatedBy := platformpluginFields[15].Descriptor()
+	// platformplugin.DefaultUpdatedBy holds the default value on creation for the updated_by field.
+	platformplugin.DefaultUpdatedBy = platformpluginDescUpdatedBy.Default.(string)
+	// platformpluginDescCreatedAt is the schema descriptor for created_at field.
+	platformpluginDescCreatedAt := platformpluginFields[16].Descriptor()
+	// platformplugin.DefaultCreatedAt holds the default value on creation for the created_at field.
+	platformplugin.DefaultCreatedAt = platformpluginDescCreatedAt.Default.(func() time.Time)
+	// platformpluginDescUpdatedAt is the schema descriptor for updated_at field.
+	platformpluginDescUpdatedAt := platformpluginFields[17].Descriptor()
+	// platformplugin.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	platformplugin.DefaultUpdatedAt = platformpluginDescUpdatedAt.Default.(func() time.Time)
+	// platformplugin.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	platformplugin.UpdateDefaultUpdatedAt = platformpluginDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// platformpluginDescID is the schema descriptor for id field.
+	platformpluginDescID := platformpluginFields[0].Descriptor()
+	// platformplugin.DefaultID holds the default value on creation for the id field.
+	platformplugin.DefaultID = platformpluginDescID.Default.(func() uuid.UUID)
+	platformpluginmarketplaceFields := schema.PlatformPluginMarketplace{}.Fields()
+	_ = platformpluginmarketplaceFields
+	// platformpluginmarketplaceDescName is the schema descriptor for name field.
+	platformpluginmarketplaceDescName := platformpluginmarketplaceFields[1].Descriptor()
+	// platformpluginmarketplace.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	platformpluginmarketplace.NameValidator = func() func(string) error {
+		validators := platformpluginmarketplaceDescName.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(name string) error {
+			for _, fn := range fns {
+				if err := fn(name); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// platformpluginmarketplaceDescDisplayName is the schema descriptor for display_name field.
+	platformpluginmarketplaceDescDisplayName := platformpluginmarketplaceFields[2].Descriptor()
+	// platformpluginmarketplace.DefaultDisplayName holds the default value on creation for the display_name field.
+	platformpluginmarketplace.DefaultDisplayName = platformpluginmarketplaceDescDisplayName.Default.(string)
+	// platformpluginmarketplaceDescRepo is the schema descriptor for repo field.
+	platformpluginmarketplaceDescRepo := platformpluginmarketplaceFields[3].Descriptor()
+	// platformpluginmarketplace.RepoValidator is a validator for the "repo" field. It is called by the builders before save.
+	platformpluginmarketplace.RepoValidator = platformpluginmarketplaceDescRepo.Validators[0].(func(string) error)
+	// platformpluginmarketplaceDescRef is the schema descriptor for ref field.
+	platformpluginmarketplaceDescRef := platformpluginmarketplaceFields[4].Descriptor()
+	// platformpluginmarketplace.DefaultRef holds the default value on creation for the ref field.
+	platformpluginmarketplace.DefaultRef = platformpluginmarketplaceDescRef.Default.(string)
+	// platformpluginmarketplaceDescContentRef is the schema descriptor for content_ref field.
+	platformpluginmarketplaceDescContentRef := platformpluginmarketplaceFields[5].Descriptor()
+	// platformpluginmarketplace.DefaultContentRef holds the default value on creation for the content_ref field.
+	platformpluginmarketplace.DefaultContentRef = platformpluginmarketplaceDescContentRef.Default.(string)
+	// platformpluginmarketplaceDescPath is the schema descriptor for path field.
+	platformpluginmarketplaceDescPath := platformpluginmarketplaceFields[6].Descriptor()
+	// platformpluginmarketplace.DefaultPath holds the default value on creation for the path field.
+	platformpluginmarketplace.DefaultPath = platformpluginmarketplaceDescPath.Default.(string)
+	// platformpluginmarketplaceDescBuiltin is the schema descriptor for builtin field.
+	platformpluginmarketplaceDescBuiltin := platformpluginmarketplaceFields[7].Descriptor()
+	// platformpluginmarketplace.DefaultBuiltin holds the default value on creation for the builtin field.
+	platformpluginmarketplace.DefaultBuiltin = platformpluginmarketplaceDescBuiltin.Default.(bool)
+	// platformpluginmarketplaceDescEnabled is the schema descriptor for enabled field.
+	platformpluginmarketplaceDescEnabled := platformpluginmarketplaceFields[8].Descriptor()
+	// platformpluginmarketplace.DefaultEnabled holds the default value on creation for the enabled field.
+	platformpluginmarketplace.DefaultEnabled = platformpluginmarketplaceDescEnabled.Default.(bool)
+	// platformpluginmarketplaceDescTokenSecret is the schema descriptor for token_secret field.
+	platformpluginmarketplaceDescTokenSecret := platformpluginmarketplaceFields[9].Descriptor()
+	// platformpluginmarketplace.DefaultTokenSecret holds the default value on creation for the token_secret field.
+	platformpluginmarketplace.DefaultTokenSecret = platformpluginmarketplaceDescTokenSecret.Default.(string)
+	// platformpluginmarketplaceDescFormat is the schema descriptor for format field.
+	platformpluginmarketplaceDescFormat := platformpluginmarketplaceFields[10].Descriptor()
+	// platformpluginmarketplace.DefaultFormat holds the default value on creation for the format field.
+	platformpluginmarketplace.DefaultFormat = platformpluginmarketplaceDescFormat.Default.(string)
+	// platformpluginmarketplaceDescResolvedSha is the schema descriptor for resolved_sha field.
+	platformpluginmarketplaceDescResolvedSha := platformpluginmarketplaceFields[11].Descriptor()
+	// platformpluginmarketplace.DefaultResolvedSha holds the default value on creation for the resolved_sha field.
+	platformpluginmarketplace.DefaultResolvedSha = platformpluginmarketplaceDescResolvedSha.Default.(string)
+	// platformpluginmarketplaceDescLastError is the schema descriptor for last_error field.
+	platformpluginmarketplaceDescLastError := platformpluginmarketplaceFields[13].Descriptor()
+	// platformpluginmarketplace.DefaultLastError holds the default value on creation for the last_error field.
+	platformpluginmarketplace.DefaultLastError = platformpluginmarketplaceDescLastError.Default.(string)
+	// platformpluginmarketplaceDescPluginCount is the schema descriptor for plugin_count field.
+	platformpluginmarketplaceDescPluginCount := platformpluginmarketplaceFields[14].Descriptor()
+	// platformpluginmarketplace.DefaultPluginCount holds the default value on creation for the plugin_count field.
+	platformpluginmarketplace.DefaultPluginCount = platformpluginmarketplaceDescPluginCount.Default.(int)
+	// platformpluginmarketplaceDescCreatedBy is the schema descriptor for created_by field.
+	platformpluginmarketplaceDescCreatedBy := platformpluginmarketplaceFields[15].Descriptor()
+	// platformpluginmarketplace.DefaultCreatedBy holds the default value on creation for the created_by field.
+	platformpluginmarketplace.DefaultCreatedBy = platformpluginmarketplaceDescCreatedBy.Default.(string)
+	// platformpluginmarketplaceDescCreatedAt is the schema descriptor for created_at field.
+	platformpluginmarketplaceDescCreatedAt := platformpluginmarketplaceFields[16].Descriptor()
+	// platformpluginmarketplace.DefaultCreatedAt holds the default value on creation for the created_at field.
+	platformpluginmarketplace.DefaultCreatedAt = platformpluginmarketplaceDescCreatedAt.Default.(func() time.Time)
+	// platformpluginmarketplaceDescUpdatedAt is the schema descriptor for updated_at field.
+	platformpluginmarketplaceDescUpdatedAt := platformpluginmarketplaceFields[17].Descriptor()
+	// platformpluginmarketplace.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	platformpluginmarketplace.DefaultUpdatedAt = platformpluginmarketplaceDescUpdatedAt.Default.(func() time.Time)
+	// platformpluginmarketplace.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	platformpluginmarketplace.UpdateDefaultUpdatedAt = platformpluginmarketplaceDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// platformpluginmarketplaceDescID is the schema descriptor for id field.
+	platformpluginmarketplaceDescID := platformpluginmarketplaceFields[0].Descriptor()
+	// platformpluginmarketplace.DefaultID holds the default value on creation for the id field.
+	platformpluginmarketplace.DefaultID = platformpluginmarketplaceDescID.Default.(func() uuid.UUID)
+	platformpluginoauthclientFields := schema.PlatformPluginOAuthClient{}.Fields()
+	_ = platformpluginoauthclientFields
+	// platformpluginoauthclientDescPluginKey is the schema descriptor for plugin_key field.
+	platformpluginoauthclientDescPluginKey := platformpluginoauthclientFields[1].Descriptor()
+	// platformpluginoauthclient.PluginKeyValidator is a validator for the "plugin_key" field. It is called by the builders before save.
+	platformpluginoauthclient.PluginKeyValidator = platformpluginoauthclientDescPluginKey.Validators[0].(func(string) error)
+	// platformpluginoauthclientDescServerName is the schema descriptor for server_name field.
+	platformpluginoauthclientDescServerName := platformpluginoauthclientFields[2].Descriptor()
+	// platformpluginoauthclient.ServerNameValidator is a validator for the "server_name" field. It is called by the builders before save.
+	platformpluginoauthclient.ServerNameValidator = platformpluginoauthclientDescServerName.Validators[0].(func(string) error)
+	// platformpluginoauthclientDescMode is the schema descriptor for mode field.
+	platformpluginoauthclientDescMode := platformpluginoauthclientFields[3].Descriptor()
+	// platformpluginoauthclient.DefaultMode holds the default value on creation for the mode field.
+	platformpluginoauthclient.DefaultMode = platformpluginoauthclientDescMode.Default.(string)
+	// platformpluginoauthclientDescClientID is the schema descriptor for client_id field.
+	platformpluginoauthclientDescClientID := platformpluginoauthclientFields[4].Descriptor()
+	// platformpluginoauthclient.DefaultClientID holds the default value on creation for the client_id field.
+	platformpluginoauthclient.DefaultClientID = platformpluginoauthclientDescClientID.Default.(string)
+	// platformpluginoauthclientDescAuthorizeURL is the schema descriptor for authorize_url field.
+	platformpluginoauthclientDescAuthorizeURL := platformpluginoauthclientFields[6].Descriptor()
+	// platformpluginoauthclient.DefaultAuthorizeURL holds the default value on creation for the authorize_url field.
+	platformpluginoauthclient.DefaultAuthorizeURL = platformpluginoauthclientDescAuthorizeURL.Default.(string)
+	// platformpluginoauthclientDescTokenURL is the schema descriptor for token_url field.
+	platformpluginoauthclientDescTokenURL := platformpluginoauthclientFields[7].Descriptor()
+	// platformpluginoauthclient.DefaultTokenURL holds the default value on creation for the token_url field.
+	platformpluginoauthclient.DefaultTokenURL = platformpluginoauthclientDescTokenURL.Default.(string)
+	// platformpluginoauthclientDescRegisteredRedirectURI is the schema descriptor for registered_redirect_uri field.
+	platformpluginoauthclientDescRegisteredRedirectURI := platformpluginoauthclientFields[8].Descriptor()
+	// platformpluginoauthclient.DefaultRegisteredRedirectURI holds the default value on creation for the registered_redirect_uri field.
+	platformpluginoauthclient.DefaultRegisteredRedirectURI = platformpluginoauthclientDescRegisteredRedirectURI.Default.(string)
+	// platformpluginoauthclientDescUpdatedBy is the schema descriptor for updated_by field.
+	platformpluginoauthclientDescUpdatedBy := platformpluginoauthclientFields[10].Descriptor()
+	// platformpluginoauthclient.DefaultUpdatedBy holds the default value on creation for the updated_by field.
+	platformpluginoauthclient.DefaultUpdatedBy = platformpluginoauthclientDescUpdatedBy.Default.(string)
+	// platformpluginoauthclientDescCreatedAt is the schema descriptor for created_at field.
+	platformpluginoauthclientDescCreatedAt := platformpluginoauthclientFields[11].Descriptor()
+	// platformpluginoauthclient.DefaultCreatedAt holds the default value on creation for the created_at field.
+	platformpluginoauthclient.DefaultCreatedAt = platformpluginoauthclientDescCreatedAt.Default.(func() time.Time)
+	// platformpluginoauthclientDescUpdatedAt is the schema descriptor for updated_at field.
+	platformpluginoauthclientDescUpdatedAt := platformpluginoauthclientFields[12].Descriptor()
+	// platformpluginoauthclient.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	platformpluginoauthclient.DefaultUpdatedAt = platformpluginoauthclientDescUpdatedAt.Default.(func() time.Time)
+	// platformpluginoauthclient.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	platformpluginoauthclient.UpdateDefaultUpdatedAt = platformpluginoauthclientDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// platformpluginoauthclientDescID is the schema descriptor for id field.
+	platformpluginoauthclientDescID := platformpluginoauthclientFields[0].Descriptor()
+	// platformpluginoauthclient.DefaultID holds the default value on creation for the id field.
+	platformpluginoauthclient.DefaultID = platformpluginoauthclientDescID.Default.(func() uuid.UUID)
+	platformpluginpackageFields := schema.PlatformPluginPackage{}.Fields()
+	_ = platformpluginpackageFields
+	// platformpluginpackageDescDigest is the schema descriptor for digest field.
+	platformpluginpackageDescDigest := platformpluginpackageFields[1].Descriptor()
+	// platformpluginpackage.DigestValidator is a validator for the "digest" field. It is called by the builders before save.
+	platformpluginpackage.DigestValidator = platformpluginpackageDescDigest.Validators[0].(func(string) error)
+	// platformpluginpackageDescSize is the schema descriptor for size field.
+	platformpluginpackageDescSize := platformpluginpackageFields[2].Descriptor()
+	// platformpluginpackage.DefaultSize holds the default value on creation for the size field.
+	platformpluginpackage.DefaultSize = platformpluginpackageDescSize.Default.(int)
+	// platformpluginpackageDescCreatedAt is the schema descriptor for created_at field.
+	platformpluginpackageDescCreatedAt := platformpluginpackageFields[4].Descriptor()
+	// platformpluginpackage.DefaultCreatedAt holds the default value on creation for the created_at field.
+	platformpluginpackage.DefaultCreatedAt = platformpluginpackageDescCreatedAt.Default.(func() time.Time)
+	// platformpluginpackageDescUpdatedAt is the schema descriptor for updated_at field.
+	platformpluginpackageDescUpdatedAt := platformpluginpackageFields[5].Descriptor()
+	// platformpluginpackage.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	platformpluginpackage.DefaultUpdatedAt = platformpluginpackageDescUpdatedAt.Default.(func() time.Time)
+	// platformpluginpackage.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	platformpluginpackage.UpdateDefaultUpdatedAt = platformpluginpackageDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// platformpluginpackageDescID is the schema descriptor for id field.
+	platformpluginpackageDescID := platformpluginpackageFields[0].Descriptor()
+	// platformpluginpackage.DefaultID holds the default value on creation for the id field.
+	platformpluginpackage.DefaultID = platformpluginpackageDescID.Default.(func() uuid.UUID)
 	platformsecretFields := schema.PlatformSecret{}.Fields()
 	_ = platformsecretFields
 	// platformsecretDescValue is the schema descriptor for value field.

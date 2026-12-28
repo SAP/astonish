@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -515,14 +514,8 @@ func resolveAgentYAMLDependencies(rawYAML string, agentConfig config.AgentConfig
 	tools := CollectToolsFromNodes(agentConfig.Nodes)
 
 	if len(tools) > 0 {
-		// Get MCP store servers (from all taps)
-		storeServers, storeErr := loadAllServersFromTaps()
-		if storeErr != nil {
-			slog.Warn("failed to load MCP store servers", "error", storeErr)
-		}
-
 		// Resolve dependencies
-		deps := ResolveMCPDependencies(tools, cachedTools, storeServers, agentConfig.MCPDependencies, mcpCfg)
+		deps := ResolveMCPDependencies(tools, cachedTools, agentConfig.MCPDependencies, mcpCfg)
 		deps = sanitizeMCPDependencies(deps)
 		existingDeps := sanitizeMCPDependencies(agentConfig.MCPDependencies)
 
@@ -1241,11 +1234,8 @@ func RegisterRoutes(router *mux.Router, svc *store.Services, backend store.Platf
 	router.HandleFunc("/api/providers/{providerId}/models", ListProviderModelsHandler).Methods("GET")
 	router.HandleFunc("/api/providers/{providerId}/models-metadata", ListProviderModelsWithMetadataHandler).Methods("GET")
 
-	// MCP Store endpoints
-	router.HandleFunc("/api/mcp-store", ListMCPStoreHandler).Methods("GET")
-	router.HandleFunc("/api/mcp-store/tags", GetMCPStoreTagsHandler).Methods("GET")
-	router.HandleFunc("/api/mcp-store/{id:.*}/install", InstallMCPStoreServerHandler).Methods("POST")
-	router.HandleFunc("/api/mcp-store/{id:.*}", GetMCPStoreServerHandler).Methods("GET")
+	// Agent Plugins (user + admin)
+	registerPluginRoutes(router)
 
 	// Unified Taps endpoints (new)
 	router.HandleFunc("/api/taps", ListTapsHandler).Methods("GET")

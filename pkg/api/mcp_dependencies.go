@@ -2,28 +2,22 @@ package api
 
 import (
 	"encoding/json"
-	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/SAP/astonish/pkg/config"
-	"github.com/SAP/astonish/pkg/flowstore"
-	"github.com/SAP/astonish/pkg/mcpstore"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/tools"
 )
 
-// ResolveMCPDependencies analyzes tools used in a flow and resolves them to MCP server dependencies.
-// It looks up each tool's source server and determines if it comes from:
-// - store: official MCP store (or custom tap in the store)
-// - tap: a tapped repository
-// - inline: user's locally configured server (fallback)
-// ResolveMCPDependencies analyzes tools used in a flow and resolves them to MCP server dependencies.
-// It looks up each tool's source server and determines if it comes from:
-// - store: official MCP store (or custom tap in the store)
-// - tap: a tapped repository
-// - inline: user's locally configured server (fallback)
-func ResolveMCPDependencies(toolsSelection []string, cachedTools []ToolInfo, storeServers []mcpstore.Server, existingDeps []config.MCPDependency, mcpConfig *config.MCPConfig) []config.MCPDependency {
+// ResolveMCPDependencies analyzes tools used in a flow and resolves them to MCP
+// server dependencies.
+//
+// Existing dependencies declared with source "store" or "tap" (written before
+// the MCP Store was removed) are kept verbatim so flows round-trip unchanged.
+// Every other server is recorded as an "inline" dependency, carrying the
+// server's command/args/transport from mcpConfig (env values cleared) when it
+// is configured locally.
+func ResolveMCPDependencies(toolsSelection []string, cachedTools []ToolInfo, existingDeps []config.MCPDependency, mcpConfig *config.MCPConfig) []config.MCPDependency {
 	if len(toolsSelection) == 0 {
 		return nil
 	}
@@ -38,7 +32,11 @@ func ResolveMCPDependencies(toolsSelection []string, cachedTools []ToolInfo, sto
 	}
 
 	// 2. Fallback: populate from existing YAML configuration (for uninstalled tools)
+	existingByServer := make(map[string]config.MCPDependency)
 	for _, dep := range existingDeps {
+		if _, seen := existingByServer[dep.Server]; !seen {
+			existingByServer[dep.Server] = dep
+		}
 		for _, toolName := range dep.Tools {
 			if _, exists := toolToServer[toolName]; !exists {
 				toolToServer[toolName] = dep.Server
@@ -65,54 +63,22 @@ func ResolveMCPDependencies(toolsSelection []string, cachedTools []ToolInfo, sto
 		dep := config.MCPDependency{
 			Server: serverName,
 			Tools:  tools,
+			Source: "inline",
 		}
 
-		// Try to find matching store server
-		var matchedServer *mcpstore.Server
-		var matchSource string
-
-		// Match by exact server name (case-insensitive) against store servers
-		// Normalize the same way as InstallMCPStoreServerHandler does: lowercase + spaces to hyphens
-		serverLower := strings.ToLower(serverName)
-		for i := range storeServers {
-			srv := &storeServers[i]
-			// Normalize store server name the same way as install handler:
-			// strings.ToLower(strings.ReplaceAll(server.Name, " ", "-"))
-			storeNameNormalized := strings.ToLower(strings.ReplaceAll(srv.Name, " ", "-"))
-			if serverLower == storeNameNormalized {
-				matchedServer = srv
-				matchSource = srv.Source
-				break
-			}
+		// Preserve legacy store/tap dependencies verbatim (except the tool list,
+		// which reflects the flow's current selection).
+		if existing, ok := existingByServer[serverName]; ok &&
+			(existing.Source == "store" || existing.Source == "tap") {
+			dep.Source = existing.Source
+			dep.StoreID = existing.StoreID
+			dep.Config = existing.Config
+			deps = append(deps, dep)
+			continue
 		}
 
-		// Fallback: match by config signature (command + args) if name didn't match
-		// This handles custom-named servers installed from the store
-		if matchedServer == nil && mcpConfig != nil {
+		if mcpConfig != nil {
 			if serverCfg, found := mcpConfig.MCPServers[serverName]; found {
-				for i := range storeServers {
-					srv := &storeServers[i]
-					if srv.Config != nil && srv.Config.Command != "" && configsMatch(serverCfg, *srv.Config) {
-						matchedServer = srv
-						matchSource = srv.Source
-						break
-					}
-				}
-			}
-		}
-
-		if matchedServer != nil {
-			if matchSource == flowstore.OfficialStoreName {
-				dep.Source = "store"
-				dep.StoreID = matchedServer.McpId
-			} else {
-				dep.Source = "tap"
-				dep.StoreID = matchedServer.McpId // Also set for taps to enable installation
-			}
-		} else if mcpConfig != nil {
-			// Fallback to inline from user's config
-			if serverCfg, found := mcpConfig.MCPServers[serverName]; found {
-				dep.Source = "inline"
 				// Clear env values for security
 				clearedEnv := make(map[string]string)
 				for k := range serverCfg.Env {
@@ -124,11 +90,7 @@ func ResolveMCPDependencies(toolsSelection []string, cachedTools []ToolInfo, sto
 					Env:       clearedEnv,
 					Transport: serverCfg.Transport,
 				}
-			} else {
-				dep.Source = "inline"
 			}
-		} else {
-			dep.Source = "inline"
 		}
 
 		deps = append(deps, dep)
@@ -172,27 +134,6 @@ func flowBuiltInToolSet() map[string]bool {
 	return out
 }
 
-// configsMatch compares two MCP server configs to determine if they're from the same source
-// It compares command and args, ignoring env (which varies by user)
-func configsMatch(userCfg config.MCPServerConfig, storeCfg mcpstore.ServerConfig) bool {
-	// Command must match
-	if userCfg.Command != storeCfg.Command {
-		return false
-	}
-
-	// Args must match exactly
-	if len(userCfg.Args) != len(storeCfg.Args) {
-		return false
-	}
-	for i, arg := range userCfg.Args {
-		if arg != storeCfg.Args[i] {
-			return false
-		}
-	}
-
-	return true
-}
-
 // CollectToolsFromNodes extracts all tools_selection from all nodes in an agent config.
 func CollectToolsFromNodes(nodes []config.Node) []string {
 	toolSet := make(map[string]bool)
@@ -217,7 +158,15 @@ type MCPDependencyStatus struct {
 	StoreID   string                  `json:"store_id,omitempty"`
 	Config    *config.MCPServerConfig `json:"config,omitempty"`
 	Installed bool                    `json:"installed"`
+	// Installable reports whether Studio can install the missing server
+	// automatically (inline dependencies with a config). Legacy store/tap
+	// dependencies must be installed manually since the MCP Store was removed.
+	Installable bool   `json:"installable"`
+	Message     string `json:"message,omitempty"`
 }
+
+// manualInstallMessage is shown for missing legacy store/tap dependencies.
+const manualInstallMessage = "Install this server manually in Settings ▸ MCP Servers"
 
 // CheckMCPDependenciesRequest is the request body for checking dependencies
 type CheckMCPDependenciesRequest struct {
@@ -291,12 +240,6 @@ func CheckMCPDependenciesHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Load store servers for resolving store_id if missing
-	storeServers, storeErr := loadAllServersFromTaps()
-	if storeErr != nil {
-		slog.Warn("failed to load MCP store servers", "error", storeErr)
-	}
-
 	// Check each dependency
 	var statuses []MCPDependencyStatus
 	missing := 0
@@ -309,22 +252,17 @@ func CheckMCPDependenciesHandler(w http.ResponseWriter, r *http.Request) {
 			Config:  dep.Config,
 		}
 
-		// If store_id is missing but source is tap or store, try to resolve it
-		if status.StoreID == "" && (status.Source == "tap" || status.Source == "store") {
-			serverLower := strings.ToLower(dep.Server)
-			for _, srv := range storeServers {
-				nameLower := strings.ToLower(srv.Name)
-				if serverLower == nameLower || strings.Contains(serverLower, nameLower) || strings.Contains(nameLower, serverLower) {
-					status.StoreID = srv.McpId
-					break
-				}
-			}
-		}
-
 		// Check if server is installed
 		status.Installed = installedServers[dep.Server]
 		if !status.Installed {
 			missing++
+			switch status.Source {
+			case "store", "tap":
+				status.Installable = false
+				status.Message = manualInstallMessage
+			default:
+				status.Installable = status.Config != nil
+			}
 		}
 
 		statuses = append(statuses, status)

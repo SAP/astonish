@@ -369,7 +369,7 @@ mcp_servers:
     sandbox: true              # Run inside container (optional)
 ```
 
-The `standard_servers.go` file defines well-known MCP servers with their standard configurations, used by the MCP Store for one-click installation.
+The `standard_servers.go` file defines well-known MCP servers with their standard configurations, used by the Standard Web Servers install in Settings ▸ MCP Servers. Curated, packaged MCP servers are now provided by Agent Plugins (see [plugins.md](./plugins.md)) instead of the former tool catalog.
 
 ### Agent Config (Flow YAML)
 

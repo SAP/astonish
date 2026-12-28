@@ -170,7 +170,14 @@ func (cs *personalCredentialStore) Count(ctx context.Context) int {
 
 func (cs *personalCredentialStore) Resolve(ctx context.Context, name string) (string, string, error) {
 	cred := cs.Get(ctx, name)
-	return store.ResolveCredentialHeader(name, cred, oauthFetcher(cs.cacheScope, name))
+	return store.ResolveCredentialHeader(name, cred, oauthFetcherWithRefreshHook(cs.cacheScope, name, func(updated *store.Credential) {
+		// Persist the refreshed access token, expiry and rotated refresh
+		// token so the next resolve (and the sandbox vault sync) uses them.
+		// Never log token values.
+		if err := cs.Set(ctx, name, updated); err != nil {
+			slog.Warn("personal credential: persist refreshed oauth token failed", "name", name, "error", err)
+		}
+	}))
 }
 
 func (cs *personalCredentialStore) InvalidateToken(_ context.Context, name string) {

@@ -17,12 +17,14 @@ import (
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/browser"
 	"github.com/SAP/astonish/pkg/cache"
+	"github.com/SAP/astonish/pkg/chatruntime"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	emailpkg "github.com/SAP/astonish/pkg/email"
 	"github.com/SAP/astonish/pkg/flowstore"
 	"github.com/SAP/astonish/pkg/mcp"
 	"github.com/SAP/astonish/pkg/memory"
+	pluginsvc "github.com/SAP/astonish/pkg/plugins/service"
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/sandbox/openshell"
@@ -1995,7 +1997,34 @@ func loadMCPConfig(ctx context.Context, platformMode bool, appCfg *config.AppCon
 	// Pass the effective app config so team-level WebSearchTool is honored.
 	config.MergeStandardServersWithConfig(cfg, api.EffectiveAppConfigFromContext(ctx, true))
 
+	// 5. The requesting user's enabled Agent Plugins (never override names).
+	pluginsvc.MergeMCP(cfg, launchPluginContributions(ctx, appCfg))
+
 	return cfg, nil
+}
+
+// launchPluginContributions returns the plugin contributions on ctx, or builds
+// them from the Services on ctx. Failures are logged and yield nil.
+func launchPluginContributions(ctx context.Context, appCfg *config.AppConfig) *pluginsvc.Contributions {
+	if c := pluginsvc.ContributionsFromContext(ctx); c != nil {
+		return c
+	}
+	svc := store.FromContext(ctx)
+	if svc == nil || svc.PluginEnablements == nil {
+		return nil
+	}
+	sandboxEnabled := false
+	if appCfg != nil {
+		sandboxEnabled = sandbox.IsSandboxEnabled(&appCfg.Sandbox)
+	}
+	c, err := pluginsvc.BuildContributions(ctx, svc, pluginsvc.RuntimeOptions{SandboxEnabled: sandboxEnabled})
+	if err != nil {
+		slog.Warn("plugins: building contributions failed", "error", err)
+	}
+	if c.Empty() {
+		return nil
+	}
+	return c
 }
 
 // namedToolset is the minimal surface selectedWeb* needs from lazy MCP toolsets.
@@ -2153,6 +2182,16 @@ func discoverAndCacheHostMCPTools(ctx context.Context, serverName string, server
 // the first tier that has cached_tools for the given server name (matches the
 // override semantics of loadMCPConfig: team beats org beats platform).
 func getPlatformCachedTools(ctx context.Context, serverName string) []cache.ToolEntry {
+	if pluginsvc.IsPluginServerName(serverName) {
+		// Plugin servers are never stored in the MCP tables; their discovered
+		// tools live on the plugin catalog entry.
+		if pluginsvc.ContributionsFromContext(ctx) == nil {
+			if c := launchPluginContributions(ctx, nil); c != nil {
+				ctx = pluginsvc.WithContributions(ctx, c)
+			}
+		}
+		return chatruntime.PluginCachedTools(ctx, serverName)
+	}
 	mcpStores := store.MCPServerStoresFromContext(ctx)
 
 	// If not set via dedicated key, try Services from context

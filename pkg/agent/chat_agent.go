@@ -879,9 +879,28 @@ func isMCPServerAccessible(ctx context.Context, serverName string) bool {
 			return server.IsEnabled()
 		}
 	}
+	// Agent Plugin servers ("plg_*") are never stored in the MCP tables. They
+	// are built per request from the requesting user's own enabled plugins,
+	// so their presence in this request's MCP groups is the authorization.
+	if isRequestPluginServer(ctx, serverName) {
+		return true
+	}
 	// Standard servers without a scoped declaration remain inherited from the
 	// effective application configuration.
 	return config.IsStandardServerInstalled(serverName)
+}
+
+// pluginServerPrefix mirrors plugins/service.PluginServerPrefix.
+const pluginServerPrefix = "plg_"
+
+// isRequestPluginServer reports whether serverName is an Agent Plugin server
+// contributed to this request (present in the request-scoped MCP groups).
+func isRequestPluginServer(ctx context.Context, serverName string) bool {
+	if !strings.HasPrefix(serverName, pluginServerPrefix) {
+		return false
+	}
+	_, ok := RequestMCPGroupsFromContext(ctx)["mcp:"+serverName]
+	return ok
 }
 
 // mcpServerNameFromGroup extracts the MCP server name from a tool group name.

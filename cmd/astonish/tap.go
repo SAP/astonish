@@ -82,7 +82,6 @@ func handleTapAddCommand(args []string) error {
 	fmt.Println(successStyle.Render(fmt.Sprintf("✓ Added tap '%s' successfully", name)))
 	fmt.Println("")
 	fmt.Println("Tip: Run 'astonish flows store list' to see available flows from this tap")
-	fmt.Println("     Run 'astonish tools store list' to see available MCP servers from this tap")
 
 	return nil
 }

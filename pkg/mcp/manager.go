@@ -327,6 +327,11 @@ func createTransport(cfg config.MCPServerConfig) (mcp.Transport, *bytes.Buffer, 
 		return createStdioTransport(cfg)
 	case "sse":
 		return createSSETransport(cfg)
+	case "streamableHTTP", "streamable-http":
+		if cfg.URL == "" {
+			return nil, nil, fmt.Errorf("URL is required for streamable HTTP transport")
+		}
+		return &mcp.StreamableClientTransport{Endpoint: cfg.URL}, nil, nil
 	default:
 		return nil, nil, fmt.Errorf("unsupported transport type: %s", transportType)
 	}

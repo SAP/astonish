@@ -412,6 +412,130 @@ var (
 			},
 		},
 	}
+	// PlatformPluginsColumns holds the columns for the "platform_plugins" table.
+	PlatformPluginsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "plugin_key", Type: field.TypeString},
+		{Name: "marketplace", Type: field.TypeString},
+		{Name: "name", Type: field.TypeString},
+		{Name: "version", Type: field.TypeString, Default: ""},
+		{Name: "digest", Type: field.TypeString, Default: ""},
+		{Name: "pending_digest", Type: field.TypeString, Default: ""},
+		{Name: "pending_reason", Type: field.TypeString, Default: ""},
+		{Name: "exec_fingerprint", Type: field.TypeString, Default: ""},
+		{Name: "pending_exec_fingerprint", Type: field.TypeString, Default: ""},
+		{Name: "status", Type: field.TypeString, Default: "ok"},
+		{Name: "status_error", Type: field.TypeString, Default: ""},
+		{Name: "availability", Type: field.TypeString, Default: "blocked"},
+		{Name: "metadata", Type: field.TypeJSON, Nullable: true},
+		{Name: "cached_tools", Type: field.TypeJSON, Nullable: true},
+		{Name: "updated_by", Type: field.TypeString, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// PlatformPluginsTable holds the schema information for the "platform_plugins" table.
+	PlatformPluginsTable = &schema.Table{
+		Name:       "platform_plugins",
+		Columns:    PlatformPluginsColumns,
+		PrimaryKey: []*schema.Column{PlatformPluginsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "platformplugin_plugin_key",
+				Unique:  true,
+				Columns: []*schema.Column{PlatformPluginsColumns[1]},
+			},
+			{
+				Name:    "platformplugin_marketplace",
+				Unique:  false,
+				Columns: []*schema.Column{PlatformPluginsColumns[2]},
+			},
+		},
+	}
+	// PlatformPluginMarketplacesColumns holds the columns for the "platform_plugin_marketplaces" table.
+	PlatformPluginMarketplacesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "name", Type: field.TypeString},
+		{Name: "display_name", Type: field.TypeString, Default: ""},
+		{Name: "repo", Type: field.TypeString},
+		{Name: "ref", Type: field.TypeString, Default: ""},
+		{Name: "content_ref", Type: field.TypeString, Default: ""},
+		{Name: "path", Type: field.TypeString, Default: ""},
+		{Name: "builtin", Type: field.TypeBool, Default: false},
+		{Name: "enabled", Type: field.TypeBool, Default: false},
+		{Name: "token_secret", Type: field.TypeString, Default: ""},
+		{Name: "format", Type: field.TypeString, Default: ""},
+		{Name: "resolved_sha", Type: field.TypeString, Default: ""},
+		{Name: "last_sync_at", Type: field.TypeTime, Nullable: true},
+		{Name: "last_error", Type: field.TypeString, Default: ""},
+		{Name: "plugin_count", Type: field.TypeInt, Default: 0},
+		{Name: "created_by", Type: field.TypeString, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// PlatformPluginMarketplacesTable holds the schema information for the "platform_plugin_marketplaces" table.
+	PlatformPluginMarketplacesTable = &schema.Table{
+		Name:       "platform_plugin_marketplaces",
+		Columns:    PlatformPluginMarketplacesColumns,
+		PrimaryKey: []*schema.Column{PlatformPluginMarketplacesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "platformpluginmarketplace_name",
+				Unique:  true,
+				Columns: []*schema.Column{PlatformPluginMarketplacesColumns[1]},
+			},
+		},
+	}
+	// PlatformPluginOauthClientsColumns holds the columns for the "platform_plugin_oauth_clients" table.
+	PlatformPluginOauthClientsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "plugin_key", Type: field.TypeString},
+		{Name: "server_name", Type: field.TypeString},
+		{Name: "mode", Type: field.TypeString, Default: "dynamic"},
+		{Name: "client_id", Type: field.TypeString, Default: ""},
+		{Name: "client_secret", Type: field.TypeBytes, Nullable: true},
+		{Name: "authorize_url", Type: field.TypeString, Default: ""},
+		{Name: "token_url", Type: field.TypeString, Default: ""},
+		{Name: "registered_redirect_uri", Type: field.TypeString, Default: ""},
+		{Name: "scopes", Type: field.TypeJSON, Nullable: true},
+		{Name: "updated_by", Type: field.TypeString, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// PlatformPluginOauthClientsTable holds the schema information for the "platform_plugin_oauth_clients" table.
+	PlatformPluginOauthClientsTable = &schema.Table{
+		Name:       "platform_plugin_oauth_clients",
+		Columns:    PlatformPluginOauthClientsColumns,
+		PrimaryKey: []*schema.Column{PlatformPluginOauthClientsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "platformpluginoauthclient_plugin_key_server_name",
+				Unique:  true,
+				Columns: []*schema.Column{PlatformPluginOauthClientsColumns[1], PlatformPluginOauthClientsColumns[2]},
+			},
+		},
+	}
+	// PlatformPluginPackagesColumns holds the columns for the "platform_plugin_packages" table.
+	PlatformPluginPackagesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "digest", Type: field.TypeString},
+		{Name: "size", Type: field.TypeInt, Default: 0},
+		{Name: "data", Type: field.TypeBytes},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// PlatformPluginPackagesTable holds the schema information for the "platform_plugin_packages" table.
+	PlatformPluginPackagesTable = &schema.Table{
+		Name:       "platform_plugin_packages",
+		Columns:    PlatformPluginPackagesColumns,
+		PrimaryKey: []*schema.Column{PlatformPluginPackagesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "platformpluginpackage_digest",
+				Unique:  true,
+				Columns: []*schema.Column{PlatformPluginPackagesColumns[1]},
+			},
+		},
+	}
 	// PlatformSecretsColumns holds the columns for the "platform_secrets" table.
 	PlatformSecretsColumns = []*schema.Column{
 		{Name: "key", Type: field.TypeString},
@@ -723,6 +847,10 @@ var (
 		PendingLinkCodesTable,
 		PlatformMcpServersTable,
 		PlatformNetworkPoliciesTable,
+		PlatformPluginsTable,
+		PlatformPluginMarketplacesTable,
+		PlatformPluginOauthClientsTable,
+		PlatformPluginPackagesTable,
 		PlatformSecretsTable,
 		PlatformSettingsTable,
 		PlatformSkillsTable,
@@ -783,6 +911,18 @@ func init() {
 	}
 	PlatformNetworkPoliciesTable.Annotation = &entsql.Annotation{
 		Table: "platform_network_policies",
+	}
+	PlatformPluginsTable.Annotation = &entsql.Annotation{
+		Table: "platform_plugins",
+	}
+	PlatformPluginMarketplacesTable.Annotation = &entsql.Annotation{
+		Table: "platform_plugin_marketplaces",
+	}
+	PlatformPluginOauthClientsTable.Annotation = &entsql.Annotation{
+		Table: "platform_plugin_oauth_clients",
+	}
+	PlatformPluginPackagesTable.Annotation = &entsql.Annotation{
+		Table: "platform_plugin_packages",
 	}
 	PlatformSecretsTable.Annotation = &entsql.Annotation{
 		Table: "platform_secrets",

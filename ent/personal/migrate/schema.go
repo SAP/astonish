@@ -354,6 +354,30 @@ var (
 			},
 		},
 	}
+	// PluginEnablementsColumns holds the columns for the "plugin_enablements" table.
+	PluginEnablementsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "user_id", Type: field.TypeUUID},
+		{Name: "plugin_key", Type: field.TypeString},
+		{Name: "scope", Type: field.TypeString},
+		{Name: "enabled", Type: field.TypeBool, Default: true},
+		{Name: "variables", Type: field.TypeJSON, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// PluginEnablementsTable holds the schema information for the "plugin_enablements" table.
+	PluginEnablementsTable = &schema.Table{
+		Name:       "plugin_enablements",
+		Columns:    PluginEnablementsColumns,
+		PrimaryKey: []*schema.Column{PluginEnablementsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "pluginenablement_user_id_plugin_key",
+				Unique:  true,
+				Columns: []*schema.Column{PluginEnablementsColumns[1], PluginEnablementsColumns[2]},
+			},
+		},
+	}
 	// ScheduledJobsColumns holds the columns for the "scheduled_jobs" table.
 	ScheduledJobsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -504,6 +528,7 @@ var (
 		FlowsTable,
 		MemoriesTable,
 		PersonalSettingsTable,
+		PluginEnablementsTable,
 		ScheduledJobsTable,
 		SessionsTable,
 		SessionEventsTable,
@@ -543,6 +568,9 @@ func init() {
 	}
 	PersonalSettingsTable.Annotation = &entsql.Annotation{
 		Table: "personal_settings",
+	}
+	PluginEnablementsTable.Annotation = &entsql.Annotation{
+		Table: "plugin_enablements",
 	}
 	ScheduledJobsTable.Annotation = &entsql.Annotation{
 		Table: "scheduled_jobs",

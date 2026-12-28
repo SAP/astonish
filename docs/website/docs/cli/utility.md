@@ -117,9 +117,6 @@ astonish tools disable <name>
 # Edit MCP configuration
 astonish tools edit
 
-# Browse MCP server store
-astonish tools store
-
 # Search tools
 astonish tools search <query>
 ```

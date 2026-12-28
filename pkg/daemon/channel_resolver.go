@@ -141,6 +141,9 @@ func (r *channelPlatformResolver) ResolveChannelUserWithHint(
 	if personalStore != nil {
 		services.PersonalCredentials = personalCredentials
 	}
+	// The linked user's runtime gets plugin stores; enablements need the
+	// personal store, so they stay nil without one.
+	applyPersonalPluginServices(services, r.backend, orgStore, personalStore)
 	enrichedCtx = store.WithServices(enrichedCtx, services)
 	enrichedCtx = store.WithUserID(enrichedCtx, link.UserID)
 	enrichedCtx = store.WithTenantContext(enrichedCtx, &store.TenantContext{UserID: link.UserID, OrgSlug: orgSlug, TeamSlug: teamSlug})

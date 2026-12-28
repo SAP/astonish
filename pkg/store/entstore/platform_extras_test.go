@@ -22,6 +22,10 @@ func TestPostgresPlatformAutoMigrateTablesIncludesOAuth(t *testing.T) {
 		platformmigrate.OauthTokensTable.Name,
 		platformmigrate.PlatformSkillsTable.Name,
 		platformmigrate.SandboxTemplatesTable.Name,
+		platformmigrate.PlatformPluginMarketplacesTable.Name,
+		platformmigrate.PlatformPluginsTable.Name,
+		platformmigrate.PlatformPluginPackagesTable.Name,
+		platformmigrate.PlatformPluginOauthClientsTable.Name,
 	} {
 		if !got[name] {
 			t.Errorf("postgres auto-migrate omitted table %q", name)

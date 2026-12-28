@@ -31,6 +31,14 @@ vi.mock('../settings/SchedulerSettings', () => ({ default: () => <div data-testi
 vi.mock('../settings/DaemonSettings', () => ({ default: () => <div data-testid="daemon-settings">DaemonSettings</div> }))
 vi.mock('../settings/IdentitySettings', () => ({ default: () => <div data-testid="identity-settings">IdentitySettings</div> }))
 vi.mock('../settings/SandboxSettings', () => ({ default: () => <div data-testid="sandbox-settings">SandboxSettings</div> }))
+vi.mock('../plugins/PluginsView', () => ({
+  default: (props: { pluginKey?: string }) => (
+    <div data-testid="plugins-view" data-plugin-key={props.pluginKey || ''}>PluginsView</div>
+  ),
+}))
+vi.mock('../plugins/OrgPluginsAdmin', () => ({ default: () => <div data-testid="org-plugins-admin">OrgPluginsAdmin</div> }))
+vi.mock('../plugins/PlatformPluginsAdmin', () => ({ default: () => <div data-testid="platform-plugins-admin">PlatformPluginsAdmin</div> }))
+vi.mock('../PlatformAdminPanel', () => ({ default: () => <div data-testid="platform-admin-panel">PlatformAdminPanel</div> }))
 
 // Mock the settings API
 vi.mock('../settings/settingsApi', () => ({
@@ -247,5 +255,36 @@ describe('SettingsPage', () => {
     // platform-providers renders PlatformProvidersTab which wraps ProvidersSettings
     const el = await screen.findByTestId('providers-settings')
     expect(el).toBeInTheDocument()
+  })
+
+  it('renders the PluginsView catalog for Personal ▸ Plugins', async () => {
+    render(<SettingsPage {...defaultProps} activeSection="plugins" subsection="figma@x" />)
+    const view = await screen.findByTestId('plugins-view')
+    expect(view).toHaveAttribute('data-plugin-key', 'figma@x')
+  })
+
+  it('routes platform/plugins to PlatformPluginsAdmin for a superadmin, not PlatformAdminPanel', async () => {
+    render(<SettingsPage {...defaultProps} activeSection="platform" subsection="plugins" />)
+    expect(await screen.findByTestId('platform-plugins-admin')).toBeInTheDocument()
+    expect(screen.queryByTestId('platform-admin-panel')).toBeNull()
+  })
+
+  it('renders OrgPluginsAdmin for an org admin on org-plugins', async () => {
+    render(<SettingsPage {...defaultProps} platformRole="" userRole="admin" activeSection="org-plugins" />)
+    expect(await screen.findByTestId('org-plugins-admin')).toBeInTheDocument()
+    expect(screen.queryByTestId('platform-plugins-admin')).toBeNull()
+  })
+
+  it('shows Personal Plugins to members but no Organization section', async () => {
+    const user = userEvent.setup()
+    const onSectionChange = vi.fn()
+    render(<SettingsPage {...defaultProps} platformRole="" userRole="member" activeSection="plugins" onSectionChange={onSectionChange} />)
+    expect(await screen.findByTestId('plugins-view')).toBeInTheDocument()
+    expect(screen.queryByText('Organization')).toBeNull()
+    expect(screen.queryByText('Platform')).toBeNull()
+    const pluginButtons = screen.getAllByRole('button', { name: 'Plugins' })
+    expect(pluginButtons).toHaveLength(1)
+    await user.click(pluginButtons[0])
+    expect(onSectionChange).toHaveBeenCalledWith('plugins')
   })
 })

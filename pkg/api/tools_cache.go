@@ -359,9 +359,27 @@ func discoverMCPToolsForPlatform(ctx context.Context, serverName string, servers
 		return nil
 	}
 
-	// SSE/streamable-http servers: connect over the network (no sandbox)
-	transport := strings.ToLower(serverCfg.Transport)
-	if transport == "sse" || transport == "streamable-http" {
+	// Remote servers. Servers in the node's canonical "streamableHTTP" form
+	// (plugin servers) and servers whose headers carry credential
+	// placeholders are discovered through the sandbox node when a sandbox is
+	// available — the same path tool calls use — so placeholders such as a
+	// plugin's Authorization header are expanded only inside the sandbox and
+	// sent only to the server's origin. Other remote servers keep the
+	// direct daemon connection, which never carries credential placeholders.
+	if isRemoteMCPTransport(serverCfg.Transport) {
+		needsCreds := mcp.EnvNeedsCredentialResolution(serverCfg.Env)
+		if (needsCreds || serverCfg.Transport == mcpTransportStreamableHTTP) && remoteMCPDiscoverySandboxed() {
+			data, err := discoverRemoteMCPTools(ctx, serverName, serverCfg, sessRegistry)
+			if err != nil {
+				slog.Warn("MCP remote discovery via sandbox failed", mcp.FailureLogAttrs(serverName, serverCfg, err, nil)...)
+				return nil
+			}
+			return data
+		}
+		if needsCreds {
+			slog.Warn("MCP remote discovery: credentialed remote servers need the sandbox", "component", "mcp", "server", serverName)
+			return nil
+		}
 		return discoverMCPToolsOnHost(ctx, serverName, servers)
 	}
 

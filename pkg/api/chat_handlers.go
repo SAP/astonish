@@ -2264,8 +2264,8 @@ func extractAppFromSystemContext(systemContext string) (code, title string) {
 
 // buildMergedSkillIndex overlays platform, org, and team DB skills on the
 // filesystem base. Names are matched case-insensitively and later scopes win.
-func buildMergedSkillIndex(ctx context.Context, filesystem []skills.Skill, platformStore, orgStore, teamStore store.SkillStore) string {
-	return chatruntime.BuildMergedSkillIndex(ctx, filesystem, platformStore, orgStore, teamStore)
+func buildMergedSkillIndex(ctx context.Context, filesystem, pluginSkills []skills.Skill, platformStore, orgStore, teamStore store.SkillStore) string {
+	return chatruntime.BuildMergedSkillIndex(ctx, filesystem, pluginSkills, platformStore, orgStore, teamStore)
 }
 
 // readSessionPin returns the persisted provider/model pin for a session, or

@@ -21,7 +21,7 @@ import { useHashRouter, buildPath } from './hooks/useHashRouter'
 import { setActiveTeam as setActiveTeamContext, getActiveTeam as getStoredTeam, onTeamRejected, onAuthExpired, setTokenRefreshEnabled, teamFetch } from './api/teamContext'
 import { yamlToFlowAsync, extractLayout } from './utils/yamlToFlow'
 import { addStandaloneNode, addConnection, removeConnection, updateNode, orderYamlKeys } from './utils/flowToYaml'
-import { fetchAgents, fetchAgent, saveAgent, deleteAgent, fetchTools, checkMcpDependencies, installMcpServer, getMcpStoreServer, installInlineMcpServer, publishFlowToTeam, forkFlowToPersonal } from './api/agents'
+import { fetchAgents, fetchAgent, saveAgent, deleteAgent, fetchTools, checkMcpDependencies, installInlineMcpServer, publishFlowToTeam, forkFlowToPersonal } from './api/agents'
 import type { Agent, Tool, McpDependencyCheckResult } from './api/agents'
 import { publishAppToTeam, forkAppToPersonal } from './api/apps'
 import type { AppListItem } from './api/apps'
@@ -783,6 +783,10 @@ function App() {
       setView('drill')
     } else if (path.view === 'apps') {
       setView('apps')
+    } else if (path.view === 'plugins') {
+      // Redirect the legacy top-bar Plugins page to Settings ▸ Personal ▸ Plugins
+      setView('settings')
+      replaceHash(path.params.key ? '/settings/plugins/' + encodeURIComponent(path.params.key) : '/settings/plugins')
     } else if (path.view === 'slides') {
       setView('slides')
     } else if (path.view === 'settings') {
@@ -1873,49 +1877,21 @@ layout:
                   return
                 }
                 
-                // Support both store and tap sources (both use the same install API)
-                if (!dep.store_id || (dep.source !== 'store' && dep.source !== 'tap')) {
-                  // For unknown sources
-                  console.warn('Unsupported install source:', dep)
-                  setToast({ message: `Cannot install ${dep.server}: Unknown source type`, type: 'error' })
+                // Store/tap dependencies can no longer be auto-installed (the MCP Store was removed).
+                if (dep.source === 'store' || dep.source === 'tap') {
+                  setToast({
+                    message: 'Install this server manually in Settings ▸ MCP Servers',
+                    type: 'info',
+                    action: {
+                      label: 'Open MCP Servers',
+                      onClick: () => { setToast(null); navigate(buildPath('settings', { section: 'mcp' })) }
+                    }
+                  })
                   return
                 }
                 
-                setInstallingDep(dep.server)
-                try {
-                  // Fetch server details first to check for env vars
-                  const serverDetails = await getMcpStoreServer(dep.store_id) as any
-                  
-                  // If server requires env vars, show modal
-                  if (serverDetails.config && serverDetails.config.env && Object.keys(serverDetails.config.env).length > 0) {
-                    setInstallModalServer({
-                      ...serverDetails,
-                      _depContext: dep
-                    })
-                    setInstallingDep(null)
-                    return
-                  }
-                  
-                  // No env vars needed, proceed with install
-                  await installMcpServer(dep.store_id)
-                  
-                  // Refresh tools and check dependencies
-                  const toolsData = await fetchTools()
-                  setAvailableTools(toolsData.tools || [])
-                  
-                  const parsed = yaml.load(yamlContent) as YamlData | undefined
-                  if (parsed?.mcp_dependencies) {
-                    const newStatus = await checkMcpDependencies(parsed.mcp_dependencies)
-                    setMcpDependencies(newStatus)
-                  }
-                  
-                  setToast({ message: `Successfully installed ${dep.server}`, type: 'success' })
-                } catch (err: any) {
-                  console.error('Failed to install:', err)
-                  setToast({ message: `Failed to install ${dep.server}: ${err.message}`, type: 'error' })
-                } finally {
-                  setInstallingDep(null)
-                }
+                console.warn('Unsupported install source:', dep)
+                setToast({ message: `Cannot install ${dep.server}: Unknown source type`, type: 'error' })
               }}
             />
           )}
@@ -1928,17 +1904,15 @@ layout:
               const dep = installModalServer!._depContext
               const isInline = installModalServer!._isInline
               try {
-                if (isInline) {
-                  // For inline servers, merge env vars with the config
-                  const configWithEnv = {
-                    ...installModalServer!.config,
-                    env: omitEmptySensitiveEnv({ ...installModalServer!.config?.env, ...env })
-                  }
-                  await installInlineMcpServer(dep.server, configWithEnv)
-                } else {
-                  // For store/tap servers
-                  await installMcpServer(dep.store_id, env)
+                if (!isInline) {
+                  throw new Error('Install this server manually in Settings ▸ MCP Servers')
                 }
+                // For inline servers, merge env vars with the config
+                const configWithEnv = {
+                  ...installModalServer!.config,
+                  env: omitEmptySensitiveEnv({ ...installModalServer!.config?.env, ...env })
+                }
+                await installInlineMcpServer(dep.server, configWithEnv)
                 
                 // Refresh tools and check dependencies
                 const toolsData = await fetchTools()

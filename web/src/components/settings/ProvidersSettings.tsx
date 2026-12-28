@@ -526,8 +526,8 @@ export default function ProvidersSettings({
                 <button
                   onClick={handleSaveDefault}
                   disabled={savingDefault}
-                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-white text-sm font-medium transition-all shadow-sm hover:shadow-md hover:scale-[1.02] active:scale-95 disabled:opacity-50"
-                  style={{ background: 'var(--brand)' }}
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition-all shadow-sm hover:shadow-md hover:scale-[1.02] active:scale-95 disabled:opacity-50"
+                  style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}
                 >
                   <Save size={14} />
                   {savingDefault ? 'Saving...' : 'Save Default'}
@@ -550,7 +550,7 @@ export default function ProvidersSettings({
           <button
             onClick={() => setShowAddProvider(true)}
             className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all shadow-md hover:shadow-lg hover:scale-[1.02] active:scale-95"
-            style={{ background: 'var(--brand)', color: '#fff' }}
+            style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}
           >
             <Plus size={16} />
             Add Provider Instance
@@ -690,8 +690,8 @@ export default function ProvidersSettings({
                       <button
                         onClick={() => handleSaveProvider(provider.name)}
                         disabled={saving}
-                        className="flex items-center gap-2 px-4 py-2 rounded-lg text-white font-medium transition-all shadow-md hover:shadow-lg hover:scale-[1.02] active:scale-95 disabled:opacity-50"
-                        style={{ background: 'var(--brand)' }}
+                        className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all shadow-md hover:shadow-lg hover:scale-[1.02] active:scale-95 disabled:opacity-50"
+                        style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}
                       >
                         <Save size={16} />
                         {saving ? 'Saving...' : 'Save'}

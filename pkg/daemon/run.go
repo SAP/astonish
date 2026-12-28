@@ -253,6 +253,9 @@ func Run(cfg RunConfig) error {
 		return fmt.Errorf("failed to migrate storage schemas: %w", err)
 	}
 	logStartupPhase("migrations", "complete", migrationStarted)
+	if err := seedPluginBuiltins(context.Background(), entStore); err != nil {
+		logger.Printf("Warning: failed to seed built-in plugin marketplaces: %v", err)
+	}
 
 	// Storage starts in every mode, independently of worker/model/compute admission.
 	filesConfigDir, _ := config.GetConfigDir()
@@ -1827,6 +1830,11 @@ func Run(cfg RunConfig) error {
 
 	if mtSched != nil {
 		mtSched.Start(ctx)
+	}
+	// Daily Agent Plugins marketplace sync runs on the same runner pods as
+	// the scheduler (never on API-only pods).
+	if mtSched != nil {
+		startPluginBackgroundSync(ctx, backend, logger)
 	}
 
 	// API pods do not initialize external channel adapters, but inbound A2A is an

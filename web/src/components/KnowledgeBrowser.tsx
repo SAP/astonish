@@ -100,7 +100,7 @@ function MemoryCard({ entry, userId, isAdmin, currentTab, onDelete, onPromote, o
             style={{ background: 'var(--bg-tertiary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' }}
           />
           <div className="flex gap-2">
-            <button onClick={handleSaveEdit} className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-white" style={{ background: 'var(--brand)' }}>
+            <button onClick={handleSaveEdit} className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium" style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}>
               <Check size={12} /> Save
             </button>
             <button onClick={handleCancelEdit} className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -363,7 +363,7 @@ function MemoryRecommendationCard({ recommendation, onReview }: { recommendation
             </div>
           )}
         </div>
-        <button onClick={() => onReview(recommendation)} className="flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-white" style={{ background: 'var(--brand)' }}>
+        <button onClick={() => onReview(recommendation)} className="flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium" style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}>
           <Wand2 size={14} /> {isCleanup ? 'Clean up' : isDuplicateMerge ? 'Merge cards' : 'Review'}
         </button>
       </div>
@@ -775,7 +775,7 @@ export default function KnowledgeBrowser({ theme, user, activeTeam }: KnowledgeB
                   background: active
                     ? 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)'
                     : 'var(--bg-secondary)',
-                  color: active ? '#fff' : 'var(--text-secondary)',
+                  color: active ? 'var(--brand-foreground)' : 'var(--text-secondary)',
                   border: `1px solid ${active ? 'transparent' : 'var(--border-color)'}`,
                 }}
               >
@@ -856,7 +856,7 @@ export default function KnowledgeBrowser({ theme, user, activeTeam }: KnowledgeB
                   ))}
                   <div className="ml-auto flex gap-2">
                     <button onClick={() => { setDraftCard(null); setDraftDuplicateCardIDs([]) }} className="rounded-lg px-3 py-2 text-sm" style={{ color: 'var(--text-muted)' }}>Cancel</button>
-                    <button onClick={handleApplyScenarioCard} disabled={applyingDraft} className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-white disabled:opacity-50" style={{ background: 'var(--brand)' }}>
+                    <button onClick={handleApplyScenarioCard} disabled={applyingDraft} className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium disabled:opacity-50" style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}>
                       {applyingDraft ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
                       Apply recommendation
                     </button>
@@ -967,8 +967,8 @@ export default function KnowledgeBrowser({ theme, user, activeTeam }: KnowledgeB
             <button
               onClick={handleSave}
               disabled={!snippet.trim() || saving}
-              className="flex items-center justify-center gap-2 w-full py-2.5 rounded-lg text-sm font-medium text-white transition-opacity disabled:opacity-40"
-              style={{ background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)' }}
+              className="flex items-center justify-center gap-2 w-full py-2.5 rounded-lg text-sm font-medium transition-opacity disabled:opacity-40"
+              style={{ background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)', color: 'var(--brand-foreground)' }}
             >
               {saving ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
               {saving ? 'Saving...' : 'Save Memory'}

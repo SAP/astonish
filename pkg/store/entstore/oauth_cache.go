@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"sync"
 	"time"
 
@@ -90,6 +91,7 @@ func (tc *oauthTokenCache) fingerprint(cred *store.Credential) [sha256.Size]byte
 	for _, field := range []string{
 		string(cred.Type),
 		cred.AuthURL,
+		cred.TokenURL,
 		cred.ClientID,
 		cred.ClientSecret,
 		cred.Scope,
@@ -124,10 +126,23 @@ func (tc *oauthTokenCache) invalidate(scope, name string) {
 	tc.mu.Unlock()
 }
 
+// authCodeRefreshHook is notified after an oauth_authorization_code
+// credential was refreshed, with a copy of the credential carrying the new
+// access token, expiry and (possibly rotated) refresh token. Implementations
+// persist it; they must never log token values.
+type authCodeRefreshHook func(updated *store.Credential)
+
 // getOrFetch returns a cached token if still valid for exactly this scope,
 // name, and credential definition; otherwise it fetches a new one via OAuth2
-// client_credentials or Keystone v3 depending on credential type.
+// client_credentials, the refresh_token grant (authorization-code
+// credentials) or Keystone v3 depending on credential type.
 func (tc *oauthTokenCache) getOrFetch(scope, name string, cred *store.Credential) (string, error) {
+	return tc.getOrFetchWithHook(scope, name, cred, nil)
+}
+
+// getOrFetchWithHook is getOrFetch with an optional hook invoked after a
+// successful authorization-code refresh.
+func (tc *oauthTokenCache) getOrFetchWithHook(scope, name string, cred *store.Credential, onAuthCodeRefresh authCodeRefreshHook) (string, error) {
 	key := oauthCacheKey{scope: scope, name: name, fingerprint: tc.fingerprint(cred)}
 
 	tc.mu.RLock()
@@ -153,19 +168,42 @@ func (tc *oauthTokenCache) getOrFetch(scope, name string, cred *store.Credential
 		ProjectDomain:               cred.ProjectDomain,
 		ApplicationCredentialID:     cred.ApplicationCredentialID,
 		ApplicationCredentialSecret: cred.ApplicationCredentialSecret,
+		TokenURL:                    cred.TokenURL,
+		RefreshToken:                cred.RefreshToken,
 	}
 
 	var token string
 	var expiresAt time.Time
 
-	if cred.Type == store.CredOpenStackKeystone {
+	switch cred.Type {
+	case store.CredOAuthAuthCode:
+		if cred.RefreshToken == "" {
+			return "", fmt.Errorf("access token expired and no refresh_token available — the user needs to re-authorize")
+		}
+		fetched, newRefresh, expiresIn, err := credentials.RefreshAuthCodeToken(internalCred)
+		if err != nil {
+			return "", err
+		}
+		token = fetched
+		realExpiry := time.Now().Add(time.Duration(expiresIn) * time.Second)
+		expiresAt = realExpiry.Add(-oauthExpiryBuffer)
+		if onAuthCodeRefresh != nil {
+			updated := *cred
+			updated.AccessToken = fetched
+			updated.TokenExpiry = realExpiry.UTC().Format(time.RFC3339)
+			if newRefresh != "" {
+				updated.RefreshToken = newRefresh
+			}
+			onAuthCodeRefresh(&updated)
+		}
+	case store.CredOpenStackKeystone:
 		var err error
 		token, expiresAt, err = credentials.FetchKeystoneToken(internalCred)
 		if err != nil {
 			return "", err
 		}
 		expiresAt = expiresAt.Add(-oauthExpiryBuffer)
-	} else {
+	default:
 		fetched, expiresIn, err := credentials.FetchOAuthToken(internalCred)
 		if err != nil {
 			return "", err
@@ -202,5 +240,13 @@ func (tc *oauthTokenCache) getOrFetch(scope, name string, cred *store.Credential
 func oauthFetcher(scope, name string) store.OAuthTokenFetcher {
 	return func(cred *store.Credential) (string, error) {
 		return globalOAuthCache.getOrFetch(scope, name, cred)
+	}
+}
+
+// oauthFetcherWithRefreshHook is oauthFetcher plus a hook that persists
+// refreshed authorization-code credentials.
+func oauthFetcherWithRefreshHook(scope, name string, hook authCodeRefreshHook) store.OAuthTokenFetcher {
+	return func(cred *store.Credential) (string, error) {
+		return globalOAuthCache.getOrFetchWithHook(scope, name, cred, hook)
 	}
 }

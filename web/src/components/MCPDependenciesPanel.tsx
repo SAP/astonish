@@ -1,6 +1,10 @@
 import { useState } from 'react'
 import { AlertTriangle, Check, Download, Server, X, Loader2, ChevronDown, ChevronUp } from 'lucide-react'
 import type { McpDependency, McpDependencyCheckResult } from '../api/agents'
+import { Badge } from '@/components/ui/badge'
+
+/** Store/tap dependencies can no longer be auto-installed (the MCP Store was removed). */
+const isManualInstall = (dep: McpDependency) => dep.source === 'store' || dep.source === 'tap'
 
 /**
  * MCPDependenciesPanel - Shows MCP server dependencies status for a flow
@@ -131,6 +135,11 @@ export default function MCPDependenciesPanel({
                     >
                       {dep.source}
                     </span>
+                    {!dep.installed && isManualInstall(dep) && (
+                      <Badge variant="outline" className="text-xs text-muted-foreground" title="Install this server manually in Settings ▸ MCP Servers">
+                        manual install
+                      </Badge>
+                    )}
                   </div>
                   {dep.tools && dep.tools.length > 0 && (
                     <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
@@ -154,7 +163,7 @@ export default function MCPDependenciesPanel({
                     className="flex items-center gap-1 px-3 py-1.5 rounded text-xs font-medium transition-all hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed"
                     style={{ 
                       background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)',
-                      color: 'white'
+                      color: 'var(--brand-foreground)'
                     }}
                   >
                     {isInstalling === dep.server ? (
@@ -165,7 +174,7 @@ export default function MCPDependenciesPanel({
                     ) : (
                       <>
                         <Download size={12} />
-                        Install
+                        {isManualInstall(dep) ? 'How to install' : 'Install'}
                       </>
                     )}
                   </button>

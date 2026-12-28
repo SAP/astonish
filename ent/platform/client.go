@@ -30,6 +30,10 @@ import (
 	"github.com/SAP/astonish/ent/platform/pendinglinkcode"
 	"github.com/SAP/astonish/ent/platform/platformmcpserver"
 	"github.com/SAP/astonish/ent/platform/platformnetworkpolicy"
+	"github.com/SAP/astonish/ent/platform/platformplugin"
+	"github.com/SAP/astonish/ent/platform/platformpluginmarketplace"
+	"github.com/SAP/astonish/ent/platform/platformpluginoauthclient"
+	"github.com/SAP/astonish/ent/platform/platformpluginpackage"
 	"github.com/SAP/astonish/ent/platform/platformsecret"
 	"github.com/SAP/astonish/ent/platform/platformsetting"
 	"github.com/SAP/astonish/ent/platform/platformskill"
@@ -75,6 +79,14 @@ type Client struct {
 	PlatformMCPServer *PlatformMCPServerClient
 	// PlatformNetworkPolicy is the client for interacting with the PlatformNetworkPolicy builders.
 	PlatformNetworkPolicy *PlatformNetworkPolicyClient
+	// PlatformPlugin is the client for interacting with the PlatformPlugin builders.
+	PlatformPlugin *PlatformPluginClient
+	// PlatformPluginMarketplace is the client for interacting with the PlatformPluginMarketplace builders.
+	PlatformPluginMarketplace *PlatformPluginMarketplaceClient
+	// PlatformPluginOAuthClient is the client for interacting with the PlatformPluginOAuthClient builders.
+	PlatformPluginOAuthClient *PlatformPluginOAuthClientClient
+	// PlatformPluginPackage is the client for interacting with the PlatformPluginPackage builders.
+	PlatformPluginPackage *PlatformPluginPackageClient
 	// PlatformSecret is the client for interacting with the PlatformSecret builders.
 	PlatformSecret *PlatformSecretClient
 	// PlatformSetting is the client for interacting with the PlatformSetting builders.
@@ -120,6 +132,10 @@ func (c *Client) init() {
 	c.PendingLinkCode = NewPendingLinkCodeClient(c.config)
 	c.PlatformMCPServer = NewPlatformMCPServerClient(c.config)
 	c.PlatformNetworkPolicy = NewPlatformNetworkPolicyClient(c.config)
+	c.PlatformPlugin = NewPlatformPluginClient(c.config)
+	c.PlatformPluginMarketplace = NewPlatformPluginMarketplaceClient(c.config)
+	c.PlatformPluginOAuthClient = NewPlatformPluginOAuthClientClient(c.config)
+	c.PlatformPluginPackage = NewPlatformPluginPackageClient(c.config)
 	c.PlatformSecret = NewPlatformSecretClient(c.config)
 	c.PlatformSetting = NewPlatformSettingClient(c.config)
 	c.PlatformSkill = NewPlatformSkillClient(c.config)
@@ -220,32 +236,36 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 	cfg := c.config
 	cfg.driver = tx
 	return &Tx{
-		ctx:                   ctx,
-		config:                cfg,
-		DeviceSession:         NewDeviceSessionClient(cfg),
-		EmailThreadIndex:      NewEmailThreadIndexClient(cfg),
-		LoginSession:          NewLoginSessionClient(cfg),
-		OAuthAuthorization:    NewOAuthAuthorizationClient(cfg),
-		OAuthClient:           NewOAuthClientClient(cfg),
-		OAuthConsent:          NewOAuthConsentClient(cfg),
-		OAuthSigningKey:       NewOAuthSigningKeyClient(cfg),
-		OAuthToken:            NewOAuthTokenClient(cfg),
-		OIDCProvider:          NewOIDCProviderClient(cfg),
-		OrgMembership:         NewOrgMembershipClient(cfg),
-		Organization:          NewOrganizationClient(cfg),
-		PendingLinkCode:       NewPendingLinkCodeClient(cfg),
-		PlatformMCPServer:     NewPlatformMCPServerClient(cfg),
-		PlatformNetworkPolicy: NewPlatformNetworkPolicyClient(cfg),
-		PlatformSecret:        NewPlatformSecretClient(cfg),
-		PlatformSetting:       NewPlatformSettingClient(cfg),
-		PlatformSkill:         NewPlatformSkillClient(cfg),
-		PlatformSkillFile:     NewPlatformSkillFileClient(cfg),
-		PlatformSlideTemplate: NewPlatformSlideTemplateClient(cfg),
-		SandboxLayer:          NewSandboxLayerClient(cfg),
-		SandboxTemplate:       NewSandboxTemplateClient(cfg),
-		ToolIndex:             NewToolIndexClient(cfg),
-		User:                  NewUserClient(cfg),
-		UserChannel:           NewUserChannelClient(cfg),
+		ctx:                       ctx,
+		config:                    cfg,
+		DeviceSession:             NewDeviceSessionClient(cfg),
+		EmailThreadIndex:          NewEmailThreadIndexClient(cfg),
+		LoginSession:              NewLoginSessionClient(cfg),
+		OAuthAuthorization:        NewOAuthAuthorizationClient(cfg),
+		OAuthClient:               NewOAuthClientClient(cfg),
+		OAuthConsent:              NewOAuthConsentClient(cfg),
+		OAuthSigningKey:           NewOAuthSigningKeyClient(cfg),
+		OAuthToken:                NewOAuthTokenClient(cfg),
+		OIDCProvider:              NewOIDCProviderClient(cfg),
+		OrgMembership:             NewOrgMembershipClient(cfg),
+		Organization:              NewOrganizationClient(cfg),
+		PendingLinkCode:           NewPendingLinkCodeClient(cfg),
+		PlatformMCPServer:         NewPlatformMCPServerClient(cfg),
+		PlatformNetworkPolicy:     NewPlatformNetworkPolicyClient(cfg),
+		PlatformPlugin:            NewPlatformPluginClient(cfg),
+		PlatformPluginMarketplace: NewPlatformPluginMarketplaceClient(cfg),
+		PlatformPluginOAuthClient: NewPlatformPluginOAuthClientClient(cfg),
+		PlatformPluginPackage:     NewPlatformPluginPackageClient(cfg),
+		PlatformSecret:            NewPlatformSecretClient(cfg),
+		PlatformSetting:           NewPlatformSettingClient(cfg),
+		PlatformSkill:             NewPlatformSkillClient(cfg),
+		PlatformSkillFile:         NewPlatformSkillFileClient(cfg),
+		PlatformSlideTemplate:     NewPlatformSlideTemplateClient(cfg),
+		SandboxLayer:              NewSandboxLayerClient(cfg),
+		SandboxTemplate:           NewSandboxTemplateClient(cfg),
+		ToolIndex:                 NewToolIndexClient(cfg),
+		User:                      NewUserClient(cfg),
+		UserChannel:               NewUserChannelClient(cfg),
 	}, nil
 }
 
@@ -263,32 +283,36 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 	cfg := c.config
 	cfg.driver = &txDriver{tx: tx, drv: c.driver}
 	return &Tx{
-		ctx:                   ctx,
-		config:                cfg,
-		DeviceSession:         NewDeviceSessionClient(cfg),
-		EmailThreadIndex:      NewEmailThreadIndexClient(cfg),
-		LoginSession:          NewLoginSessionClient(cfg),
-		OAuthAuthorization:    NewOAuthAuthorizationClient(cfg),
-		OAuthClient:           NewOAuthClientClient(cfg),
-		OAuthConsent:          NewOAuthConsentClient(cfg),
-		OAuthSigningKey:       NewOAuthSigningKeyClient(cfg),
-		OAuthToken:            NewOAuthTokenClient(cfg),
-		OIDCProvider:          NewOIDCProviderClient(cfg),
-		OrgMembership:         NewOrgMembershipClient(cfg),
-		Organization:          NewOrganizationClient(cfg),
-		PendingLinkCode:       NewPendingLinkCodeClient(cfg),
-		PlatformMCPServer:     NewPlatformMCPServerClient(cfg),
-		PlatformNetworkPolicy: NewPlatformNetworkPolicyClient(cfg),
-		PlatformSecret:        NewPlatformSecretClient(cfg),
-		PlatformSetting:       NewPlatformSettingClient(cfg),
-		PlatformSkill:         NewPlatformSkillClient(cfg),
-		PlatformSkillFile:     NewPlatformSkillFileClient(cfg),
-		PlatformSlideTemplate: NewPlatformSlideTemplateClient(cfg),
-		SandboxLayer:          NewSandboxLayerClient(cfg),
-		SandboxTemplate:       NewSandboxTemplateClient(cfg),
-		ToolIndex:             NewToolIndexClient(cfg),
-		User:                  NewUserClient(cfg),
-		UserChannel:           NewUserChannelClient(cfg),
+		ctx:                       ctx,
+		config:                    cfg,
+		DeviceSession:             NewDeviceSessionClient(cfg),
+		EmailThreadIndex:          NewEmailThreadIndexClient(cfg),
+		LoginSession:              NewLoginSessionClient(cfg),
+		OAuthAuthorization:        NewOAuthAuthorizationClient(cfg),
+		OAuthClient:               NewOAuthClientClient(cfg),
+		OAuthConsent:              NewOAuthConsentClient(cfg),
+		OAuthSigningKey:           NewOAuthSigningKeyClient(cfg),
+		OAuthToken:                NewOAuthTokenClient(cfg),
+		OIDCProvider:              NewOIDCProviderClient(cfg),
+		OrgMembership:             NewOrgMembershipClient(cfg),
+		Organization:              NewOrganizationClient(cfg),
+		PendingLinkCode:           NewPendingLinkCodeClient(cfg),
+		PlatformMCPServer:         NewPlatformMCPServerClient(cfg),
+		PlatformNetworkPolicy:     NewPlatformNetworkPolicyClient(cfg),
+		PlatformPlugin:            NewPlatformPluginClient(cfg),
+		PlatformPluginMarketplace: NewPlatformPluginMarketplaceClient(cfg),
+		PlatformPluginOAuthClient: NewPlatformPluginOAuthClientClient(cfg),
+		PlatformPluginPackage:     NewPlatformPluginPackageClient(cfg),
+		PlatformSecret:            NewPlatformSecretClient(cfg),
+		PlatformSetting:           NewPlatformSettingClient(cfg),
+		PlatformSkill:             NewPlatformSkillClient(cfg),
+		PlatformSkillFile:         NewPlatformSkillFileClient(cfg),
+		PlatformSlideTemplate:     NewPlatformSlideTemplateClient(cfg),
+		SandboxLayer:              NewSandboxLayerClient(cfg),
+		SandboxTemplate:           NewSandboxTemplateClient(cfg),
+		ToolIndex:                 NewToolIndexClient(cfg),
+		User:                      NewUserClient(cfg),
+		UserChannel:               NewUserChannelClient(cfg),
 	}, nil
 }
 
@@ -321,9 +345,11 @@ func (c *Client) Use(hooks ...Hook) {
 		c.DeviceSession, c.EmailThreadIndex, c.LoginSession, c.OAuthAuthorization,
 		c.OAuthClient, c.OAuthConsent, c.OAuthSigningKey, c.OAuthToken, c.OIDCProvider,
 		c.OrgMembership, c.Organization, c.PendingLinkCode, c.PlatformMCPServer,
-		c.PlatformNetworkPolicy, c.PlatformSecret, c.PlatformSetting, c.PlatformSkill,
-		c.PlatformSkillFile, c.PlatformSlideTemplate, c.SandboxLayer,
-		c.SandboxTemplate, c.ToolIndex, c.User, c.UserChannel,
+		c.PlatformNetworkPolicy, c.PlatformPlugin, c.PlatformPluginMarketplace,
+		c.PlatformPluginOAuthClient, c.PlatformPluginPackage, c.PlatformSecret,
+		c.PlatformSetting, c.PlatformSkill, c.PlatformSkillFile,
+		c.PlatformSlideTemplate, c.SandboxLayer, c.SandboxTemplate, c.ToolIndex,
+		c.User, c.UserChannel,
 	} {
 		n.Use(hooks...)
 	}
@@ -336,9 +362,11 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.DeviceSession, c.EmailThreadIndex, c.LoginSession, c.OAuthAuthorization,
 		c.OAuthClient, c.OAuthConsent, c.OAuthSigningKey, c.OAuthToken, c.OIDCProvider,
 		c.OrgMembership, c.Organization, c.PendingLinkCode, c.PlatformMCPServer,
-		c.PlatformNetworkPolicy, c.PlatformSecret, c.PlatformSetting, c.PlatformSkill,
-		c.PlatformSkillFile, c.PlatformSlideTemplate, c.SandboxLayer,
-		c.SandboxTemplate, c.ToolIndex, c.User, c.UserChannel,
+		c.PlatformNetworkPolicy, c.PlatformPlugin, c.PlatformPluginMarketplace,
+		c.PlatformPluginOAuthClient, c.PlatformPluginPackage, c.PlatformSecret,
+		c.PlatformSetting, c.PlatformSkill, c.PlatformSkillFile,
+		c.PlatformSlideTemplate, c.SandboxLayer, c.SandboxTemplate, c.ToolIndex,
+		c.User, c.UserChannel,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -375,6 +403,14 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.PlatformMCPServer.mutate(ctx, m)
 	case *PlatformNetworkPolicyMutation:
 		return c.PlatformNetworkPolicy.mutate(ctx, m)
+	case *PlatformPluginMutation:
+		return c.PlatformPlugin.mutate(ctx, m)
+	case *PlatformPluginMarketplaceMutation:
+		return c.PlatformPluginMarketplace.mutate(ctx, m)
+	case *PlatformPluginOAuthClientMutation:
+		return c.PlatformPluginOAuthClient.mutate(ctx, m)
+	case *PlatformPluginPackageMutation:
+		return c.PlatformPluginPackage.mutate(ctx, m)
 	case *PlatformSecretMutation:
 		return c.PlatformSecret.mutate(ctx, m)
 	case *PlatformSettingMutation:
@@ -2357,6 +2393,538 @@ func (c *PlatformNetworkPolicyClient) mutate(ctx context.Context, m *PlatformNet
 	}
 }
 
+// PlatformPluginClient is a client for the PlatformPlugin schema.
+type PlatformPluginClient struct {
+	config
+}
+
+// NewPlatformPluginClient returns a client for the PlatformPlugin from the given config.
+func NewPlatformPluginClient(c config) *PlatformPluginClient {
+	return &PlatformPluginClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `platformplugin.Hooks(f(g(h())))`.
+func (c *PlatformPluginClient) Use(hooks ...Hook) {
+	c.hooks.PlatformPlugin = append(c.hooks.PlatformPlugin, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `platformplugin.Intercept(f(g(h())))`.
+func (c *PlatformPluginClient) Intercept(interceptors ...Interceptor) {
+	c.inters.PlatformPlugin = append(c.inters.PlatformPlugin, interceptors...)
+}
+
+// Create returns a builder for creating a PlatformPlugin entity.
+func (c *PlatformPluginClient) Create() *PlatformPluginCreate {
+	mutation := newPlatformPluginMutation(c.config, OpCreate)
+	return &PlatformPluginCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of PlatformPlugin entities.
+func (c *PlatformPluginClient) CreateBulk(builders ...*PlatformPluginCreate) *PlatformPluginCreateBulk {
+	return &PlatformPluginCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *PlatformPluginClient) MapCreateBulk(slice any, setFunc func(*PlatformPluginCreate, int)) *PlatformPluginCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &PlatformPluginCreateBulk{err: fmt.Errorf("calling to PlatformPluginClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*PlatformPluginCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &PlatformPluginCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for PlatformPlugin.
+func (c *PlatformPluginClient) Update() *PlatformPluginUpdate {
+	mutation := newPlatformPluginMutation(c.config, OpUpdate)
+	return &PlatformPluginUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *PlatformPluginClient) UpdateOne(_m *PlatformPlugin) *PlatformPluginUpdateOne {
+	mutation := newPlatformPluginMutation(c.config, OpUpdateOne, withPlatformPlugin(_m))
+	return &PlatformPluginUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *PlatformPluginClient) UpdateOneID(id uuid.UUID) *PlatformPluginUpdateOne {
+	mutation := newPlatformPluginMutation(c.config, OpUpdateOne, withPlatformPluginID(id))
+	return &PlatformPluginUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for PlatformPlugin.
+func (c *PlatformPluginClient) Delete() *PlatformPluginDelete {
+	mutation := newPlatformPluginMutation(c.config, OpDelete)
+	return &PlatformPluginDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *PlatformPluginClient) DeleteOne(_m *PlatformPlugin) *PlatformPluginDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *PlatformPluginClient) DeleteOneID(id uuid.UUID) *PlatformPluginDeleteOne {
+	builder := c.Delete().Where(platformplugin.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &PlatformPluginDeleteOne{builder}
+}
+
+// Query returns a query builder for PlatformPlugin.
+func (c *PlatformPluginClient) Query() *PlatformPluginQuery {
+	return &PlatformPluginQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypePlatformPlugin},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a PlatformPlugin entity by its id.
+func (c *PlatformPluginClient) Get(ctx context.Context, id uuid.UUID) (*PlatformPlugin, error) {
+	return c.Query().Where(platformplugin.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *PlatformPluginClient) GetX(ctx context.Context, id uuid.UUID) *PlatformPlugin {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *PlatformPluginClient) Hooks() []Hook {
+	return c.hooks.PlatformPlugin
+}
+
+// Interceptors returns the client interceptors.
+func (c *PlatformPluginClient) Interceptors() []Interceptor {
+	return c.inters.PlatformPlugin
+}
+
+func (c *PlatformPluginClient) mutate(ctx context.Context, m *PlatformPluginMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&PlatformPluginCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&PlatformPluginUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&PlatformPluginUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&PlatformPluginDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("platform: unknown PlatformPlugin mutation op: %q", m.Op())
+	}
+}
+
+// PlatformPluginMarketplaceClient is a client for the PlatformPluginMarketplace schema.
+type PlatformPluginMarketplaceClient struct {
+	config
+}
+
+// NewPlatformPluginMarketplaceClient returns a client for the PlatformPluginMarketplace from the given config.
+func NewPlatformPluginMarketplaceClient(c config) *PlatformPluginMarketplaceClient {
+	return &PlatformPluginMarketplaceClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `platformpluginmarketplace.Hooks(f(g(h())))`.
+func (c *PlatformPluginMarketplaceClient) Use(hooks ...Hook) {
+	c.hooks.PlatformPluginMarketplace = append(c.hooks.PlatformPluginMarketplace, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `platformpluginmarketplace.Intercept(f(g(h())))`.
+func (c *PlatformPluginMarketplaceClient) Intercept(interceptors ...Interceptor) {
+	c.inters.PlatformPluginMarketplace = append(c.inters.PlatformPluginMarketplace, interceptors...)
+}
+
+// Create returns a builder for creating a PlatformPluginMarketplace entity.
+func (c *PlatformPluginMarketplaceClient) Create() *PlatformPluginMarketplaceCreate {
+	mutation := newPlatformPluginMarketplaceMutation(c.config, OpCreate)
+	return &PlatformPluginMarketplaceCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of PlatformPluginMarketplace entities.
+func (c *PlatformPluginMarketplaceClient) CreateBulk(builders ...*PlatformPluginMarketplaceCreate) *PlatformPluginMarketplaceCreateBulk {
+	return &PlatformPluginMarketplaceCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *PlatformPluginMarketplaceClient) MapCreateBulk(slice any, setFunc func(*PlatformPluginMarketplaceCreate, int)) *PlatformPluginMarketplaceCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &PlatformPluginMarketplaceCreateBulk{err: fmt.Errorf("calling to PlatformPluginMarketplaceClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*PlatformPluginMarketplaceCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &PlatformPluginMarketplaceCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for PlatformPluginMarketplace.
+func (c *PlatformPluginMarketplaceClient) Update() *PlatformPluginMarketplaceUpdate {
+	mutation := newPlatformPluginMarketplaceMutation(c.config, OpUpdate)
+	return &PlatformPluginMarketplaceUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *PlatformPluginMarketplaceClient) UpdateOne(_m *PlatformPluginMarketplace) *PlatformPluginMarketplaceUpdateOne {
+	mutation := newPlatformPluginMarketplaceMutation(c.config, OpUpdateOne, withPlatformPluginMarketplace(_m))
+	return &PlatformPluginMarketplaceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *PlatformPluginMarketplaceClient) UpdateOneID(id uuid.UUID) *PlatformPluginMarketplaceUpdateOne {
+	mutation := newPlatformPluginMarketplaceMutation(c.config, OpUpdateOne, withPlatformPluginMarketplaceID(id))
+	return &PlatformPluginMarketplaceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for PlatformPluginMarketplace.
+func (c *PlatformPluginMarketplaceClient) Delete() *PlatformPluginMarketplaceDelete {
+	mutation := newPlatformPluginMarketplaceMutation(c.config, OpDelete)
+	return &PlatformPluginMarketplaceDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *PlatformPluginMarketplaceClient) DeleteOne(_m *PlatformPluginMarketplace) *PlatformPluginMarketplaceDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *PlatformPluginMarketplaceClient) DeleteOneID(id uuid.UUID) *PlatformPluginMarketplaceDeleteOne {
+	builder := c.Delete().Where(platformpluginmarketplace.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &PlatformPluginMarketplaceDeleteOne{builder}
+}
+
+// Query returns a query builder for PlatformPluginMarketplace.
+func (c *PlatformPluginMarketplaceClient) Query() *PlatformPluginMarketplaceQuery {
+	return &PlatformPluginMarketplaceQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypePlatformPluginMarketplace},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a PlatformPluginMarketplace entity by its id.
+func (c *PlatformPluginMarketplaceClient) Get(ctx context.Context, id uuid.UUID) (*PlatformPluginMarketplace, error) {
+	return c.Query().Where(platformpluginmarketplace.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *PlatformPluginMarketplaceClient) GetX(ctx context.Context, id uuid.UUID) *PlatformPluginMarketplace {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *PlatformPluginMarketplaceClient) Hooks() []Hook {
+	return c.hooks.PlatformPluginMarketplace
+}
+
+// Interceptors returns the client interceptors.
+func (c *PlatformPluginMarketplaceClient) Interceptors() []Interceptor {
+	return c.inters.PlatformPluginMarketplace
+}
+
+func (c *PlatformPluginMarketplaceClient) mutate(ctx context.Context, m *PlatformPluginMarketplaceMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&PlatformPluginMarketplaceCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&PlatformPluginMarketplaceUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&PlatformPluginMarketplaceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&PlatformPluginMarketplaceDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("platform: unknown PlatformPluginMarketplace mutation op: %q", m.Op())
+	}
+}
+
+// PlatformPluginOAuthClientClient is a client for the PlatformPluginOAuthClient schema.
+type PlatformPluginOAuthClientClient struct {
+	config
+}
+
+// NewPlatformPluginOAuthClientClient returns a client for the PlatformPluginOAuthClient from the given config.
+func NewPlatformPluginOAuthClientClient(c config) *PlatformPluginOAuthClientClient {
+	return &PlatformPluginOAuthClientClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `platformpluginoauthclient.Hooks(f(g(h())))`.
+func (c *PlatformPluginOAuthClientClient) Use(hooks ...Hook) {
+	c.hooks.PlatformPluginOAuthClient = append(c.hooks.PlatformPluginOAuthClient, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `platformpluginoauthclient.Intercept(f(g(h())))`.
+func (c *PlatformPluginOAuthClientClient) Intercept(interceptors ...Interceptor) {
+	c.inters.PlatformPluginOAuthClient = append(c.inters.PlatformPluginOAuthClient, interceptors...)
+}
+
+// Create returns a builder for creating a PlatformPluginOAuthClient entity.
+func (c *PlatformPluginOAuthClientClient) Create() *PlatformPluginOAuthClientCreate {
+	mutation := newPlatformPluginOAuthClientMutation(c.config, OpCreate)
+	return &PlatformPluginOAuthClientCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of PlatformPluginOAuthClient entities.
+func (c *PlatformPluginOAuthClientClient) CreateBulk(builders ...*PlatformPluginOAuthClientCreate) *PlatformPluginOAuthClientCreateBulk {
+	return &PlatformPluginOAuthClientCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *PlatformPluginOAuthClientClient) MapCreateBulk(slice any, setFunc func(*PlatformPluginOAuthClientCreate, int)) *PlatformPluginOAuthClientCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &PlatformPluginOAuthClientCreateBulk{err: fmt.Errorf("calling to PlatformPluginOAuthClientClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*PlatformPluginOAuthClientCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &PlatformPluginOAuthClientCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for PlatformPluginOAuthClient.
+func (c *PlatformPluginOAuthClientClient) Update() *PlatformPluginOAuthClientUpdate {
+	mutation := newPlatformPluginOAuthClientMutation(c.config, OpUpdate)
+	return &PlatformPluginOAuthClientUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *PlatformPluginOAuthClientClient) UpdateOne(_m *PlatformPluginOAuthClient) *PlatformPluginOAuthClientUpdateOne {
+	mutation := newPlatformPluginOAuthClientMutation(c.config, OpUpdateOne, withPlatformPluginOAuthClient(_m))
+	return &PlatformPluginOAuthClientUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *PlatformPluginOAuthClientClient) UpdateOneID(id uuid.UUID) *PlatformPluginOAuthClientUpdateOne {
+	mutation := newPlatformPluginOAuthClientMutation(c.config, OpUpdateOne, withPlatformPluginOAuthClientID(id))
+	return &PlatformPluginOAuthClientUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for PlatformPluginOAuthClient.
+func (c *PlatformPluginOAuthClientClient) Delete() *PlatformPluginOAuthClientDelete {
+	mutation := newPlatformPluginOAuthClientMutation(c.config, OpDelete)
+	return &PlatformPluginOAuthClientDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *PlatformPluginOAuthClientClient) DeleteOne(_m *PlatformPluginOAuthClient) *PlatformPluginOAuthClientDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *PlatformPluginOAuthClientClient) DeleteOneID(id uuid.UUID) *PlatformPluginOAuthClientDeleteOne {
+	builder := c.Delete().Where(platformpluginoauthclient.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &PlatformPluginOAuthClientDeleteOne{builder}
+}
+
+// Query returns a query builder for PlatformPluginOAuthClient.
+func (c *PlatformPluginOAuthClientClient) Query() *PlatformPluginOAuthClientQuery {
+	return &PlatformPluginOAuthClientQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypePlatformPluginOAuthClient},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a PlatformPluginOAuthClient entity by its id.
+func (c *PlatformPluginOAuthClientClient) Get(ctx context.Context, id uuid.UUID) (*PlatformPluginOAuthClient, error) {
+	return c.Query().Where(platformpluginoauthclient.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *PlatformPluginOAuthClientClient) GetX(ctx context.Context, id uuid.UUID) *PlatformPluginOAuthClient {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *PlatformPluginOAuthClientClient) Hooks() []Hook {
+	return c.hooks.PlatformPluginOAuthClient
+}
+
+// Interceptors returns the client interceptors.
+func (c *PlatformPluginOAuthClientClient) Interceptors() []Interceptor {
+	return c.inters.PlatformPluginOAuthClient
+}
+
+func (c *PlatformPluginOAuthClientClient) mutate(ctx context.Context, m *PlatformPluginOAuthClientMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&PlatformPluginOAuthClientCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&PlatformPluginOAuthClientUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&PlatformPluginOAuthClientUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&PlatformPluginOAuthClientDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("platform: unknown PlatformPluginOAuthClient mutation op: %q", m.Op())
+	}
+}
+
+// PlatformPluginPackageClient is a client for the PlatformPluginPackage schema.
+type PlatformPluginPackageClient struct {
+	config
+}
+
+// NewPlatformPluginPackageClient returns a client for the PlatformPluginPackage from the given config.
+func NewPlatformPluginPackageClient(c config) *PlatformPluginPackageClient {
+	return &PlatformPluginPackageClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `platformpluginpackage.Hooks(f(g(h())))`.
+func (c *PlatformPluginPackageClient) Use(hooks ...Hook) {
+	c.hooks.PlatformPluginPackage = append(c.hooks.PlatformPluginPackage, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `platformpluginpackage.Intercept(f(g(h())))`.
+func (c *PlatformPluginPackageClient) Intercept(interceptors ...Interceptor) {
+	c.inters.PlatformPluginPackage = append(c.inters.PlatformPluginPackage, interceptors...)
+}
+
+// Create returns a builder for creating a PlatformPluginPackage entity.
+func (c *PlatformPluginPackageClient) Create() *PlatformPluginPackageCreate {
+	mutation := newPlatformPluginPackageMutation(c.config, OpCreate)
+	return &PlatformPluginPackageCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of PlatformPluginPackage entities.
+func (c *PlatformPluginPackageClient) CreateBulk(builders ...*PlatformPluginPackageCreate) *PlatformPluginPackageCreateBulk {
+	return &PlatformPluginPackageCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *PlatformPluginPackageClient) MapCreateBulk(slice any, setFunc func(*PlatformPluginPackageCreate, int)) *PlatformPluginPackageCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &PlatformPluginPackageCreateBulk{err: fmt.Errorf("calling to PlatformPluginPackageClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*PlatformPluginPackageCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &PlatformPluginPackageCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for PlatformPluginPackage.
+func (c *PlatformPluginPackageClient) Update() *PlatformPluginPackageUpdate {
+	mutation := newPlatformPluginPackageMutation(c.config, OpUpdate)
+	return &PlatformPluginPackageUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *PlatformPluginPackageClient) UpdateOne(_m *PlatformPluginPackage) *PlatformPluginPackageUpdateOne {
+	mutation := newPlatformPluginPackageMutation(c.config, OpUpdateOne, withPlatformPluginPackage(_m))
+	return &PlatformPluginPackageUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *PlatformPluginPackageClient) UpdateOneID(id uuid.UUID) *PlatformPluginPackageUpdateOne {
+	mutation := newPlatformPluginPackageMutation(c.config, OpUpdateOne, withPlatformPluginPackageID(id))
+	return &PlatformPluginPackageUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for PlatformPluginPackage.
+func (c *PlatformPluginPackageClient) Delete() *PlatformPluginPackageDelete {
+	mutation := newPlatformPluginPackageMutation(c.config, OpDelete)
+	return &PlatformPluginPackageDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *PlatformPluginPackageClient) DeleteOne(_m *PlatformPluginPackage) *PlatformPluginPackageDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *PlatformPluginPackageClient) DeleteOneID(id uuid.UUID) *PlatformPluginPackageDeleteOne {
+	builder := c.Delete().Where(platformpluginpackage.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &PlatformPluginPackageDeleteOne{builder}
+}
+
+// Query returns a query builder for PlatformPluginPackage.
+func (c *PlatformPluginPackageClient) Query() *PlatformPluginPackageQuery {
+	return &PlatformPluginPackageQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypePlatformPluginPackage},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a PlatformPluginPackage entity by its id.
+func (c *PlatformPluginPackageClient) Get(ctx context.Context, id uuid.UUID) (*PlatformPluginPackage, error) {
+	return c.Query().Where(platformpluginpackage.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *PlatformPluginPackageClient) GetX(ctx context.Context, id uuid.UUID) *PlatformPluginPackage {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *PlatformPluginPackageClient) Hooks() []Hook {
+	return c.hooks.PlatformPluginPackage
+}
+
+// Interceptors returns the client interceptors.
+func (c *PlatformPluginPackageClient) Interceptors() []Interceptor {
+	return c.inters.PlatformPluginPackage
+}
+
+func (c *PlatformPluginPackageClient) mutate(ctx context.Context, m *PlatformPluginPackageMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&PlatformPluginPackageCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&PlatformPluginPackageUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&PlatformPluginPackageUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&PlatformPluginPackageDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("platform: unknown PlatformPluginPackage mutation op: %q", m.Op())
+	}
+}
+
 // PlatformSecretClient is a client for the PlatformSecret schema.
 type PlatformSecretClient struct {
 	config
@@ -3869,16 +4437,18 @@ type (
 		DeviceSession, EmailThreadIndex, LoginSession, OAuthAuthorization, OAuthClient,
 		OAuthConsent, OAuthSigningKey, OAuthToken, OIDCProvider, OrgMembership,
 		Organization, PendingLinkCode, PlatformMCPServer, PlatformNetworkPolicy,
-		PlatformSecret, PlatformSetting, PlatformSkill, PlatformSkillFile,
-		PlatformSlideTemplate, SandboxLayer, SandboxTemplate, ToolIndex, User,
-		UserChannel []ent.Hook
+		PlatformPlugin, PlatformPluginMarketplace, PlatformPluginOAuthClient,
+		PlatformPluginPackage, PlatformSecret, PlatformSetting, PlatformSkill,
+		PlatformSkillFile, PlatformSlideTemplate, SandboxLayer, SandboxTemplate,
+		ToolIndex, User, UserChannel []ent.Hook
 	}
 	inters struct {
 		DeviceSession, EmailThreadIndex, LoginSession, OAuthAuthorization, OAuthClient,
 		OAuthConsent, OAuthSigningKey, OAuthToken, OIDCProvider, OrgMembership,
 		Organization, PendingLinkCode, PlatformMCPServer, PlatformNetworkPolicy,
-		PlatformSecret, PlatformSetting, PlatformSkill, PlatformSkillFile,
-		PlatformSlideTemplate, SandboxLayer, SandboxTemplate, ToolIndex, User,
-		UserChannel []ent.Interceptor
+		PlatformPlugin, PlatformPluginMarketplace, PlatformPluginOAuthClient,
+		PlatformPluginPackage, PlatformSecret, PlatformSetting, PlatformSkill,
+		PlatformSkillFile, PlatformSlideTemplate, SandboxLayer, SandboxTemplate,
+		ToolIndex, User, UserChannel []ent.Interceptor
 	}
 )

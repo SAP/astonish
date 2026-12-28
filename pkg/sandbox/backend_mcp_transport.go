@@ -28,6 +28,9 @@ type BackendMCPTransport struct {
 	sessionID string
 	command   []string
 	env       map[string]string
+	// bundle, when set, is materialised before the process starts and
+	// provides PLUGIN_ROOT/PLUGIN_DATA and the working directory.
+	bundle *config.PluginBundle
 
 	// Stderr captures the MCP server's stderr output for diagnostics.
 	Stderr *bytes.Buffer
@@ -62,6 +65,7 @@ func NewBackendMCPTransport(backend Backend, sessionID string, cfg config.MCPSer
 		sessionID:         sessionID,
 		command:           cmd,
 		env:               env,
+		bundle:            cfg.Bundle,
 		Stderr:            &stderr,
 		StdoutDiagnostics: &stdoutDiagnostics,
 	}, &stderr
@@ -107,6 +111,27 @@ func (t *BackendMCPTransport) Connect(ctx context.Context) (mcp.Connection, erro
 		env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin"
 	}
 
+	// Plugin stdio servers: push and unpack the package first, then expose
+	// its location. PLUGIN_ROOT/PLUGIN_DATA are set last so the plugin's own
+	// env cannot redirect them.
+	workDir := ""
+	if b := t.bundle; b != nil {
+		if err := MaterializePluginBundle(streamCtx, t.backend, t.sessionID, b); err != nil {
+			cancel()
+			t.closed.Store(true)
+			return nil, fmt.Errorf("failed to prepare plugin bundle for MCP server in session %q: %w", t.sessionID, err)
+		}
+		root, _ := PluginBundleRoot(b.Digest)
+		env["PLUGIN_ROOT"] = root
+		if b.DataDir != "" {
+			env["PLUGIN_DATA"] = b.DataDir
+		}
+		workDir = b.Cwd
+		if workDir == "" {
+			workDir = root
+		}
+	}
+
 	// Resolve npx/uvx commands to direct binary paths when the binary is
 	// already installed in the sandbox. This avoids network round-trips to
 	// package registries (npm, PyPI) that may be blocked or slow through
@@ -139,6 +164,7 @@ func (t *BackendMCPTransport) Connect(ctx context.Context) (mcp.Connection, erro
 	}
 	stream, err := t.backend.ExecStreaming(streamCtx, t.sessionID, ExecStreamSpec{
 		Command:        execCmd,
+		WorkDir:        workDir,
 		Env:            env,
 		SeparateStderr: t.Stderr, // Keep stderr separate from JSON-RPC stdout
 	})

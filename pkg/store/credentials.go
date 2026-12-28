@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // InternalCredentialPrefix marks daemon-only credentials (e.g. the Code Cloud
@@ -98,12 +99,21 @@ func ResolveCredentialHeader(name string, cred *Credential, oauthFetcher OAuthTo
 		return "Authorization", "Bearer " + token, nil
 
 	case CredOAuthAuthCode:
-		if cred.AccessToken != "" {
+		// Use the stored access token while it is comfortably valid (or has
+		// no known expiry); otherwise refresh through the fetcher when one
+		// is available.
+		if cred.AccessToken != "" && (oauthFetcher == nil || authCodeTokenFresh(cred.TokenExpiry, time.Now())) {
 			return "Authorization", "Bearer " + cred.AccessToken, nil
 		}
 		if oauthFetcher != nil {
 			token, err := oauthFetcher(cred)
 			if err != nil {
+				if cred.AccessToken != "" {
+					// Refresh unavailable (e.g. a sandbox-side copy without a
+					// refresh path): fall back to the stored token so the
+					// upstream server reports the authoritative error.
+					return "Authorization", "Bearer " + cred.AccessToken, nil
+				}
 				return "", "", fmt.Errorf("credential %q OAuth: %w", name, err)
 			}
 			return "Authorization", "Bearer " + token, nil
@@ -129,6 +139,24 @@ func ResolveCredentialHeader(name string, cred *Credential, oauthFetcher OAuthTo
 	default:
 		return "", "", fmt.Errorf("credential %q: unsupported type %q", name, cred.Type)
 	}
+}
+
+// AuthCodeRefreshSkew is how close to expiry a stored authorization-code
+// access token may be before ResolveCredentialHeader refreshes it.
+const AuthCodeRefreshSkew = 60 * time.Second
+
+// authCodeTokenFresh reports whether an access token with the given RFC3339
+// expiry can still be used at now. An empty or unparseable expiry is treated
+// as "no known expiry" (fresh).
+func authCodeTokenFresh(expiry string, now time.Time) bool {
+	if strings.TrimSpace(expiry) == "" {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, expiry)
+	if err != nil || t.IsZero() {
+		return true
+	}
+	return t.After(now.Add(AuthCodeRefreshSkew))
 }
 
 // CredentialStore manages encrypted credentials and secrets.

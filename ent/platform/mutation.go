@@ -25,6 +25,10 @@ import (
 	"github.com/SAP/astonish/ent/platform/pendinglinkcode"
 	"github.com/SAP/astonish/ent/platform/platformmcpserver"
 	"github.com/SAP/astonish/ent/platform/platformnetworkpolicy"
+	"github.com/SAP/astonish/ent/platform/platformplugin"
+	"github.com/SAP/astonish/ent/platform/platformpluginmarketplace"
+	"github.com/SAP/astonish/ent/platform/platformpluginoauthclient"
+	"github.com/SAP/astonish/ent/platform/platformpluginpackage"
 	"github.com/SAP/astonish/ent/platform/platformsecret"
 	"github.com/SAP/astonish/ent/platform/platformsetting"
 	"github.com/SAP/astonish/ent/platform/platformskill"
@@ -49,30 +53,34 @@ const (
 	OpUpdateOne = ent.OpUpdateOne
 
 	// Node types.
-	TypeDeviceSession         = "DeviceSession"
-	TypeEmailThreadIndex      = "EmailThreadIndex"
-	TypeLoginSession          = "LoginSession"
-	TypeOAuthAuthorization    = "OAuthAuthorization"
-	TypeOAuthClient           = "OAuthClient"
-	TypeOAuthConsent          = "OAuthConsent"
-	TypeOAuthSigningKey       = "OAuthSigningKey"
-	TypeOAuthToken            = "OAuthToken"
-	TypeOIDCProvider          = "OIDCProvider"
-	TypeOrgMembership         = "OrgMembership"
-	TypeOrganization          = "Organization"
-	TypePendingLinkCode       = "PendingLinkCode"
-	TypePlatformMCPServer     = "PlatformMCPServer"
-	TypePlatformNetworkPolicy = "PlatformNetworkPolicy"
-	TypePlatformSecret        = "PlatformSecret"
-	TypePlatformSetting       = "PlatformSetting"
-	TypePlatformSkill         = "PlatformSkill"
-	TypePlatformSkillFile     = "PlatformSkillFile"
-	TypePlatformSlideTemplate = "PlatformSlideTemplate"
-	TypeSandboxLayer          = "SandboxLayer"
-	TypeSandboxTemplate       = "SandboxTemplate"
-	TypeToolIndex             = "ToolIndex"
-	TypeUser                  = "User"
-	TypeUserChannel           = "UserChannel"
+	TypeDeviceSession             = "DeviceSession"
+	TypeEmailThreadIndex          = "EmailThreadIndex"
+	TypeLoginSession              = "LoginSession"
+	TypeOAuthAuthorization        = "OAuthAuthorization"
+	TypeOAuthClient               = "OAuthClient"
+	TypeOAuthConsent              = "OAuthConsent"
+	TypeOAuthSigningKey           = "OAuthSigningKey"
+	TypeOAuthToken                = "OAuthToken"
+	TypeOIDCProvider              = "OIDCProvider"
+	TypeOrgMembership             = "OrgMembership"
+	TypeOrganization              = "Organization"
+	TypePendingLinkCode           = "PendingLinkCode"
+	TypePlatformMCPServer         = "PlatformMCPServer"
+	TypePlatformNetworkPolicy     = "PlatformNetworkPolicy"
+	TypePlatformPlugin            = "PlatformPlugin"
+	TypePlatformPluginMarketplace = "PlatformPluginMarketplace"
+	TypePlatformPluginOAuthClient = "PlatformPluginOAuthClient"
+	TypePlatformPluginPackage     = "PlatformPluginPackage"
+	TypePlatformSecret            = "PlatformSecret"
+	TypePlatformSetting           = "PlatformSetting"
+	TypePlatformSkill             = "PlatformSkill"
+	TypePlatformSkillFile         = "PlatformSkillFile"
+	TypePlatformSlideTemplate     = "PlatformSlideTemplate"
+	TypeSandboxLayer              = "SandboxLayer"
+	TypeSandboxTemplate           = "SandboxTemplate"
+	TypeToolIndex                 = "ToolIndex"
+	TypeUser                      = "User"
+	TypeUserChannel               = "UserChannel"
 )
 
 // DeviceSessionMutation represents an operation that mutates the DeviceSession nodes in the graph.
@@ -11527,6 +11535,4065 @@ func (m *PlatformNetworkPolicyMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *PlatformNetworkPolicyMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown PlatformNetworkPolicy edge %s", name)
+}
+
+// PlatformPluginMutation represents an operation that mutates the PlatformPlugin nodes in the graph.
+type PlatformPluginMutation struct {
+	config
+	op                       Op
+	typ                      string
+	id                       *uuid.UUID
+	plugin_key               *string
+	marketplace              *string
+	name                     *string
+	version                  *string
+	digest                   *string
+	pending_digest           *string
+	pending_reason           *string
+	exec_fingerprint         *string
+	pending_exec_fingerprint *string
+	status                   *string
+	status_error             *string
+	availability             *string
+	metadata                 *map[string]interface{}
+	cached_tools             *map[string]interface{}
+	updated_by               *string
+	created_at               *time.Time
+	updated_at               *time.Time
+	clearedFields            map[string]struct{}
+	done                     bool
+	oldValue                 func(context.Context) (*PlatformPlugin, error)
+	predicates               []predicate.PlatformPlugin
+}
+
+var _ ent.Mutation = (*PlatformPluginMutation)(nil)
+
+// platformpluginOption allows management of the mutation configuration using functional options.
+type platformpluginOption func(*PlatformPluginMutation)
+
+// newPlatformPluginMutation creates new mutation for the PlatformPlugin entity.
+func newPlatformPluginMutation(c config, op Op, opts ...platformpluginOption) *PlatformPluginMutation {
+	m := &PlatformPluginMutation{
+		config:        c,
+		op:            op,
+		typ:           TypePlatformPlugin,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withPlatformPluginID sets the ID field of the mutation.
+func withPlatformPluginID(id uuid.UUID) platformpluginOption {
+	return func(m *PlatformPluginMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *PlatformPlugin
+		)
+		m.oldValue = func(ctx context.Context) (*PlatformPlugin, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().PlatformPlugin.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withPlatformPlugin sets the old PlatformPlugin of the mutation.
+func withPlatformPlugin(node *PlatformPlugin) platformpluginOption {
+	return func(m *PlatformPluginMutation) {
+		m.oldValue = func(context.Context) (*PlatformPlugin, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m PlatformPluginMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m PlatformPluginMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("platform: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of PlatformPlugin entities.
+func (m *PlatformPluginMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *PlatformPluginMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *PlatformPluginMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().PlatformPlugin.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetPluginKey sets the "plugin_key" field.
+func (m *PlatformPluginMutation) SetPluginKey(s string) {
+	m.plugin_key = &s
+}
+
+// PluginKey returns the value of the "plugin_key" field in the mutation.
+func (m *PlatformPluginMutation) PluginKey() (r string, exists bool) {
+	v := m.plugin_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPluginKey returns the old "plugin_key" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldPluginKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPluginKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPluginKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPluginKey: %w", err)
+	}
+	return oldValue.PluginKey, nil
+}
+
+// ResetPluginKey resets all changes to the "plugin_key" field.
+func (m *PlatformPluginMutation) ResetPluginKey() {
+	m.plugin_key = nil
+}
+
+// SetMarketplace sets the "marketplace" field.
+func (m *PlatformPluginMutation) SetMarketplace(s string) {
+	m.marketplace = &s
+}
+
+// Marketplace returns the value of the "marketplace" field in the mutation.
+func (m *PlatformPluginMutation) Marketplace() (r string, exists bool) {
+	v := m.marketplace
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMarketplace returns the old "marketplace" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldMarketplace(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMarketplace is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMarketplace requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMarketplace: %w", err)
+	}
+	return oldValue.Marketplace, nil
+}
+
+// ResetMarketplace resets all changes to the "marketplace" field.
+func (m *PlatformPluginMutation) ResetMarketplace() {
+	m.marketplace = nil
+}
+
+// SetName sets the "name" field.
+func (m *PlatformPluginMutation) SetName(s string) {
+	m.name = &s
+}
+
+// Name returns the value of the "name" field in the mutation.
+func (m *PlatformPluginMutation) Name() (r string, exists bool) {
+	v := m.name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldName returns the old "name" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldName: %w", err)
+	}
+	return oldValue.Name, nil
+}
+
+// ResetName resets all changes to the "name" field.
+func (m *PlatformPluginMutation) ResetName() {
+	m.name = nil
+}
+
+// SetVersion sets the "version" field.
+func (m *PlatformPluginMutation) SetVersion(s string) {
+	m.version = &s
+}
+
+// Version returns the value of the "version" field in the mutation.
+func (m *PlatformPluginMutation) Version() (r string, exists bool) {
+	v := m.version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersion returns the old "version" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// ResetVersion resets all changes to the "version" field.
+func (m *PlatformPluginMutation) ResetVersion() {
+	m.version = nil
+}
+
+// SetDigest sets the "digest" field.
+func (m *PlatformPluginMutation) SetDigest(s string) {
+	m.digest = &s
+}
+
+// Digest returns the value of the "digest" field in the mutation.
+func (m *PlatformPluginMutation) Digest() (r string, exists bool) {
+	v := m.digest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDigest returns the old "digest" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldDigest(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDigest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDigest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDigest: %w", err)
+	}
+	return oldValue.Digest, nil
+}
+
+// ResetDigest resets all changes to the "digest" field.
+func (m *PlatformPluginMutation) ResetDigest() {
+	m.digest = nil
+}
+
+// SetPendingDigest sets the "pending_digest" field.
+func (m *PlatformPluginMutation) SetPendingDigest(s string) {
+	m.pending_digest = &s
+}
+
+// PendingDigest returns the value of the "pending_digest" field in the mutation.
+func (m *PlatformPluginMutation) PendingDigest() (r string, exists bool) {
+	v := m.pending_digest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPendingDigest returns the old "pending_digest" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldPendingDigest(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPendingDigest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPendingDigest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPendingDigest: %w", err)
+	}
+	return oldValue.PendingDigest, nil
+}
+
+// ResetPendingDigest resets all changes to the "pending_digest" field.
+func (m *PlatformPluginMutation) ResetPendingDigest() {
+	m.pending_digest = nil
+}
+
+// SetPendingReason sets the "pending_reason" field.
+func (m *PlatformPluginMutation) SetPendingReason(s string) {
+	m.pending_reason = &s
+}
+
+// PendingReason returns the value of the "pending_reason" field in the mutation.
+func (m *PlatformPluginMutation) PendingReason() (r string, exists bool) {
+	v := m.pending_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPendingReason returns the old "pending_reason" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldPendingReason(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPendingReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPendingReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPendingReason: %w", err)
+	}
+	return oldValue.PendingReason, nil
+}
+
+// ResetPendingReason resets all changes to the "pending_reason" field.
+func (m *PlatformPluginMutation) ResetPendingReason() {
+	m.pending_reason = nil
+}
+
+// SetExecFingerprint sets the "exec_fingerprint" field.
+func (m *PlatformPluginMutation) SetExecFingerprint(s string) {
+	m.exec_fingerprint = &s
+}
+
+// ExecFingerprint returns the value of the "exec_fingerprint" field in the mutation.
+func (m *PlatformPluginMutation) ExecFingerprint() (r string, exists bool) {
+	v := m.exec_fingerprint
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExecFingerprint returns the old "exec_fingerprint" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldExecFingerprint(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExecFingerprint is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExecFingerprint requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExecFingerprint: %w", err)
+	}
+	return oldValue.ExecFingerprint, nil
+}
+
+// ResetExecFingerprint resets all changes to the "exec_fingerprint" field.
+func (m *PlatformPluginMutation) ResetExecFingerprint() {
+	m.exec_fingerprint = nil
+}
+
+// SetPendingExecFingerprint sets the "pending_exec_fingerprint" field.
+func (m *PlatformPluginMutation) SetPendingExecFingerprint(s string) {
+	m.pending_exec_fingerprint = &s
+}
+
+// PendingExecFingerprint returns the value of the "pending_exec_fingerprint" field in the mutation.
+func (m *PlatformPluginMutation) PendingExecFingerprint() (r string, exists bool) {
+	v := m.pending_exec_fingerprint
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPendingExecFingerprint returns the old "pending_exec_fingerprint" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldPendingExecFingerprint(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPendingExecFingerprint is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPendingExecFingerprint requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPendingExecFingerprint: %w", err)
+	}
+	return oldValue.PendingExecFingerprint, nil
+}
+
+// ResetPendingExecFingerprint resets all changes to the "pending_exec_fingerprint" field.
+func (m *PlatformPluginMutation) ResetPendingExecFingerprint() {
+	m.pending_exec_fingerprint = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *PlatformPluginMutation) SetStatus(s string) {
+	m.status = &s
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *PlatformPluginMutation) Status() (r string, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldStatus(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *PlatformPluginMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetStatusError sets the "status_error" field.
+func (m *PlatformPluginMutation) SetStatusError(s string) {
+	m.status_error = &s
+}
+
+// StatusError returns the value of the "status_error" field in the mutation.
+func (m *PlatformPluginMutation) StatusError() (r string, exists bool) {
+	v := m.status_error
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatusError returns the old "status_error" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldStatusError(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatusError is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatusError requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatusError: %w", err)
+	}
+	return oldValue.StatusError, nil
+}
+
+// ResetStatusError resets all changes to the "status_error" field.
+func (m *PlatformPluginMutation) ResetStatusError() {
+	m.status_error = nil
+}
+
+// SetAvailability sets the "availability" field.
+func (m *PlatformPluginMutation) SetAvailability(s string) {
+	m.availability = &s
+}
+
+// Availability returns the value of the "availability" field in the mutation.
+func (m *PlatformPluginMutation) Availability() (r string, exists bool) {
+	v := m.availability
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAvailability returns the old "availability" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldAvailability(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAvailability is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAvailability requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAvailability: %w", err)
+	}
+	return oldValue.Availability, nil
+}
+
+// ResetAvailability resets all changes to the "availability" field.
+func (m *PlatformPluginMutation) ResetAvailability() {
+	m.availability = nil
+}
+
+// SetMetadata sets the "metadata" field.
+func (m *PlatformPluginMutation) SetMetadata(value map[string]interface{}) {
+	m.metadata = &value
+}
+
+// Metadata returns the value of the "metadata" field in the mutation.
+func (m *PlatformPluginMutation) Metadata() (r map[string]interface{}, exists bool) {
+	v := m.metadata
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMetadata returns the old "metadata" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldMetadata(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMetadata is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMetadata requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMetadata: %w", err)
+	}
+	return oldValue.Metadata, nil
+}
+
+// ClearMetadata clears the value of the "metadata" field.
+func (m *PlatformPluginMutation) ClearMetadata() {
+	m.metadata = nil
+	m.clearedFields[platformplugin.FieldMetadata] = struct{}{}
+}
+
+// MetadataCleared returns if the "metadata" field was cleared in this mutation.
+func (m *PlatformPluginMutation) MetadataCleared() bool {
+	_, ok := m.clearedFields[platformplugin.FieldMetadata]
+	return ok
+}
+
+// ResetMetadata resets all changes to the "metadata" field.
+func (m *PlatformPluginMutation) ResetMetadata() {
+	m.metadata = nil
+	delete(m.clearedFields, platformplugin.FieldMetadata)
+}
+
+// SetCachedTools sets the "cached_tools" field.
+func (m *PlatformPluginMutation) SetCachedTools(value map[string]interface{}) {
+	m.cached_tools = &value
+}
+
+// CachedTools returns the value of the "cached_tools" field in the mutation.
+func (m *PlatformPluginMutation) CachedTools() (r map[string]interface{}, exists bool) {
+	v := m.cached_tools
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCachedTools returns the old "cached_tools" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldCachedTools(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCachedTools is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCachedTools requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCachedTools: %w", err)
+	}
+	return oldValue.CachedTools, nil
+}
+
+// ClearCachedTools clears the value of the "cached_tools" field.
+func (m *PlatformPluginMutation) ClearCachedTools() {
+	m.cached_tools = nil
+	m.clearedFields[platformplugin.FieldCachedTools] = struct{}{}
+}
+
+// CachedToolsCleared returns if the "cached_tools" field was cleared in this mutation.
+func (m *PlatformPluginMutation) CachedToolsCleared() bool {
+	_, ok := m.clearedFields[platformplugin.FieldCachedTools]
+	return ok
+}
+
+// ResetCachedTools resets all changes to the "cached_tools" field.
+func (m *PlatformPluginMutation) ResetCachedTools() {
+	m.cached_tools = nil
+	delete(m.clearedFields, platformplugin.FieldCachedTools)
+}
+
+// SetUpdatedBy sets the "updated_by" field.
+func (m *PlatformPluginMutation) SetUpdatedBy(s string) {
+	m.updated_by = &s
+}
+
+// UpdatedBy returns the value of the "updated_by" field in the mutation.
+func (m *PlatformPluginMutation) UpdatedBy() (r string, exists bool) {
+	v := m.updated_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedBy returns the old "updated_by" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldUpdatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedBy: %w", err)
+	}
+	return oldValue.UpdatedBy, nil
+}
+
+// ResetUpdatedBy resets all changes to the "updated_by" field.
+func (m *PlatformPluginMutation) ResetUpdatedBy() {
+	m.updated_by = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *PlatformPluginMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *PlatformPluginMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *PlatformPluginMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *PlatformPluginMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *PlatformPluginMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the PlatformPlugin entity.
+// If the PlatformPlugin object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *PlatformPluginMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the PlatformPluginMutation builder.
+func (m *PlatformPluginMutation) Where(ps ...predicate.PlatformPlugin) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the PlatformPluginMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *PlatformPluginMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.PlatformPlugin, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *PlatformPluginMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *PlatformPluginMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (PlatformPlugin).
+func (m *PlatformPluginMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *PlatformPluginMutation) Fields() []string {
+	fields := make([]string, 0, 17)
+	if m.plugin_key != nil {
+		fields = append(fields, platformplugin.FieldPluginKey)
+	}
+	if m.marketplace != nil {
+		fields = append(fields, platformplugin.FieldMarketplace)
+	}
+	if m.name != nil {
+		fields = append(fields, platformplugin.FieldName)
+	}
+	if m.version != nil {
+		fields = append(fields, platformplugin.FieldVersion)
+	}
+	if m.digest != nil {
+		fields = append(fields, platformplugin.FieldDigest)
+	}
+	if m.pending_digest != nil {
+		fields = append(fields, platformplugin.FieldPendingDigest)
+	}
+	if m.pending_reason != nil {
+		fields = append(fields, platformplugin.FieldPendingReason)
+	}
+	if m.exec_fingerprint != nil {
+		fields = append(fields, platformplugin.FieldExecFingerprint)
+	}
+	if m.pending_exec_fingerprint != nil {
+		fields = append(fields, platformplugin.FieldPendingExecFingerprint)
+	}
+	if m.status != nil {
+		fields = append(fields, platformplugin.FieldStatus)
+	}
+	if m.status_error != nil {
+		fields = append(fields, platformplugin.FieldStatusError)
+	}
+	if m.availability != nil {
+		fields = append(fields, platformplugin.FieldAvailability)
+	}
+	if m.metadata != nil {
+		fields = append(fields, platformplugin.FieldMetadata)
+	}
+	if m.cached_tools != nil {
+		fields = append(fields, platformplugin.FieldCachedTools)
+	}
+	if m.updated_by != nil {
+		fields = append(fields, platformplugin.FieldUpdatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, platformplugin.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, platformplugin.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *PlatformPluginMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case platformplugin.FieldPluginKey:
+		return m.PluginKey()
+	case platformplugin.FieldMarketplace:
+		return m.Marketplace()
+	case platformplugin.FieldName:
+		return m.Name()
+	case platformplugin.FieldVersion:
+		return m.Version()
+	case platformplugin.FieldDigest:
+		return m.Digest()
+	case platformplugin.FieldPendingDigest:
+		return m.PendingDigest()
+	case platformplugin.FieldPendingReason:
+		return m.PendingReason()
+	case platformplugin.FieldExecFingerprint:
+		return m.ExecFingerprint()
+	case platformplugin.FieldPendingExecFingerprint:
+		return m.PendingExecFingerprint()
+	case platformplugin.FieldStatus:
+		return m.Status()
+	case platformplugin.FieldStatusError:
+		return m.StatusError()
+	case platformplugin.FieldAvailability:
+		return m.Availability()
+	case platformplugin.FieldMetadata:
+		return m.Metadata()
+	case platformplugin.FieldCachedTools:
+		return m.CachedTools()
+	case platformplugin.FieldUpdatedBy:
+		return m.UpdatedBy()
+	case platformplugin.FieldCreatedAt:
+		return m.CreatedAt()
+	case platformplugin.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *PlatformPluginMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case platformplugin.FieldPluginKey:
+		return m.OldPluginKey(ctx)
+	case platformplugin.FieldMarketplace:
+		return m.OldMarketplace(ctx)
+	case platformplugin.FieldName:
+		return m.OldName(ctx)
+	case platformplugin.FieldVersion:
+		return m.OldVersion(ctx)
+	case platformplugin.FieldDigest:
+		return m.OldDigest(ctx)
+	case platformplugin.FieldPendingDigest:
+		return m.OldPendingDigest(ctx)
+	case platformplugin.FieldPendingReason:
+		return m.OldPendingReason(ctx)
+	case platformplugin.FieldExecFingerprint:
+		return m.OldExecFingerprint(ctx)
+	case platformplugin.FieldPendingExecFingerprint:
+		return m.OldPendingExecFingerprint(ctx)
+	case platformplugin.FieldStatus:
+		return m.OldStatus(ctx)
+	case platformplugin.FieldStatusError:
+		return m.OldStatusError(ctx)
+	case platformplugin.FieldAvailability:
+		return m.OldAvailability(ctx)
+	case platformplugin.FieldMetadata:
+		return m.OldMetadata(ctx)
+	case platformplugin.FieldCachedTools:
+		return m.OldCachedTools(ctx)
+	case platformplugin.FieldUpdatedBy:
+		return m.OldUpdatedBy(ctx)
+	case platformplugin.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case platformplugin.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown PlatformPlugin field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PlatformPluginMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case platformplugin.FieldPluginKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPluginKey(v)
+		return nil
+	case platformplugin.FieldMarketplace:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMarketplace(v)
+		return nil
+	case platformplugin.FieldName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetName(v)
+		return nil
+	case platformplugin.FieldVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersion(v)
+		return nil
+	case platformplugin.FieldDigest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDigest(v)
+		return nil
+	case platformplugin.FieldPendingDigest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPendingDigest(v)
+		return nil
+	case platformplugin.FieldPendingReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPendingReason(v)
+		return nil
+	case platformplugin.FieldExecFingerprint:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExecFingerprint(v)
+		return nil
+	case platformplugin.FieldPendingExecFingerprint:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPendingExecFingerprint(v)
+		return nil
+	case platformplugin.FieldStatus:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case platformplugin.FieldStatusError:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatusError(v)
+		return nil
+	case platformplugin.FieldAvailability:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAvailability(v)
+		return nil
+	case platformplugin.FieldMetadata:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMetadata(v)
+		return nil
+	case platformplugin.FieldCachedTools:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCachedTools(v)
+		return nil
+	case platformplugin.FieldUpdatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedBy(v)
+		return nil
+	case platformplugin.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case platformplugin.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPlugin field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *PlatformPluginMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *PlatformPluginMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PlatformPluginMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown PlatformPlugin numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *PlatformPluginMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(platformplugin.FieldMetadata) {
+		fields = append(fields, platformplugin.FieldMetadata)
+	}
+	if m.FieldCleared(platformplugin.FieldCachedTools) {
+		fields = append(fields, platformplugin.FieldCachedTools)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *PlatformPluginMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *PlatformPluginMutation) ClearField(name string) error {
+	switch name {
+	case platformplugin.FieldMetadata:
+		m.ClearMetadata()
+		return nil
+	case platformplugin.FieldCachedTools:
+		m.ClearCachedTools()
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPlugin nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *PlatformPluginMutation) ResetField(name string) error {
+	switch name {
+	case platformplugin.FieldPluginKey:
+		m.ResetPluginKey()
+		return nil
+	case platformplugin.FieldMarketplace:
+		m.ResetMarketplace()
+		return nil
+	case platformplugin.FieldName:
+		m.ResetName()
+		return nil
+	case platformplugin.FieldVersion:
+		m.ResetVersion()
+		return nil
+	case platformplugin.FieldDigest:
+		m.ResetDigest()
+		return nil
+	case platformplugin.FieldPendingDigest:
+		m.ResetPendingDigest()
+		return nil
+	case platformplugin.FieldPendingReason:
+		m.ResetPendingReason()
+		return nil
+	case platformplugin.FieldExecFingerprint:
+		m.ResetExecFingerprint()
+		return nil
+	case platformplugin.FieldPendingExecFingerprint:
+		m.ResetPendingExecFingerprint()
+		return nil
+	case platformplugin.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case platformplugin.FieldStatusError:
+		m.ResetStatusError()
+		return nil
+	case platformplugin.FieldAvailability:
+		m.ResetAvailability()
+		return nil
+	case platformplugin.FieldMetadata:
+		m.ResetMetadata()
+		return nil
+	case platformplugin.FieldCachedTools:
+		m.ResetCachedTools()
+		return nil
+	case platformplugin.FieldUpdatedBy:
+		m.ResetUpdatedBy()
+		return nil
+	case platformplugin.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case platformplugin.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPlugin field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *PlatformPluginMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *PlatformPluginMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *PlatformPluginMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *PlatformPluginMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *PlatformPluginMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *PlatformPluginMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *PlatformPluginMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown PlatformPlugin unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *PlatformPluginMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown PlatformPlugin edge %s", name)
+}
+
+// PlatformPluginMarketplaceMutation represents an operation that mutates the PlatformPluginMarketplace nodes in the graph.
+type PlatformPluginMarketplaceMutation struct {
+	config
+	op              Op
+	typ             string
+	id              *uuid.UUID
+	name            *string
+	display_name    *string
+	repo            *string
+	ref             *string
+	content_ref     *string
+	_path           *string
+	builtin         *bool
+	enabled         *bool
+	token_secret    *string
+	format          *string
+	resolved_sha    *string
+	last_sync_at    *time.Time
+	last_error      *string
+	plugin_count    *int
+	addplugin_count *int
+	created_by      *string
+	created_at      *time.Time
+	updated_at      *time.Time
+	clearedFields   map[string]struct{}
+	done            bool
+	oldValue        func(context.Context) (*PlatformPluginMarketplace, error)
+	predicates      []predicate.PlatformPluginMarketplace
+}
+
+var _ ent.Mutation = (*PlatformPluginMarketplaceMutation)(nil)
+
+// platformpluginmarketplaceOption allows management of the mutation configuration using functional options.
+type platformpluginmarketplaceOption func(*PlatformPluginMarketplaceMutation)
+
+// newPlatformPluginMarketplaceMutation creates new mutation for the PlatformPluginMarketplace entity.
+func newPlatformPluginMarketplaceMutation(c config, op Op, opts ...platformpluginmarketplaceOption) *PlatformPluginMarketplaceMutation {
+	m := &PlatformPluginMarketplaceMutation{
+		config:        c,
+		op:            op,
+		typ:           TypePlatformPluginMarketplace,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withPlatformPluginMarketplaceID sets the ID field of the mutation.
+func withPlatformPluginMarketplaceID(id uuid.UUID) platformpluginmarketplaceOption {
+	return func(m *PlatformPluginMarketplaceMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *PlatformPluginMarketplace
+		)
+		m.oldValue = func(ctx context.Context) (*PlatformPluginMarketplace, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().PlatformPluginMarketplace.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withPlatformPluginMarketplace sets the old PlatformPluginMarketplace of the mutation.
+func withPlatformPluginMarketplace(node *PlatformPluginMarketplace) platformpluginmarketplaceOption {
+	return func(m *PlatformPluginMarketplaceMutation) {
+		m.oldValue = func(context.Context) (*PlatformPluginMarketplace, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m PlatformPluginMarketplaceMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m PlatformPluginMarketplaceMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("platform: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of PlatformPluginMarketplace entities.
+func (m *PlatformPluginMarketplaceMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *PlatformPluginMarketplaceMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *PlatformPluginMarketplaceMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().PlatformPluginMarketplace.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetName sets the "name" field.
+func (m *PlatformPluginMarketplaceMutation) SetName(s string) {
+	m.name = &s
+}
+
+// Name returns the value of the "name" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) Name() (r string, exists bool) {
+	v := m.name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldName returns the old "name" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldName: %w", err)
+	}
+	return oldValue.Name, nil
+}
+
+// ResetName resets all changes to the "name" field.
+func (m *PlatformPluginMarketplaceMutation) ResetName() {
+	m.name = nil
+}
+
+// SetDisplayName sets the "display_name" field.
+func (m *PlatformPluginMarketplaceMutation) SetDisplayName(s string) {
+	m.display_name = &s
+}
+
+// DisplayName returns the value of the "display_name" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) DisplayName() (r string, exists bool) {
+	v := m.display_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDisplayName returns the old "display_name" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldDisplayName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDisplayName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDisplayName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDisplayName: %w", err)
+	}
+	return oldValue.DisplayName, nil
+}
+
+// ResetDisplayName resets all changes to the "display_name" field.
+func (m *PlatformPluginMarketplaceMutation) ResetDisplayName() {
+	m.display_name = nil
+}
+
+// SetRepo sets the "repo" field.
+func (m *PlatformPluginMarketplaceMutation) SetRepo(s string) {
+	m.repo = &s
+}
+
+// Repo returns the value of the "repo" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) Repo() (r string, exists bool) {
+	v := m.repo
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRepo returns the old "repo" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldRepo(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRepo is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRepo requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRepo: %w", err)
+	}
+	return oldValue.Repo, nil
+}
+
+// ResetRepo resets all changes to the "repo" field.
+func (m *PlatformPluginMarketplaceMutation) ResetRepo() {
+	m.repo = nil
+}
+
+// SetRef sets the "ref" field.
+func (m *PlatformPluginMarketplaceMutation) SetRef(s string) {
+	m.ref = &s
+}
+
+// Ref returns the value of the "ref" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) Ref() (r string, exists bool) {
+	v := m.ref
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRef returns the old "ref" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldRef(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRef is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRef requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRef: %w", err)
+	}
+	return oldValue.Ref, nil
+}
+
+// ResetRef resets all changes to the "ref" field.
+func (m *PlatformPluginMarketplaceMutation) ResetRef() {
+	m.ref = nil
+}
+
+// SetContentRef sets the "content_ref" field.
+func (m *PlatformPluginMarketplaceMutation) SetContentRef(s string) {
+	m.content_ref = &s
+}
+
+// ContentRef returns the value of the "content_ref" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) ContentRef() (r string, exists bool) {
+	v := m.content_ref
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContentRef returns the old "content_ref" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldContentRef(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContentRef is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContentRef requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContentRef: %w", err)
+	}
+	return oldValue.ContentRef, nil
+}
+
+// ResetContentRef resets all changes to the "content_ref" field.
+func (m *PlatformPluginMarketplaceMutation) ResetContentRef() {
+	m.content_ref = nil
+}
+
+// SetPath sets the "path" field.
+func (m *PlatformPluginMarketplaceMutation) SetPath(s string) {
+	m._path = &s
+}
+
+// Path returns the value of the "path" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) Path() (r string, exists bool) {
+	v := m._path
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPath returns the old "path" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldPath(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPath is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPath requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPath: %w", err)
+	}
+	return oldValue.Path, nil
+}
+
+// ResetPath resets all changes to the "path" field.
+func (m *PlatformPluginMarketplaceMutation) ResetPath() {
+	m._path = nil
+}
+
+// SetBuiltin sets the "builtin" field.
+func (m *PlatformPluginMarketplaceMutation) SetBuiltin(b bool) {
+	m.builtin = &b
+}
+
+// Builtin returns the value of the "builtin" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) Builtin() (r bool, exists bool) {
+	v := m.builtin
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBuiltin returns the old "builtin" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldBuiltin(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBuiltin is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBuiltin requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBuiltin: %w", err)
+	}
+	return oldValue.Builtin, nil
+}
+
+// ResetBuiltin resets all changes to the "builtin" field.
+func (m *PlatformPluginMarketplaceMutation) ResetBuiltin() {
+	m.builtin = nil
+}
+
+// SetEnabled sets the "enabled" field.
+func (m *PlatformPluginMarketplaceMutation) SetEnabled(b bool) {
+	m.enabled = &b
+}
+
+// Enabled returns the value of the "enabled" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) Enabled() (r bool, exists bool) {
+	v := m.enabled
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEnabled returns the old "enabled" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldEnabled(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEnabled is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEnabled requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEnabled: %w", err)
+	}
+	return oldValue.Enabled, nil
+}
+
+// ResetEnabled resets all changes to the "enabled" field.
+func (m *PlatformPluginMarketplaceMutation) ResetEnabled() {
+	m.enabled = nil
+}
+
+// SetTokenSecret sets the "token_secret" field.
+func (m *PlatformPluginMarketplaceMutation) SetTokenSecret(s string) {
+	m.token_secret = &s
+}
+
+// TokenSecret returns the value of the "token_secret" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) TokenSecret() (r string, exists bool) {
+	v := m.token_secret
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTokenSecret returns the old "token_secret" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldTokenSecret(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTokenSecret is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTokenSecret requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTokenSecret: %w", err)
+	}
+	return oldValue.TokenSecret, nil
+}
+
+// ResetTokenSecret resets all changes to the "token_secret" field.
+func (m *PlatformPluginMarketplaceMutation) ResetTokenSecret() {
+	m.token_secret = nil
+}
+
+// SetFormat sets the "format" field.
+func (m *PlatformPluginMarketplaceMutation) SetFormat(s string) {
+	m.format = &s
+}
+
+// Format returns the value of the "format" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) Format() (r string, exists bool) {
+	v := m.format
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFormat returns the old "format" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldFormat(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFormat is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFormat requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFormat: %w", err)
+	}
+	return oldValue.Format, nil
+}
+
+// ResetFormat resets all changes to the "format" field.
+func (m *PlatformPluginMarketplaceMutation) ResetFormat() {
+	m.format = nil
+}
+
+// SetResolvedSha sets the "resolved_sha" field.
+func (m *PlatformPluginMarketplaceMutation) SetResolvedSha(s string) {
+	m.resolved_sha = &s
+}
+
+// ResolvedSha returns the value of the "resolved_sha" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) ResolvedSha() (r string, exists bool) {
+	v := m.resolved_sha
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldResolvedSha returns the old "resolved_sha" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldResolvedSha(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldResolvedSha is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldResolvedSha requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldResolvedSha: %w", err)
+	}
+	return oldValue.ResolvedSha, nil
+}
+
+// ResetResolvedSha resets all changes to the "resolved_sha" field.
+func (m *PlatformPluginMarketplaceMutation) ResetResolvedSha() {
+	m.resolved_sha = nil
+}
+
+// SetLastSyncAt sets the "last_sync_at" field.
+func (m *PlatformPluginMarketplaceMutation) SetLastSyncAt(t time.Time) {
+	m.last_sync_at = &t
+}
+
+// LastSyncAt returns the value of the "last_sync_at" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) LastSyncAt() (r time.Time, exists bool) {
+	v := m.last_sync_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastSyncAt returns the old "last_sync_at" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldLastSyncAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastSyncAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastSyncAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastSyncAt: %w", err)
+	}
+	return oldValue.LastSyncAt, nil
+}
+
+// ClearLastSyncAt clears the value of the "last_sync_at" field.
+func (m *PlatformPluginMarketplaceMutation) ClearLastSyncAt() {
+	m.last_sync_at = nil
+	m.clearedFields[platformpluginmarketplace.FieldLastSyncAt] = struct{}{}
+}
+
+// LastSyncAtCleared returns if the "last_sync_at" field was cleared in this mutation.
+func (m *PlatformPluginMarketplaceMutation) LastSyncAtCleared() bool {
+	_, ok := m.clearedFields[platformpluginmarketplace.FieldLastSyncAt]
+	return ok
+}
+
+// ResetLastSyncAt resets all changes to the "last_sync_at" field.
+func (m *PlatformPluginMarketplaceMutation) ResetLastSyncAt() {
+	m.last_sync_at = nil
+	delete(m.clearedFields, platformpluginmarketplace.FieldLastSyncAt)
+}
+
+// SetLastError sets the "last_error" field.
+func (m *PlatformPluginMarketplaceMutation) SetLastError(s string) {
+	m.last_error = &s
+}
+
+// LastError returns the value of the "last_error" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) LastError() (r string, exists bool) {
+	v := m.last_error
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastError returns the old "last_error" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldLastError(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastError is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastError requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastError: %w", err)
+	}
+	return oldValue.LastError, nil
+}
+
+// ResetLastError resets all changes to the "last_error" field.
+func (m *PlatformPluginMarketplaceMutation) ResetLastError() {
+	m.last_error = nil
+}
+
+// SetPluginCount sets the "plugin_count" field.
+func (m *PlatformPluginMarketplaceMutation) SetPluginCount(i int) {
+	m.plugin_count = &i
+	m.addplugin_count = nil
+}
+
+// PluginCount returns the value of the "plugin_count" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) PluginCount() (r int, exists bool) {
+	v := m.plugin_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPluginCount returns the old "plugin_count" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldPluginCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPluginCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPluginCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPluginCount: %w", err)
+	}
+	return oldValue.PluginCount, nil
+}
+
+// AddPluginCount adds i to the "plugin_count" field.
+func (m *PlatformPluginMarketplaceMutation) AddPluginCount(i int) {
+	if m.addplugin_count != nil {
+		*m.addplugin_count += i
+	} else {
+		m.addplugin_count = &i
+	}
+}
+
+// AddedPluginCount returns the value that was added to the "plugin_count" field in this mutation.
+func (m *PlatformPluginMarketplaceMutation) AddedPluginCount() (r int, exists bool) {
+	v := m.addplugin_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetPluginCount resets all changes to the "plugin_count" field.
+func (m *PlatformPluginMarketplaceMutation) ResetPluginCount() {
+	m.plugin_count = nil
+	m.addplugin_count = nil
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *PlatformPluginMarketplaceMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *PlatformPluginMarketplaceMutation) ResetCreatedBy() {
+	m.created_by = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *PlatformPluginMarketplaceMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *PlatformPluginMarketplaceMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *PlatformPluginMarketplaceMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *PlatformPluginMarketplaceMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the PlatformPluginMarketplace entity.
+// If the PlatformPluginMarketplace object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginMarketplaceMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *PlatformPluginMarketplaceMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the PlatformPluginMarketplaceMutation builder.
+func (m *PlatformPluginMarketplaceMutation) Where(ps ...predicate.PlatformPluginMarketplace) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the PlatformPluginMarketplaceMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *PlatformPluginMarketplaceMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.PlatformPluginMarketplace, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *PlatformPluginMarketplaceMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *PlatformPluginMarketplaceMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (PlatformPluginMarketplace).
+func (m *PlatformPluginMarketplaceMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *PlatformPluginMarketplaceMutation) Fields() []string {
+	fields := make([]string, 0, 17)
+	if m.name != nil {
+		fields = append(fields, platformpluginmarketplace.FieldName)
+	}
+	if m.display_name != nil {
+		fields = append(fields, platformpluginmarketplace.FieldDisplayName)
+	}
+	if m.repo != nil {
+		fields = append(fields, platformpluginmarketplace.FieldRepo)
+	}
+	if m.ref != nil {
+		fields = append(fields, platformpluginmarketplace.FieldRef)
+	}
+	if m.content_ref != nil {
+		fields = append(fields, platformpluginmarketplace.FieldContentRef)
+	}
+	if m._path != nil {
+		fields = append(fields, platformpluginmarketplace.FieldPath)
+	}
+	if m.builtin != nil {
+		fields = append(fields, platformpluginmarketplace.FieldBuiltin)
+	}
+	if m.enabled != nil {
+		fields = append(fields, platformpluginmarketplace.FieldEnabled)
+	}
+	if m.token_secret != nil {
+		fields = append(fields, platformpluginmarketplace.FieldTokenSecret)
+	}
+	if m.format != nil {
+		fields = append(fields, platformpluginmarketplace.FieldFormat)
+	}
+	if m.resolved_sha != nil {
+		fields = append(fields, platformpluginmarketplace.FieldResolvedSha)
+	}
+	if m.last_sync_at != nil {
+		fields = append(fields, platformpluginmarketplace.FieldLastSyncAt)
+	}
+	if m.last_error != nil {
+		fields = append(fields, platformpluginmarketplace.FieldLastError)
+	}
+	if m.plugin_count != nil {
+		fields = append(fields, platformpluginmarketplace.FieldPluginCount)
+	}
+	if m.created_by != nil {
+		fields = append(fields, platformpluginmarketplace.FieldCreatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, platformpluginmarketplace.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, platformpluginmarketplace.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *PlatformPluginMarketplaceMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case platformpluginmarketplace.FieldName:
+		return m.Name()
+	case platformpluginmarketplace.FieldDisplayName:
+		return m.DisplayName()
+	case platformpluginmarketplace.FieldRepo:
+		return m.Repo()
+	case platformpluginmarketplace.FieldRef:
+		return m.Ref()
+	case platformpluginmarketplace.FieldContentRef:
+		return m.ContentRef()
+	case platformpluginmarketplace.FieldPath:
+		return m.Path()
+	case platformpluginmarketplace.FieldBuiltin:
+		return m.Builtin()
+	case platformpluginmarketplace.FieldEnabled:
+		return m.Enabled()
+	case platformpluginmarketplace.FieldTokenSecret:
+		return m.TokenSecret()
+	case platformpluginmarketplace.FieldFormat:
+		return m.Format()
+	case platformpluginmarketplace.FieldResolvedSha:
+		return m.ResolvedSha()
+	case platformpluginmarketplace.FieldLastSyncAt:
+		return m.LastSyncAt()
+	case platformpluginmarketplace.FieldLastError:
+		return m.LastError()
+	case platformpluginmarketplace.FieldPluginCount:
+		return m.PluginCount()
+	case platformpluginmarketplace.FieldCreatedBy:
+		return m.CreatedBy()
+	case platformpluginmarketplace.FieldCreatedAt:
+		return m.CreatedAt()
+	case platformpluginmarketplace.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *PlatformPluginMarketplaceMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case platformpluginmarketplace.FieldName:
+		return m.OldName(ctx)
+	case platformpluginmarketplace.FieldDisplayName:
+		return m.OldDisplayName(ctx)
+	case platformpluginmarketplace.FieldRepo:
+		return m.OldRepo(ctx)
+	case platformpluginmarketplace.FieldRef:
+		return m.OldRef(ctx)
+	case platformpluginmarketplace.FieldContentRef:
+		return m.OldContentRef(ctx)
+	case platformpluginmarketplace.FieldPath:
+		return m.OldPath(ctx)
+	case platformpluginmarketplace.FieldBuiltin:
+		return m.OldBuiltin(ctx)
+	case platformpluginmarketplace.FieldEnabled:
+		return m.OldEnabled(ctx)
+	case platformpluginmarketplace.FieldTokenSecret:
+		return m.OldTokenSecret(ctx)
+	case platformpluginmarketplace.FieldFormat:
+		return m.OldFormat(ctx)
+	case platformpluginmarketplace.FieldResolvedSha:
+		return m.OldResolvedSha(ctx)
+	case platformpluginmarketplace.FieldLastSyncAt:
+		return m.OldLastSyncAt(ctx)
+	case platformpluginmarketplace.FieldLastError:
+		return m.OldLastError(ctx)
+	case platformpluginmarketplace.FieldPluginCount:
+		return m.OldPluginCount(ctx)
+	case platformpluginmarketplace.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case platformpluginmarketplace.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case platformpluginmarketplace.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown PlatformPluginMarketplace field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PlatformPluginMarketplaceMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case platformpluginmarketplace.FieldName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetName(v)
+		return nil
+	case platformpluginmarketplace.FieldDisplayName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDisplayName(v)
+		return nil
+	case platformpluginmarketplace.FieldRepo:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRepo(v)
+		return nil
+	case platformpluginmarketplace.FieldRef:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRef(v)
+		return nil
+	case platformpluginmarketplace.FieldContentRef:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContentRef(v)
+		return nil
+	case platformpluginmarketplace.FieldPath:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPath(v)
+		return nil
+	case platformpluginmarketplace.FieldBuiltin:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBuiltin(v)
+		return nil
+	case platformpluginmarketplace.FieldEnabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEnabled(v)
+		return nil
+	case platformpluginmarketplace.FieldTokenSecret:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTokenSecret(v)
+		return nil
+	case platformpluginmarketplace.FieldFormat:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFormat(v)
+		return nil
+	case platformpluginmarketplace.FieldResolvedSha:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetResolvedSha(v)
+		return nil
+	case platformpluginmarketplace.FieldLastSyncAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastSyncAt(v)
+		return nil
+	case platformpluginmarketplace.FieldLastError:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastError(v)
+		return nil
+	case platformpluginmarketplace.FieldPluginCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPluginCount(v)
+		return nil
+	case platformpluginmarketplace.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case platformpluginmarketplace.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case platformpluginmarketplace.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPluginMarketplace field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *PlatformPluginMarketplaceMutation) AddedFields() []string {
+	var fields []string
+	if m.addplugin_count != nil {
+		fields = append(fields, platformpluginmarketplace.FieldPluginCount)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *PlatformPluginMarketplaceMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case platformpluginmarketplace.FieldPluginCount:
+		return m.AddedPluginCount()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PlatformPluginMarketplaceMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case platformpluginmarketplace.FieldPluginCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddPluginCount(v)
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPluginMarketplace numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *PlatformPluginMarketplaceMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(platformpluginmarketplace.FieldLastSyncAt) {
+		fields = append(fields, platformpluginmarketplace.FieldLastSyncAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *PlatformPluginMarketplaceMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *PlatformPluginMarketplaceMutation) ClearField(name string) error {
+	switch name {
+	case platformpluginmarketplace.FieldLastSyncAt:
+		m.ClearLastSyncAt()
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPluginMarketplace nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *PlatformPluginMarketplaceMutation) ResetField(name string) error {
+	switch name {
+	case platformpluginmarketplace.FieldName:
+		m.ResetName()
+		return nil
+	case platformpluginmarketplace.FieldDisplayName:
+		m.ResetDisplayName()
+		return nil
+	case platformpluginmarketplace.FieldRepo:
+		m.ResetRepo()
+		return nil
+	case platformpluginmarketplace.FieldRef:
+		m.ResetRef()
+		return nil
+	case platformpluginmarketplace.FieldContentRef:
+		m.ResetContentRef()
+		return nil
+	case platformpluginmarketplace.FieldPath:
+		m.ResetPath()
+		return nil
+	case platformpluginmarketplace.FieldBuiltin:
+		m.ResetBuiltin()
+		return nil
+	case platformpluginmarketplace.FieldEnabled:
+		m.ResetEnabled()
+		return nil
+	case platformpluginmarketplace.FieldTokenSecret:
+		m.ResetTokenSecret()
+		return nil
+	case platformpluginmarketplace.FieldFormat:
+		m.ResetFormat()
+		return nil
+	case platformpluginmarketplace.FieldResolvedSha:
+		m.ResetResolvedSha()
+		return nil
+	case platformpluginmarketplace.FieldLastSyncAt:
+		m.ResetLastSyncAt()
+		return nil
+	case platformpluginmarketplace.FieldLastError:
+		m.ResetLastError()
+		return nil
+	case platformpluginmarketplace.FieldPluginCount:
+		m.ResetPluginCount()
+		return nil
+	case platformpluginmarketplace.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case platformpluginmarketplace.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case platformpluginmarketplace.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPluginMarketplace field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *PlatformPluginMarketplaceMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *PlatformPluginMarketplaceMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *PlatformPluginMarketplaceMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *PlatformPluginMarketplaceMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *PlatformPluginMarketplaceMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *PlatformPluginMarketplaceMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *PlatformPluginMarketplaceMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown PlatformPluginMarketplace unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *PlatformPluginMarketplaceMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown PlatformPluginMarketplace edge %s", name)
+}
+
+// PlatformPluginOAuthClientMutation represents an operation that mutates the PlatformPluginOAuthClient nodes in the graph.
+type PlatformPluginOAuthClientMutation struct {
+	config
+	op                      Op
+	typ                     string
+	id                      *uuid.UUID
+	plugin_key              *string
+	server_name             *string
+	mode                    *string
+	client_id               *string
+	client_secret           *[]byte
+	authorize_url           *string
+	token_url               *string
+	registered_redirect_uri *string
+	scopes                  *[]string
+	appendscopes            []string
+	updated_by              *string
+	created_at              *time.Time
+	updated_at              *time.Time
+	clearedFields           map[string]struct{}
+	done                    bool
+	oldValue                func(context.Context) (*PlatformPluginOAuthClient, error)
+	predicates              []predicate.PlatformPluginOAuthClient
+}
+
+var _ ent.Mutation = (*PlatformPluginOAuthClientMutation)(nil)
+
+// platformpluginoauthclientOption allows management of the mutation configuration using functional options.
+type platformpluginoauthclientOption func(*PlatformPluginOAuthClientMutation)
+
+// newPlatformPluginOAuthClientMutation creates new mutation for the PlatformPluginOAuthClient entity.
+func newPlatformPluginOAuthClientMutation(c config, op Op, opts ...platformpluginoauthclientOption) *PlatformPluginOAuthClientMutation {
+	m := &PlatformPluginOAuthClientMutation{
+		config:        c,
+		op:            op,
+		typ:           TypePlatformPluginOAuthClient,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withPlatformPluginOAuthClientID sets the ID field of the mutation.
+func withPlatformPluginOAuthClientID(id uuid.UUID) platformpluginoauthclientOption {
+	return func(m *PlatformPluginOAuthClientMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *PlatformPluginOAuthClient
+		)
+		m.oldValue = func(ctx context.Context) (*PlatformPluginOAuthClient, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().PlatformPluginOAuthClient.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withPlatformPluginOAuthClient sets the old PlatformPluginOAuthClient of the mutation.
+func withPlatformPluginOAuthClient(node *PlatformPluginOAuthClient) platformpluginoauthclientOption {
+	return func(m *PlatformPluginOAuthClientMutation) {
+		m.oldValue = func(context.Context) (*PlatformPluginOAuthClient, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m PlatformPluginOAuthClientMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m PlatformPluginOAuthClientMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("platform: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of PlatformPluginOAuthClient entities.
+func (m *PlatformPluginOAuthClientMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *PlatformPluginOAuthClientMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *PlatformPluginOAuthClientMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().PlatformPluginOAuthClient.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetPluginKey sets the "plugin_key" field.
+func (m *PlatformPluginOAuthClientMutation) SetPluginKey(s string) {
+	m.plugin_key = &s
+}
+
+// PluginKey returns the value of the "plugin_key" field in the mutation.
+func (m *PlatformPluginOAuthClientMutation) PluginKey() (r string, exists bool) {
+	v := m.plugin_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPluginKey returns the old "plugin_key" field's value of the PlatformPluginOAuthClient entity.
+// If the PlatformPluginOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginOAuthClientMutation) OldPluginKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPluginKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPluginKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPluginKey: %w", err)
+	}
+	return oldValue.PluginKey, nil
+}
+
+// ResetPluginKey resets all changes to the "plugin_key" field.
+func (m *PlatformPluginOAuthClientMutation) ResetPluginKey() {
+	m.plugin_key = nil
+}
+
+// SetServerName sets the "server_name" field.
+func (m *PlatformPluginOAuthClientMutation) SetServerName(s string) {
+	m.server_name = &s
+}
+
+// ServerName returns the value of the "server_name" field in the mutation.
+func (m *PlatformPluginOAuthClientMutation) ServerName() (r string, exists bool) {
+	v := m.server_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldServerName returns the old "server_name" field's value of the PlatformPluginOAuthClient entity.
+// If the PlatformPluginOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginOAuthClientMutation) OldServerName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldServerName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldServerName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldServerName: %w", err)
+	}
+	return oldValue.ServerName, nil
+}
+
+// ResetServerName resets all changes to the "server_name" field.
+func (m *PlatformPluginOAuthClientMutation) ResetServerName() {
+	m.server_name = nil
+}
+
+// SetMode sets the "mode" field.
+func (m *PlatformPluginOAuthClientMutation) SetMode(s string) {
+	m.mode = &s
+}
+
+// Mode returns the value of the "mode" field in the mutation.
+func (m *PlatformPluginOAuthClientMutation) Mode() (r string, exists bool) {
+	v := m.mode
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMode returns the old "mode" field's value of the PlatformPluginOAuthClient entity.
+// If the PlatformPluginOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginOAuthClientMutation) OldMode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMode: %w", err)
+	}
+	return oldValue.Mode, nil
+}
+
+// ResetMode resets all changes to the "mode" field.
+func (m *PlatformPluginOAuthClientMutation) ResetMode() {
+	m.mode = nil
+}
+
+// SetClientID sets the "client_id" field.
+func (m *PlatformPluginOAuthClientMutation) SetClientID(s string) {
+	m.client_id = &s
+}
+
+// ClientID returns the value of the "client_id" field in the mutation.
+func (m *PlatformPluginOAuthClientMutation) ClientID() (r string, exists bool) {
+	v := m.client_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientID returns the old "client_id" field's value of the PlatformPluginOAuthClient entity.
+// If the PlatformPluginOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginOAuthClientMutation) OldClientID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientID: %w", err)
+	}
+	return oldValue.ClientID, nil
+}
+
+// ResetClientID resets all changes to the "client_id" field.
+func (m *PlatformPluginOAuthClientMutation) ResetClientID() {
+	m.client_id = nil
+}
+
+// SetClientSecret sets the "client_secret" field.
+func (m *PlatformPluginOAuthClientMutation) SetClientSecret(b []byte) {
+	m.client_secret = &b
+}
+
+// ClientSecret returns the value of the "client_secret" field in the mutation.
+func (m *PlatformPluginOAuthClientMutation) ClientSecret() (r []byte, exists bool) {
+	v := m.client_secret
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientSecret returns the old "client_secret" field's value of the PlatformPluginOAuthClient entity.
+// If the PlatformPluginOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginOAuthClientMutation) OldClientSecret(ctx context.Context) (v []byte, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientSecret is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientSecret requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientSecret: %w", err)
+	}
+	return oldValue.ClientSecret, nil
+}
+
+// ClearClientSecret clears the value of the "client_secret" field.
+func (m *PlatformPluginOAuthClientMutation) ClearClientSecret() {
+	m.client_secret = nil
+	m.clearedFields[platformpluginoauthclient.FieldClientSecret] = struct{}{}
+}
+
+// ClientSecretCleared returns if the "client_secret" field was cleared in this mutation.
+func (m *PlatformPluginOAuthClientMutation) ClientSecretCleared() bool {
+	_, ok := m.clearedFields[platformpluginoauthclient.FieldClientSecret]
+	return ok
+}
+
+// ResetClientSecret resets all changes to the "client_secret" field.
+func (m *PlatformPluginOAuthClientMutation) ResetClientSecret() {
+	m.client_secret = nil
+	delete(m.clearedFields, platformpluginoauthclient.FieldClientSecret)
+}
+
+// SetAuthorizeURL sets the "authorize_url" field.
+func (m *PlatformPluginOAuthClientMutation) SetAuthorizeURL(s string) {
+	m.authorize_url = &s
+}
+
+// AuthorizeURL returns the value of the "authorize_url" field in the mutation.
+func (m *PlatformPluginOAuthClientMutation) AuthorizeURL() (r string, exists bool) {
+	v := m.authorize_url
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAuthorizeURL returns the old "authorize_url" field's value of the PlatformPluginOAuthClient entity.
+// If the PlatformPluginOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginOAuthClientMutation) OldAuthorizeURL(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAuthorizeURL is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAuthorizeURL requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAuthorizeURL: %w", err)
+	}
+	return oldValue.AuthorizeURL, nil
+}
+
+// ResetAuthorizeURL resets all changes to the "authorize_url" field.
+func (m *PlatformPluginOAuthClientMutation) ResetAuthorizeURL() {
+	m.authorize_url = nil
+}
+
+// SetTokenURL sets the "token_url" field.
+func (m *PlatformPluginOAuthClientMutation) SetTokenURL(s string) {
+	m.token_url = &s
+}
+
+// TokenURL returns the value of the "token_url" field in the mutation.
+func (m *PlatformPluginOAuthClientMutation) TokenURL() (r string, exists bool) {
+	v := m.token_url
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTokenURL returns the old "token_url" field's value of the PlatformPluginOAuthClient entity.
+// If the PlatformPluginOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginOAuthClientMutation) OldTokenURL(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTokenURL is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTokenURL requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTokenURL: %w", err)
+	}
+	return oldValue.TokenURL, nil
+}
+
+// ResetTokenURL resets all changes to the "token_url" field.
+func (m *PlatformPluginOAuthClientMutation) ResetTokenURL() {
+	m.token_url = nil
+}
+
+// SetRegisteredRedirectURI sets the "registered_redirect_uri" field.
+func (m *PlatformPluginOAuthClientMutation) SetRegisteredRedirectURI(s string) {
+	m.registered_redirect_uri = &s
+}
+
+// RegisteredRedirectURI returns the value of the "registered_redirect_uri" field in the mutation.
+func (m *PlatformPluginOAuthClientMutation) RegisteredRedirectURI() (r string, exists bool) {
+	v := m.registered_redirect_uri
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRegisteredRedirectURI returns the old "registered_redirect_uri" field's value of the PlatformPluginOAuthClient entity.
+// If the PlatformPluginOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginOAuthClientMutation) OldRegisteredRedirectURI(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRegisteredRedirectURI is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRegisteredRedirectURI requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRegisteredRedirectURI: %w", err)
+	}
+	return oldValue.RegisteredRedirectURI, nil
+}
+
+// ResetRegisteredRedirectURI resets all changes to the "registered_redirect_uri" field.
+func (m *PlatformPluginOAuthClientMutation) ResetRegisteredRedirectURI() {
+	m.registered_redirect_uri = nil
+}
+
+// SetScopes sets the "scopes" field.
+func (m *PlatformPluginOAuthClientMutation) SetScopes(s []string) {
+	m.scopes = &s
+	m.appendscopes = nil
+}
+
+// Scopes returns the value of the "scopes" field in the mutation.
+func (m *PlatformPluginOAuthClientMutation) Scopes() (r []string, exists bool) {
+	v := m.scopes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScopes returns the old "scopes" field's value of the PlatformPluginOAuthClient entity.
+// If the PlatformPluginOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginOAuthClientMutation) OldScopes(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScopes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScopes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScopes: %w", err)
+	}
+	return oldValue.Scopes, nil
+}
+
+// AppendScopes adds s to the "scopes" field.
+func (m *PlatformPluginOAuthClientMutation) AppendScopes(s []string) {
+	m.appendscopes = append(m.appendscopes, s...)
+}
+
+// AppendedScopes returns the list of values that were appended to the "scopes" field in this mutation.
+func (m *PlatformPluginOAuthClientMutation) AppendedScopes() ([]string, bool) {
+	if len(m.appendscopes) == 0 {
+		return nil, false
+	}
+	return m.appendscopes, true
+}
+
+// ClearScopes clears the value of the "scopes" field.
+func (m *PlatformPluginOAuthClientMutation) ClearScopes() {
+	m.scopes = nil
+	m.appendscopes = nil
+	m.clearedFields[platformpluginoauthclient.FieldScopes] = struct{}{}
+}
+
+// ScopesCleared returns if the "scopes" field was cleared in this mutation.
+func (m *PlatformPluginOAuthClientMutation) ScopesCleared() bool {
+	_, ok := m.clearedFields[platformpluginoauthclient.FieldScopes]
+	return ok
+}
+
+// ResetScopes resets all changes to the "scopes" field.
+func (m *PlatformPluginOAuthClientMutation) ResetScopes() {
+	m.scopes = nil
+	m.appendscopes = nil
+	delete(m.clearedFields, platformpluginoauthclient.FieldScopes)
+}
+
+// SetUpdatedBy sets the "updated_by" field.
+func (m *PlatformPluginOAuthClientMutation) SetUpdatedBy(s string) {
+	m.updated_by = &s
+}
+
+// UpdatedBy returns the value of the "updated_by" field in the mutation.
+func (m *PlatformPluginOAuthClientMutation) UpdatedBy() (r string, exists bool) {
+	v := m.updated_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedBy returns the old "updated_by" field's value of the PlatformPluginOAuthClient entity.
+// If the PlatformPluginOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginOAuthClientMutation) OldUpdatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedBy: %w", err)
+	}
+	return oldValue.UpdatedBy, nil
+}
+
+// ResetUpdatedBy resets all changes to the "updated_by" field.
+func (m *PlatformPluginOAuthClientMutation) ResetUpdatedBy() {
+	m.updated_by = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *PlatformPluginOAuthClientMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *PlatformPluginOAuthClientMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the PlatformPluginOAuthClient entity.
+// If the PlatformPluginOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginOAuthClientMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *PlatformPluginOAuthClientMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *PlatformPluginOAuthClientMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *PlatformPluginOAuthClientMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the PlatformPluginOAuthClient entity.
+// If the PlatformPluginOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginOAuthClientMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *PlatformPluginOAuthClientMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the PlatformPluginOAuthClientMutation builder.
+func (m *PlatformPluginOAuthClientMutation) Where(ps ...predicate.PlatformPluginOAuthClient) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the PlatformPluginOAuthClientMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *PlatformPluginOAuthClientMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.PlatformPluginOAuthClient, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *PlatformPluginOAuthClientMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *PlatformPluginOAuthClientMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (PlatformPluginOAuthClient).
+func (m *PlatformPluginOAuthClientMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *PlatformPluginOAuthClientMutation) Fields() []string {
+	fields := make([]string, 0, 12)
+	if m.plugin_key != nil {
+		fields = append(fields, platformpluginoauthclient.FieldPluginKey)
+	}
+	if m.server_name != nil {
+		fields = append(fields, platformpluginoauthclient.FieldServerName)
+	}
+	if m.mode != nil {
+		fields = append(fields, platformpluginoauthclient.FieldMode)
+	}
+	if m.client_id != nil {
+		fields = append(fields, platformpluginoauthclient.FieldClientID)
+	}
+	if m.client_secret != nil {
+		fields = append(fields, platformpluginoauthclient.FieldClientSecret)
+	}
+	if m.authorize_url != nil {
+		fields = append(fields, platformpluginoauthclient.FieldAuthorizeURL)
+	}
+	if m.token_url != nil {
+		fields = append(fields, platformpluginoauthclient.FieldTokenURL)
+	}
+	if m.registered_redirect_uri != nil {
+		fields = append(fields, platformpluginoauthclient.FieldRegisteredRedirectURI)
+	}
+	if m.scopes != nil {
+		fields = append(fields, platformpluginoauthclient.FieldScopes)
+	}
+	if m.updated_by != nil {
+		fields = append(fields, platformpluginoauthclient.FieldUpdatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, platformpluginoauthclient.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, platformpluginoauthclient.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *PlatformPluginOAuthClientMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case platformpluginoauthclient.FieldPluginKey:
+		return m.PluginKey()
+	case platformpluginoauthclient.FieldServerName:
+		return m.ServerName()
+	case platformpluginoauthclient.FieldMode:
+		return m.Mode()
+	case platformpluginoauthclient.FieldClientID:
+		return m.ClientID()
+	case platformpluginoauthclient.FieldClientSecret:
+		return m.ClientSecret()
+	case platformpluginoauthclient.FieldAuthorizeURL:
+		return m.AuthorizeURL()
+	case platformpluginoauthclient.FieldTokenURL:
+		return m.TokenURL()
+	case platformpluginoauthclient.FieldRegisteredRedirectURI:
+		return m.RegisteredRedirectURI()
+	case platformpluginoauthclient.FieldScopes:
+		return m.Scopes()
+	case platformpluginoauthclient.FieldUpdatedBy:
+		return m.UpdatedBy()
+	case platformpluginoauthclient.FieldCreatedAt:
+		return m.CreatedAt()
+	case platformpluginoauthclient.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *PlatformPluginOAuthClientMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case platformpluginoauthclient.FieldPluginKey:
+		return m.OldPluginKey(ctx)
+	case platformpluginoauthclient.FieldServerName:
+		return m.OldServerName(ctx)
+	case platformpluginoauthclient.FieldMode:
+		return m.OldMode(ctx)
+	case platformpluginoauthclient.FieldClientID:
+		return m.OldClientID(ctx)
+	case platformpluginoauthclient.FieldClientSecret:
+		return m.OldClientSecret(ctx)
+	case platformpluginoauthclient.FieldAuthorizeURL:
+		return m.OldAuthorizeURL(ctx)
+	case platformpluginoauthclient.FieldTokenURL:
+		return m.OldTokenURL(ctx)
+	case platformpluginoauthclient.FieldRegisteredRedirectURI:
+		return m.OldRegisteredRedirectURI(ctx)
+	case platformpluginoauthclient.FieldScopes:
+		return m.OldScopes(ctx)
+	case platformpluginoauthclient.FieldUpdatedBy:
+		return m.OldUpdatedBy(ctx)
+	case platformpluginoauthclient.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case platformpluginoauthclient.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown PlatformPluginOAuthClient field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PlatformPluginOAuthClientMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case platformpluginoauthclient.FieldPluginKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPluginKey(v)
+		return nil
+	case platformpluginoauthclient.FieldServerName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetServerName(v)
+		return nil
+	case platformpluginoauthclient.FieldMode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMode(v)
+		return nil
+	case platformpluginoauthclient.FieldClientID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientID(v)
+		return nil
+	case platformpluginoauthclient.FieldClientSecret:
+		v, ok := value.([]byte)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientSecret(v)
+		return nil
+	case platformpluginoauthclient.FieldAuthorizeURL:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAuthorizeURL(v)
+		return nil
+	case platformpluginoauthclient.FieldTokenURL:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTokenURL(v)
+		return nil
+	case platformpluginoauthclient.FieldRegisteredRedirectURI:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRegisteredRedirectURI(v)
+		return nil
+	case platformpluginoauthclient.FieldScopes:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScopes(v)
+		return nil
+	case platformpluginoauthclient.FieldUpdatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedBy(v)
+		return nil
+	case platformpluginoauthclient.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case platformpluginoauthclient.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPluginOAuthClient field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *PlatformPluginOAuthClientMutation) AddedFields() []string {
+	return nil
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *PlatformPluginOAuthClientMutation) AddedField(name string) (ent.Value, bool) {
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PlatformPluginOAuthClientMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	}
+	return fmt.Errorf("unknown PlatformPluginOAuthClient numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *PlatformPluginOAuthClientMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(platformpluginoauthclient.FieldClientSecret) {
+		fields = append(fields, platformpluginoauthclient.FieldClientSecret)
+	}
+	if m.FieldCleared(platformpluginoauthclient.FieldScopes) {
+		fields = append(fields, platformpluginoauthclient.FieldScopes)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *PlatformPluginOAuthClientMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *PlatformPluginOAuthClientMutation) ClearField(name string) error {
+	switch name {
+	case platformpluginoauthclient.FieldClientSecret:
+		m.ClearClientSecret()
+		return nil
+	case platformpluginoauthclient.FieldScopes:
+		m.ClearScopes()
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPluginOAuthClient nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *PlatformPluginOAuthClientMutation) ResetField(name string) error {
+	switch name {
+	case platformpluginoauthclient.FieldPluginKey:
+		m.ResetPluginKey()
+		return nil
+	case platformpluginoauthclient.FieldServerName:
+		m.ResetServerName()
+		return nil
+	case platformpluginoauthclient.FieldMode:
+		m.ResetMode()
+		return nil
+	case platformpluginoauthclient.FieldClientID:
+		m.ResetClientID()
+		return nil
+	case platformpluginoauthclient.FieldClientSecret:
+		m.ResetClientSecret()
+		return nil
+	case platformpluginoauthclient.FieldAuthorizeURL:
+		m.ResetAuthorizeURL()
+		return nil
+	case platformpluginoauthclient.FieldTokenURL:
+		m.ResetTokenURL()
+		return nil
+	case platformpluginoauthclient.FieldRegisteredRedirectURI:
+		m.ResetRegisteredRedirectURI()
+		return nil
+	case platformpluginoauthclient.FieldScopes:
+		m.ResetScopes()
+		return nil
+	case platformpluginoauthclient.FieldUpdatedBy:
+		m.ResetUpdatedBy()
+		return nil
+	case platformpluginoauthclient.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case platformpluginoauthclient.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPluginOAuthClient field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *PlatformPluginOAuthClientMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *PlatformPluginOAuthClientMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *PlatformPluginOAuthClientMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *PlatformPluginOAuthClientMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *PlatformPluginOAuthClientMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *PlatformPluginOAuthClientMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *PlatformPluginOAuthClientMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown PlatformPluginOAuthClient unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *PlatformPluginOAuthClientMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown PlatformPluginOAuthClient edge %s", name)
+}
+
+// PlatformPluginPackageMutation represents an operation that mutates the PlatformPluginPackage nodes in the graph.
+type PlatformPluginPackageMutation struct {
+	config
+	op            Op
+	typ           string
+	id            *uuid.UUID
+	digest        *string
+	size          *int
+	addsize       *int
+	data          *[]byte
+	created_at    *time.Time
+	updated_at    *time.Time
+	clearedFields map[string]struct{}
+	done          bool
+	oldValue      func(context.Context) (*PlatformPluginPackage, error)
+	predicates    []predicate.PlatformPluginPackage
+}
+
+var _ ent.Mutation = (*PlatformPluginPackageMutation)(nil)
+
+// platformpluginpackageOption allows management of the mutation configuration using functional options.
+type platformpluginpackageOption func(*PlatformPluginPackageMutation)
+
+// newPlatformPluginPackageMutation creates new mutation for the PlatformPluginPackage entity.
+func newPlatformPluginPackageMutation(c config, op Op, opts ...platformpluginpackageOption) *PlatformPluginPackageMutation {
+	m := &PlatformPluginPackageMutation{
+		config:        c,
+		op:            op,
+		typ:           TypePlatformPluginPackage,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withPlatformPluginPackageID sets the ID field of the mutation.
+func withPlatformPluginPackageID(id uuid.UUID) platformpluginpackageOption {
+	return func(m *PlatformPluginPackageMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *PlatformPluginPackage
+		)
+		m.oldValue = func(ctx context.Context) (*PlatformPluginPackage, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().PlatformPluginPackage.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withPlatformPluginPackage sets the old PlatformPluginPackage of the mutation.
+func withPlatformPluginPackage(node *PlatformPluginPackage) platformpluginpackageOption {
+	return func(m *PlatformPluginPackageMutation) {
+		m.oldValue = func(context.Context) (*PlatformPluginPackage, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m PlatformPluginPackageMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m PlatformPluginPackageMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("platform: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of PlatformPluginPackage entities.
+func (m *PlatformPluginPackageMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *PlatformPluginPackageMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *PlatformPluginPackageMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().PlatformPluginPackage.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetDigest sets the "digest" field.
+func (m *PlatformPluginPackageMutation) SetDigest(s string) {
+	m.digest = &s
+}
+
+// Digest returns the value of the "digest" field in the mutation.
+func (m *PlatformPluginPackageMutation) Digest() (r string, exists bool) {
+	v := m.digest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDigest returns the old "digest" field's value of the PlatformPluginPackage entity.
+// If the PlatformPluginPackage object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginPackageMutation) OldDigest(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDigest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDigest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDigest: %w", err)
+	}
+	return oldValue.Digest, nil
+}
+
+// ResetDigest resets all changes to the "digest" field.
+func (m *PlatformPluginPackageMutation) ResetDigest() {
+	m.digest = nil
+}
+
+// SetSize sets the "size" field.
+func (m *PlatformPluginPackageMutation) SetSize(i int) {
+	m.size = &i
+	m.addsize = nil
+}
+
+// Size returns the value of the "size" field in the mutation.
+func (m *PlatformPluginPackageMutation) Size() (r int, exists bool) {
+	v := m.size
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSize returns the old "size" field's value of the PlatformPluginPackage entity.
+// If the PlatformPluginPackage object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginPackageMutation) OldSize(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSize is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSize requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSize: %w", err)
+	}
+	return oldValue.Size, nil
+}
+
+// AddSize adds i to the "size" field.
+func (m *PlatformPluginPackageMutation) AddSize(i int) {
+	if m.addsize != nil {
+		*m.addsize += i
+	} else {
+		m.addsize = &i
+	}
+}
+
+// AddedSize returns the value that was added to the "size" field in this mutation.
+func (m *PlatformPluginPackageMutation) AddedSize() (r int, exists bool) {
+	v := m.addsize
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSize resets all changes to the "size" field.
+func (m *PlatformPluginPackageMutation) ResetSize() {
+	m.size = nil
+	m.addsize = nil
+}
+
+// SetData sets the "data" field.
+func (m *PlatformPluginPackageMutation) SetData(b []byte) {
+	m.data = &b
+}
+
+// Data returns the value of the "data" field in the mutation.
+func (m *PlatformPluginPackageMutation) Data() (r []byte, exists bool) {
+	v := m.data
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldData returns the old "data" field's value of the PlatformPluginPackage entity.
+// If the PlatformPluginPackage object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginPackageMutation) OldData(ctx context.Context) (v []byte, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldData is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldData requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldData: %w", err)
+	}
+	return oldValue.Data, nil
+}
+
+// ResetData resets all changes to the "data" field.
+func (m *PlatformPluginPackageMutation) ResetData() {
+	m.data = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *PlatformPluginPackageMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *PlatformPluginPackageMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the PlatformPluginPackage entity.
+// If the PlatformPluginPackage object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginPackageMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *PlatformPluginPackageMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *PlatformPluginPackageMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *PlatformPluginPackageMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the PlatformPluginPackage entity.
+// If the PlatformPluginPackage object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PlatformPluginPackageMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *PlatformPluginPackageMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the PlatformPluginPackageMutation builder.
+func (m *PlatformPluginPackageMutation) Where(ps ...predicate.PlatformPluginPackage) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the PlatformPluginPackageMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *PlatformPluginPackageMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.PlatformPluginPackage, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *PlatformPluginPackageMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *PlatformPluginPackageMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (PlatformPluginPackage).
+func (m *PlatformPluginPackageMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *PlatformPluginPackageMutation) Fields() []string {
+	fields := make([]string, 0, 5)
+	if m.digest != nil {
+		fields = append(fields, platformpluginpackage.FieldDigest)
+	}
+	if m.size != nil {
+		fields = append(fields, platformpluginpackage.FieldSize)
+	}
+	if m.data != nil {
+		fields = append(fields, platformpluginpackage.FieldData)
+	}
+	if m.created_at != nil {
+		fields = append(fields, platformpluginpackage.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, platformpluginpackage.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *PlatformPluginPackageMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case platformpluginpackage.FieldDigest:
+		return m.Digest()
+	case platformpluginpackage.FieldSize:
+		return m.Size()
+	case platformpluginpackage.FieldData:
+		return m.Data()
+	case platformpluginpackage.FieldCreatedAt:
+		return m.CreatedAt()
+	case platformpluginpackage.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *PlatformPluginPackageMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case platformpluginpackage.FieldDigest:
+		return m.OldDigest(ctx)
+	case platformpluginpackage.FieldSize:
+		return m.OldSize(ctx)
+	case platformpluginpackage.FieldData:
+		return m.OldData(ctx)
+	case platformpluginpackage.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case platformpluginpackage.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown PlatformPluginPackage field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PlatformPluginPackageMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case platformpluginpackage.FieldDigest:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDigest(v)
+		return nil
+	case platformpluginpackage.FieldSize:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSize(v)
+		return nil
+	case platformpluginpackage.FieldData:
+		v, ok := value.([]byte)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetData(v)
+		return nil
+	case platformpluginpackage.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case platformpluginpackage.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPluginPackage field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *PlatformPluginPackageMutation) AddedFields() []string {
+	var fields []string
+	if m.addsize != nil {
+		fields = append(fields, platformpluginpackage.FieldSize)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *PlatformPluginPackageMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case platformpluginpackage.FieldSize:
+		return m.AddedSize()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *PlatformPluginPackageMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case platformpluginpackage.FieldSize:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSize(v)
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPluginPackage numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *PlatformPluginPackageMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *PlatformPluginPackageMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *PlatformPluginPackageMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown PlatformPluginPackage nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *PlatformPluginPackageMutation) ResetField(name string) error {
+	switch name {
+	case platformpluginpackage.FieldDigest:
+		m.ResetDigest()
+		return nil
+	case platformpluginpackage.FieldSize:
+		m.ResetSize()
+		return nil
+	case platformpluginpackage.FieldData:
+		m.ResetData()
+		return nil
+	case platformpluginpackage.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case platformpluginpackage.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown PlatformPluginPackage field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *PlatformPluginPackageMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *PlatformPluginPackageMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *PlatformPluginPackageMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *PlatformPluginPackageMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *PlatformPluginPackageMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *PlatformPluginPackageMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *PlatformPluginPackageMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown PlatformPluginPackage unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *PlatformPluginPackageMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown PlatformPluginPackage edge %s", name)
 }
 
 // PlatformSecretMutation represents an operation that mutates the PlatformSecret nodes in the graph.

@@ -16,7 +16,7 @@ interface Skill {
   name: string
   description: string
   source: string
-  scope?: string // "platform", "org", "team"
+  scope?: string // "platform", "org", "team", "plugin" (read-only, from an enabled plugin)
   eligible: boolean
   editable: boolean
   require_bins?: string[]
@@ -159,6 +159,13 @@ function ScopeBadge({ scope }: { scope: string }) {
     org: { bg: 'rgba(59, 130, 246, 0.15)', fg: '#3b82f6' },
     platform: { bg: 'var(--brand-muted)', fg: 'var(--brand)' },
     custom: { bg: 'rgba(34, 197, 94, 0.15)', fg: '#22c55e' },
+  }
+  if (scope === 'plugin') {
+    return (
+      <span className="text-[10px] px-1.5 py-0.5 rounded bg-secondary text-muted-foreground" data-testid="skill-plugin-badge">
+        Plugin
+      </span>
+    )
   }
   const c = colors[scope] || colors.custom
   return (
@@ -341,7 +348,9 @@ export default function SkillsSettings({ config, onSaved, theme = 'dark', scope,
     setValidationVisible(false)
     setValidationBlocked(false)
     try {
-      const data = await fetchSkillContent(name, skillScope || scope, teamSlug)
+      const fetched = await fetchSkillContent(name, skillScope || scope, teamSlug)
+      // Plugin skills are read-only; keep scope=plugin so file reads stay in the plugin tier.
+      const data = skillScope === 'plugin' ? { ...fetched, scope: 'plugin', editable: false } : fetched
       setActiveSkill(data)
       setEditorContent(data.raw_file)
       setLoadedContent(data.raw_file)
@@ -704,7 +713,8 @@ export default function SkillsSettings({ config, onSaved, theme = 'dark', scope,
   const teamSkills = skillsList.filter(s => s.scope === 'team')
   const orgSkills = skillsList.filter(s => s.scope === 'org')
   const platformSkills = skillsList.filter(s => s.scope === 'platform')
-  const customSkills = skillsList.filter(s => s.scope !== 'platform')
+  // Plugin skills are not listed here; each plugin's detail panel shows them.
+  const customSkills = skillsList.filter(s => s.scope !== 'platform' && s.scope !== 'plugin')
 
   // Full-screen editor mode
   if (editorMode) {
@@ -803,7 +813,7 @@ export default function SkillsSettings({ config, onSaved, theme = 'dark', scope,
                 <AlertCircle size={14} /> {editorError}
               </span>
             )}
-            {editorMode === 'view' && activeSkill?.editable && (
+            {editorMode === 'view' && activeSkill?.editable && activeSkill.scope !== 'plugin' && (
               <button
                 onClick={() => setEditorMode('edit')}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-all"
@@ -1099,7 +1109,9 @@ export default function SkillsSettings({ config, onSaved, theme = 'dark', scope,
    }
 
   return (
-    <div className="w-full space-y-6">
+    // Parents are overflow-hidden flex columns (the editor needs the full
+    // height), so the list scrolls itself.
+    <div className="w-full min-h-0 flex-1 space-y-6 overflow-y-auto pr-1" data-testid="skills-list-scroll">
       {/* Master Toggle — only in personal mode settings */}
       {showConfig && (
         <div className="flex items-center justify-between">
@@ -1144,7 +1156,7 @@ export default function SkillsSettings({ config, onSaved, theme = 'dark', scope,
                 <button
                   onClick={() => { setShowCreate(true); setNewSkillName(''); setCreateError(null) }}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-all shadow-md hover:shadow-lg hover:scale-[1.02] active:scale-95"
-                  style={{ background: 'var(--brand)', color: '#fff' }}
+                  style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}
                 >
                   <Plus size={14} /> New Skill
                 </button>

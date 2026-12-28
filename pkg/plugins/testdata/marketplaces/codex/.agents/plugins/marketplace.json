@@ -1,0 +1,13 @@
+{
+  "name": "openai-curated",
+  "interface": {"displayName": "Codex official"},
+  "plugins": [
+    {"name": "linear", "source": {"source": "local", "path": "./plugins/linear"}, "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}, "category": "Productivity"},
+    {"name": "x", "source": {"source": "url", "url": "https://github.com/Org/repo.git"}},
+    {"name": "qodo", "source": {"source": "git-subdir", "url": "https://github.com/qodo-ai/qodo-skills.git", "path": "codex-packages/qodo"}},
+    {"name": "gitlab-hosted", "source": {"source": "url", "url": "https://gitlab.com/Org/repo.git"}},
+    {"name": "npm-thing", "source": {"source": "npm", "package": "foo"}},
+    {"name": "escaper", "source": {"source": "local", "path": "../outside"}},
+    {"name": "Bad_Name", "source": {"source": "local", "path": "./plugins/bad"}}
+  ]
+}

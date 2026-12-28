@@ -208,6 +208,9 @@ type SkillStores struct {
 	Platform SkillStore // platform-wide skill store (nil in personal mode); cascades into all orgs/teams
 	Org      SkillStore // org-level skill store (nil if not in platform mode)
 	Team     SkillStore // team-level skill store (nil if not in platform mode)
+	// Plugin is the read-only store of skills contributed by the requesting
+	// user's enabled Agent Plugins (nil when none). Names are "<plugin>:<skill>".
+	Plugin SkillStore
 }
 
 // WithSkillStores returns a new context containing the SkillStores.

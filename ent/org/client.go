@@ -23,6 +23,11 @@ import (
 	"github.com/SAP/astonish/ent/org/orgmcpserver"
 	"github.com/SAP/astonish/ent/org/orgmemory"
 	"github.com/SAP/astonish/ent/org/orgnetworkpolicy"
+	"github.com/SAP/astonish/ent/org/orgplugin"
+	"github.com/SAP/astonish/ent/org/orgpluginmarketplace"
+	"github.com/SAP/astonish/ent/org/orgpluginoauthclient"
+	"github.com/SAP/astonish/ent/org/orgpluginoverride"
+	"github.com/SAP/astonish/ent/org/orgpluginpackage"
 	"github.com/SAP/astonish/ent/org/orgskill"
 	"github.com/SAP/astonish/ent/org/orgskillfile"
 	"github.com/SAP/astonish/ent/org/orgslidetemplate"
@@ -49,6 +54,16 @@ type Client struct {
 	OrgMemory *OrgMemoryClient
 	// OrgNetworkPolicy is the client for interacting with the OrgNetworkPolicy builders.
 	OrgNetworkPolicy *OrgNetworkPolicyClient
+	// OrgPlugin is the client for interacting with the OrgPlugin builders.
+	OrgPlugin *OrgPluginClient
+	// OrgPluginMarketplace is the client for interacting with the OrgPluginMarketplace builders.
+	OrgPluginMarketplace *OrgPluginMarketplaceClient
+	// OrgPluginOAuthClient is the client for interacting with the OrgPluginOAuthClient builders.
+	OrgPluginOAuthClient *OrgPluginOAuthClientClient
+	// OrgPluginOverride is the client for interacting with the OrgPluginOverride builders.
+	OrgPluginOverride *OrgPluginOverrideClient
+	// OrgPluginPackage is the client for interacting with the OrgPluginPackage builders.
+	OrgPluginPackage *OrgPluginPackageClient
 	// OrgSkill is the client for interacting with the OrgSkill builders.
 	OrgSkill *OrgSkillClient
 	// OrgSkillFile is the client for interacting with the OrgSkillFile builders.
@@ -77,6 +92,11 @@ func (c *Client) init() {
 	c.OrgMCPServer = NewOrgMCPServerClient(c.config)
 	c.OrgMemory = NewOrgMemoryClient(c.config)
 	c.OrgNetworkPolicy = NewOrgNetworkPolicyClient(c.config)
+	c.OrgPlugin = NewOrgPluginClient(c.config)
+	c.OrgPluginMarketplace = NewOrgPluginMarketplaceClient(c.config)
+	c.OrgPluginOAuthClient = NewOrgPluginOAuthClientClient(c.config)
+	c.OrgPluginOverride = NewOrgPluginOverrideClient(c.config)
+	c.OrgPluginPackage = NewOrgPluginPackageClient(c.config)
 	c.OrgSkill = NewOrgSkillClient(c.config)
 	c.OrgSkillFile = NewOrgSkillFileClient(c.config)
 	c.OrgSlideTemplate = NewOrgSlideTemplateClient(c.config)
@@ -172,20 +192,25 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 	cfg := c.config
 	cfg.driver = tx
 	return &Tx{
-		ctx:              ctx,
-		config:           cfg,
-		OrgA2AAgent:      NewOrgA2AAgentClient(cfg),
-		OrgApp:           NewOrgAppClient(cfg),
-		OrgAuditLog:      NewOrgAuditLogClient(cfg),
-		OrgEncryptionKey: NewOrgEncryptionKeyClient(cfg),
-		OrgMCPServer:     NewOrgMCPServerClient(cfg),
-		OrgMemory:        NewOrgMemoryClient(cfg),
-		OrgNetworkPolicy: NewOrgNetworkPolicyClient(cfg),
-		OrgSkill:         NewOrgSkillClient(cfg),
-		OrgSkillFile:     NewOrgSkillFileClient(cfg),
-		OrgSlideTemplate: NewOrgSlideTemplateClient(cfg),
-		Team:             NewTeamClient(cfg),
-		TeamMembership:   NewTeamMembershipClient(cfg),
+		ctx:                  ctx,
+		config:               cfg,
+		OrgA2AAgent:          NewOrgA2AAgentClient(cfg),
+		OrgApp:               NewOrgAppClient(cfg),
+		OrgAuditLog:          NewOrgAuditLogClient(cfg),
+		OrgEncryptionKey:     NewOrgEncryptionKeyClient(cfg),
+		OrgMCPServer:         NewOrgMCPServerClient(cfg),
+		OrgMemory:            NewOrgMemoryClient(cfg),
+		OrgNetworkPolicy:     NewOrgNetworkPolicyClient(cfg),
+		OrgPlugin:            NewOrgPluginClient(cfg),
+		OrgPluginMarketplace: NewOrgPluginMarketplaceClient(cfg),
+		OrgPluginOAuthClient: NewOrgPluginOAuthClientClient(cfg),
+		OrgPluginOverride:    NewOrgPluginOverrideClient(cfg),
+		OrgPluginPackage:     NewOrgPluginPackageClient(cfg),
+		OrgSkill:             NewOrgSkillClient(cfg),
+		OrgSkillFile:         NewOrgSkillFileClient(cfg),
+		OrgSlideTemplate:     NewOrgSlideTemplateClient(cfg),
+		Team:                 NewTeamClient(cfg),
+		TeamMembership:       NewTeamMembershipClient(cfg),
 	}, nil
 }
 
@@ -203,20 +228,25 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 	cfg := c.config
 	cfg.driver = &txDriver{tx: tx, drv: c.driver}
 	return &Tx{
-		ctx:              ctx,
-		config:           cfg,
-		OrgA2AAgent:      NewOrgA2AAgentClient(cfg),
-		OrgApp:           NewOrgAppClient(cfg),
-		OrgAuditLog:      NewOrgAuditLogClient(cfg),
-		OrgEncryptionKey: NewOrgEncryptionKeyClient(cfg),
-		OrgMCPServer:     NewOrgMCPServerClient(cfg),
-		OrgMemory:        NewOrgMemoryClient(cfg),
-		OrgNetworkPolicy: NewOrgNetworkPolicyClient(cfg),
-		OrgSkill:         NewOrgSkillClient(cfg),
-		OrgSkillFile:     NewOrgSkillFileClient(cfg),
-		OrgSlideTemplate: NewOrgSlideTemplateClient(cfg),
-		Team:             NewTeamClient(cfg),
-		TeamMembership:   NewTeamMembershipClient(cfg),
+		ctx:                  ctx,
+		config:               cfg,
+		OrgA2AAgent:          NewOrgA2AAgentClient(cfg),
+		OrgApp:               NewOrgAppClient(cfg),
+		OrgAuditLog:          NewOrgAuditLogClient(cfg),
+		OrgEncryptionKey:     NewOrgEncryptionKeyClient(cfg),
+		OrgMCPServer:         NewOrgMCPServerClient(cfg),
+		OrgMemory:            NewOrgMemoryClient(cfg),
+		OrgNetworkPolicy:     NewOrgNetworkPolicyClient(cfg),
+		OrgPlugin:            NewOrgPluginClient(cfg),
+		OrgPluginMarketplace: NewOrgPluginMarketplaceClient(cfg),
+		OrgPluginOAuthClient: NewOrgPluginOAuthClientClient(cfg),
+		OrgPluginOverride:    NewOrgPluginOverrideClient(cfg),
+		OrgPluginPackage:     NewOrgPluginPackageClient(cfg),
+		OrgSkill:             NewOrgSkillClient(cfg),
+		OrgSkillFile:         NewOrgSkillFileClient(cfg),
+		OrgSlideTemplate:     NewOrgSlideTemplateClient(cfg),
+		Team:                 NewTeamClient(cfg),
+		TeamMembership:       NewTeamMembershipClient(cfg),
 	}, nil
 }
 
@@ -247,8 +277,9 @@ func (c *Client) Close() error {
 func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
 		c.OrgA2AAgent, c.OrgApp, c.OrgAuditLog, c.OrgEncryptionKey, c.OrgMCPServer,
-		c.OrgMemory, c.OrgNetworkPolicy, c.OrgSkill, c.OrgSkillFile,
-		c.OrgSlideTemplate, c.Team, c.TeamMembership,
+		c.OrgMemory, c.OrgNetworkPolicy, c.OrgPlugin, c.OrgPluginMarketplace,
+		c.OrgPluginOAuthClient, c.OrgPluginOverride, c.OrgPluginPackage, c.OrgSkill,
+		c.OrgSkillFile, c.OrgSlideTemplate, c.Team, c.TeamMembership,
 	} {
 		n.Use(hooks...)
 	}
@@ -259,8 +290,9 @@ func (c *Client) Use(hooks ...Hook) {
 func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
 		c.OrgA2AAgent, c.OrgApp, c.OrgAuditLog, c.OrgEncryptionKey, c.OrgMCPServer,
-		c.OrgMemory, c.OrgNetworkPolicy, c.OrgSkill, c.OrgSkillFile,
-		c.OrgSlideTemplate, c.Team, c.TeamMembership,
+		c.OrgMemory, c.OrgNetworkPolicy, c.OrgPlugin, c.OrgPluginMarketplace,
+		c.OrgPluginOAuthClient, c.OrgPluginOverride, c.OrgPluginPackage, c.OrgSkill,
+		c.OrgSkillFile, c.OrgSlideTemplate, c.Team, c.TeamMembership,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -283,6 +315,16 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.OrgMemory.mutate(ctx, m)
 	case *OrgNetworkPolicyMutation:
 		return c.OrgNetworkPolicy.mutate(ctx, m)
+	case *OrgPluginMutation:
+		return c.OrgPlugin.mutate(ctx, m)
+	case *OrgPluginMarketplaceMutation:
+		return c.OrgPluginMarketplace.mutate(ctx, m)
+	case *OrgPluginOAuthClientMutation:
+		return c.OrgPluginOAuthClient.mutate(ctx, m)
+	case *OrgPluginOverrideMutation:
+		return c.OrgPluginOverride.mutate(ctx, m)
+	case *OrgPluginPackageMutation:
+		return c.OrgPluginPackage.mutate(ctx, m)
 	case *OrgSkillMutation:
 		return c.OrgSkill.mutate(ctx, m)
 	case *OrgSkillFileMutation:
@@ -1229,6 +1271,671 @@ func (c *OrgNetworkPolicyClient) mutate(ctx context.Context, m *OrgNetworkPolicy
 	}
 }
 
+// OrgPluginClient is a client for the OrgPlugin schema.
+type OrgPluginClient struct {
+	config
+}
+
+// NewOrgPluginClient returns a client for the OrgPlugin from the given config.
+func NewOrgPluginClient(c config) *OrgPluginClient {
+	return &OrgPluginClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `orgplugin.Hooks(f(g(h())))`.
+func (c *OrgPluginClient) Use(hooks ...Hook) {
+	c.hooks.OrgPlugin = append(c.hooks.OrgPlugin, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `orgplugin.Intercept(f(g(h())))`.
+func (c *OrgPluginClient) Intercept(interceptors ...Interceptor) {
+	c.inters.OrgPlugin = append(c.inters.OrgPlugin, interceptors...)
+}
+
+// Create returns a builder for creating a OrgPlugin entity.
+func (c *OrgPluginClient) Create() *OrgPluginCreate {
+	mutation := newOrgPluginMutation(c.config, OpCreate)
+	return &OrgPluginCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of OrgPlugin entities.
+func (c *OrgPluginClient) CreateBulk(builders ...*OrgPluginCreate) *OrgPluginCreateBulk {
+	return &OrgPluginCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *OrgPluginClient) MapCreateBulk(slice any, setFunc func(*OrgPluginCreate, int)) *OrgPluginCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &OrgPluginCreateBulk{err: fmt.Errorf("calling to OrgPluginClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*OrgPluginCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &OrgPluginCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for OrgPlugin.
+func (c *OrgPluginClient) Update() *OrgPluginUpdate {
+	mutation := newOrgPluginMutation(c.config, OpUpdate)
+	return &OrgPluginUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *OrgPluginClient) UpdateOne(_m *OrgPlugin) *OrgPluginUpdateOne {
+	mutation := newOrgPluginMutation(c.config, OpUpdateOne, withOrgPlugin(_m))
+	return &OrgPluginUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *OrgPluginClient) UpdateOneID(id uuid.UUID) *OrgPluginUpdateOne {
+	mutation := newOrgPluginMutation(c.config, OpUpdateOne, withOrgPluginID(id))
+	return &OrgPluginUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for OrgPlugin.
+func (c *OrgPluginClient) Delete() *OrgPluginDelete {
+	mutation := newOrgPluginMutation(c.config, OpDelete)
+	return &OrgPluginDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *OrgPluginClient) DeleteOne(_m *OrgPlugin) *OrgPluginDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *OrgPluginClient) DeleteOneID(id uuid.UUID) *OrgPluginDeleteOne {
+	builder := c.Delete().Where(orgplugin.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &OrgPluginDeleteOne{builder}
+}
+
+// Query returns a query builder for OrgPlugin.
+func (c *OrgPluginClient) Query() *OrgPluginQuery {
+	return &OrgPluginQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeOrgPlugin},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a OrgPlugin entity by its id.
+func (c *OrgPluginClient) Get(ctx context.Context, id uuid.UUID) (*OrgPlugin, error) {
+	return c.Query().Where(orgplugin.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *OrgPluginClient) GetX(ctx context.Context, id uuid.UUID) *OrgPlugin {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *OrgPluginClient) Hooks() []Hook {
+	return c.hooks.OrgPlugin
+}
+
+// Interceptors returns the client interceptors.
+func (c *OrgPluginClient) Interceptors() []Interceptor {
+	return c.inters.OrgPlugin
+}
+
+func (c *OrgPluginClient) mutate(ctx context.Context, m *OrgPluginMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&OrgPluginCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&OrgPluginUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&OrgPluginUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&OrgPluginDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("org: unknown OrgPlugin mutation op: %q", m.Op())
+	}
+}
+
+// OrgPluginMarketplaceClient is a client for the OrgPluginMarketplace schema.
+type OrgPluginMarketplaceClient struct {
+	config
+}
+
+// NewOrgPluginMarketplaceClient returns a client for the OrgPluginMarketplace from the given config.
+func NewOrgPluginMarketplaceClient(c config) *OrgPluginMarketplaceClient {
+	return &OrgPluginMarketplaceClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `orgpluginmarketplace.Hooks(f(g(h())))`.
+func (c *OrgPluginMarketplaceClient) Use(hooks ...Hook) {
+	c.hooks.OrgPluginMarketplace = append(c.hooks.OrgPluginMarketplace, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `orgpluginmarketplace.Intercept(f(g(h())))`.
+func (c *OrgPluginMarketplaceClient) Intercept(interceptors ...Interceptor) {
+	c.inters.OrgPluginMarketplace = append(c.inters.OrgPluginMarketplace, interceptors...)
+}
+
+// Create returns a builder for creating a OrgPluginMarketplace entity.
+func (c *OrgPluginMarketplaceClient) Create() *OrgPluginMarketplaceCreate {
+	mutation := newOrgPluginMarketplaceMutation(c.config, OpCreate)
+	return &OrgPluginMarketplaceCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of OrgPluginMarketplace entities.
+func (c *OrgPluginMarketplaceClient) CreateBulk(builders ...*OrgPluginMarketplaceCreate) *OrgPluginMarketplaceCreateBulk {
+	return &OrgPluginMarketplaceCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *OrgPluginMarketplaceClient) MapCreateBulk(slice any, setFunc func(*OrgPluginMarketplaceCreate, int)) *OrgPluginMarketplaceCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &OrgPluginMarketplaceCreateBulk{err: fmt.Errorf("calling to OrgPluginMarketplaceClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*OrgPluginMarketplaceCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &OrgPluginMarketplaceCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for OrgPluginMarketplace.
+func (c *OrgPluginMarketplaceClient) Update() *OrgPluginMarketplaceUpdate {
+	mutation := newOrgPluginMarketplaceMutation(c.config, OpUpdate)
+	return &OrgPluginMarketplaceUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *OrgPluginMarketplaceClient) UpdateOne(_m *OrgPluginMarketplace) *OrgPluginMarketplaceUpdateOne {
+	mutation := newOrgPluginMarketplaceMutation(c.config, OpUpdateOne, withOrgPluginMarketplace(_m))
+	return &OrgPluginMarketplaceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *OrgPluginMarketplaceClient) UpdateOneID(id uuid.UUID) *OrgPluginMarketplaceUpdateOne {
+	mutation := newOrgPluginMarketplaceMutation(c.config, OpUpdateOne, withOrgPluginMarketplaceID(id))
+	return &OrgPluginMarketplaceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for OrgPluginMarketplace.
+func (c *OrgPluginMarketplaceClient) Delete() *OrgPluginMarketplaceDelete {
+	mutation := newOrgPluginMarketplaceMutation(c.config, OpDelete)
+	return &OrgPluginMarketplaceDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *OrgPluginMarketplaceClient) DeleteOne(_m *OrgPluginMarketplace) *OrgPluginMarketplaceDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *OrgPluginMarketplaceClient) DeleteOneID(id uuid.UUID) *OrgPluginMarketplaceDeleteOne {
+	builder := c.Delete().Where(orgpluginmarketplace.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &OrgPluginMarketplaceDeleteOne{builder}
+}
+
+// Query returns a query builder for OrgPluginMarketplace.
+func (c *OrgPluginMarketplaceClient) Query() *OrgPluginMarketplaceQuery {
+	return &OrgPluginMarketplaceQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeOrgPluginMarketplace},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a OrgPluginMarketplace entity by its id.
+func (c *OrgPluginMarketplaceClient) Get(ctx context.Context, id uuid.UUID) (*OrgPluginMarketplace, error) {
+	return c.Query().Where(orgpluginmarketplace.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *OrgPluginMarketplaceClient) GetX(ctx context.Context, id uuid.UUID) *OrgPluginMarketplace {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *OrgPluginMarketplaceClient) Hooks() []Hook {
+	return c.hooks.OrgPluginMarketplace
+}
+
+// Interceptors returns the client interceptors.
+func (c *OrgPluginMarketplaceClient) Interceptors() []Interceptor {
+	return c.inters.OrgPluginMarketplace
+}
+
+func (c *OrgPluginMarketplaceClient) mutate(ctx context.Context, m *OrgPluginMarketplaceMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&OrgPluginMarketplaceCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&OrgPluginMarketplaceUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&OrgPluginMarketplaceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&OrgPluginMarketplaceDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("org: unknown OrgPluginMarketplace mutation op: %q", m.Op())
+	}
+}
+
+// OrgPluginOAuthClientClient is a client for the OrgPluginOAuthClient schema.
+type OrgPluginOAuthClientClient struct {
+	config
+}
+
+// NewOrgPluginOAuthClientClient returns a client for the OrgPluginOAuthClient from the given config.
+func NewOrgPluginOAuthClientClient(c config) *OrgPluginOAuthClientClient {
+	return &OrgPluginOAuthClientClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `orgpluginoauthclient.Hooks(f(g(h())))`.
+func (c *OrgPluginOAuthClientClient) Use(hooks ...Hook) {
+	c.hooks.OrgPluginOAuthClient = append(c.hooks.OrgPluginOAuthClient, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `orgpluginoauthclient.Intercept(f(g(h())))`.
+func (c *OrgPluginOAuthClientClient) Intercept(interceptors ...Interceptor) {
+	c.inters.OrgPluginOAuthClient = append(c.inters.OrgPluginOAuthClient, interceptors...)
+}
+
+// Create returns a builder for creating a OrgPluginOAuthClient entity.
+func (c *OrgPluginOAuthClientClient) Create() *OrgPluginOAuthClientCreate {
+	mutation := newOrgPluginOAuthClientMutation(c.config, OpCreate)
+	return &OrgPluginOAuthClientCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of OrgPluginOAuthClient entities.
+func (c *OrgPluginOAuthClientClient) CreateBulk(builders ...*OrgPluginOAuthClientCreate) *OrgPluginOAuthClientCreateBulk {
+	return &OrgPluginOAuthClientCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *OrgPluginOAuthClientClient) MapCreateBulk(slice any, setFunc func(*OrgPluginOAuthClientCreate, int)) *OrgPluginOAuthClientCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &OrgPluginOAuthClientCreateBulk{err: fmt.Errorf("calling to OrgPluginOAuthClientClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*OrgPluginOAuthClientCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &OrgPluginOAuthClientCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for OrgPluginOAuthClient.
+func (c *OrgPluginOAuthClientClient) Update() *OrgPluginOAuthClientUpdate {
+	mutation := newOrgPluginOAuthClientMutation(c.config, OpUpdate)
+	return &OrgPluginOAuthClientUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *OrgPluginOAuthClientClient) UpdateOne(_m *OrgPluginOAuthClient) *OrgPluginOAuthClientUpdateOne {
+	mutation := newOrgPluginOAuthClientMutation(c.config, OpUpdateOne, withOrgPluginOAuthClient(_m))
+	return &OrgPluginOAuthClientUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *OrgPluginOAuthClientClient) UpdateOneID(id uuid.UUID) *OrgPluginOAuthClientUpdateOne {
+	mutation := newOrgPluginOAuthClientMutation(c.config, OpUpdateOne, withOrgPluginOAuthClientID(id))
+	return &OrgPluginOAuthClientUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for OrgPluginOAuthClient.
+func (c *OrgPluginOAuthClientClient) Delete() *OrgPluginOAuthClientDelete {
+	mutation := newOrgPluginOAuthClientMutation(c.config, OpDelete)
+	return &OrgPluginOAuthClientDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *OrgPluginOAuthClientClient) DeleteOne(_m *OrgPluginOAuthClient) *OrgPluginOAuthClientDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *OrgPluginOAuthClientClient) DeleteOneID(id uuid.UUID) *OrgPluginOAuthClientDeleteOne {
+	builder := c.Delete().Where(orgpluginoauthclient.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &OrgPluginOAuthClientDeleteOne{builder}
+}
+
+// Query returns a query builder for OrgPluginOAuthClient.
+func (c *OrgPluginOAuthClientClient) Query() *OrgPluginOAuthClientQuery {
+	return &OrgPluginOAuthClientQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeOrgPluginOAuthClient},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a OrgPluginOAuthClient entity by its id.
+func (c *OrgPluginOAuthClientClient) Get(ctx context.Context, id uuid.UUID) (*OrgPluginOAuthClient, error) {
+	return c.Query().Where(orgpluginoauthclient.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *OrgPluginOAuthClientClient) GetX(ctx context.Context, id uuid.UUID) *OrgPluginOAuthClient {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *OrgPluginOAuthClientClient) Hooks() []Hook {
+	return c.hooks.OrgPluginOAuthClient
+}
+
+// Interceptors returns the client interceptors.
+func (c *OrgPluginOAuthClientClient) Interceptors() []Interceptor {
+	return c.inters.OrgPluginOAuthClient
+}
+
+func (c *OrgPluginOAuthClientClient) mutate(ctx context.Context, m *OrgPluginOAuthClientMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&OrgPluginOAuthClientCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&OrgPluginOAuthClientUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&OrgPluginOAuthClientUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&OrgPluginOAuthClientDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("org: unknown OrgPluginOAuthClient mutation op: %q", m.Op())
+	}
+}
+
+// OrgPluginOverrideClient is a client for the OrgPluginOverride schema.
+type OrgPluginOverrideClient struct {
+	config
+}
+
+// NewOrgPluginOverrideClient returns a client for the OrgPluginOverride from the given config.
+func NewOrgPluginOverrideClient(c config) *OrgPluginOverrideClient {
+	return &OrgPluginOverrideClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `orgpluginoverride.Hooks(f(g(h())))`.
+func (c *OrgPluginOverrideClient) Use(hooks ...Hook) {
+	c.hooks.OrgPluginOverride = append(c.hooks.OrgPluginOverride, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `orgpluginoverride.Intercept(f(g(h())))`.
+func (c *OrgPluginOverrideClient) Intercept(interceptors ...Interceptor) {
+	c.inters.OrgPluginOverride = append(c.inters.OrgPluginOverride, interceptors...)
+}
+
+// Create returns a builder for creating a OrgPluginOverride entity.
+func (c *OrgPluginOverrideClient) Create() *OrgPluginOverrideCreate {
+	mutation := newOrgPluginOverrideMutation(c.config, OpCreate)
+	return &OrgPluginOverrideCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of OrgPluginOverride entities.
+func (c *OrgPluginOverrideClient) CreateBulk(builders ...*OrgPluginOverrideCreate) *OrgPluginOverrideCreateBulk {
+	return &OrgPluginOverrideCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *OrgPluginOverrideClient) MapCreateBulk(slice any, setFunc func(*OrgPluginOverrideCreate, int)) *OrgPluginOverrideCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &OrgPluginOverrideCreateBulk{err: fmt.Errorf("calling to OrgPluginOverrideClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*OrgPluginOverrideCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &OrgPluginOverrideCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for OrgPluginOverride.
+func (c *OrgPluginOverrideClient) Update() *OrgPluginOverrideUpdate {
+	mutation := newOrgPluginOverrideMutation(c.config, OpUpdate)
+	return &OrgPluginOverrideUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *OrgPluginOverrideClient) UpdateOne(_m *OrgPluginOverride) *OrgPluginOverrideUpdateOne {
+	mutation := newOrgPluginOverrideMutation(c.config, OpUpdateOne, withOrgPluginOverride(_m))
+	return &OrgPluginOverrideUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *OrgPluginOverrideClient) UpdateOneID(id uuid.UUID) *OrgPluginOverrideUpdateOne {
+	mutation := newOrgPluginOverrideMutation(c.config, OpUpdateOne, withOrgPluginOverrideID(id))
+	return &OrgPluginOverrideUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for OrgPluginOverride.
+func (c *OrgPluginOverrideClient) Delete() *OrgPluginOverrideDelete {
+	mutation := newOrgPluginOverrideMutation(c.config, OpDelete)
+	return &OrgPluginOverrideDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *OrgPluginOverrideClient) DeleteOne(_m *OrgPluginOverride) *OrgPluginOverrideDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *OrgPluginOverrideClient) DeleteOneID(id uuid.UUID) *OrgPluginOverrideDeleteOne {
+	builder := c.Delete().Where(orgpluginoverride.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &OrgPluginOverrideDeleteOne{builder}
+}
+
+// Query returns a query builder for OrgPluginOverride.
+func (c *OrgPluginOverrideClient) Query() *OrgPluginOverrideQuery {
+	return &OrgPluginOverrideQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeOrgPluginOverride},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a OrgPluginOverride entity by its id.
+func (c *OrgPluginOverrideClient) Get(ctx context.Context, id uuid.UUID) (*OrgPluginOverride, error) {
+	return c.Query().Where(orgpluginoverride.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *OrgPluginOverrideClient) GetX(ctx context.Context, id uuid.UUID) *OrgPluginOverride {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *OrgPluginOverrideClient) Hooks() []Hook {
+	return c.hooks.OrgPluginOverride
+}
+
+// Interceptors returns the client interceptors.
+func (c *OrgPluginOverrideClient) Interceptors() []Interceptor {
+	return c.inters.OrgPluginOverride
+}
+
+func (c *OrgPluginOverrideClient) mutate(ctx context.Context, m *OrgPluginOverrideMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&OrgPluginOverrideCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&OrgPluginOverrideUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&OrgPluginOverrideUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&OrgPluginOverrideDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("org: unknown OrgPluginOverride mutation op: %q", m.Op())
+	}
+}
+
+// OrgPluginPackageClient is a client for the OrgPluginPackage schema.
+type OrgPluginPackageClient struct {
+	config
+}
+
+// NewOrgPluginPackageClient returns a client for the OrgPluginPackage from the given config.
+func NewOrgPluginPackageClient(c config) *OrgPluginPackageClient {
+	return &OrgPluginPackageClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `orgpluginpackage.Hooks(f(g(h())))`.
+func (c *OrgPluginPackageClient) Use(hooks ...Hook) {
+	c.hooks.OrgPluginPackage = append(c.hooks.OrgPluginPackage, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `orgpluginpackage.Intercept(f(g(h())))`.
+func (c *OrgPluginPackageClient) Intercept(interceptors ...Interceptor) {
+	c.inters.OrgPluginPackage = append(c.inters.OrgPluginPackage, interceptors...)
+}
+
+// Create returns a builder for creating a OrgPluginPackage entity.
+func (c *OrgPluginPackageClient) Create() *OrgPluginPackageCreate {
+	mutation := newOrgPluginPackageMutation(c.config, OpCreate)
+	return &OrgPluginPackageCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of OrgPluginPackage entities.
+func (c *OrgPluginPackageClient) CreateBulk(builders ...*OrgPluginPackageCreate) *OrgPluginPackageCreateBulk {
+	return &OrgPluginPackageCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *OrgPluginPackageClient) MapCreateBulk(slice any, setFunc func(*OrgPluginPackageCreate, int)) *OrgPluginPackageCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &OrgPluginPackageCreateBulk{err: fmt.Errorf("calling to OrgPluginPackageClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*OrgPluginPackageCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &OrgPluginPackageCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for OrgPluginPackage.
+func (c *OrgPluginPackageClient) Update() *OrgPluginPackageUpdate {
+	mutation := newOrgPluginPackageMutation(c.config, OpUpdate)
+	return &OrgPluginPackageUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *OrgPluginPackageClient) UpdateOne(_m *OrgPluginPackage) *OrgPluginPackageUpdateOne {
+	mutation := newOrgPluginPackageMutation(c.config, OpUpdateOne, withOrgPluginPackage(_m))
+	return &OrgPluginPackageUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *OrgPluginPackageClient) UpdateOneID(id uuid.UUID) *OrgPluginPackageUpdateOne {
+	mutation := newOrgPluginPackageMutation(c.config, OpUpdateOne, withOrgPluginPackageID(id))
+	return &OrgPluginPackageUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for OrgPluginPackage.
+func (c *OrgPluginPackageClient) Delete() *OrgPluginPackageDelete {
+	mutation := newOrgPluginPackageMutation(c.config, OpDelete)
+	return &OrgPluginPackageDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *OrgPluginPackageClient) DeleteOne(_m *OrgPluginPackage) *OrgPluginPackageDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *OrgPluginPackageClient) DeleteOneID(id uuid.UUID) *OrgPluginPackageDeleteOne {
+	builder := c.Delete().Where(orgpluginpackage.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &OrgPluginPackageDeleteOne{builder}
+}
+
+// Query returns a query builder for OrgPluginPackage.
+func (c *OrgPluginPackageClient) Query() *OrgPluginPackageQuery {
+	return &OrgPluginPackageQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeOrgPluginPackage},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a OrgPluginPackage entity by its id.
+func (c *OrgPluginPackageClient) Get(ctx context.Context, id uuid.UUID) (*OrgPluginPackage, error) {
+	return c.Query().Where(orgpluginpackage.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *OrgPluginPackageClient) GetX(ctx context.Context, id uuid.UUID) *OrgPluginPackage {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *OrgPluginPackageClient) Hooks() []Hook {
+	return c.hooks.OrgPluginPackage
+}
+
+// Interceptors returns the client interceptors.
+func (c *OrgPluginPackageClient) Interceptors() []Interceptor {
+	return c.inters.OrgPluginPackage
+}
+
+func (c *OrgPluginPackageClient) mutate(ctx context.Context, m *OrgPluginPackageMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&OrgPluginPackageCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&OrgPluginPackageUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&OrgPluginPackageUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&OrgPluginPackageDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("org: unknown OrgPluginPackage mutation op: %q", m.Op())
+	}
+}
+
 // OrgSkillClient is a client for the OrgSkill schema.
 type OrgSkillClient struct {
 	config
@@ -1962,12 +2669,14 @@ func (c *TeamMembershipClient) mutate(ctx context.Context, m *TeamMembershipMuta
 type (
 	hooks struct {
 		OrgA2AAgent, OrgApp, OrgAuditLog, OrgEncryptionKey, OrgMCPServer, OrgMemory,
-		OrgNetworkPolicy, OrgSkill, OrgSkillFile, OrgSlideTemplate, Team,
-		TeamMembership []ent.Hook
+		OrgNetworkPolicy, OrgPlugin, OrgPluginMarketplace, OrgPluginOAuthClient,
+		OrgPluginOverride, OrgPluginPackage, OrgSkill, OrgSkillFile, OrgSlideTemplate,
+		Team, TeamMembership []ent.Hook
 	}
 	inters struct {
 		OrgA2AAgent, OrgApp, OrgAuditLog, OrgEncryptionKey, OrgMCPServer, OrgMemory,
-		OrgNetworkPolicy, OrgSkill, OrgSkillFile, OrgSlideTemplate, Team,
-		TeamMembership []ent.Interceptor
+		OrgNetworkPolicy, OrgPlugin, OrgPluginMarketplace, OrgPluginOAuthClient,
+		OrgPluginOverride, OrgPluginPackage, OrgSkill, OrgSkillFile, OrgSlideTemplate,
+		Team, TeamMembership []ent.Interceptor
 	}
 )

@@ -8,12 +8,15 @@ import (
 	"github.com/SAP/astonish/pkg/store"
 )
 
-func BuildMergedSkillIndex(ctx context.Context, filesystem []skills.Skill, platformStore, orgStore, teamStore store.SkillStore) string {
-	index, _ := buildMergedSkillIndex(ctx, filesystem, platformStore, orgStore, teamStore, FallbackAllowed)
+// BuildMergedSkillIndex overlays plugin skills (after filesystem skills) and
+// the platform, org and team DB skills; later tiers win on name collisions.
+func BuildMergedSkillIndex(ctx context.Context, filesystem, pluginSkills []skills.Skill, platformStore, orgStore, teamStore store.SkillStore) string {
+	index, _ := buildMergedSkillIndex(ctx, filesystem, pluginSkills, platformStore, orgStore, teamStore, FallbackAllowed)
 	return index
 }
-func buildMergedSkillIndex(ctx context.Context, filesystem []skills.Skill, platformStore, orgStore, teamStore store.SkillStore, fallback FallbackPolicy) (string, error) {
+func buildMergedSkillIndex(ctx context.Context, filesystem, pluginSkills []skills.Skill, platformStore, orgStore, teamStore store.SkillStore, fallback FallbackPolicy) (string, error) {
 	all := append([]skills.Skill(nil), filesystem...)
+	all = append(all, pluginSkills...)
 
 	for _, tier := range []struct {
 		name  string

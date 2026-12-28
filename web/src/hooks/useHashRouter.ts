@@ -107,6 +107,10 @@ export function parseHash(hash: string): RouterPath {
       return { view: 'settings', params: { section: 'platform', subsection: parts[2] || 'orgs' } }
     }
 
+    if (section === 'plugins') {
+      return { view: 'settings', params: { section: 'plugins', subsection: parts[2] ? decodeURIComponent(parts[2]) : '' } }
+    }
+
     return { view: 'settings', params: { section } }
   }
 
@@ -144,6 +148,16 @@ export function parseHash(hash: string): RouterPath {
 
   if (view === 'apps') {
     return { view: 'apps', params: { appName: parts[1] ? decodeURIComponent(parts[1]) : '' } }
+  }
+
+  if (view === 'plugins') {
+    // Legacy top-bar routes (#/plugins, #/plugins/skills, #/plugins/manage, #/plugins/p/:key);
+    // still parsed so App can redirect them to #/settings/plugins[/<key>].
+    if (parts[1] === 'p' && parts[2]) {
+      return { view: 'plugins', params: { tab: 'plugins', key: decodeURIComponent(parts[2]) } }
+    }
+    const tab = parts[1] === 'skills' || parts[1] === 'manage' ? parts[1] : 'plugins'
+    return { view: 'plugins', params: { tab } }
   }
 
   if (view === 'slides') {
@@ -279,6 +293,14 @@ export function buildPath(view: string, params: BuildPathParams = {}): string {
         return `/apps/${encodeURIComponent(params.subKey)}`
       }
       return '/apps'
+    case 'plugins':
+      if (params.subKey) {
+        return `/plugins/p/${encodeURIComponent(params.subKey)}`
+      }
+      if (params.tab === 'skills' || params.tab === 'manage') {
+        return `/plugins/${params.tab}`
+      }
+      return '/plugins'
     case 'slides':
       if (params.subView === 'templates') {
         return '/slides/templates'

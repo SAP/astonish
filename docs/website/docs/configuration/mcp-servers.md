@@ -53,7 +53,7 @@ Either way you configure servers the same way — only the way the agent reaches
 
 The primary way to manage MCP servers is through **Settings → MCP Servers** in the Studio UI:
 
-- **Add servers** manually or browse the MCP Store for community servers
+- **Add servers** manually or install Standard Web Servers. Curated, packaged MCP servers are now provided by **Plugins** (top bar ▸ Plugins), which replaced the former tool catalog.
 - **Enable/disable** servers with a toggle (without removing the configuration)
 - **Test connections** with the built-in MCP Inspector
 - **View discovered tools** provided by each server
@@ -151,24 +151,13 @@ astonish tools disable <name>
 # Refresh tool cache (reconnects and re-discovers tools)
 astonish tools refresh
 
-# Browse and install from the MCP server store
-astonish tools store
-
 # Open MCP config in your editor
 astonish tools edit
 ```
 
-### Store Sub-commands
+### Plugins
 
-The `tools store` command provides access to community MCP servers:
-
-```bash
-# List available servers in the store
-astonish tools store list
-
-# Interactive installer
-astonish tools store install
-```
+Packaged MCP servers and skills now come from **Agent Plugins**, which replaced the former tool catalog and its `tools store` subcommands. An admin makes plugins available under **Plugins ▸ Manage** in Studio, and each user enables the ones they want from the **Plugins** page. Plugin MCP servers do not appear in `mcp_config.json` or in the MCP server tables. They are added to your chat sessions as `plg_<plugin>_<server>`.
 
 ## 3-Tier Resolution Example
 
@@ -218,7 +207,7 @@ Stdio servers often download their package the first time they start. For exampl
 
 When **Test connection** detects a network-looking MCP startup failure, Studio shows an **Outbound network access is required** prompt with the host and port that appear to be needed. Click **Grant access and retry** to save a durable allow rule for the selected MCP scope, then retry discovery in a fresh sandbox. The approval is explicit; Astonish does not automatically whitelist hosts.
 
-The same Settings network policy rules are also applied to background MCP discovery jobs started by install, refresh, Standard Web Servers, and MCP Store installs. Those jobs run after the HTTP response, but Astonish carries a detached runtime policy context so the disposable `mcp-discover-*` sandbox receives the saved OpenShell allow rules before `npx`, `uvx`, or another package manager starts.
+The same Settings network policy rules are also applied to background MCP discovery jobs started by install, refresh, and Standard Web Servers installs. Those jobs run after the HTTP response, but Astonish carries a detached runtime policy context so the disposable `mcp-discover-*` sandbox receives the saved OpenShell allow rules before `npx`, `uvx`, or another package manager starts.
 
 If no host can be parsed from the process output, Astonish may still show package-manager hints such as npm or PyPI registry endpoints so an admin can approve the expected dependency source.
 

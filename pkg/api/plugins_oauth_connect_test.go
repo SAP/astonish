@@ -1,0 +1,332 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/plugins"
+	"github.com/SAP/astonish/pkg/plugins/oauthclient"
+	"github.com/SAP/astonish/pkg/plugins/oauthclient/oauthtest"
+	"github.com/SAP/astonish/pkg/plugins/service"
+	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/sandbox/sessioncreds"
+	"github.com/SAP/astonish/pkg/store"
+)
+
+// newPluginOAuthWorld is a plugin world whose sign-in HTTP client may reach
+// loopback test providers, with one platform plugin whose remote MCP server
+// is protected by p.
+func newPluginOAuthWorld(t *testing.T, p *oauthtest.Provider) (*pluginWorld, string) {
+	t.Helper()
+	w := newPluginWorld(t)
+	prevHC, prevDiscover := newPluginOAuthHTTPClient, pluginDiscover
+	newPluginOAuthHTTPClient = func() *http.Client { return oauthclient.NewHTTPClient(true) }
+	pluginDiscover = func(context.Context, store.MCPServerStore, string, config.MCPServerConfig, *sandbox.SessionRegistry) {
+	}
+	t.Cleanup(func() { newPluginOAuthHTTPClient, pluginDiscover = prevHC, prevDiscover })
+	key := addPlugin(t, w.platform, "openai-curated", "linear", store.PluginAvailabilityAvailable, plugins.Plugin{
+		Interface: plugins.Interface{DisplayName: "Linear"},
+		MCPServers: []plugins.MCPServerSpec{
+			{Name: "linear", Transport: plugins.TransportStreamableHTTP, URL: p.MCPURL(), NeedsOAuth: true, OAuthScopes: []string{"read"}},
+		},
+	})
+	return w, key
+}
+
+func decodeState(t *testing.T, rec *httptest.ResponseRecorder) PluginStateResponse {
+	t.Helper()
+	var s PluginStateResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &s); err != nil {
+		t.Fatalf("decode state: %v; body=%s", err, rec.Body.String())
+	}
+	return s
+}
+
+func startPluginOAuth(t *testing.T, w *pluginWorld, u *PlatformUser, key string) PluginOAuthStartResponse {
+	t.Helper()
+	rec := w.do(t, u, "POST", "/api/plugins/"+keyPath(key)+"/oauth/start", nil)
+	expectStatus(t, rec, http.StatusOK, "oauth start")
+	var s PluginOAuthStartResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &s)
+	if s.AuthorizeURL == "" || s.State == "" || s.Server != "linear" {
+		t.Fatalf("start = %+v", s)
+	}
+	if strings.Contains(rec.Body.String(), "verifier") || strings.Contains(rec.Body.String(), "secret") {
+		t.Fatalf("start response leaks server-side material: %s", rec.Body.String())
+	}
+	return s
+}
+
+func TestPluginsOAuthConnectEndToEnd(t *testing.T) {
+	p := oauthtest.New(true)
+	defer p.Close()
+	w, key := newPluginOAuthWorld(t, p)
+	ctx := context.Background()
+
+	rec := w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/enable", nil)
+	expectStatus(t, rec, http.StatusOK, "enable")
+	st := decodeState(t, rec)
+	if st.State != service.StateNeedsSetup || st.Reason != service.ReasonSignInRequired || len(st.SignIn) != 1 || st.SignIn[0] != "linear" {
+		t.Fatalf("enable = %+v", st)
+	}
+	rec = w.do(t, org1User, "GET", "/api/plugins/"+keyPath(key), nil)
+	var d PluginDetailDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &d)
+	if len(d.MCPServers) != 1 || d.MCPServers[0].Status != "needs_sign_in" || !d.MCPServers[0].Connectable {
+		t.Fatalf("detail servers = %+v", d.MCPServers)
+	}
+
+	s := startPluginOAuth(t, w, org1User, key)
+	u, _ := url.Parse(s.AuthorizeURL)
+	q := u.Query()
+	if q.Get("code_challenge") == "" || q.Get("state") != s.State || q.Get("resource") != p.MCPURL() || q.Get("scope") != "read" || !strings.HasSuffix(q.Get("redirect_uri"), PluginOAuthCallbackPath) {
+		t.Fatalf("authorize url = %s", s.AuthorizeURL)
+	}
+	if p.Registered != 1 {
+		t.Fatalf("registered = %d, want 1", p.Registered)
+	}
+	// Pending attempt is daemon-only: never serialized into the sandbox vault.
+	vault, err := sessioncreds.Serialize(ctx, w.creds[org1User.ID])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(vault), s.State) || strings.Contains(string(vault), "plugin-oauth-pending") {
+		t.Fatalf("pending sign-in leaked into vault: %s", vault)
+	}
+
+	code, state, err := p.Approve(s.AuthorizeURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = w.do(t, org1User, "GET", PluginOAuthCallbackPath+"?code="+code+"&state="+state, nil)
+	expectStatus(t, rec, http.StatusOK, "callback")
+	if body := rec.Body.String(); !strings.Contains(body, "postMessage") || !strings.Contains(body, "astonish-plugin-oauth") || strings.Contains(body, code) {
+		t.Fatalf("callback body = %s", body)
+	}
+
+	rec = w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/oauth/complete", PluginOAuthCompleteRequest{State: state, Code: code})
+	expectStatus(t, rec, http.StatusOK, "complete")
+	if st := decodeState(t, rec); st.State != service.StateEnabled || len(st.SignIn) != 0 {
+		t.Fatalf("complete = %+v", st)
+	}
+	credName := PluginOAuthCredentialName(key, "linear")
+	if credName != "plugin-linear-openai-curated-oauth-linear" {
+		t.Errorf("credential name = %q", credName)
+	}
+	c := w.creds[org1User.ID].Get(ctx, credName)
+	if c == nil || c.Type != store.CredOAuthAuthCode || c.AccessToken == "" || c.RefreshToken != "rt-1" || c.TokenURL != p.URL()+"/token" || c.ClientID == "" || c.TokenExpiry == "" {
+		t.Fatalf("credential = %+v", c)
+	}
+	if p.LastToken.Get("code_verifier") == "" {
+		t.Fatal("verifier not sent")
+	}
+	for name := range w.creds[org1User.ID].List(ctx) {
+		if strings.Contains(name, "plugin-oauth-pending") {
+			t.Fatalf("pending record not removed: %s", name)
+		}
+	}
+	if c := hasCard(listPlugins(t, w, org1User), key); c == nil || c.State != service.StateEnabled {
+		t.Fatalf("card = %+v", c)
+	}
+	rec = w.do(t, org1User, "GET", "/api/plugins/"+keyPath(key), nil)
+	d = PluginDetailDTO{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &d)
+	if d.MCPServers[0].Status != "connected" {
+		t.Fatalf("detail servers = %+v", d.MCPServers)
+	}
+	if !w.audit.has("plugin.oauth_connect") {
+		t.Fatal("missing plugin.oauth_connect audit")
+	}
+	// Another user has nothing.
+	if w.creds[org1User2.ID] != nil && w.creds[org1User2.ID].Get(ctx, credName) != nil {
+		t.Fatal("org1User2 must not have the credential")
+	}
+	if c := hasCard(listPlugins(t, w, org1User2), key); c == nil || c.State != service.StateAvailable {
+		t.Fatalf("org1User2 card = %+v", c)
+	}
+
+	// The state is single-use.
+	rec = w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/oauth/complete", PluginOAuthCompleteRequest{State: state, Code: code})
+	expectStatus(t, rec, http.StatusBadRequest, "replay")
+
+	// Disable removes the tokens.
+	rec = w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/disable", nil)
+	expectStatus(t, rec, http.StatusOK, "disable")
+	if w.creds[org1User.ID].Get(ctx, credName) != nil {
+		t.Fatal("disable must remove the oauth credential")
+	}
+}
+
+func TestPluginsOAuthStaticClientUsedWhenNoDCR(t *testing.T) {
+	p := oauthtest.New(false)
+	p.StaticClientID, p.StaticClientSecret = "static-id", "static-secret"
+	defer p.Close()
+	w, key := newPluginOAuthWorld(t, p)
+	if err := w.oauth.Save(context.Background(), &store.PluginOAuthClient{PluginKey: key, ServerName: "linear", Mode: store.PluginOAuthStatic, ClientID: "static-id", ClientSecret: "static-secret", Scopes: []string{"write"}}); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/enable", nil), http.StatusOK, "enable")
+	s := startPluginOAuth(t, w, org1User, key)
+	u, _ := url.Parse(s.AuthorizeURL)
+	if u.Query().Get("client_id") != "static-id" || u.Query().Get("scope") != "write" {
+		t.Fatalf("authorize url = %s", s.AuthorizeURL)
+	}
+	code, state, err := p.Approve(s.AuthorizeURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/oauth/complete", PluginOAuthCompleteRequest{State: state, Code: code})
+	expectStatus(t, rec, http.StatusOK, "complete")
+	if strings.Contains(rec.Body.String(), "static-secret") {
+		t.Fatal("secret leaked")
+	}
+	if !strings.HasPrefix(p.LastAuthHdr, "Basic ") {
+		t.Fatalf("static confidential client must use Basic auth, got %q", p.LastAuthHdr)
+	}
+	if c := w.creds[org1User.ID].Get(context.Background(), PluginOAuthCredentialName(key, "linear")); c == nil || c.ClientSecret != "static-secret" {
+		t.Fatalf("credential = %+v", c)
+	}
+}
+
+func TestPluginsOAuthClientRequired409(t *testing.T) {
+	p := oauthtest.New(false)
+	defer p.Close()
+	w, key := newPluginOAuthWorld(t, p)
+	expectStatus(t, w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/enable", nil), http.StatusOK, "enable")
+	rec := w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/oauth/start", nil)
+	expectStatus(t, rec, http.StatusConflict, "start without client")
+	var body map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body["code"] != PluginOAuthClientRequiredCode || body["error"] != "Sign-in isn't configured for this plugin. Ask your administrator." {
+		t.Fatalf("409 body = %s", rec.Body.String())
+	}
+}
+
+func TestPluginsOAuthCompleteRejectsForeignState(t *testing.T) {
+	p := oauthtest.New(true)
+	defer p.Close()
+	w, key := newPluginOAuthWorld(t, p)
+	expectStatus(t, w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/enable", nil), http.StatusOK, "enable")
+	expectStatus(t, w.do(t, org1User2, "POST", "/api/plugins/"+keyPath(key)+"/enable", nil), http.StatusOK, "enable user2")
+	s := startPluginOAuth(t, w, org1User, key)
+	code, state, err := p.Approve(s.AuthorizeURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another user cannot redeem this user's attempt.
+	rec := w.do(t, org1User2, "POST", "/api/plugins/"+keyPath(key)+"/oauth/complete", PluginOAuthCompleteRequest{State: state, Code: code})
+	expectStatus(t, rec, http.StatusBadRequest, "foreign state")
+	if !strings.Contains(rec.Body.String(), "Sign-in expired. Try again.") {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+	if p.TokenCalls != 0 {
+		t.Fatal("foreign state must not reach the token endpoint")
+	}
+	// Expired attempts are rejected.
+	prevNow := pluginOAuthNow
+	pluginOAuthNow = func() time.Time { return time.Now().Add(time.Hour) }
+	rec = w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/oauth/complete", PluginOAuthCompleteRequest{State: state, Code: code})
+	pluginOAuthNow = prevNow
+	expectStatus(t, rec, http.StatusBadRequest, "expired state")
+	// Provider errors drop the attempt.
+	s = startPluginOAuth(t, w, org1User, key)
+	rec = w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/oauth/complete", PluginOAuthCompleteRequest{State: s.State, Error: "access_denied"})
+	expectStatus(t, rec, http.StatusBadRequest, "provider error")
+	if !strings.Contains(rec.Body.String(), "access_denied") {
+		t.Fatalf("body = %s", rec.Body.String())
+	}
+	if c := hasCard(listPlugins(t, w, org1User), key); c == nil || c.State != service.StateNeedsSetup || c.Reason != service.ReasonSignInRequired {
+		t.Fatalf("card = %+v", c)
+	}
+}
+
+func TestPluginsOAuthCallbackHeaders(t *testing.T) {
+	rec := httptest.NewRecorder()
+	PluginOAuthCallbackHandler(rec, httptest.NewRequest("GET", PluginOAuthCallbackPath+"?code=%3Cscript%3Ealert(1)%3C/script%3E&state=xyz", nil))
+	expectStatus(t, rec, http.StatusOK, "callback")
+	h := rec.Header()
+	csp := h.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "script-src 'nonce-") {
+		t.Fatalf("csp = %q", csp)
+	}
+	if h.Get("X-Frame-Options") != "DENY" || h.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("headers = %v", h)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "alert(1)") || strings.Contains(body, "xyz") {
+		t.Fatalf("query values rendered into the page: %s", body)
+	}
+	if !strings.Contains(body, "window.location.origin") || !strings.Contains(body, "You can close this window.") {
+		t.Fatalf("body = %s", body)
+	}
+	if !isAuthExemptPath(PluginOAuthCallbackPath) {
+		t.Fatal("callback must be public")
+	}
+	if isAuthExemptPath("/api/plugins/x@y/oauth/complete") {
+		t.Fatal("complete must require auth")
+	}
+}
+
+func TestPluginsOAuthDisconnect(t *testing.T) {
+	p := oauthtest.New(true)
+	defer p.Close()
+	w, key := newPluginOAuthWorld(t, p)
+	expectStatus(t, w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/enable", nil), http.StatusOK, "enable")
+	s := startPluginOAuth(t, w, org1User, key)
+	code, state, _ := p.Approve(s.AuthorizeURL)
+	expectStatus(t, w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/oauth/complete", PluginOAuthCompleteRequest{State: state, Code: code}), http.StatusOK, "complete")
+	// Second start reuses the cached dynamic client.
+	startPluginOAuth(t, w, org1User, key)
+	if p.Registered != 1 {
+		t.Fatalf("registered = %d, want cached client", p.Registered)
+	}
+
+	rec := w.do(t, org1User, "DELETE", "/api/plugins/"+keyPath(key)+"/oauth/linear", nil)
+	expectStatus(t, rec, http.StatusOK, "disconnect")
+	if st := decodeState(t, rec); st.State != service.StateNeedsSetup || len(st.SignIn) != 1 {
+		t.Fatalf("disconnect = %+v", st)
+	}
+	if w.creds[org1User.ID].Get(context.Background(), PluginOAuthCredentialName(key, "linear")) != nil {
+		t.Fatal("credential not removed")
+	}
+	if en, _ := w.ens[org1User.ID].Get(context.Background(), key); en == nil || en.Variables[service.OAuthVariable("linear")] != "" {
+		t.Fatalf("enablement = %+v", en)
+	}
+	if !w.audit.has("plugin.oauth_disconnect") {
+		t.Fatal("missing audit")
+	}
+	expectStatus(t, w.do(t, org1User, "DELETE", "/api/plugins/"+keyPath(key)+"/oauth/nope", nil), http.StatusBadRequest, "unknown server")
+}
+
+// TestPluginsOAuthReRegistersForNewRedirectURI covers opening Studio on a
+// different origin (localhost vs 127.0.0.1): a dynamic client registered for
+// one redirect URI is rejected by the provider for another, so start
+// registers again instead of reusing it.
+func TestPluginsOAuthReRegistersForNewRedirectURI(t *testing.T) {
+	p := oauthtest.New(true)
+	defer p.Close()
+	w, key := newPluginOAuthWorld(t, p)
+	expectStatus(t, w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/enable", nil), http.StatusOK, "enable")
+	startPluginOAuth(t, w, org1User, key) // httptest default host example.com
+	startPluginOAuth(t, w, org1User, key)
+	if p.Registered != 1 {
+		t.Fatalf("registered = %d, want 1 for the same origin", p.Registered)
+	}
+	rec := w.doHost(t, org1User, "other.example:9393", "POST", "/api/plugins/"+keyPath(key)+"/oauth/start", nil)
+	expectStatus(t, rec, http.StatusOK, "start on another origin")
+	if p.Registered != 2 {
+		t.Fatalf("registered = %d, want a new registration for the new redirect URI", p.Registered)
+	}
+	var s PluginOAuthStartResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &s)
+	if !strings.Contains(s.AuthorizeURL, url.QueryEscape("https://other.example:9393/api/plugins/oauth/callback")) {
+		t.Fatalf("authorize URL = %s", s.AuthorizeURL)
+	}
+}

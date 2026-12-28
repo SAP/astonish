@@ -1098,6 +1098,23 @@ func (c *backendNodeClient) view() ToolNodeClient {
 	}
 	return &computeRunClient{client: c, lease: c.lease}
 }
+
+// ClientRunContext returns ctx bound to client's admitted compute run, so
+// direct backend operations (PushFile, Exec) made on behalf of a tool call
+// carry the run's dispatch token. Unmanaged clients return ctx unchanged.
+// The returned finish must always be called.
+func ClientRunContext(ctx context.Context, client ToolNodeClient) (context.Context, func(), error) {
+	v, ok := client.(*computeRunClient)
+	if !ok || v == nil || v.client == nil {
+		return ctx, func() {}, nil
+	}
+	bound, finish, err := v.client.runContext(ctx, v.client.followLease(v.lease))
+	if err != nil {
+		return nil, nil, err
+	}
+	return bound, finish, nil
+}
+
 func (v *computeRunClient) SandboxSessionID() string { return v.client.SandboxSessionID() }
 func (v *computeRunClient) GetBackend() Backend      { return v.client.backend }
 func (v *computeRunClient) BindSession(string)       {} // metadata is already pinned

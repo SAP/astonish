@@ -1,0 +1,9 @@
+{
+  "name": "agent-radar",
+  "version": "1.0.2",
+  "description": "Radar for agents",
+  "extensions": {
+    "com.github.copilot": {"logo": "assets/preview.png"},
+    "com.github.awesome-copilot": {"skills": ["./skills/radar/"], "agents": ["./com.github.copilot/agents/radar.md"]}
+  }
+}

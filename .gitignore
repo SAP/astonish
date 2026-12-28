@@ -51,6 +51,8 @@ astonish-sandbox-entrypoint
 
 # MCP config (may contain API tokens)
 .mcp.json
+# Plugin test fixtures ship Codex/Claude .mcp.json files (no secrets).
+!pkg/plugins/testdata/**/.mcp.json
 
 # Node modules (for docs)
 node_modules/

@@ -105,7 +105,13 @@ func nodeMCP(ctx context.Context, args astonishmcp.NodeRequest) (out map[string]
 		if args.Tool == "" {
 			return nil, fmt.Errorf("MCP tool required")
 		}
-		result, err = session.CallTool(ctx, &sdk.CallToolParams{Name: args.Tool, Arguments: args.Arguments})
+		// An empty argument object is dropped by the request's omitempty
+		// encoding; MCP servers require an object, never null.
+		arguments := args.Arguments
+		if arguments == nil {
+			arguments = map[string]any{}
+		}
+		result, err = session.CallTool(ctx, &sdk.CallToolParams{Name: args.Tool, Arguments: arguments})
 		if err != nil {
 			return nil, err
 		}

@@ -2,7 +2,7 @@ import {
   Settings, Key, Server, MessageSquare, Globe, Radio, Database,
   Brain, GitFork, Wand2, Clock, Shield, Box,
   GitBranch, Store, Users, BookOpen, UserCog, FileText, Crown, Building2, KeyRound, Layers, Network,
-  Presentation
+  Presentation, Puzzle
 } from 'lucide-react'
 
 export interface SettingsMenuItem {
@@ -18,6 +18,7 @@ export const PERSONAL_ITEMS: SettingsMenuItem[] = [
   { id: 'channels', label: 'Channels', icon: Radio },
   { id: 'knowledge', label: 'Knowledge', icon: BookOpen },
   { id: 'credentials', label: 'Credentials', icon: KeyRound },
+  { id: 'plugins', label: 'Plugins', icon: Puzzle },
   { id: 'oauth', label: 'OAuth', icon: KeyRound },
   { id: 'scheduler', label: 'Scheduler', icon: Clock },
 ]
@@ -46,6 +47,7 @@ export const ORG_ITEMS: SettingsMenuItem[] = [
   { id: 'org-users', label: 'Users', icon: UserCog },
   { id: 'org-providers', label: 'Providers', icon: Key },
   { id: 'org-skills', label: 'Skills', icon: Wand2 },
+  { id: 'org-plugins', label: 'Plugins', icon: Puzzle },
   { id: 'org-slides-templates', label: 'Slides Templates', icon: Presentation },
   { id: 'org-mcp', label: 'MCP Servers', icon: Server },
   { id: 'org-a2a', label: 'A2A Agents', icon: Globe },
@@ -60,6 +62,7 @@ export const PLATFORM_ITEMS: SettingsMenuItem[] = [
   { id: 'platform-users', label: 'Users', icon: UserCog },
   { id: 'platform-providers', label: 'Providers', icon: Key },
   { id: 'platform-skills', label: 'Skills', icon: Wand2 },
+  { id: 'platform-plugins', label: 'Plugins', icon: Puzzle },
   { id: 'platform-slides-templates', label: 'Slides Templates', icon: Presentation },
   { id: 'platform-mcp', label: 'MCP Servers', icon: Server },
   { id: 'platform-a2a', label: 'A2A Agents', icon: Globe },

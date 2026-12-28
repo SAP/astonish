@@ -80,7 +80,7 @@ export default function TapsSettings({ teamSlug }: { teamSlug?: string }) {
       <div>
         <h3 className="text-lg font-semibold text-foreground">Extension Repositories</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          Manage extension repositories, or taps, that provide flows and MCP servers.
+          Manage extension repositories, or taps, that provide flows.
         </p>
       </div>
 

@@ -5,6 +5,8 @@ export interface DelegationAttempt extends DelegationIdentity {
   status: 'pending' | 'running' | 'complete' | 'failed' | 'interrupted'
   retrying?: boolean
   evaluating?: boolean
+  /** Tool call in flight from the liveness heartbeat, e.g. "shell_command (running 3m10s)". */
+  runningTool?: string
   duration?: string
   error?: string
   startTimestamp?: number
@@ -60,6 +62,8 @@ export function deriveDelegationTasks(data: SubTaskExecutionMessage): Delegation
       case 'task_complete': attempt.status = 'complete'; attempt.retrying = false; attempt.evaluating = false; attempt.duration = event.duration; attempt.error = undefined; break
       case 'task_failed': attempt.status = 'failed'; attempt.retrying = false; attempt.evaluating = false; attempt.duration = event.duration; attempt.error = event.error; break
     }
+    if (event.type === 'task_state') attempt.runningTool = event.tool_name || undefined
+    if (event.type === 'task_complete' || event.type === 'task_failed') attempt.runningTool = undefined
   }
   tasks.forEach(task => {
     task.attempts.sort((a, b) => (a.attempt ?? 1) - (b.attempt ?? 1))

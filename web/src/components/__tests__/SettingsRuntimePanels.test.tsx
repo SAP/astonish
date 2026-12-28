@@ -194,7 +194,7 @@ describe('SubAgentsSettings', () => {
 
     render(
       <SubAgentsSettings
-        config={{ enabled: true, max_depth: 2, max_concurrent: 5, task_timeout_sec: 300 }}
+        config={{ enabled: true, max_depth: 2, max_concurrent: 5, progress_check_interval_sec: 600 }}
         onSaved={onSaved}
       />
     )

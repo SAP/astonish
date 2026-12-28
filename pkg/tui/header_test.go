@@ -19,6 +19,7 @@ func TestDelegationTaskStatusLineShowsLiveness(t *testing.T) {
 		{name: "queued", task: events.DelegationTaskState{Status: "queued"}, want: []string{"queued", "worker slot"}},
 		{name: "waiting", task: events.DelegationTaskState{Status: "waiting_on_model", LastActivity: "12s"}, want: []string{"waiting on model", "12s"}},
 		{name: "retry", task: events.DelegationTaskState{Status: "retrying", Attempt: 2, Error: "gateway timeout"}, want: []string{"retrying", "attempt 2", "gateway timeout"}},
+		{name: "running tool", task: events.DelegationTaskState{Status: "waiting_on_model", RunningTool: "shell_command (running 3m10s)"}, want: []string{"shell_command", "running 3m10s"}},
 		{name: "watchdog", task: events.DelegationTaskState{Status: "failed", NoActivity: true, LastActivity: "2m0s", Error: "no meaningful activity"}, want: []string{"no activity", "2m0s", "no meaningful activity"}},
 	}
 	for _, tt := range tests {

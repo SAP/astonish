@@ -319,9 +319,9 @@ func buildChatBaseWithTools(cfg *ChatFactoryConfig, coreTools []tool.Tool) (*Cha
 	var subAgentMgr *agent.SubAgentManager
 	if cfg.AppConfig.SubAgents.IsSubAgentsEnabled() {
 		subAgentCfg := agent.SubAgentConfig{
-			MaxDepth:      cfg.AppConfig.SubAgents.MaxDepth,
-			MaxConcurrent: cfg.AppConfig.SubAgents.MaxConcurrent,
-			TaskTimeout:   cfg.AppConfig.SubAgents.TaskTimeout(),
+			MaxDepth:              cfg.AppConfig.SubAgents.MaxDepth,
+			MaxConcurrent:         cfg.AppConfig.SubAgents.MaxConcurrent,
+			ProgressCheckInterval: cfg.AppConfig.SubAgents.ProgressCheckInterval(),
 		}
 		subAgentMgr = agent.NewSubAgentManager(subAgentCfg)
 		delegateTool, delegateErr := tools.NewDelegateTasksToolForManager(subAgentMgr)

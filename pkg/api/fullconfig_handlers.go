@@ -115,10 +115,10 @@ type SchedulerResponse struct {
 
 // SubAgentsResponse wraps SubAgentAppConfig with resolved defaults.
 type SubAgentsResponse struct {
-	Enabled        bool `json:"enabled"`
-	MaxDepth       int  `json:"max_depth"`
-	MaxConcurrent  int  `json:"max_concurrent"`
-	TaskTimeoutSec int  `json:"task_timeout_sec"`
+	Enabled                  bool `json:"enabled"`
+	MaxDepth                 int  `json:"max_depth"`
+	MaxConcurrent            int  `json:"max_concurrent"`
+	ProgressCheckIntervalSec int  `json:"progress_check_interval_sec"`
 }
 
 // SkillsResponse wraps SkillsConfig with resolved defaults.
@@ -277,10 +277,10 @@ type BrowserUpdateRequest struct {
 
 // SubAgentsUpdateRequest for updating sub-agent settings.
 type SubAgentsUpdateRequest struct {
-	Enabled        bool `json:"enabled"`
-	MaxDepth       int  `json:"max_depth"`
-	MaxConcurrent  int  `json:"max_concurrent"`
-	TaskTimeoutSec int  `json:"task_timeout_sec"`
+	Enabled                  bool `json:"enabled"`
+	MaxDepth                 int  `json:"max_depth"`
+	MaxConcurrent            int  `json:"max_concurrent"`
+	ProgressCheckIntervalSec int  `json:"progress_check_interval_sec"`
 }
 
 // SkillsUpdateRequest for updating skills settings.
@@ -385,10 +385,10 @@ func GetFullConfigHandler(w http.ResponseWriter, r *http.Request) {
 		},
 		Browser: browser,
 		SubAgents: SubAgentsResponse{
-			Enabled:        cfg.SubAgents.IsSubAgentsEnabled(),
-			MaxDepth:       resolveIntDefault(cfg.SubAgents.MaxDepth, 2),
-			MaxConcurrent:  resolveIntDefault(cfg.SubAgents.MaxConcurrent, 5),
-			TaskTimeoutSec: resolveIntDefault(cfg.SubAgents.TaskTimeoutSec, 300),
+			Enabled:                  cfg.SubAgents.IsSubAgentsEnabled(),
+			MaxDepth:                 resolveIntDefault(cfg.SubAgents.MaxDepth, 2),
+			MaxConcurrent:            resolveIntDefault(cfg.SubAgents.MaxConcurrent, 5),
+			ProgressCheckIntervalSec: resolveIntDefault(cfg.SubAgents.ProgressCheckIntervalSec, 600),
 		},
 		Skills: SkillsResponse{
 			Enabled:   cfg.Skills.IsSkillsEnabled(),
@@ -564,10 +564,10 @@ func UpdateFullConfigHandler(w http.ResponseWriter, r *http.Request) {
 	if req.SubAgents != nil {
 		enabled := req.SubAgents.Enabled
 		cfg.SubAgents = config.SubAgentAppConfig{
-			Enabled:        &enabled,
-			MaxDepth:       req.SubAgents.MaxDepth,
-			MaxConcurrent:  req.SubAgents.MaxConcurrent,
-			TaskTimeoutSec: req.SubAgents.TaskTimeoutSec,
+			Enabled:                  &enabled,
+			MaxDepth:                 req.SubAgents.MaxDepth,
+			MaxConcurrent:            req.SubAgents.MaxConcurrent,
+			ProgressCheckIntervalSec: req.SubAgents.ProgressCheckIntervalSec,
 		}
 	}
 

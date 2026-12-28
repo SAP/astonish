@@ -96,8 +96,11 @@ func TestNewSubAgentManager_Defaults(t *testing.T) {
 	if mgr.Config.MaxConcurrent != 5 {
 		t.Errorf("MaxConcurrent = %d, want 5", mgr.Config.MaxConcurrent)
 	}
-	if mgr.Config.TaskTimeout != 10*time.Minute {
-		t.Errorf("TaskTimeout = %v, want 10m", mgr.Config.TaskTimeout)
+	if mgr.Config.ProgressCheckInterval != 10*time.Minute {
+		t.Errorf("ProgressCheckInterval = %v, want 10m", mgr.Config.ProgressCheckInterval)
+	}
+	if mgr.Config.LoopRepeatThreshold != 15 {
+		t.Errorf("LoopRepeatThreshold = %d, want 15", mgr.Config.LoopRepeatThreshold)
 	}
 	if mgr.Config.MaxRetries != 3 {
 		t.Errorf("MaxRetries = %d, want 3", mgr.Config.MaxRetries)
@@ -108,16 +111,13 @@ func TestNewSubAgentManager_Defaults(t *testing.T) {
 	if mgr.Config.HeartbeatInterval != 5*time.Second {
 		t.Errorf("HeartbeatInterval = %v, want 5s", mgr.Config.HeartbeatInterval)
 	}
-	if mgr.Config.DelegationTimeout != 25*time.Minute {
-		t.Errorf("DelegationTimeout = %v, want 25m", mgr.Config.DelegationTimeout)
-	}
 }
 
 func TestNewSubAgentManager_CustomConfig(t *testing.T) {
 	mgr := NewSubAgentManager(SubAgentConfig{
-		MaxDepth:      3,
-		MaxConcurrent: 10,
-		TaskTimeout:   10 * time.Minute,
+		MaxDepth:              3,
+		MaxConcurrent:         10,
+		ProgressCheckInterval: 3 * time.Minute,
 	})
 
 	if mgr.Config.MaxDepth != 3 {
@@ -126,8 +126,8 @@ func TestNewSubAgentManager_CustomConfig(t *testing.T) {
 	if mgr.Config.MaxConcurrent != 10 {
 		t.Errorf("MaxConcurrent = %d, want 10", mgr.Config.MaxConcurrent)
 	}
-	if mgr.Config.TaskTimeout != 10*time.Minute {
-		t.Errorf("TaskTimeout = %v, want 10m", mgr.Config.TaskTimeout)
+	if mgr.Config.ProgressCheckInterval != 3*time.Minute {
+		t.Errorf("ProgressCheckInterval = %v, want 3m", mgr.Config.ProgressCheckInterval)
 	}
 }
 
@@ -541,7 +541,6 @@ func TestSubAgentManager_DepthCheck(t *testing.T) {
 
 func TestSubAgentManager_InactivityWatchdogCancelsProviderWait(t *testing.T) {
 	mgr := newLivenessTestManager(SubAgentConfig{
-		TaskTimeout:       time.Second,
 		InactivityTimeout: 40 * time.Millisecond,
 		HeartbeatInterval: 10 * time.Millisecond,
 	})
@@ -583,7 +582,6 @@ func TestSubAgentManager_InactivityWatchdogCancelsProviderWait(t *testing.T) {
 
 func TestSubAgentManager_ThoughtDoesNotResetInactivity(t *testing.T) {
 	mgr := newLivenessTestManager(SubAgentConfig{
-		TaskTimeout:       time.Second,
 		InactivityTimeout: 45 * time.Millisecond,
 		HeartbeatInterval: 10 * time.Millisecond,
 	})
@@ -615,7 +613,6 @@ func TestSubAgentManager_ThoughtDoesNotResetInactivity(t *testing.T) {
 
 func TestSubAgentManager_RetriesInactivityOnlyAfterProgress(t *testing.T) {
 	mgr := newLivenessTestManager(SubAgentConfig{
-		TaskTimeout:       time.Second,
 		InactivityTimeout: 40 * time.Millisecond,
 		HeartbeatInterval: 10 * time.Millisecond,
 	})
@@ -667,7 +664,6 @@ func TestSubAgentManager_RetriesInactivityOnlyAfterProgress(t *testing.T) {
 func TestSubAgentManager_ParentCancellationReleasesSemaphore(t *testing.T) {
 	mgr := newLivenessTestManager(SubAgentConfig{
 		MaxConcurrent:     1,
-		TaskTimeout:       time.Second,
 		InactivityTimeout: time.Second,
 		HeartbeatInterval: 10 * time.Millisecond,
 	})
@@ -1139,14 +1135,6 @@ func TestBuildEvaluationSummary(t *testing.T) {
 	}
 }
 
-func TestNewSubAgentManager_DefaultDelegationTimeout(t *testing.T) {
-	mgr := NewSubAgentManager(SubAgentConfig{})
-
-	if mgr.Config.DelegationTimeout != 25*time.Minute {
-		t.Errorf("DelegationTimeout = %v, want 25m", mgr.Config.DelegationTimeout)
-	}
-}
-
 func TestParseEvaluationResponse(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -1215,10 +1203,8 @@ func TestSubAgentManager_EmitsEvaluatingEvent(t *testing.T) {
 	mgr := NewSubAgentManager(SubAgentConfig{
 		MaxDepth:          1,
 		MaxConcurrent:     2,
-		TaskTimeout:       5 * time.Second,
 		InactivityTimeout: 100 * time.Millisecond,
 		HeartbeatInterval: 20 * time.Millisecond,
-		DelegationTimeout: 10 * time.Second,
 	})
 
 	// Mock LLM that returns a continue evaluation response.
@@ -1919,7 +1905,7 @@ func TestChildRetryCumulativeAccounting(t *testing.T) {
 
 func TestChildRetryDoesNotRewardDiscoveryLoop(t *testing.T) {
 	t.Run("running child discovery loop", func(t *testing.T) {
-		mgr := NewSubAgentManager(SubAgentConfig{TaskTimeout: time.Second, InactivityTimeout: 40 * time.Millisecond, HeartbeatInterval: 5 * time.Millisecond, MaxRetries: 1})
+		mgr := NewSubAgentManager(SubAgentConfig{InactivityTimeout: 40 * time.Millisecond, HeartbeatInterval: 5 * time.Millisecond, MaxRetries: 1})
 		mgr.AppName, mgr.UserID = "test", "user"
 		mgr.SessionService = adksession.InMemoryService()
 		var calls atomic.Int32

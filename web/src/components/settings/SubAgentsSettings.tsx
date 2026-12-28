@@ -15,7 +15,7 @@ export default function SubAgentsSettings({ config, onSaved }: { config: Record<
     enabled: true,
     max_depth: 2,
     max_concurrent: 5,
-    task_timeout_sec: 300
+    progress_check_interval_sec: 600
   })
   const [saving, setSaving] = useState(false)
   const [saveSuccess, setSaveSuccess] = useState(false)
@@ -27,7 +27,7 @@ export default function SubAgentsSettings({ config, onSaved }: { config: Record<
         enabled: config.enabled !== false,
         max_depth: config.max_depth || 2,
         max_concurrent: config.max_concurrent || 5,
-        task_timeout_sec: config.task_timeout_sec || 300
+        progress_check_interval_sec: config.progress_check_interval_sec || 600
       })
     }
   }, [config])
@@ -100,17 +100,17 @@ export default function SubAgentsSettings({ config, onSaved }: { config: Record<
                 <p className="text-xs text-muted-foreground">Maximum sub-agents running in parallel.</p>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="sub-agent-timeout">Task Timeout (seconds)</Label>
+                <Label htmlFor="sub-agent-progress-check">Progress Check Interval (seconds)</Label>
                 <Input
-                  id="sub-agent-timeout"
+                  id="sub-agent-progress-check"
                   type="number"
-                  value={form.task_timeout_sec}
-                  onChange={(e) => setForm({ ...form, task_timeout_sec: parseInt(e.target.value) || 300 })}
-                  min="30"
+                  value={form.progress_check_interval_sec}
+                  onChange={(e) => setForm({ ...form, progress_check_interval_sec: parseInt(e.target.value) || 600 })}
+                  min="60"
                   max="3600"
                   className="bg-background"
                 />
-                <p className="text-xs text-muted-foreground">Maximum time before a sub-agent task is cancelled.</p>
+                <p className="text-xs text-muted-foreground">Sub-agent tasks have no time limit. They are checked at this interval and stopped only when idle or repeating the same tool call.</p>
               </div>
             </div>
           )}

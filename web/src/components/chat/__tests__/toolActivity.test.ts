@@ -51,6 +51,18 @@ describe('delegation identity', () => {
     const tool: ChatMsg = { type: 'tool_call', toolName: 'read_file', toolArgs: {} }
     expect(normalizeDelegationHistory([panel, tool, panel])).toEqual([panel, tool])
   })
+  it('shows the tool call in flight from the liveness heartbeat until the attempt ends', () => {
+    const running = deriveDelegationTasks({ type: 'subtask_execution', batch_id: 'b', status: 'running', tasks: [{ task_id: 't', name: 'tests', description: '' }], events: [
+      { type: 'task_start', task_id: 't', attempt: 1 },
+      { type: 'task_state', task_id: 't', attempt: 1, status: 'waiting_on_model', tool_name: 'shell_command (running 3m10s)' },
+    ] })[0]
+    expect(running.runningTool).toBe('shell_command (running 3m10s)')
+    const done = deriveDelegationTasks({ type: 'subtask_execution', batch_id: 'b', status: 'complete', tasks: [{ task_id: 't', name: 'tests', description: '' }], events: [
+      { type: 'task_state', task_id: 't', attempt: 1, tool_name: 'shell_command (running 3m10s)' },
+      { type: 'task_complete', task_id: 't', attempt: 1, duration: '4m' },
+    ] })[0]
+    expect(done.runningTool).toBeUndefined()
+  })
   it('retains failed attempt status independently of successful cumulative state', () => {
     const [task] = deriveDelegationTasks({ type: 'subtask_execution', batch_id: 'b', status: 'complete', tasks: [{ task_id: 't', name: 'same', description: '' }], events: [
       { type: 'task_failed', task_id: 't', attempt: 1, error: 'first failed', duration: '1s' },

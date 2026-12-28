@@ -165,7 +165,7 @@ sub_agents:
   enabled: true
   max_depth: 2                 # Maximum delegation depth
   max_concurrent: 5            # Max parallel sub-agents
-  task_timeout_sec: 300        # Per-task timeout
+  progress_check_interval_sec: 600  # Progress/loop check for delegated tasks (no absolute time limit)
 
 # Skills system
 skills:

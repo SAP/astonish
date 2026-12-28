@@ -1536,7 +1536,12 @@ type SubAgentAppConfig struct {
 	MaxDepth int `yaml:"max_depth,omitempty" json:"max_depth,omitempty"`
 	// MaxConcurrent is the maximum number of parallel sub-agents. Default: 5.
 	MaxConcurrent int `yaml:"max_concurrent,omitempty" json:"max_concurrent,omitempty"`
-	// TaskTimeoutSec is the per-task timeout in seconds. Default: 600 (10 minutes).
+	// ProgressCheckIntervalSec is how often a running delegated task is
+	// checked for progress (a task repeating the same tool call is stopped as
+	// a loop). Delegated tasks have no absolute timeout. Default: 600.
+	ProgressCheckIntervalSec int `yaml:"progress_check_interval_sec,omitempty" json:"progress_check_interval_sec,omitempty"`
+	// TaskTimeoutSec is deprecated and ignored: delegated tasks no longer
+	// have an absolute timeout. Kept so existing config files still load.
 	TaskTimeoutSec int `yaml:"task_timeout_sec,omitempty" json:"task_timeout_sec,omitempty"`
 }
 
@@ -1549,12 +1554,13 @@ func (c *SubAgentAppConfig) IsSubAgentsEnabled() bool {
 	return *c.Enabled
 }
 
-// TaskTimeout returns the per-task timeout as a time.Duration.
-func (c *SubAgentAppConfig) TaskTimeout() time.Duration {
-	if c.TaskTimeoutSec <= 0 {
-		return 10 * time.Minute
+// ProgressCheckInterval returns the delegated-task progress check interval
+// (0 = the sub-agent default, 10 minutes).
+func (c *SubAgentAppConfig) ProgressCheckInterval() time.Duration {
+	if c.ProgressCheckIntervalSec <= 0 {
+		return 0
 	}
-	return time.Duration(c.TaskTimeoutSec) * time.Second
+	return time.Duration(c.ProgressCheckIntervalSec) * time.Second
 }
 
 // SkillsConfig controls the skills system.

@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Bundled local UI only (no remote origins). The webview may only open the native folder picker; the engine sidecar is spawned from Rust, so no shell permission is granted to JavaScript. App commands (engine_info, engine_logs, restart_engine) are defined in src/main.rs.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open"
+  ]
+}

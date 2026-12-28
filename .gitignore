@@ -119,3 +119,10 @@ graphify-out/
 
 # Leftover t.TempDir-style directories from tests run with a relative TMPDIR
 pkg/**/Test*[0-9]/
+
+# Astonish desktop app (Tauri) build output and generated sidecars
+/desktop/node_modules/
+/desktop/src-tauri/target/
+/desktop/src-tauri/binaries/
+/desktop/src-tauri/gen/
+/web/dist-desktop/

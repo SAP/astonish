@@ -1759,6 +1759,9 @@ func Run(cfg RunConfig) error {
 	// Plugin sign-in redirect URIs come from the configured public URL, not
 	// the caller-controlled Host header.
 	api.SetPluginOAuthPublicOrigin(appCfg.Storage.Auth.OAuthServer.Issuer)
+	if platformAuth != nil && strings.TrimSpace(appCfg.Storage.Auth.OAuthServer.Issuer) == "" {
+		slog.Warn("storage.auth.oauth_server.issuer is not set: plugin sign-in redirect URIs fall back to the request host, and dynamic OAuth client registrations are cached only for loopback hosts (every sign-in on another host registers a new client). Set it to this instance's public URL in production.")
+	}
 	if platformAuth != nil && backend != nil {
 		studioOpts = append(studioOpts, launcher.WithPlatformAuth(platformAuth, entStore))
 		studioOpts = append(studioOpts, launcher.WithBackend(entStore))

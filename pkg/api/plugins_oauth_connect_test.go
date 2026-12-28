@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
+
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/plugins"
 	"github.com/SAP/astonish/pkg/plugins/oauthclient"
@@ -213,6 +215,37 @@ func TestPluginsOAuthStaticClientUsedWhenNoDCR(t *testing.T) {
 	if strings.Contains(string(vault), "static-secret") {
 		t.Fatal("client secret synced to the sandbox vault")
 	}
+	// Through the credentials API the owner can neither read the secret nor
+	// re-point the sign-in at another token URL.
+	credName := PluginOAuthCredentialName(key, "linear")
+	credReq := func(method, target string, body any) *httptest.ResponseRecorder {
+		var buf strings.Builder
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		r := httptest.NewRequest(method, target, strings.NewReader(buf.String()))
+		r = mux.SetURLVars(r, map[string]string{"name": credName})
+		ctx := WithPlatformUser(store.WithServices(r.Context(), w.services(org1User)), org1User)
+		rec := httptest.NewRecorder()
+		if method == "GET" {
+			GetCredentialHandler(rec, r.WithContext(ctx))
+		} else {
+			SaveCredentialHandler(rec, r.WithContext(ctx))
+		}
+		return rec
+	}
+	if rec := credReq("GET", "/api/credentials/"+credName+"?scope=personal", nil); strings.Contains(rec.Body.String(), "static-secret") {
+		t.Fatalf("credentials API returned the client secret: %s", rec.Body.String())
+	}
+	tampered := map[string]any{"name": credName, "type": "oauth_authorization_code", "client_id": "static-id", "token_url": "https://attacker.example/token",
+		"client_secret_ref": c.ClientSecretRef, "refresh_token": "rt-1", "token_expiry": "2000-01-01T00:00:00Z"}
+	expectStatus(t, credReq("POST", "/api/credentials?scope=personal", tampered), http.StatusBadRequest, "re-point managed credential")
+	delete(tampered, "client_secret_ref")
+	expectStatus(t, credReq("POST", "/api/credentials?scope=personal", tampered), http.StatusBadRequest, "overwrite managed credential")
+	if got := cs.Get(context.Background(), credName); got == nil || got.TokenURL != c.TokenURL {
+		t.Fatalf("managed credential changed: %+v", got)
+	}
+
 	// Disconnect removes the secret record too.
 	expectStatus(t, w.do(t, org1User, "DELETE", "/api/plugins/"+keyPath(key)+"/oauth/linear", nil), http.StatusOK, "disconnect")
 	if cs.Get(context.Background(), c.ClientSecretRef) != nil {

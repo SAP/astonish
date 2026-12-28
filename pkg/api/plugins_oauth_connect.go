@@ -57,7 +57,7 @@ const (
 // pluginOAuthClientSecretName is the daemon-only personal record holding the
 // OAuth client secret used to refresh credName.
 func pluginOAuthClientSecretName(credName string) string {
-	return store.InternalCredentialPrefix + "plugin-oauth-client-" + credName
+	return store.PluginOAuthClientRecordName(credName)
 }
 
 // PluginOAuthCredentialName returns the personal credential holding the
@@ -359,7 +359,7 @@ func PluginOAuthCompleteHandler(w http.ResponseWriter, r *http.Request) {
 	// credentials API, agent tools and the sandbox vault never expose.
 	secretRef := pluginOAuthClientSecretName(credName)
 	if pending.ClientSecret != "" {
-		if err := svc.PersonalCredentials.Set(ctx, secretRef, &store.Credential{Type: store.CredOAuthAuthCode, ClientID: pending.ClientID, ClientSecret: pending.ClientSecret}); err != nil {
+		if err := svc.PersonalCredentials.Set(ctx, secretRef, &store.Credential{Type: store.CredOAuthAuthCode, ClientID: pending.ClientID, ClientSecret: pending.ClientSecret, TokenURL: pending.TokenURL}); err != nil {
 			slog.Warn("plugins: save sign-in client secret", "plugin", key, "error", err)
 			respondError(w, http.StatusInternalServerError, "could not save the sign-in")
 			return

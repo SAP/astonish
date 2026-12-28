@@ -191,7 +191,7 @@ func TestRemoteWithHeadersOrOAuthSkipped(t *testing.T) {
 	svc := f.services(key)
 	ens := svc.PluginEnablements.(*MemEnablements)
 	en := ens.M[key]
-	en.Variables = map[string]string{OAuthVariable("oauth"): "plugin-r-oauth"}
+	en.Variables = map[string]string{OAuthVariable("oauth"): "plugin-r-oauth", OAuthURLVariable("oauth"): "https://b.example.com/mcp"}
 	ens.M[key] = en
 	c, err = BuildContributions(context.Background(), svc, RuntimeOptions{SandboxEnabled: true, Cache: f.cache})
 	if err != nil {
@@ -227,7 +227,7 @@ func (f *runtimeFixture) servicesWithVars(key string, vars map[string]string) *s
 func TestOAuthServerMountedWithBearerForConnectedUser(t *testing.T) {
 	f := newRuntimeFixture(t)
 	key := oauthFixture(t, f, plugins.TransportStreamableHTTP)
-	c, err := BuildContributions(context.Background(), f.servicesWithVars(key, map[string]string{OAuthVariable("api"): "plugin-o-api-user-u"}), RuntimeOptions{Cache: f.cache, UserID: "user-u"})
+	c, err := BuildContributions(context.Background(), f.servicesWithVars(key, map[string]string{OAuthVariable("api"): "plugin-o-api-user-u", OAuthURLVariable("api"): "https://mcp.example.com/mcp"}), RuntimeOptions{Cache: f.cache, UserID: "user-u"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,6 +372,12 @@ func TestOAuthServerNotMountedAfterURLChange(t *testing.T) {
 	c, err := BuildContributions(context.Background(), f.servicesWithVars(key, vars), RuntimeOptions{Cache: f.cache})
 	if err != nil || len(c.MCPServers) != 1 {
 		t.Fatalf("bound to current URL: servers=%v err=%v", c.MCPServers, err)
+	}
+	// A sign-in recorded before URL binding (no URL variable) needs a new
+	// sign-in too: the token never follows an unverified URL.
+	delete(vars, OAuthURLVariable("api"))
+	if c, _ = BuildContributions(context.Background(), f.servicesWithVars(key, vars), RuntimeOptions{Cache: f.cache}); len(c.MCPServers) != 0 {
+		t.Fatalf("unbound legacy sign-in mounted: %v", c.MCPServers)
 	}
 	vars[OAuthURLVariable("api")] = "https://old.example.com/mcp"
 	c, err = BuildContributions(context.Background(), f.servicesWithVars(key, vars), RuntimeOptions{Cache: f.cache})

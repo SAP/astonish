@@ -170,14 +170,8 @@ func (cs *personalCredentialStore) Count(ctx context.Context) int {
 
 func (cs *personalCredentialStore) Resolve(ctx context.Context, name string) (string, string, error) {
 	cred := cs.Get(ctx, name)
-	if cred != nil && cred.ClientSecretRef != "" && cred.ClientSecret == "" && store.IsInternalCredential(cred.ClientSecretRef) {
-		// The client secret lives in a daemon-only record; use it for the
-		// refresh only.
-		if ref := cs.Get(ctx, cred.ClientSecretRef); ref != nil && ref.ClientSecret != "" {
-			withSecret := *cred
-			withSecret.ClientSecret = ref.ClientSecret
-			cred = &withSecret
-		}
+	if cred != nil && cred.ClientSecretRef != "" {
+		cred = cs.withClientSecretRef(ctx, name, cred)
 	}
 	var snapshotRefresh, snapshotSecretRef string
 	if cred != nil {
@@ -189,6 +183,31 @@ func (cs *personalCredentialStore) Resolve(ctx context.Context, name string) (st
 		// Never log token values.
 		cs.persistRefreshed(ctx, name, updated, snapshotRefresh, snapshotSecretRef)
 	}))
+}
+
+// withClientSecretRef returns cred prepared for a refresh with the client of
+// its daemon-only record. The user-visible credential can be rewritten by its
+// owner (credentials API, agent tools), so it decides nothing about where
+// the shared secret goes: the record must be the one bound to this name, and
+// the client ID and token URL come from the record, not from cred. Any
+// mismatch drops the secret and refreshes as a public client.
+func (cs *personalCredentialStore) withClientSecretRef(ctx context.Context, name string, cred *store.Credential) *store.Credential {
+	out := *cred
+	out.ClientSecret = ""
+	want := store.PluginOAuthClientRecordName(name)
+	if cred.ClientSecretRef != want {
+		slog.Warn("personal credential: ignoring client secret reference not bound to this credential", "name", name)
+		out.ClientSecretRef = ""
+		return &out
+	}
+	ref := cs.Get(ctx, want)
+	if ref == nil || ref.ClientSecret == "" || ref.TokenURL == "" || ref.ClientID == "" {
+		return &out
+	}
+	out.ClientID = ref.ClientID
+	out.ClientSecret = ref.ClientSecret
+	out.TokenURL = ref.TokenURL
+	return &out
 }
 
 // persistRefreshed writes a refreshed authorization-code credential back,

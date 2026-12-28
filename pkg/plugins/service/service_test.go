@@ -620,7 +620,7 @@ func TestResolveNeedsSignIn(t *testing.T) {
 	}
 
 	en := ens.M["o@mkt"]
-	en.Variables = map[string]string{OAuthVariable("api"): "cred-a"}
+	en.Variables = map[string]string{OAuthVariable("api"): "cred-a", OAuthURLVariable("api"): "https://a.example/mcp"}
 	ens.M["o@mkt"] = en
 	ep = Find(mustResolve(t, svc), "o@mkt")
 	if ep.State != StateNeedsSetup || strings.Join(MissingSignIns(ep.Plugin.Plugin, ep.Enablement), ",") != "events" {
@@ -628,6 +628,7 @@ func TestResolveNeedsSignIn(t *testing.T) {
 	}
 
 	en.Variables[OAuthVariable("events")] = "cred-e"
+	en.Variables[OAuthURLVariable("events")] = "https://b.example/sse"
 	ens.M["o@mkt"] = en
 	if ep = Find(mustResolve(t, svc), "o@mkt"); ep.State != StateEnabled || ep.Reason != "" {
 		t.Fatalf("connected = %+v", ep)

@@ -24,14 +24,15 @@ func OAuthURLVariable(server string) string { return OAuthURLVariablePrefix + se
 // OAuthConnected reports whether en holds a sign-in for s that was granted
 // for s's current URL. A plugin update that moves the server to another URL
 // invalidates the connection, so the token is never sent to the new host.
-// Sign-ins recorded before URL binding existed (no URL variable) stay valid;
-// URL changes are also held for admin review by ExecFingerprint.
+// A sign-in without a URL binding (recorded before binding existed) counts
+// as missing, so the user signs in again rather than the token following an
+// unverified URL. URL changes are also held for admin review by
+// ExecFingerprint.
 func OAuthConnected(s plugins.MCPServerSpec, en *store.PluginEnablement) bool {
 	if en == nil || en.Variables[OAuthVariable(s.Name)] == "" {
 		return false
 	}
-	bound, ok := en.Variables[OAuthURLVariable(s.Name)]
-	return !ok || bound == s.URL
+	return en.Variables[OAuthURLVariable(s.Name)] == s.URL
 }
 
 // OAuthClientsFor returns the plugin OAuth client config store of a scope

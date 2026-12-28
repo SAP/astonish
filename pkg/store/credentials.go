@@ -17,6 +17,14 @@ const InternalCredentialPrefix = "astonish-internal:"
 // IsInternalCredential reports whether name is a daemon-only credential.
 func IsInternalCredential(name string) bool { return strings.HasPrefix(name, InternalCredentialPrefix) }
 
+// PluginOAuthClientRecordName is the daemon-only record holding the OAuth
+// client (ID, secret, token URL) used to refresh the plugin sign-in
+// credential name. It is derived from the credential name and never taken
+// from the (user-editable) credential itself.
+func PluginOAuthClientRecordName(name string) string {
+	return InternalCredentialPrefix + "plugin-oauth-client-" + name
+}
+
 // CredentialType identifies the type of a stored credential.
 type CredentialType = string
 

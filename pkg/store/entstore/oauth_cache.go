@@ -52,6 +52,10 @@ type oauthCacheKey struct {
 // oauthTokenCache manages cached OAuth/Keystone access tokens for DB-backed
 // credential stores. It is process-wide, so every entry is tenant-scoped (see
 // oauthCacheKey).
+// newPluginRefreshHTTPClient builds the SSRF-guarded client used to refresh
+// plugin sign-in tokens (a test seam: tests allow loopback).
+var newPluginRefreshHTTPClient = func() *http.Client { return oauthclient.NewHTTPClient(false) }
+
 type oauthTokenCache struct {
 	mu     sync.RWMutex
 	tokens map[oauthCacheKey]*oauthCachedToken
@@ -194,10 +198,12 @@ func (tc *oauthTokenCache) getOrFetchWithHook(scope, name string, cred *store.Cr
 		}
 		v, err, _ := tc.refreshes.Do(scope+"\x00"+name+"\x00"+cred.RefreshToken, func() (any, error) {
 			var hc *http.Client
-			if cred.PluginServerURL != "" {
+			if cred.PluginServerURL != "" || cred.ClientSecretRef != "" {
 				// Plugin sign-ins: token endpoints come from discovery, so
-				// refresh through the SSRF-guarded client.
-				hc = oauthclient.NewHTTPClient(false)
+				// refresh through the SSRF-guarded client. A credential using
+				// a daemon-only client secret always does, whatever its
+				// user-editable fields say.
+				hc = newPluginRefreshHTTPClient()
 			}
 			t, r, e, err := credentials.RefreshAuthCodeTokenWithClient(internalCred, hc)
 			if err != nil {

@@ -547,6 +547,7 @@ func TestPluginsEnableDisableRoundTrip(t *testing.T) {
 	_ = w.creds[org1User.ID].Set(context.Background(), oauthCred, &store.Credential{Type: store.CredOAuthAuthCode, AccessToken: "at"})
 	en, _ := w.ens[org1User.ID].Get(context.Background(), key)
 	en.Variables[service.OAuthVariable("linear")] = oauthCred
+	en.Variables[service.OAuthURLVariable("linear")] = "https://mcp.linear.app/mcp"
 	_ = w.ens[org1User.ID].Save(context.Background(), en)
 	if c := hasCard(listPlugins(t, w, org1User), key); c == nil || c.State != service.StateEnabled {
 		t.Fatalf("state = %+v, want enabled", c)

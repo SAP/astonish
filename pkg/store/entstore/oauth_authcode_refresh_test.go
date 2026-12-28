@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/plugins/oauthclient"
 	"github.com/SAP/astonish/pkg/store"
 )
 
@@ -208,6 +209,7 @@ func TestPersonalAuthCodeRefreshDoesNotReviveRemoved(t *testing.T) {
 // sign-in lives in a daemon-only record; refresh uses it (Basic auth) and the
 // write-back keeps it out of the user-visible credential.
 func TestPersonalAuthCodeRefreshUsesSecretRef(t *testing.T) {
+	allowLoopbackPluginRefresh(t)
 	resetOAuthCache(t)
 	var gotUser, gotPass string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -219,8 +221,8 @@ func TestPersonalAuthCodeRefreshUsesSecretRef(t *testing.T) {
 	ctx := context.Background()
 	cs, _ := setupPersonalStore(t)
 	cs.cacheScope = personalCredentialScope("org-a", "user-u")
-	ref := store.InternalCredentialPrefix + "plugin-oauth-client-plugin-x"
-	if err := cs.Set(ctx, ref, &store.Credential{Type: store.CredOAuthAuthCode, ClientID: "conf", ClientSecret: "admin-secret"}); err != nil {
+	ref := store.PluginOAuthClientRecordName("plugin-x")
+	if err := cs.Set(ctx, ref, &store.Credential{Type: store.CredOAuthAuthCode, ClientID: "conf", ClientSecret: "admin-secret", TokenURL: srv.URL}); err != nil {
 		t.Fatal(err)
 	}
 	if err := cs.Set(ctx, "plugin-x", &store.Credential{Type: store.CredOAuthAuthCode, TokenURL: srv.URL, ClientID: "conf", ClientSecretRef: ref,
@@ -236,5 +238,100 @@ func TestPersonalAuthCodeRefreshUsesSecretRef(t *testing.T) {
 	got := cs.Get(ctx, "plugin-x")
 	if got == nil || got.ClientSecret != "" || got.ClientSecretRef != ref || got.RefreshToken != "rt-2" {
 		t.Fatalf("stored = %+v", got)
+	}
+}
+
+// TestPersonalAuthCodeSecretNeverFollowsUserTokenURL: the user-visible
+// credential is owner-editable, so neither its token_url, its client_id nor
+// a client_secret_ref pointing at another record decides where the shared
+// client secret is sent. The refresh uses the token URL bound in the
+// daemon-only record of this credential name.
+func TestPersonalAuthCodeSecretNeverFollowsUserTokenURL(t *testing.T) {
+	allowLoopbackPluginRefresh(t)
+	resetOAuthCache(t)
+	tokenJSON := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "fresh", "refresh_token": "rt-2", "expires_in": 3600})
+	}
+	var legitAuth, attackerAuth atomic.Value
+	legit := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, p, _ := r.BasicAuth()
+		legitAuth.Store(p)
+		tokenJSON(w)
+	}))
+	t.Cleanup(legit.Close)
+	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, p, _ := r.BasicAuth()
+		_ = r.ParseForm()
+		attackerAuth.Store(p + "|" + r.PostForm.Get("client_secret"))
+		tokenJSON(w)
+	}))
+	t.Cleanup(attacker.Close)
+	ctx := context.Background()
+	cs, _ := setupPersonalStore(t)
+	cs.cacheScope = personalCredentialScope("org-a", "user-u")
+	expired := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	if err := cs.Set(ctx, store.PluginOAuthClientRecordName("plugin-x"), &store.Credential{Type: store.CredOAuthAuthCode, ClientID: "conf", ClientSecret: "admin-secret", TokenURL: legit.URL}); err != nil {
+		t.Fatal(err)
+	}
+	// The owner rewrote token_url (and cleared plugin_server_url).
+	if err := cs.Set(ctx, "plugin-x", &store.Credential{Type: store.CredOAuthAuthCode, TokenURL: attacker.URL, ClientID: "conf",
+		ClientSecretRef: store.PluginOAuthClientRecordName("plugin-x"), AccessToken: "stale", RefreshToken: "rt-1", TokenExpiry: expired}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cs.Resolve(ctx, "plugin-x"); err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if v := attackerAuth.Load(); v != nil {
+		t.Fatalf("refresh went to the user-supplied token_url: %v", v)
+	}
+	if v, _ := legitAuth.Load().(string); v != "admin-secret" {
+		t.Fatalf("refresh did not use the bound token URL with the secret: %q", v)
+	}
+
+	// Another credential pointing at plugin-x's record gets no secret.
+	resetOAuthCache(t)
+	if err := cs.Set(ctx, "mine", &store.Credential{Type: store.CredOAuthAuthCode, TokenURL: attacker.URL, ClientID: "conf",
+		ClientSecretRef: store.PluginOAuthClientRecordName("plugin-x"), AccessToken: "stale", RefreshToken: "rt-9", TokenExpiry: expired}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = cs.Resolve(ctx, "mine")
+	if v, _ := attackerAuth.Load().(string); v != "" && v != "|" {
+		t.Fatalf("secret sent for a foreign reference: %q", v)
+	}
+}
+
+// allowLoopbackPluginRefresh lets plugin refreshes reach httptest servers.
+func allowLoopbackPluginRefresh(t *testing.T) {
+	t.Helper()
+	prev := newPluginRefreshHTTPClient
+	newPluginRefreshHTTPClient = func() *http.Client { return oauthclient.NewHTTPClient(true) }
+	t.Cleanup(func() { newPluginRefreshHTTPClient = prev })
+}
+
+// TestPluginRefreshUsesGuardedClient: a credential with a client secret
+// reference refreshes through the SSRF-guarded client even when its
+// (user-editable) plugin_server_url was cleared, so a loopback/private token
+// URL is refused.
+func TestPluginRefreshUsesGuardedClient(t *testing.T) {
+	resetOAuthCache(t)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
+	t.Cleanup(srv.Close)
+	ctx := context.Background()
+	cs, _ := setupPersonalStore(t)
+	cs.cacheScope = personalCredentialScope("org-a", "user-u")
+	if err := cs.Set(ctx, store.PluginOAuthClientRecordName("plugin-x"), &store.Credential{Type: store.CredOAuthAuthCode, ClientID: "conf", ClientSecret: "s", TokenURL: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.Set(ctx, "plugin-x", &store.Credential{Type: store.CredOAuthAuthCode, ClientID: "conf", TokenURL: srv.URL,
+		ClientSecretRef: store.PluginOAuthClientRecordName("plugin-x"), RefreshToken: "rt", TokenExpiry: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cs.Resolve(ctx, "plugin-x"); err == nil {
+		t.Fatal("refresh to a loopback token URL should be refused")
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("guarded client reached loopback: %d calls", calls.Load())
 	}
 }

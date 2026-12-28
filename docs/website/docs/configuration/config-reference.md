@@ -165,7 +165,9 @@ sub_agents:
   enabled: true
   max_depth: 2                 # Maximum delegation depth
   max_concurrent: 5            # Max parallel sub-agents
-  progress_check_interval_sec: 600  # Progress/loop check for delegated tasks (no absolute time limit)
+  progress_check_interval_sec: 600  # Progress/loop check for delegated tasks
+  tool_timeout_sec: 1800            # One tool call of a delegated task may run at most this long
+  max_task_duration_sec: 5400       # Absolute cap per delegated task attempt (not retried)
 
 # Skills system
 skills:

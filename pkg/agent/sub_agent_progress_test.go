@@ -150,3 +150,92 @@ func TestChildProgressMonitorLoopRule(t *testing.T) {
 		t.Fatalf("running = %d %q", p.runningTools(), p.runningTool())
 	}
 }
+
+// TestSubAgentHungToolStopped: a running tool counts as activity, but only up
+// to the per-tool time limit; a hung tool stops the task with that reason.
+func TestSubAgentHungToolStopped(t *testing.T) {
+	mgr := newLivenessTestManager(SubAgentConfig{
+		InactivityTimeout: 40 * time.Millisecond,
+		HeartbeatInterval: 5 * time.Millisecond,
+		ToolTimeout:       120 * time.Millisecond,
+	})
+	hang, err := functiontool.New(functiontool.Config{Name: "hang", Description: "never returns"}, func(tc tool.Context, _ map[string]any) (map[string]any, error) {
+		<-tc.Done()
+		return nil, tc.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.ToolGroups = map[string]*ToolGroup{"core": {Name: "core", Tools: []tool.Tool{hang}}}
+	var hangCalls atomic.Int32
+	mgr.LLM = livenessTestLLM{generate: func(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+		return func(yield func(*model.LLMResponse, error) bool) {
+			if ctx.Err() != nil {
+				yield(nil, ctx.Err())
+				return
+			}
+			if hangCalls.Add(1) > 1 {
+				yield(&model.LLMResponse{Content: &genai.Content{Parts: []*genai.Part{{Text: "gave up"}}}, TurnComplete: true}, nil)
+				return
+			}
+			yield(&model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "h1", Name: "hang", Args: map[string]any{}}}}}}, nil)
+		}
+	}}
+	started := time.Now()
+	result := mgr.RunTask(context.Background(), SubAgentTask{Name: "hung", Description: "hang", ToolFilter: []string{"hang"}})
+	if time.Since(started) > 3*time.Second {
+		t.Fatalf("hung tool not stopped promptly (%v)", time.Since(started))
+	}
+	if result.Status != "timeout" || !strings.Contains(result.InactivityReason, "tool time limit") || !strings.Contains(result.InactivityReason, "hang") {
+		t.Fatalf("result = %#v, want a tool time limit stop", result)
+	}
+}
+
+// TestSubAgentMaxTaskDurationCap: a child that keeps varying its calls (no
+// loop, never idle) is still stopped by the absolute cap and not retried.
+func TestSubAgentMaxTaskDurationCap(t *testing.T) {
+	mgr := newLivenessTestManager(SubAgentConfig{
+		InactivityTimeout:     time.Second,
+		HeartbeatInterval:     5 * time.Millisecond,
+		ProgressCheckInterval: time.Hour,
+		MaxTaskDuration:       200 * time.Millisecond,
+	})
+	step, err := functiontool.New(functiontool.Config{Name: "work_step", Description: "step"}, func(_ tool.Context, args map[string]any) (map[string]any, error) {
+		return map[string]any{"done": args["n"]}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.ToolGroups = map[string]*ToolGroup{"core": {Name: "core", Tools: []tool.Tool{step}}}
+	var calls atomic.Int32
+	mgr.LLM = livenessTestLLM{generate: func(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+		return func(yield func(*model.LLMResponse, error) bool) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+			n := calls.Add(1)
+			yield(&model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: fmt.Sprint(n), Name: "work_step", Args: map[string]any{"n": n}}}}}}, nil)
+		}
+	}}
+	started := time.Now()
+	results := mgr.RunTasks(context.Background(), []SubAgentTask{{Name: "endless", Description: "never finishes", ToolFilter: []string{"work_step"}}})
+	if time.Since(started) > 5*time.Second {
+		t.Fatalf("cap not applied (%v)", time.Since(started))
+	}
+	if len(results) != 1 || results[0].Status != "timeout" || !strings.Contains(results[0].Error, "maximum task duration") || results[0].Attempts != 1 {
+		t.Fatalf("result = %#v, want one attempt stopped by the cap", results)
+	}
+}
+
+func TestChildProgressMonitorAnonIDsUnique(t *testing.T) {
+	p := newChildProgressMonitor(5)
+	p.start("", "a", nil)
+	p.start("", "b", nil)
+	p.finish("anon-1")
+	p.start("", "c", nil)
+	if n := p.runningTools(); n != 2 {
+		t.Fatalf("running = %d, want 2 (anonymous IDs collided)", n)
+	}
+}

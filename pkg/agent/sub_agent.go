@@ -69,8 +69,15 @@ type SubAgentConfig struct {
 	HeartbeatInterval     time.Duration `yaml:"heartbeat_interval,omitempty" json:"heartbeat_interval,omitempty"`           // Liveness update interval (default: 5s)
 	ProgressCheckInterval time.Duration `yaml:"progress_check_interval,omitempty" json:"progress_check_interval,omitempty"` // Periodic progress/loop check (default: 10m)
 	LoopRepeatThreshold   int           `yaml:"loop_repeat_threshold,omitempty" json:"loop_repeat_threshold,omitempty"`     // Identical tool calls in one check window that mean a loop (default: 15)
-	MaxRetries            int           `yaml:"max_retries,omitempty" json:"max_retries,omitempty"`                         // Inner LLM retry attempts per task (default: 3)
-	MaxToolCalls          int           `yaml:"max_tool_calls,omitempty" json:"max_tool_calls,omitempty"`                   // Unused. Previous per-task tool-call cap is removed.
+	// MaxTaskDuration is the generous absolute cap per task attempt, a
+	// backstop for children that keep varying their calls without finishing
+	// (default: 90m). A task that reaches it is not retried.
+	MaxTaskDuration time.Duration `yaml:"max_task_duration,omitempty" json:"max_task_duration,omitempty"`
+	// ToolTimeout bounds one tool call: a call running longer stops the task
+	// (a hung tool otherwise counts as activity forever). Default: 30m.
+	ToolTimeout  time.Duration `yaml:"tool_timeout,omitempty" json:"tool_timeout,omitempty"`
+	MaxRetries   int           `yaml:"max_retries,omitempty" json:"max_retries,omitempty"`       // Inner LLM retry attempts per task (default: 3)
+	MaxToolCalls int           `yaml:"max_tool_calls,omitempty" json:"max_tool_calls,omitempty"` // Unused. Previous per-task tool-call cap is removed.
 }
 
 // SubTaskProgressEvent represents a structured lifecycle event for sub-task
@@ -509,6 +516,16 @@ func (m *SubAgentManager) GetTaskLLM() model.LLM {
 }
 
 // NewSubAgentManager creates a new SubAgentManager with the given configuration.
+// Defaults for the delegated-task backstops.
+const (
+	DefaultSubAgentMaxTaskDuration = 90 * time.Minute
+	DefaultSubAgentToolTimeout     = 30 * time.Minute
+)
+
+// maxTaskDurationReason marks a task stopped by the absolute cap; such tasks
+// are not retried (a retry would double the budget).
+const maxTaskDurationReason = "reached the maximum task duration"
+
 func NewSubAgentManager(cfg SubAgentConfig) *SubAgentManager {
 	if cfg.MaxDepth <= 0 {
 		cfg.MaxDepth = 2
@@ -533,6 +550,12 @@ func NewSubAgentManager(cfg SubAgentConfig) *SubAgentManager {
 	}
 	if cfg.LoopRepeatThreshold <= 0 {
 		cfg.LoopRepeatThreshold = 15
+	}
+	if cfg.MaxTaskDuration <= 0 {
+		cfg.MaxTaskDuration = DefaultSubAgentMaxTaskDuration
+	}
+	if cfg.ToolTimeout <= 0 {
+		cfg.ToolTimeout = DefaultSubAgentToolTimeout
 	}
 
 	sem := make(chan struct{}, cfg.MaxConcurrent)
@@ -577,6 +600,8 @@ func (m *SubAgentManager) RunTasks(ctx context.Context, tasks []SubAgentTask) []
 	}
 	slog.Info("RunTasks starting",
 		"progress_check_interval", m.Config.ProgressCheckInterval,
+		"max_task_duration", m.Config.MaxTaskDuration,
+		"tool_timeout", m.Config.ToolTimeout,
 		"inactivity_timeout", m.Config.InactivityTimeout,
 		"task_count", len(tasks),
 	)
@@ -749,7 +774,8 @@ func (m *SubAgentManager) RunTasks(ctx context.Context, tasks []SubAgentTask) []
 // failure that is worth retrying (timeout, API errors, rate limits).
 func isRetryableFailure(r TaskResult) bool {
 	if strings.Contains(strings.ToLower(r.Error), "tool-call limit") ||
-		strings.Contains(strings.ToLower(r.Error), "parent context") {
+		strings.Contains(strings.ToLower(r.Error), "parent context") ||
+		strings.Contains(r.Error, maxTaskDurationReason) {
 		return false
 	}
 	if r.Status == "timeout" {
@@ -1067,14 +1093,19 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		})
 	}()
 
-	// No absolute deadline unless the caller set one explicitly: the
-	// watchdog below stops idle or looping tasks instead.
+	// The watchdog below stops idle, looping or hung-tool tasks. The only
+	// absolute deadline is the explicit override (fleet agents) or the
+	// generous MaxTaskDuration backstop.
+	deadline := m.Config.MaxTaskDuration
+	if task.TimeoutOverride > 0 {
+		deadline = task.TimeoutOverride
+	}
 	var (
 		taskCtx context.Context
 		cancel  context.CancelFunc
 	)
-	if task.TimeoutOverride > 0 {
-		taskCtx, cancel = context.WithTimeout(ctx, task.TimeoutOverride)
+	if deadline > 0 {
+		taskCtx, cancel = context.WithTimeout(ctx, deadline)
 	} else {
 		taskCtx, cancel = context.WithCancel(ctx)
 	}
@@ -1130,8 +1161,24 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 				}
 			case now := <-ticker.C:
 				// A tool call that is still running (tests, builds) is
-				// activity: only time outside tool execution counts as idle.
-				if progress.runningTools() > 0 {
+				// activity: only time outside tool execution counts as idle,
+				// up to the per-tool time limit (a hung tool is stopped).
+				if name, ran := progress.oldestRunning(); name != "" {
+					if m.Config.ToolTimeout > 0 && ran >= m.Config.ToolTimeout && inactivityTriggered.CompareAndSwap(false, true) {
+						reason := fmt.Sprintf("tool %s has been running for %s, over the %s tool time limit", name, ran.Truncate(time.Second), m.Config.ToolTimeout)
+						progress.setStopReason(reason)
+						emitProgress(SubTaskProgressEvent{
+							Type:     "task_state",
+							TaskName: task.Name,
+							PlanStep: task.PlanStep,
+							Status:   "failed",
+							Duration: time.Since(start).Truncate(time.Second).String(),
+							Attempt:  attempt,
+							Reason:   reason,
+						})
+						cancel()
+						return
+					}
 					lastActivity.Store(now.UnixNano())
 				}
 				idle := now.Sub(time.Unix(0, lastActivity.Load()))
@@ -1832,6 +1879,8 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 						errMsg = "task cancelled by inactivity watchdog: " + inactivityReason
 					} else if ctx.Err() != nil {
 						errMsg = "task cancelled by parent context"
+					} else if task.TimeoutOverride <= 0 && m.Config.MaxTaskDuration > 0 {
+						errMsg = fmt.Sprintf("task stopped: %s of %s", maxTaskDurationReason, m.Config.MaxTaskDuration)
 					} else {
 						errMsg = "task timed out"
 					}
@@ -1934,6 +1983,8 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 			errMsg = "task cancelled by inactivity watchdog: " + inactivityReason
 		} else if ctx.Err() != nil {
 			errMsg = "task cancelled by parent context"
+		} else if task.TimeoutOverride <= 0 && m.Config.MaxTaskDuration > 0 {
+			errMsg = fmt.Sprintf("task stopped: %s of %s", maxTaskDurationReason, m.Config.MaxTaskDuration)
 		} else {
 			errMsg = "task timed out"
 		}

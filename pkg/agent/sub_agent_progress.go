@@ -22,6 +22,7 @@ type childProgressMonitor struct {
 	window        map[string]int              // call signature -> count since last check
 	windowNames   map[string]string           // call signature -> tool name
 	windowCalls   int
+	anonSeq       int
 	reason        string
 }
 
@@ -64,7 +65,8 @@ func (p *childProgressMonitor) start(callID, name string, args map[string]any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if callID == "" {
-		callID = fmt.Sprintf("anon-%d", len(p.running))
+		p.anonSeq++
+		callID = fmt.Sprintf("anon-%d", p.anonSeq)
 	}
 	p.running[callID] = runningChildTool{name: name, started: time.Now()}
 	sig := childCallSignature(name, args)
@@ -85,6 +87,23 @@ func (p *childProgressMonitor) runningTools() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.running)
+}
+
+// oldestRunning returns the name and elapsed time of the longest-running
+// tool call (zero when none is running).
+func (p *childProgressMonitor) oldestRunning() (string, time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var oldest runningChildTool
+	for _, t := range p.running {
+		if oldest.name == "" || t.started.Before(oldest.started) {
+			oldest = t
+		}
+	}
+	if oldest.name == "" {
+		return "", 0
+	}
+	return oldest.name, time.Since(oldest.started)
 }
 
 // runningTool describes the longest-running tool call ("go test 3m10s"

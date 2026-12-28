@@ -119,6 +119,8 @@ type SubAgentsResponse struct {
 	MaxDepth                 int  `json:"max_depth"`
 	MaxConcurrent            int  `json:"max_concurrent"`
 	ProgressCheckIntervalSec int  `json:"progress_check_interval_sec"`
+	MaxTaskDurationSec       int  `json:"max_task_duration_sec"`
+	ToolTimeoutSec           int  `json:"tool_timeout_sec"`
 }
 
 // SkillsResponse wraps SkillsConfig with resolved defaults.
@@ -281,6 +283,8 @@ type SubAgentsUpdateRequest struct {
 	MaxDepth                 int  `json:"max_depth"`
 	MaxConcurrent            int  `json:"max_concurrent"`
 	ProgressCheckIntervalSec int  `json:"progress_check_interval_sec"`
+	MaxTaskDurationSec       int  `json:"max_task_duration_sec"`
+	ToolTimeoutSec           int  `json:"tool_timeout_sec"`
 }
 
 // SkillsUpdateRequest for updating skills settings.
@@ -389,6 +393,8 @@ func GetFullConfigHandler(w http.ResponseWriter, r *http.Request) {
 			MaxDepth:                 resolveIntDefault(cfg.SubAgents.MaxDepth, 2),
 			MaxConcurrent:            resolveIntDefault(cfg.SubAgents.MaxConcurrent, 5),
 			ProgressCheckIntervalSec: resolveIntDefault(cfg.SubAgents.ProgressCheckIntervalSec, 600),
+			MaxTaskDurationSec:       resolveIntDefault(cfg.SubAgents.MaxTaskDurationSec, 5400),
+			ToolTimeoutSec:           resolveIntDefault(cfg.SubAgents.ToolTimeoutSec, 1800),
 		},
 		Skills: SkillsResponse{
 			Enabled:   cfg.Skills.IsSkillsEnabled(),
@@ -568,6 +574,8 @@ func UpdateFullConfigHandler(w http.ResponseWriter, r *http.Request) {
 			MaxDepth:                 req.SubAgents.MaxDepth,
 			MaxConcurrent:            req.SubAgents.MaxConcurrent,
 			ProgressCheckIntervalSec: req.SubAgents.ProgressCheckIntervalSec,
+			MaxTaskDurationSec:       req.SubAgents.MaxTaskDurationSec,
+			ToolTimeoutSec:           req.SubAgents.ToolTimeoutSec,
 		}
 	}
 

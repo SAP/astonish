@@ -30,6 +30,8 @@ export interface PluginComponents {
   mcp: number
   runs_code: boolean
   unsupported?: string[]
+  /** Remote MCP servers need OAuth sign-in. */
+  sign_in?: boolean
 }
 
 export interface PluginCard {

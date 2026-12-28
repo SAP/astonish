@@ -332,10 +332,12 @@ func oauthServerConfig(s plugins.MCPServerSpec, ep EffectivePlugin) (config.MCPS
 	if !IsOAuthServer(s) || ep.Enablement == nil {
 		return config.MCPServerConfig{}, false
 	}
-	cred := ep.Enablement.Variables[OAuthVariable(s.Name)]
-	if cred == "" {
+	if !OAuthConnected(s, ep.Enablement) {
+		// Not connected, or connected for a different URL (the plugin
+		// moved the server): the user must sign in again.
 		return config.MCPServerConfig{}, false
 	}
+	cred := ep.Enablement.Variables[OAuthVariable(s.Name)]
 	transport := "streamableHTTP"
 	if s.Transport == plugins.TransportSSE {
 		transport = "sse"

@@ -142,10 +142,33 @@ func blockedIP(ip net.IP, allowLoopback bool) bool {
 	if ip.IsLoopback() {
 		return !allowLoopback
 	}
-	return ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+	if ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsUnspecified() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() ||
-		isCGNAT(ip)
+		isCGNAT(ip) {
+		return true
+	}
+	for _, n := range extraBlockedNets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
+
+// extraBlockedNets are special-purpose ranges net.IP has no predicate for:
+// IETF protocol assignments, benchmarking, and NAT64 (which can map to any
+// internal IPv4 address).
+var extraBlockedNets = func() []*net.IPNet {
+	var out []*net.IPNet
+	for _, cidr := range []string{"192.0.0.0/24", "198.18.0.0/15", "64:ff9b::/96", "64:ff9b:1::/48"} {
+		_, n, err := net.ParseCIDR(cidr)
+		if err != nil {
+			panic(err)
+		}
+		out = append(out, n)
+	}
+	return out
+}()
 
 // isCGNAT reports 100.64.0.0/10 (shared address space, often cluster-internal).
 func isCGNAT(ip net.IP) bool {

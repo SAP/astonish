@@ -48,7 +48,7 @@ func TestDiscoverRequiresS256(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/.well-known/oauth-authorization-server" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"authorization_endpoint":"x","token_endpoint":"y","code_challenge_methods_supported":["plain"]}`))
+			_, _ = w.Write([]byte(`{"authorization_endpoint":"http://127.0.0.1/a","token_endpoint":"http://127.0.0.1/t","code_challenge_methods_supported":["plain"]}`))
 			return
 		}
 		http.NotFound(w, r)
@@ -227,5 +227,91 @@ func TestRequestScopes(t *testing.T) {
 	}
 	if got := oauthclient.RequestScopes(&oauthclient.Metadata{ScopesSupported: []string{"offline_access"}}, nil, nil); len(got) != 0 {
 		t.Errorf("no scopes = %v", got)
+	}
+}
+
+// metadataServer serves a protected MCP server whose discovery documents are
+// produced by prm/asm (nil = defaults pointing at the server itself).
+func metadataServer(t *testing.T, prm func(base string) string, asm func(base string) string) *httptest.Server {
+	t.Helper()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base := srv.URL
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/mcp":
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+base+`/.well-known/oauth-protected-resource/mcp"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource/mcp":
+			if prm != nil {
+				_, _ = w.Write([]byte(prm(base)))
+				return
+			}
+			_, _ = w.Write([]byte(`{"resource":"` + base + `/mcp","authorization_servers":["` + base + `"]}`))
+		case "/.well-known/oauth-authorization-server":
+			if asm != nil {
+				_, _ = w.Write([]byte(asm(base)))
+				return
+			}
+			_, _ = w.Write([]byte(`{"issuer":"` + base + `","authorization_endpoint":"` + base + `/authorize","token_endpoint":"` + base + `/token","code_challenge_methods_supported":["S256"]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestDiscoverRejectsUnsafeEndpoints(t *testing.T) {
+	for name, ep := range map[string]string{
+		"javascript": "javascript:alert(document.domain)",
+		"data":       "data:text/html,hi",
+		"plain http": "http://evil.example/authorize",
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := metadataServer(t, nil, func(base string) string {
+				return `{"issuer":"` + base + `","authorization_endpoint":"` + ep + `","token_endpoint":"` + base + `/token"}`
+			})
+			if _, err := oauthclient.Discover(context.Background(), oauthclient.NewHTTPClient(true), srv.URL+"/mcp", ""); err == nil || !strings.Contains(err.Error(), "authorization endpoint") {
+				t.Fatalf("unsafe authorization endpoint accepted: %v", err)
+			}
+		})
+	}
+	if _, err := oauthclient.AuthorizeURL(&oauthclient.Metadata{AuthorizationEndpoint: "javascript:alert(1)"}, "c", "https://s/cb", "st", "ch", nil, ""); err == nil {
+		t.Fatal("AuthorizeURL accepted a javascript: endpoint")
+	}
+}
+
+func TestDiscoverRejectsIssuerMismatch(t *testing.T) {
+	srv := metadataServer(t, nil, func(base string) string {
+		return `{"issuer":"https://other.example","authorization_endpoint":"` + base + `/authorize","token_endpoint":"https://other.example/token"}`
+	})
+	if _, err := oauthclient.Discover(context.Background(), oauthclient.NewHTTPClient(true), srv.URL+"/mcp", ""); err == nil || !strings.Contains(err.Error(), "issuer") {
+		t.Fatalf("issuer mismatch accepted: %v", err)
+	}
+}
+
+func TestDiscoverRejectsResourceMismatch(t *testing.T) {
+	srv := metadataServer(t, func(base string) string {
+		return `{"resource":"https://other.example/mcp","authorization_servers":["` + base + `"]}`
+	}, nil)
+	if _, err := oauthclient.Discover(context.Background(), oauthclient.NewHTTPClient(true), srv.URL+"/mcp", ""); err == nil || !strings.Contains(err.Error(), "protected resource") {
+		t.Fatalf("resource mismatch accepted: %v", err)
+	}
+	// A resource that is the origin (covers the /mcp path) is fine.
+	ok := metadataServer(t, func(base string) string {
+		return `{"resource":"` + base + `","authorization_servers":["` + base + `"]}`
+	}, nil)
+	if _, err := oauthclient.Discover(context.Background(), oauthclient.NewHTTPClient(true), ok.URL+"/mcp", ""); err != nil {
+		t.Fatalf("origin resource rejected: %v", err)
+	}
+}
+
+func TestBlockedSpecialRanges(t *testing.T) {
+	for _, h := range []string{"192.0.0.10", "198.18.0.1", "[64:ff9b::a00:1]"} {
+		u, _ := url.Parse("https://" + h + "/x")
+		if err := oauthclient.CheckURL(u, false); err == nil {
+			t.Errorf("%s not blocked", h)
+		}
 	}
 }

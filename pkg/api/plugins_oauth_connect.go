@@ -54,6 +54,12 @@ const (
 	pluginOAuthMessageType        = "astonish-plugin-oauth"
 )
 
+// pluginOAuthClientSecretName is the daemon-only personal record holding the
+// OAuth client secret used to refresh credName.
+func pluginOAuthClientSecretName(credName string) string {
+	return store.InternalCredentialPrefix + "plugin-oauth-client-" + credName
+}
+
 // PluginOAuthCredentialName returns the personal credential holding the
 // OAuth tokens of server of plugin key.
 func PluginOAuthCredentialName(key, server string) string {
@@ -115,7 +121,7 @@ func pluginOAuthEnabled(w http.ResponseWriter, r *http.Request) (*PlatformUser, 
 	}
 	offered, err := service.Offered(r.Context(), svc)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "resolve plugins: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "resolve plugins", err)
 		return nil, nil, "", nil, nil, false
 	}
 	ep := service.Find(offered, key)
@@ -125,7 +131,7 @@ func pluginOAuthEnabled(w http.ResponseWriter, r *http.Request) (*PlatformUser, 
 	}
 	en, err := svc.PluginEnablements.Get(r.Context(), key)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "load enablement: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "load enablement", err)
 		return nil, nil, "", nil, nil, false
 	}
 	if en == nil || !en.Enabled || en.Scope != ep.Scope {
@@ -184,7 +190,7 @@ func PluginOAuthStartHandler(w http.ResponseWriter, r *http.Request) {
 	if cs := service.OAuthClientsFor(svc, ep.Scope); cs != nil {
 		c, err := cs.Get(ctx, key, spec.Name)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "load sign-in settings: "+err.Error())
+			respondPluginError(w, r, http.StatusInternalServerError, "load sign-in settings", err)
 			return
 		}
 		cfg = c
@@ -197,7 +203,7 @@ func PluginOAuthStartHandler(w http.ResponseWriter, r *http.Request) {
 	if discErr != nil {
 		if !static || cfg.AuthorizeURL == "" || cfg.TokenURL == "" {
 			slog.Warn("plugins: oauth discovery failed", "plugin", key, "server", spec.Name, "error", discErr)
-			respondError(w, http.StatusBadGateway, "sign-in discovery failed: "+discErr.Error())
+			respondPluginError(w, r, http.StatusBadGateway, "sign-in discovery", discErr)
 			return
 		}
 		md = &oauthclient.Metadata{Resource: spec.OAuthResource}
@@ -218,11 +224,14 @@ func PluginOAuthStartHandler(w http.ResponseWriter, r *http.Request) {
 	case md.RegistrationEndpoint != "":
 		cl, err := oauthclient.Register(ctx, hc, md, redirectURI, "Astonish")
 		if err != nil {
-			respondError(w, http.StatusBadGateway, "client registration failed: "+err.Error())
+			respondPluginError(w, r, http.StatusBadGateway, "client registration", err)
 			return
 		}
 		clientID, clientSecret = cl.ClientID, cl.ClientSecret
-		if cs := service.OAuthClientsFor(svc, ep.Scope); cs != nil {
+		// Cache the registration for everyone only for a trusted origin;
+		// otherwise it is used for this attempt only (kept in the pending
+		// record) and the shared row is left untouched.
+		if cs := service.OAuthClientsFor(svc, ep.Scope); cs != nil && pluginOAuthRedirectTrusted(r) {
 			row := &store.PluginOAuthClient{PluginKey: key, ServerName: spec.Name, Mode: store.PluginOAuthDynamic, ClientID: clientID, ClientSecret: clientSecret, RegisteredRedirectURI: redirectURI, UpdatedBy: "dynamic-registration", UpdatedAt: pluginOAuthNow()}
 			if cfg != nil {
 				row.Scopes = cfg.Scopes
@@ -246,13 +255,13 @@ func PluginOAuthStartHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	state, err := newPluginOAuthState()
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "generate state: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "generate state", err)
 		return
 	}
 	verifier, challenge := oauthclient.NewPKCE()
 	authURL, err := oauthclient.AuthorizeURL(md, clientID, redirectURI, state, challenge, scopes, resource)
 	if err != nil {
-		respondError(w, http.StatusBadGateway, "build authorize URL: "+err.Error())
+		respondPluginError(w, r, http.StatusBadGateway, "build authorize URL", err)
 		return
 	}
 	pending := pluginOAuthPending{
@@ -262,7 +271,7 @@ func PluginOAuthStartHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	body, _ := json.Marshal(pending)
 	if err := svc.PersonalCredentials.Set(ctx, pluginOAuthPendingPrefix+state, &store.Credential{Type: store.CredRawContent, Content: string(body), ContentType: "application/json"}); err != nil {
-		respondError(w, http.StatusInternalServerError, "save sign-in attempt: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "save sign-in attempt", err)
 		return
 	}
 	respondJSON(w, http.StatusOK, PluginOAuthStartResponse{AuthorizeURL: authURL, State: state, Server: spec.Name})
@@ -328,33 +337,50 @@ func PluginOAuthCompleteHandler(w http.ResponseWriter, r *http.Request) {
 	_ = svc.PersonalCredentials.Remove(ctx, pendingName)
 	tok, err := oauthclient.Exchange(ctx, newPluginOAuthHTTPClient(), pending.TokenURL, pending.ClientID, pending.ClientSecret, req.Code, pending.Verifier, pending.RedirectURI, pending.Resource)
 	if err != nil {
-		respondError(w, http.StatusBadGateway, "token exchange failed: "+err.Error())
+		respondPluginError(w, r, http.StatusBadGateway, "token exchange", err)
 		return
 	}
+	spec, _ := pluginOAuthServer(ep.Plugin.Plugin, pending.Server)
+	credName := PluginOAuthCredentialName(key, pending.Server)
 	cred := &store.Credential{
-		Type:         store.CredOAuthAuthCode,
-		ClientID:     pending.ClientID,
-		ClientSecret: pending.ClientSecret,
-		TokenURL:     pending.TokenURL,
-		AccessToken:  tok.AccessToken,
-		RefreshToken: tok.RefreshToken,
-		Scope:        firstNonEmpty(tok.Scope, strings.Join(pending.Scopes, " ")),
+		Type:            store.CredOAuthAuthCode,
+		ClientID:        pending.ClientID,
+		TokenURL:        pending.TokenURL,
+		AccessToken:     tok.AccessToken,
+		RefreshToken:    tok.RefreshToken,
+		Scope:           firstNonEmpty(tok.Scope, strings.Join(pending.Scopes, " ")),
+		PluginServerURL: spec.URL,
 	}
 	if !tok.ExpiresAt.IsZero() {
 		cred.TokenExpiry = tok.ExpiresAt.UTC().Format(time.RFC3339)
 	}
-	credName := PluginOAuthCredentialName(key, pending.Server)
+	// A client secret (admin static client or confidential registration)
+	// is shared by every user: keep it in a daemon-only record that the
+	// credentials API, agent tools and the sandbox vault never expose.
+	secretRef := pluginOAuthClientSecretName(credName)
+	if pending.ClientSecret != "" {
+		if err := svc.PersonalCredentials.Set(ctx, secretRef, &store.Credential{Type: store.CredOAuthAuthCode, ClientID: pending.ClientID, ClientSecret: pending.ClientSecret}); err != nil {
+			slog.Warn("plugins: save sign-in client secret", "plugin", key, "error", err)
+			respondError(w, http.StatusInternalServerError, "could not save the sign-in")
+			return
+		}
+		cred.ClientSecretRef = secretRef
+	} else if svc.PersonalCredentials.Get(ctx, secretRef) != nil {
+		_ = svc.PersonalCredentials.Remove(ctx, secretRef)
+	}
 	if err := svc.PersonalCredentials.Set(ctx, credName, cred); err != nil {
-		respondError(w, http.StatusInternalServerError, "save sign-in: "+err.Error())
+		slog.Warn("plugins: save sign-in", "plugin", key, "error", err)
+		respondError(w, http.StatusInternalServerError, "could not save the sign-in")
 		return
 	}
 	if en.Variables == nil {
 		en.Variables = map[string]string{}
 	}
 	en.Variables[service.OAuthVariable(pending.Server)] = credName
+	en.Variables[service.OAuthURLVariable(pending.Server)] = spec.URL
 	en.UpdatedAt = pluginOAuthNow()
 	if err := svc.PluginEnablements.Save(ctx, en); err != nil {
-		respondError(w, http.StatusInternalServerError, "save enablement: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "save enablement", err)
 		return
 	}
 	pluginAudit(r, svc, user, "plugin.oauth_connect", key, map[string]any{"server": pending.Server})
@@ -380,16 +406,20 @@ func PluginOAuthDisconnectHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	credName := PluginOAuthCredentialName(key, name)
-	if svc.PersonalCredentials.Get(ctx, credName) != nil {
-		if err := svc.PersonalCredentials.Remove(ctx, credName); err != nil {
-			respondError(w, http.StatusInternalServerError, "remove sign-in: "+err.Error())
-			return
+	for _, n := range []string{credName, pluginOAuthClientSecretName(credName)} {
+		if svc.PersonalCredentials.Get(ctx, n) != nil {
+			if err := svc.PersonalCredentials.Remove(ctx, n); err != nil {
+				slog.Warn("plugins: remove sign-in", "plugin", key, "error", err)
+				respondError(w, http.StatusInternalServerError, "could not remove the sign-in")
+				return
+			}
 		}
 	}
 	delete(en.Variables, service.OAuthVariable(name))
+	delete(en.Variables, service.OAuthURLVariable(name))
 	en.UpdatedAt = pluginOAuthNow()
 	if err := svc.PluginEnablements.Save(ctx, en); err != nil {
-		respondError(w, http.StatusInternalServerError, "save enablement: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "save enablement", err)
 		return
 	}
 	pluginAudit(r, svc, user, "plugin.oauth_disconnect", key, map[string]any{"server": name})
@@ -425,12 +455,18 @@ func PluginOAuthCallbackHandler(w http.ResponseWriter, _ *http.Request) {
 		`<script nonce="%s">%s</script></body></html>`, nonce, pluginOAuthCallbackScript)
 }
 
-// removePluginOAuthPending drops the user's pending sign-in attempts of key.
+// removePluginOAuthPending drops the user's pending sign-in attempts of key
+// and the daemon-only client secret records of its sign-ins.
 func removePluginOAuthPending(ctx context.Context, cs store.CredentialStore, key string) {
 	if cs == nil {
 		return
 	}
+	secretPrefix := pluginOAuthClientSecretName(pluginCredentialPrefix(key))
 	for name := range cs.List(ctx) {
+		if strings.HasPrefix(name, secretPrefix) {
+			_ = cs.Remove(ctx, name)
+			continue
+		}
 		if !strings.HasPrefix(name, pluginOAuthPendingPrefix) {
 			continue
 		}

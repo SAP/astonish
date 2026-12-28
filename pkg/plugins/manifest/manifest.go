@@ -623,18 +623,32 @@ func excludedFromFingerprint(rel string) bool {
 	return false
 }
 
-// ExecFingerprint hashes the canonical JSON of the stdio MCP specs (sorted by
-// name) together with the sha256 of every regular file and symlink under root,
-// except *.md under skills/, anything under assets/, and manifest files. Two
-// plugin versions with equal fingerprints differ only in non-executable text.
+// ExecFingerprint hashes the canonical JSON of the stdio MCP specs and the
+// remote MCP endpoints (name, transport, URL, OAuth resource, headers flag;
+// both sorted by name) together with the sha256 of every regular file and
+// symlink under root, except *.md under skills/, anything under assets/, and
+// manifest files. Two plugin versions with equal fingerprints differ only in
+// non-executable text, so a changed remote server URL (where users' tokens
+// are sent) needs admin review like a changed command.
 func ExecFingerprint(root string, servers []plugins.MCPServerSpec) (string, error) {
+	type remoteEndpoint struct {
+		Name          string                `json:"name"`
+		Transport     plugins.TransportKind `json:"transport"`
+		URL           string                `json:"url"`
+		OAuthResource string                `json:"oauthResource,omitempty"`
+		HasHeaders    bool                  `json:"hasHeaders,omitempty"`
+	}
 	var stdio []plugins.MCPServerSpec
+	var remote []remoteEndpoint
 	for _, s := range servers {
 		if s.Transport == plugins.TransportStdio {
 			stdio = append(stdio, s)
+			continue
 		}
+		remote = append(remote, remoteEndpoint{Name: s.Name, Transport: s.Transport, URL: s.URL, OAuthResource: s.OAuthResource, HasHeaders: s.HasHeaders})
 	}
 	sort.Slice(stdio, func(i, j int) bool { return stdio[i].Name < stdio[j].Name })
+	sort.Slice(remote, func(i, j int) bool { return remote[i].Name < remote[j].Name })
 	type fileHash struct {
 		Path string `json:"path"`
 		Hash string `json:"hash"`
@@ -690,9 +704,10 @@ func ExecFingerprint(root string, servers []plugins.MCPServerSpec) (string, erro
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	doc, err := json.Marshal(struct {
-		MCP   []plugins.MCPServerSpec `json:"mcp"`
-		Files []fileHash              `json:"files"`
-	}{stdio, files})
+		MCP    []plugins.MCPServerSpec `json:"mcp"`
+		Files  []fileHash              `json:"files"`
+		Remote []remoteEndpoint        `json:"remote,omitempty"` // omitted when none: unchanged fingerprints for plugins without remote servers
+	}{stdio, files, remote})
 	if err != nil {
 		return "", fmt.Errorf("exec fingerprint: encode: %w", err)
 	}

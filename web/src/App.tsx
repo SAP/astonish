@@ -1880,11 +1880,11 @@ layout:
                 // Store/tap dependencies can no longer be auto-installed (the MCP Store was removed).
                 if (dep.source === 'store' || dep.source === 'tap') {
                   setToast({
-                    message: 'Install this server manually in Settings ▸ MCP Servers',
+                    message: 'Install this server manually in Settings ▸ Team ▸ MCP Servers',
                     type: 'info',
                     action: {
                       label: 'Open MCP Servers',
-                      onClick: () => { setToast(null); navigate(buildPath('settings', { section: 'mcp' })) }
+                      onClick: () => { setToast(null); navigate(buildPath('settings', { section: 'team', teamTab: 'mcp' })) }
                     }
                   })
                   return

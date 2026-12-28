@@ -113,6 +113,9 @@ func (c *orgPluginCatalog) SaveMarketplace(ctx context.Context, m *store.PluginM
 		SetCreatedBy(m.CreatedBy).
 		Save(ctx)
 	if err != nil {
+		if orgent.IsConstraintError(err) {
+			return fmt.Errorf("create org plugin marketplace %q: %w", m.Name, store.ErrPluginMarketplaceExists)
+		}
 		return fmt.Errorf("create org plugin marketplace %q: %w", m.Name, err)
 	}
 	return nil

@@ -94,6 +94,14 @@ describe('PluginDetailSheet', () => {
     expect(screen.getByRole('link', { name: /Publisher terms/ })).toBeInTheDocument()
   })
 
+  it('does not render manifest links with non-http schemes', async () => {
+    current = detail({ source: { ...detail().source, homepage: 'javascript:alert(1)', privacy_url: 'data:text/html,x', terms_url: 'https://figma.com/terms' } })
+    render(<PluginDetailSheet pluginKey={current.key} onClose={() => {}} onChanged={() => {}} />)
+    expect(await screen.findByRole('link', { name: /Publisher terms/ })).toHaveAttribute('href', 'https://figma.com/terms')
+    expect(screen.queryByRole('link', { name: /Homepage/ })).toBeNull()
+    expect(screen.queryByRole('link', { name: /Publisher privacy policy/ })).toBeNull()
+  })
+
   it('keeps Enable disabled until variables are filled and sends them', async () => {
     const onChanged = vi.fn()
     render(<PluginDetailSheet pluginKey={current.key} onClose={() => {}} onChanged={onChanged} />)

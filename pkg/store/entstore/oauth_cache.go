@@ -6,10 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/SAP/astonish/pkg/credentials"
+	"github.com/SAP/astonish/pkg/plugins/oauthclient"
 	"github.com/SAP/astonish/pkg/store"
 )
 
@@ -51,6 +55,10 @@ type oauthCacheKey struct {
 type oauthTokenCache struct {
 	mu     sync.RWMutex
 	tokens map[oauthCacheKey]*oauthCachedToken
+	// refreshes de-duplicates concurrent authorization-code refreshes of the
+	// same credential: rotating refresh tokens are single-use, so a second
+	// parallel refresh would fail with invalid_grant or lose the rotation.
+	refreshes singleflight.Group
 	// fpKey is a per-process random HMAC key for credential fingerprints, so
 	// secret material is never stored as an unkeyed (brute-forceable) hash.
 	fpKey []byte
@@ -180,10 +188,28 @@ func (tc *oauthTokenCache) getOrFetchWithHook(scope, name string, cred *store.Cr
 		if cred.RefreshToken == "" {
 			return "", fmt.Errorf("access token expired and no refresh_token available — the user needs to re-authorize")
 		}
-		fetched, newRefresh, expiresIn, err := credentials.RefreshAuthCodeToken(internalCred)
+		type refreshed struct {
+			token, refresh string
+			expiresIn      int
+		}
+		v, err, _ := tc.refreshes.Do(scope+"\x00"+name+"\x00"+cred.RefreshToken, func() (any, error) {
+			var hc *http.Client
+			if cred.PluginServerURL != "" {
+				// Plugin sign-ins: token endpoints come from discovery, so
+				// refresh through the SSRF-guarded client.
+				hc = oauthclient.NewHTTPClient(false)
+			}
+			t, r, e, err := credentials.RefreshAuthCodeTokenWithClient(internalCred, hc)
+			if err != nil {
+				return nil, err
+			}
+			return refreshed{t, r, e}, nil
+		})
 		if err != nil {
 			return "", err
 		}
+		rv := v.(refreshed)
+		fetched, newRefresh, expiresIn := rv.token, rv.refresh, rv.expiresIn
 		token = fetched
 		realExpiry := time.Now().Add(time.Duration(expiresIn) * time.Second)
 		expiresAt = realExpiry.Add(-oauthExpiryBuffer)

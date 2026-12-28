@@ -16,8 +16,12 @@ function fakePopup(): FakePopup {
   return w
 }
 
-const relay = (data: Record<string, unknown>, origin = window.location.origin) =>
-  window.dispatchEvent(new MessageEvent('message', { data: { type: 'astonish-plugin-oauth', code: '', error: '', error_description: '', ...data }, origin }))
+let relaySource: unknown = null
+const relay = (data: Record<string, unknown>, origin = window.location.origin, source: unknown = relaySource) => {
+  const e = new MessageEvent('message', { data: { type: 'astonish-plugin-oauth', code: '', error: '', error_description: '', ...data }, origin })
+  Object.defineProperty(e, 'source', { value: source })
+  window.dispatchEvent(e)
+}
 
 describe('usePluginConnect', () => {
   const originalFetch = globalThis.fetch
@@ -30,6 +34,7 @@ describe('usePluginConnect', () => {
     calls = []
     startStatus = 200
     popup = fakePopup()
+    relaySource = popup
     window.open = vi.fn(() => popup as unknown as Window) as typeof window.open
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
@@ -132,6 +137,38 @@ describe('usePluginConnect', () => {
     await act(async () => {
       expect(await outcome).toBe('cancelled')
     })
+  })
+
+  it('ignores relay messages that do not come from the sign-in popup', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { result } = renderHook(() => usePluginConnect())
+    let outcome: Promise<ConnectOutcome> = Promise.resolve('error')
+    act(() => {
+      outcome = result.current.connect('linear@x', ['linear'])
+    })
+    await vi.waitFor(() => expect(popup.location.href).not.toBe(''))
+    act(() => relay({ state: 'st-1', code: 'other-window' }, window.location.origin, fakePopup()))
+    await flush()
+    expect(calls.some(c => c.url.endsWith('/oauth/complete'))).toBe(false)
+    popup.closed = true
+    await act(async () => {
+      vi.advanceTimersByTime(600)
+    })
+    await act(async () => {
+      expect(await outcome).toBe('cancelled')
+    })
+  })
+
+  it('refuses to open a non-https authorize URL', async () => {
+    globalThis.fetch = vi.fn(async () => json({ authorize_url: 'javascript:alert(1)', state: 'st-1', server: 'linear' })) as typeof fetch
+    const { result } = renderHook(() => usePluginConnect())
+    let outcome: ConnectOutcome = 'connected'
+    await act(async () => {
+      outcome = await result.current.connect('linear@x', ['linear'])
+    })
+    expect(outcome).toBe('error')
+    expect(popup.location.href).toBe('')
+    expect(popup.closed).toBe(true)
   })
 
   it('reports a blocked popup', async () => {

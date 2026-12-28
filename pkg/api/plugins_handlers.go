@@ -96,6 +96,9 @@ type PluginComponentsDTO struct {
 	MCP         int      `json:"mcp"`
 	RunsCode    bool     `json:"runs_code"`
 	Unsupported []string `json:"unsupported,omitempty"`
+	// SignIn reports remote MCP servers that need OAuth sign-in, so the UI
+	// can open the sign-in popup synchronously in the Enable click.
+	SignIn bool `json:"sign_in,omitempty"`
 }
 
 // PluginCardDTO is one plugin card in the directory.
@@ -280,7 +283,7 @@ func pluginAudit(r *http.Request, svc *store.Services, user *PlatformUser, actio
 }
 
 func pluginComponents(p plugins.Plugin) PluginComponentsDTO {
-	c := PluginComponentsDTO{Skills: len(p.Skills), MCP: len(p.MCPServers), Unsupported: p.Unsupported}
+	c := PluginComponentsDTO{Skills: len(p.Skills), MCP: len(p.MCPServers), Unsupported: p.Unsupported, SignIn: len(service.OAuthServers(p)) > 0}
 	for _, s := range p.MCPServers {
 		if s.Transport == plugins.TransportStdio {
 			c.RunsCode = true
@@ -350,7 +353,7 @@ func pluginMCPServers(p plugins.Plugin, en *store.PluginEnablement) []PluginMCPS
 			case service.IsOAuthServer(s):
 				d.Connectable = true
 				d.Status = "needs_sign_in"
-				if en != nil && en.Variables[service.OAuthVariable(s.Name)] != "" {
+				if service.OAuthConnected(s, en) {
 					d.Status = "connected"
 				}
 			case s.NeedsOAuth:
@@ -381,7 +384,7 @@ func PluginCredentialName(key, v string) string {
 func resolvePluginsForRequest(w http.ResponseWriter, r *http.Request, svc *store.Services) ([]service.EffectivePlugin, bool) {
 	list, err := service.Resolve(r.Context(), svc)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "resolve plugins: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "resolve plugins", err)
 		return nil, false
 	}
 	return list, true
@@ -534,7 +537,7 @@ func EnablePluginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	offered, err := service.Offered(r.Context(), svc)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "resolve plugins: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "resolve plugins", err)
 		return
 	}
 	ep := service.Find(offered, key)
@@ -559,7 +562,7 @@ func EnablePluginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := svc.PluginEnablements.Get(ctx, key)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "load enablement: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "load enablement", err)
 		return
 	}
 	vars := map[string]string{}
@@ -586,14 +589,14 @@ func EnablePluginHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		credName := PluginCredentialName(key, name)
 		if err := svc.PersonalCredentials.Set(ctx, credName, &store.Credential{Type: store.CredAPIKey, Header: "X-Plugin-Variable", Value: value}); err != nil {
-			respondError(w, http.StatusInternalServerError, "save variable: "+err.Error())
+			respondPluginError(w, r, http.StatusInternalServerError, "save variable", err)
 			return
 		}
 		vars[name] = credName
 	}
 	en := &store.PluginEnablement{PluginKey: key, Scope: ep.Scope, Enabled: true, Variables: vars, UpdatedAt: time.Now()}
 	if err := svc.PluginEnablements.Save(ctx, en); err != nil {
-		respondError(w, http.StatusInternalServerError, "save enablement: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "save enablement", err)
 		return
 	}
 	varNames := make([]string, 0, len(req.Variables))
@@ -653,7 +656,7 @@ func DisablePluginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if err := svc.PluginEnablements.Delete(ctx, key); err != nil {
-		respondError(w, http.StatusInternalServerError, "delete enablement: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "delete enablement", err)
 		return
 	}
 	if svc.PersonalCredentials != nil {
@@ -800,7 +803,7 @@ func AdminListMarketplacesHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	mps, err := cat.ListMarketplaces(r.Context())
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "list marketplaces: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "list marketplaces", err)
 		return
 	}
 	if mps == nil {
@@ -853,7 +856,7 @@ func AdminCreateMarketplaceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if existing, err := cat.GetMarketplace(ctx, req.Name); err != nil {
-		respondError(w, http.StatusInternalServerError, "load marketplace: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "load marketplace", err)
 		return
 	} else if existing != nil {
 		respondError(w, http.StatusConflict, fmt.Sprintf("marketplace %q already exists", req.Name))
@@ -884,7 +887,11 @@ func AdminCreateMarketplaceHandler(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:   now,
 	}
 	if err := cat.SaveMarketplace(ctx, mp); err != nil {
-		respondError(w, http.StatusInternalServerError, "save marketplace: "+err.Error())
+		if errors.Is(err, store.ErrPluginMarketplaceExists) {
+			respondError(w, http.StatusConflict, fmt.Sprintf("marketplace %q already exists", req.Name))
+			return
+		}
+		respondPluginError(w, r, http.StatusInternalServerError, "save marketplace", err)
 		return
 	}
 	pluginAudit(r, svc, user, "plugin.marketplace.create", string(scope)+":"+mp.Name, map[string]any{"repo": mp.Repo, "ref": mp.Ref, "path": mp.Path})
@@ -916,7 +923,7 @@ func AdminUpdateMarketplaceHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	mp, err := cat.GetMarketplace(ctx, name)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "load marketplace: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "load marketplace", err)
 		return
 	}
 	if mp == nil {
@@ -953,7 +960,7 @@ func AdminUpdateMarketplaceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	mp.UpdatedAt = time.Now()
 	if err := cat.SaveMarketplace(ctx, mp); err != nil {
-		respondError(w, http.StatusInternalServerError, "save marketplace: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "save marketplace", err)
 		return
 	}
 	pluginAudit(r, svc, user, "plugin.marketplace.update", string(scope)+":"+name, changes)
@@ -1004,7 +1011,7 @@ func AdminDeleteMarketplaceHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	mp, err := cat.GetMarketplace(ctx, name)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "load marketplace: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "load marketplace", err)
 		return
 	}
 	if mp == nil {
@@ -1016,7 +1023,7 @@ func AdminDeleteMarketplaceHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := cat.DeleteMarketplace(ctx, name); err != nil {
-		respondError(w, http.StatusInternalServerError, "delete marketplace: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "delete marketplace", err)
 		return
 	}
 	pluginAudit(r, svc, user, "plugin.marketplace.delete", string(scope)+":"+name, nil)
@@ -1036,7 +1043,7 @@ func AdminSyncMarketplaceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	mp, err := cat.GetMarketplace(r.Context(), name)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "load marketplace: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "load marketplace", err)
 		return
 	}
 	if mp == nil {
@@ -1101,7 +1108,7 @@ func AdminListCatalogHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	recs, err := cat.ListPlugins(r.Context(), r.URL.Query().Get("marketplace"))
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "list plugins: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "list plugins", err)
 		return
 	}
 	out := make([]PluginAdminRecordDTO, 0, len(recs))
@@ -1137,7 +1144,7 @@ func AdminSetAvailabilityHandler(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusNotFound, "plugin not found")
 			return
 		}
-		respondError(w, http.StatusInternalServerError, "set availability: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "set availability", err)
 		return
 	}
 	pluginAudit(r, svc, user, "plugin.availability", string(scope)+":"+key, map[string]any{"availability": req.Availability})
@@ -1211,7 +1218,7 @@ func AdminListOverridesHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	mps, err := svc.PlatformPlugins.ListMarketplaces(ctx)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "list marketplaces: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "list marketplaces", err)
 		return
 	}
 	out := []PluginOverrideDTO{}
@@ -1221,7 +1228,7 @@ func AdminListOverridesHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		recs, err := svc.PlatformPlugins.ListPlugins(ctx, mp.Name)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "list plugins: "+err.Error())
+			respondPluginError(w, r, http.StatusInternalServerError, "list plugins", err)
 			return
 		}
 		for _, rec := range recs {
@@ -1255,7 +1262,7 @@ func AdminSetOverrideHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	rec, err := svc.PlatformPlugins.GetPlugin(ctx, key)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "load plugin: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "load plugin", err)
 		return
 	}
 	if rec == nil {
@@ -1263,10 +1270,22 @@ func AdminSetOverrideHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := svc.OrgPluginOverrides.SetHidden(ctx, key, req.Hidden, user.ID); err != nil {
-		respondError(w, http.StatusInternalServerError, "save override: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "save override", err)
 		return
 	}
 	pluginAudit(r, svc, user, "plugin.override", "org:"+key, map[string]any{"hidden": req.Hidden})
 	pluginChatReset()
 	respondJSON(w, http.StatusOK, map[string]any{"key": key, "hidden": req.Hidden})
+}
+
+// respondPluginError logs err with the request context and returns a generic
+// message: internal errors (store failures, probed URLs, blocked internal
+// addresses from discovery) are never echoed to the client.
+func respondPluginError(w http.ResponseWriter, r *http.Request, status int, what string, err error) {
+	slog.Warn("plugins: request failed", "path", r.URL.Path, "op", what, "error", err)
+	code := "internal_error"
+	if status == http.StatusBadGateway {
+		code = "upstream_error"
+	}
+	respondJSON(w, status, map[string]string{"error": what + " failed", "code": code})
 }

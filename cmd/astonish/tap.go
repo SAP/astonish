@@ -33,7 +33,7 @@ func handleTapCommand(args []string) error {
 func printTapUsage() {
 	fmt.Println("usage: astonish tap <command> [arguments]")
 	fmt.Println("")
-	fmt.Println("Manage extension repositories (taps) that provide flows and MCP servers.")
+	fmt.Println("Manage extension repositories (taps) that provide flows.")
 	fmt.Println("")
 	fmt.Println("commands:")
 	fmt.Println("  add <repo> [--as <alias>]   Add a tap repository")

@@ -95,21 +95,29 @@ export default function PluginsView({ pluginKey, onOpenPlugin, onClosePlugin, on
     }
   }
 
-  const handleEnable = (p: PluginCardData) =>
+  const handleEnable = (p: PluginCardData) => {
+    // Open the sign-in popup synchronously in the click: browsers block
+    // popups opened after awaited requests.
+    let popup = p.components.sign_in ? signIn.openPopup() : null
     void runAction(p.key, async () => {
-      const detail = await getPlugin(p.key)
-      if (detail.variables.some(v => !v.set)) {
-        openPlugin(p.key)
-        return
-      }
-      const res = await enablePlugin(p.key, {})
-      if ((res.sign_in?.length ?? 0) > 0) {
-        // Still within the click's user activation, so the sign-in popup is allowed.
-        const outcome = await signIn.connect(p.key, res.sign_in ?? [])
-        if (outcome === 'cancelled') setActionNote('Sign-in was cancelled. Use Finish setup to connect.')
-        if (outcome === 'unavailable') setActionNote(SIGN_IN_UNAVAILABLE_MESSAGE)
+      try {
+        const detail = await getPlugin(p.key)
+        if (detail.variables.some(v => !v.set)) {
+          openPlugin(p.key)
+          return
+        }
+        const res = await enablePlugin(p.key, {})
+        if ((res.sign_in?.length ?? 0) > 0) {
+          const outcome = await signIn.connect(p.key, res.sign_in ?? [], { popup })
+          popup = null
+          if (outcome === 'cancelled') setActionNote('Sign-in was cancelled. Use Finish setup to connect.')
+          if (outcome === 'unavailable') setActionNote(SIGN_IN_UNAVAILABLE_MESSAGE)
+        }
+      } finally {
+        if (popup && !popup.closed) popup.close()
       }
     })
+  }
 
   const handleDisable = (p: PluginCardData) => void runAction(p.key, () => disablePlugin(p.key))
 

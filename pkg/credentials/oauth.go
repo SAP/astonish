@@ -191,6 +191,13 @@ func refreshAuthCodeToken(cred *Credential) (accessToken, newRefreshToken string
 // registered PKCE clients) send client_id in the form body instead
 // (RFC 6749 §3.2.1).
 func RefreshAuthCodeToken(cred *Credential) (accessToken, newRefreshToken string, expiresIn int, err error) {
+	return RefreshAuthCodeTokenWithClient(cred, nil)
+}
+
+// RefreshAuthCodeTokenWithClient is RefreshAuthCodeToken with an explicit
+// HTTP client (nil = a plain client with the OAuth timeout). Plugin sign-ins
+// pass the SSRF-guarded OAuth client.
+func RefreshAuthCodeTokenWithClient(cred *Credential, client *http.Client) (accessToken, newRefreshToken string, expiresIn int, err error) {
 	if cred == nil {
 		return "", "", 0, fmt.Errorf("credential is required")
 	}
@@ -222,7 +229,9 @@ func RefreshAuthCodeToken(cred *Credential) (accessToken, newRefreshToken string
 		req.SetBasicAuth(cred.ClientID, cred.ClientSecret)
 	}
 
-	client := &http.Client{Timeout: oauthTimeout}
+	if client == nil {
+		client = &http.Client{Timeout: oauthTimeout}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", "", 0, fmt.Errorf("refresh token request: %w", err)
@@ -240,7 +249,7 @@ func RefreshAuthCodeToken(cred *Credential) (accessToken, newRefreshToken string
 	}
 
 	if tokenResp.Error != "" {
-		return "", "", 0, fmt.Errorf("OAuth refresh error: %s (%s)", tokenResp.Error, tokenResp.ErrorDesc)
+		return "", "", 0, fmt.Errorf("OAuth refresh error: %s (%s)", truncateProviderText(tokenResp.Error, 80), truncateProviderText(tokenResp.ErrorDesc, 200))
 	}
 
 	if tokenResp.AccessToken == "" {
@@ -277,4 +286,12 @@ func TokenPlaceholderCredentialNames(values map[string]string) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// truncateProviderText bounds provider-supplied error text in messages.
+func truncateProviderText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
 }

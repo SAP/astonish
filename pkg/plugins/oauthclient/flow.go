@@ -83,6 +83,9 @@ func AuthorizeURL(md *Metadata, clientID, redirectURI, state, challenge string, 
 	if md == nil || md.AuthorizationEndpoint == "" {
 		return "", errors.New("oauthclient: no authorization endpoint")
 	}
+	if err := checkEndpoint("authorization endpoint", md.AuthorizationEndpoint); err != nil {
+		return "", err
+	}
 	u, err := url.Parse(md.AuthorizationEndpoint)
 	if err != nil {
 		return "", fmt.Errorf("oauthclient: invalid authorization endpoint: %w", err)

@@ -170,14 +170,47 @@ func (cs *personalCredentialStore) Count(ctx context.Context) int {
 
 func (cs *personalCredentialStore) Resolve(ctx context.Context, name string) (string, string, error) {
 	cred := cs.Get(ctx, name)
+	if cred != nil && cred.ClientSecretRef != "" && cred.ClientSecret == "" && store.IsInternalCredential(cred.ClientSecretRef) {
+		// The client secret lives in a daemon-only record; use it for the
+		// refresh only.
+		if ref := cs.Get(ctx, cred.ClientSecretRef); ref != nil && ref.ClientSecret != "" {
+			withSecret := *cred
+			withSecret.ClientSecret = ref.ClientSecret
+			cred = &withSecret
+		}
+	}
+	var snapshotRefresh, snapshotSecretRef string
+	if cred != nil {
+		snapshotRefresh, snapshotSecretRef = cred.RefreshToken, cred.ClientSecretRef
+	}
 	return store.ResolveCredentialHeader(name, cred, oauthFetcherWithRefreshHook(cs.cacheScope, name, func(updated *store.Credential) {
 		// Persist the refreshed access token, expiry and rotated refresh
 		// token so the next resolve (and the sandbox vault sync) uses them.
 		// Never log token values.
-		if err := cs.Set(ctx, name, updated); err != nil {
-			slog.Warn("personal credential: persist refreshed oauth token failed", "name", name, "error", err)
-		}
+		cs.persistRefreshed(ctx, name, updated, snapshotRefresh, snapshotSecretRef)
 	}))
+}
+
+// persistRefreshed writes a refreshed authorization-code credential back,
+// but only if it still exists unchanged since the refresh started: a
+// credential removed meanwhile (disconnect) is not revived, and a newer
+// rotation by another writer is not overwritten.
+func (cs *personalCredentialStore) persistRefreshed(ctx context.Context, name string, updated *store.Credential, snapshotRefresh, snapshotSecretRef string) {
+	current := cs.Get(ctx, name)
+	if current == nil {
+		return
+	}
+	if current.RefreshToken != snapshotRefresh {
+		return
+	}
+	out := *updated
+	if snapshotSecretRef != "" {
+		out.ClientSecret = "" // stays in the referenced daemon-only record
+		out.ClientSecretRef = snapshotSecretRef
+	}
+	if err := cs.Set(ctx, name, &out); err != nil {
+		slog.Warn("personal credential: persist refreshed oauth token failed", "name", name, "error", err)
+	}
 }
 
 func (cs *personalCredentialStore) InvalidateToken(_ context.Context, name string) {

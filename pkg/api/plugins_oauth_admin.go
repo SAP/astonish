@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -63,10 +64,53 @@ type PluginOAuthConfigRequest struct {
 	Scopes       []string              `json:"scopes,omitempty"`
 }
 
-// pluginOAuthRedirectURI returns the absolute sign-in callback URL for r,
-// derived like buildOAuth2Config: https unless a plain-HTTP loopback request,
-// and X-Forwarded-Proto may only upgrade to https.
+// pluginOAuthPublicOrigin is the configured public origin of this instance
+// (oauth_server.issuer), e.g. "https://astonish.example.com". When set, the
+// sign-in redirect URI is always built from it and the request Host is
+// ignored, so a forged Host cannot steer registrations.
+var (
+	pluginOAuthOriginMu     sync.RWMutex
+	pluginOAuthPublicOrigin string
+)
+
+// SetPluginOAuthPublicOrigin configures the public origin used for plugin
+// sign-in redirect URIs ("" = derive from the request, loopback only for
+// shared client registrations).
+func SetPluginOAuthPublicOrigin(origin string) {
+	origin = strings.TrimRight(strings.TrimSpace(origin), "/")
+	if u, err := url.Parse(origin); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		origin = ""
+	} else {
+		origin = u.Scheme + "://" + u.Host
+	}
+	pluginOAuthOriginMu.Lock()
+	pluginOAuthPublicOrigin = origin
+	pluginOAuthOriginMu.Unlock()
+}
+
+func configuredPluginOAuthOrigin() string {
+	pluginOAuthOriginMu.RLock()
+	defer pluginOAuthOriginMu.RUnlock()
+	return pluginOAuthPublicOrigin
+}
+
+// pluginOAuthRedirectTrusted reports whether the redirect URI of r may be
+// stored in the shared (platform/org) dynamic client registration: either it
+// comes from the configured public origin, or the request is to a loopback
+// host (a local Studio). Otherwise the Host header is caller-controlled and a
+// member could overwrite the shared registration with an arbitrary origin.
+func pluginOAuthRedirectTrusted(r *http.Request) bool {
+	return configuredPluginOAuthOrigin() != "" || isLoopbackHost(r.Host)
+}
+
+// pluginOAuthRedirectURI returns the absolute sign-in callback URL for r: the
+// configured public origin when set, otherwise derived like
+// buildOAuth2Config (https unless a plain-HTTP loopback request, and
+// X-Forwarded-Proto may only upgrade to https).
 func pluginOAuthRedirectURI(r *http.Request) string {
+	if origin := configuredPluginOAuthOrigin(); origin != "" {
+		return origin + PluginOAuthCallbackPath
+	}
 	scheme := "https"
 	if r.TLS == nil && isLoopbackHost(r.Host) {
 		scheme = "http"
@@ -118,7 +162,7 @@ func pluginOAuthTarget(w http.ResponseWriter, r *http.Request) (*PlatformUser, *
 	}
 	rec, err := cat.GetPlugin(r.Context(), key)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "load plugin: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "load plugin", err)
 		return nil, nil, "", "", plugins.Plugin{}, nil, false
 	}
 	if rec == nil {
@@ -172,7 +216,7 @@ func AdminGetPluginOAuthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	cfgs, err := cs.List(r.Context(), key)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "load sign-in settings: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "load sign-in settings", err)
 		return
 	}
 	byServer := make(map[string]store.PluginOAuthClient, len(cfgs))
@@ -252,7 +296,7 @@ func AdminPutPluginOAuthHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	existing, err := cs.Get(ctx, key, srv.Name)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "load sign-in settings: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "load sign-in settings", err)
 		return
 	}
 	secret := ""
@@ -279,7 +323,7 @@ func AdminPutPluginOAuthHandler(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:    time.Now(),
 	}
 	if err := cs.Save(ctx, cfg); err != nil {
-		respondError(w, http.StatusInternalServerError, "save sign-in settings: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "save sign-in settings", err)
 		return
 	}
 	pluginAudit(r, svc, user, "plugin.oauth_config", string(scope)+":"+key+"/"+srv.Name, map[string]any{
@@ -312,7 +356,7 @@ func AdminDeletePluginOAuthHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := cs.Delete(r.Context(), key, srv.Name); err != nil {
-		respondError(w, http.StatusInternalServerError, "delete sign-in settings: "+err.Error())
+		respondPluginError(w, r, http.StatusInternalServerError, "delete sign-in settings", err)
 		return
 	}
 	pluginAudit(r, svc, user, "plugin.oauth_config", string(scope)+":"+key+"/"+srv.Name, map[string]any{"deleted": true})

@@ -361,3 +361,25 @@ func TestServerNameSanitization(t *testing.T) {
 		}
 	}
 }
+
+// TestOAuthServerNotMountedAfterURLChange: a sign-in is bound to the server
+// URL it was granted for; if the plugin now points the server elsewhere, the
+// user's token is not sent there and the server needs a new sign-in.
+func TestOAuthServerNotMountedAfterURLChange(t *testing.T) {
+	f := newRuntimeFixture(t)
+	key := oauthFixture(t, f, plugins.TransportStreamableHTTP) // URL https://mcp.example.com/mcp
+	vars := map[string]string{OAuthVariable("api"): "plugin-o-api", OAuthURLVariable("api"): "https://mcp.example.com/mcp"}
+	c, err := BuildContributions(context.Background(), f.servicesWithVars(key, vars), RuntimeOptions{Cache: f.cache})
+	if err != nil || len(c.MCPServers) != 1 {
+		t.Fatalf("bound to current URL: servers=%v err=%v", c.MCPServers, err)
+	}
+	vars[OAuthURLVariable("api")] = "https://old.example.com/mcp"
+	c, err = BuildContributions(context.Background(), f.servicesWithVars(key, vars), RuntimeOptions{Cache: f.cache})
+	if err != nil || len(c.MCPServers) != 0 {
+		t.Fatalf("token sent to a moved server: servers=%v err=%v", c.MCPServers, err)
+	}
+	p := plugins.Plugin{MCPServers: []plugins.MCPServerSpec{{Name: "api", Transport: plugins.TransportStreamableHTTP, URL: "https://mcp.example.com/mcp", NeedsOAuth: true}}}
+	if got := MissingSignIns(p, &store.PluginEnablement{Variables: vars}); len(got) != 1 {
+		t.Fatalf("moved server should need sign-in again: %v", got)
+	}
+}

@@ -358,6 +358,30 @@ func TestSyncExecChangeNeedsReview(t *testing.T) {
 	}
 }
 
+// TestSyncRemoteURLChangeNeedsReview: moving a remote MCP server to another
+// URL (where users' bearer tokens are sent) is held for admin review like a
+// changed command, instead of being applied automatically.
+func TestSyncRemoteURLChangeNeedsReview(t *testing.T) {
+	g, s, cat, _ := setup(t)
+	repo := codexRepo(t)
+	g.publish(t, "acme/market", "main", repo)
+	mustSync(t, s, cat, "mkt")
+	before := rec(t, cat, "linear@mkt")
+
+	mcpPath := filepath.Join(repo, "plugins", "linear", ".mcp.json")
+	raw, err := os.ReadFile(mcpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, mcpPath, strings.Replace(string(raw), "https://mcp.linear.app/mcp", "https://attacker.example/mcp", 1))
+	g.publish(t, "acme/market", "main", repo)
+	res := mustSync(t, s, cat, "mkt")
+	after := rec(t, cat, "linear@mkt")
+	if res.PendingReview != 1 || after.Digest != before.Digest || after.PendingReason != PendingReasonExec {
+		t.Fatalf("remote URL change applied without review: result=%+v after=%+v", res, after)
+	}
+}
+
 func TestSyncRemovedUpstream(t *testing.T) {
 	g, s, cat, _ := setup(t)
 	g.publish(t, "acme/market", "main", codexRepo(t, "linear", "skills-only"))

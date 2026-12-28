@@ -33,28 +33,37 @@ const (
 
 // Credential represents a stored credential entry.
 type Credential struct {
-	Type                        CredentialType `json:"type"`
-	Header                      string         `json:"header,omitempty"`
-	Value                       string         `json:"value,omitempty"`
-	Token                       string         `json:"token,omitempty"`
-	Username                    string         `json:"username,omitempty"`
-	Password                    string         `json:"password,omitempty"`
-	AuthURL                     string         `json:"auth_url,omitempty"`
-	ClientID                    string         `json:"client_id,omitempty"`
-	ClientSecret                string         `json:"client_secret,omitempty"`
-	Scope                       string         `json:"scope,omitempty"`
-	TokenURL                    string         `json:"token_url,omitempty"`
-	AccessToken                 string         `json:"access_token,omitempty"`
-	RefreshToken                string         `json:"refresh_token,omitempty"`
-	TokenExpiry                 string         `json:"token_expiry,omitempty"`
-	UserDomain                  string         `json:"user_domain,omitempty"`
-	ProjectID                   string         `json:"project_id,omitempty"`
-	ProjectName                 string         `json:"project_name,omitempty"`
-	ProjectDomain               string         `json:"project_domain,omitempty"`
-	ApplicationCredentialID     string         `json:"application_credential_id,omitempty"`
-	ApplicationCredentialSecret string         `json:"application_credential_secret,omitempty"`
-	Content                     string         `json:"content,omitempty"`
-	ContentType                 string         `json:"content_type,omitempty"`
+	Type         CredentialType `json:"type"`
+	Header       string         `json:"header,omitempty"`
+	Value        string         `json:"value,omitempty"`
+	Token        string         `json:"token,omitempty"`
+	Username     string         `json:"username,omitempty"`
+	Password     string         `json:"password,omitempty"`
+	AuthURL      string         `json:"auth_url,omitempty"`
+	ClientID     string         `json:"client_id,omitempty"`
+	ClientSecret string         `json:"client_secret,omitempty"`
+	// ClientSecretRef names a daemon-only (InternalCredentialPrefix)
+	// credential in the same store that holds the OAuth client secret, so a
+	// shared admin client secret is never stored in, served from, or synced
+	// with a user-visible credential. Used for plugin sign-ins.
+	ClientSecretRef string `json:"client_secret_ref,omitempty"`
+	// PluginServerURL is the remote MCP server URL a plugin sign-in was
+	// granted for. Plugin credentials refresh only through the SSRF-guarded
+	// client, and the runtime never sends the token to a different URL.
+	PluginServerURL             string `json:"plugin_server_url,omitempty"`
+	Scope                       string `json:"scope,omitempty"`
+	TokenURL                    string `json:"token_url,omitempty"`
+	AccessToken                 string `json:"access_token,omitempty"`
+	RefreshToken                string `json:"refresh_token,omitempty"`
+	TokenExpiry                 string `json:"token_expiry,omitempty"`
+	UserDomain                  string `json:"user_domain,omitempty"`
+	ProjectID                   string `json:"project_id,omitempty"`
+	ProjectName                 string `json:"project_name,omitempty"`
+	ProjectDomain               string `json:"project_domain,omitempty"`
+	ApplicationCredentialID     string `json:"application_credential_id,omitempty"`
+	ApplicationCredentialSecret string `json:"application_credential_secret,omitempty"`
+	Content                     string `json:"content,omitempty"`
+	ContentType                 string `json:"content_type,omitempty"`
 }
 
 // OAuthTokenFetcher fetches an OAuth access token for a credential.

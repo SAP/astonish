@@ -1756,6 +1756,9 @@ func Run(cfg RunConfig) error {
 	var studioOpts []launcher.StudioOption
 	studioOpts = append(studioOpts, launcher.WithStudioExecutionResources(sharedExecution))
 	studioOpts = append(studioOpts, launcher.WithServices(svc))
+	// Plugin sign-in redirect URIs come from the configured public URL, not
+	// the caller-controlled Host header.
+	api.SetPluginOAuthPublicOrigin(appCfg.Storage.Auth.OAuthServer.Issuer)
 	if platformAuth != nil && backend != nil {
 		studioOpts = append(studioOpts, launcher.WithPlatformAuth(platformAuth, entStore))
 		studioOpts = append(studioOpts, launcher.WithBackend(entStore))

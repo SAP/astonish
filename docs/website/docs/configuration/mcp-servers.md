@@ -157,7 +157,7 @@ astonish tools edit
 
 ### Plugins
 
-Packaged MCP servers and skills now come from **Agent Plugins**, which replaced the former tool catalog and its `tools store` subcommands. An admin makes plugins available under **Plugins ▸ Manage** in Studio, and each user enables the ones they want from the **Plugins** page. Plugin MCP servers do not appear in `mcp_config.json` or in the MCP server tables. They are added to your chat sessions as `plg_<plugin>_<server>`.
+Packaged MCP servers and skills now come from **Agent Plugins**, which replaced the former tool catalog and its `tools store` subcommands. Admins make plugins available under **Settings ▸ Platform ▸ Plugins** or **Settings ▸ Organization ▸ Plugins** in Studio, and each user enables the ones they want under **Settings ▸ Personal ▸ Plugins**. Plugin MCP servers do not appear in `mcp_config.json` or in the MCP server tables. They are added to your chat sessions as `plg_<plugin>_<server>`.
 
 ## 3-Tier Resolution Example
 

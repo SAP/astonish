@@ -51,6 +51,10 @@ var ErrPluginPackageNotFound = errors.New("plugin package not found")
 // that does not exist.
 var ErrPluginNotFound = errors.New("plugin not found")
 
+// ErrPluginMarketplaceExists is returned by SaveMarketplace when a concurrent
+// writer created a marketplace with the same name.
+var ErrPluginMarketplaceExists = errors.New("plugin marketplace already exists")
+
 // PluginMarketplace is a git-hosted Agent Plugins marketplace source.
 type PluginMarketplace struct {
 	Name        string `json:"name"`

@@ -30,7 +30,12 @@ func newPluginOAuthWorld(t *testing.T, p *oauthtest.Provider) (*pluginWorld, str
 	newPluginOAuthHTTPClient = func() *http.Client { return oauthclient.NewHTTPClient(true) }
 	pluginDiscover = func(context.Context, store.MCPServerStore, string, config.MCPServerConfig, *sandbox.SessionRegistry) {
 	}
-	t.Cleanup(func() { newPluginOAuthHTTPClient, pluginDiscover = prevHC, prevDiscover })
+	// The public origin matches the httptest default Host.
+	SetPluginOAuthPublicOrigin("https://example.com")
+	t.Cleanup(func() {
+		newPluginOAuthHTTPClient, pluginDiscover = prevHC, prevDiscover
+		SetPluginOAuthPublicOrigin("")
+	})
 	key := addPlugin(t, w.platform, "openai-curated", "linear", store.PluginAvailabilityAvailable, plugins.Plugin{
 		Interface: plugins.Interface{DisplayName: "Linear"},
 		MCPServers: []plugins.MCPServerSpec{
@@ -190,8 +195,28 @@ func TestPluginsOAuthStaticClientUsedWhenNoDCR(t *testing.T) {
 	if !strings.HasPrefix(p.LastAuthHdr, "Basic ") {
 		t.Fatalf("static confidential client must use Basic auth, got %q", p.LastAuthHdr)
 	}
-	if c := w.creds[org1User.ID].Get(context.Background(), PluginOAuthCredentialName(key, "linear")); c == nil || c.ClientSecret != "static-secret" {
+	// The shared admin client secret never lands in the user-visible
+	// credential (served by the credentials API and synced to the sandbox
+	// vault); it lives in a daemon-only record the credential references.
+	cs := w.creds[org1User.ID]
+	c := cs.Get(context.Background(), PluginOAuthCredentialName(key, "linear"))
+	if c == nil || c.ClientSecret != "" || !store.IsInternalCredential(c.ClientSecretRef) {
 		t.Fatalf("credential = %+v", c)
+	}
+	if ref := cs.Get(context.Background(), c.ClientSecretRef); ref == nil || ref.ClientSecret != "static-secret" {
+		t.Fatalf("secret record = %+v", ref)
+	}
+	vault, err := sessioncreds.Serialize(context.Background(), cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(vault), "static-secret") {
+		t.Fatal("client secret synced to the sandbox vault")
+	}
+	// Disconnect removes the secret record too.
+	expectStatus(t, w.do(t, org1User, "DELETE", "/api/plugins/"+keyPath(key)+"/oauth/linear", nil), http.StatusOK, "disconnect")
+	if cs.Get(context.Background(), c.ClientSecretRef) != nil {
+		t.Fatal("disconnect left the client secret record")
 	}
 }
 
@@ -305,28 +330,66 @@ func TestPluginsOAuthDisconnect(t *testing.T) {
 	expectStatus(t, w.do(t, org1User, "DELETE", "/api/plugins/"+keyPath(key)+"/oauth/nope", nil), http.StatusBadRequest, "unknown server")
 }
 
-// TestPluginsOAuthReRegistersForNewRedirectURI covers opening Studio on a
-// different origin (localhost vs 127.0.0.1): a dynamic client registered for
-// one redirect URI is rejected by the provider for another, so start
-// registers again instead of reusing it.
+// TestPluginsOAuthReRegistersForNewRedirectURI covers a local Studio opened
+// on a different loopback origin (localhost vs 127.0.0.1) with no configured
+// public URL: a dynamic client registered for one redirect URI is rejected by
+// the provider for another, so start registers again instead of reusing it.
 func TestPluginsOAuthReRegistersForNewRedirectURI(t *testing.T) {
 	p := oauthtest.New(true)
 	defer p.Close()
 	w, key := newPluginOAuthWorld(t, p)
+	SetPluginOAuthPublicOrigin("")
 	expectStatus(t, w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/enable", nil), http.StatusOK, "enable")
-	startPluginOAuth(t, w, org1User, key) // httptest default host example.com
-	startPluginOAuth(t, w, org1User, key)
+	start := func(host string) PluginOAuthStartResponse {
+		rec := w.doHost(t, org1User, host, "POST", "/api/plugins/"+keyPath(key)+"/oauth/start", nil)
+		expectStatus(t, rec, http.StatusOK, "start on "+host)
+		var s PluginOAuthStartResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &s)
+		return s
+	}
+	start("127.0.0.1:9393")
+	start("127.0.0.1:9393")
 	if p.Registered != 1 {
 		t.Fatalf("registered = %d, want 1 for the same origin", p.Registered)
 	}
-	rec := w.doHost(t, org1User, "other.example:9393", "POST", "/api/plugins/"+keyPath(key)+"/oauth/start", nil)
-	expectStatus(t, rec, http.StatusOK, "start on another origin")
+	s := start("localhost:9393")
 	if p.Registered != 2 {
 		t.Fatalf("registered = %d, want a new registration for the new redirect URI", p.Registered)
 	}
-	var s PluginOAuthStartResponse
-	_ = json.Unmarshal(rec.Body.Bytes(), &s)
-	if !strings.Contains(s.AuthorizeURL, url.QueryEscape("https://other.example:9393/api/plugins/oauth/callback")) {
+	if !strings.Contains(s.AuthorizeURL, url.QueryEscape("http://localhost:9393/api/plugins/oauth/callback")) {
 		t.Fatalf("authorize URL = %s", s.AuthorizeURL)
+	}
+}
+
+// TestPluginsOAuthForgedHostCannotOverwriteSharedClient: the redirect URI is
+// built from the configured public URL, so a member sending another Host
+// neither gets that origin as redirect URI nor replaces the shared dynamic
+// client registration. Without a configured URL, a non-loopback Host is used
+// for that attempt only and never cached.
+func TestPluginsOAuthForgedHostCannotOverwriteSharedClient(t *testing.T) {
+	p := oauthtest.New(true)
+	defer p.Close()
+	w, key := newPluginOAuthWorld(t, p)
+	expectStatus(t, w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/enable", nil), http.StatusOK, "enable")
+	startPluginOAuth(t, w, org1User, key)
+	row, err := w.oauth.Get(context.Background(), key, "linear")
+	if err != nil || row == nil {
+		t.Fatalf("cached row = %+v, %v", row, err)
+	}
+	rec := w.doHost(t, org1User, "attacker.example", "POST", "/api/plugins/"+keyPath(key)+"/oauth/start", nil)
+	expectStatus(t, rec, http.StatusOK, "start with forged host")
+	if strings.Contains(rec.Body.String(), "attacker.example") {
+		t.Fatalf("forged host used in redirect: %s", rec.Body.String())
+	}
+	if p.Registered != 1 {
+		t.Fatalf("registered = %d, want the cached client reused", p.Registered)
+	}
+
+	SetPluginOAuthPublicOrigin("")
+	rec = w.doHost(t, org1User, "attacker.example", "POST", "/api/plugins/"+keyPath(key)+"/oauth/start", nil)
+	expectStatus(t, rec, http.StatusOK, "start with untrusted host")
+	after, err := w.oauth.Get(context.Background(), key, "linear")
+	if err != nil || after == nil || after.ClientID != row.ClientID || after.RegisteredRedirectURI != row.RegisteredRedirectURI {
+		t.Fatalf("shared registration overwritten: before=%+v after=%+v", row, after)
 	}
 }

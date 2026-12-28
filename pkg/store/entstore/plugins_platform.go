@@ -108,6 +108,9 @@ func (c *platformPluginCatalog) SaveMarketplace(ctx context.Context, m *store.Pl
 		SetCreatedBy(m.CreatedBy).
 		Save(ctx)
 	if err != nil {
+		if platforment.IsConstraintError(err) {
+			return fmt.Errorf("create platform plugin marketplace %q: %w", m.Name, store.ErrPluginMarketplaceExists)
+		}
 		return fmt.Errorf("create platform plugin marketplace %q: %w", m.Name, err)
 	}
 	return nil

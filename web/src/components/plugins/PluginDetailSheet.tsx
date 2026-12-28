@@ -53,7 +53,21 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
+/** Manifest-supplied links are rendered only for http(s) URLs. */
+function safeExternalHref(raw: string | undefined): string | null {
+  if (!raw) return null
+  try {
+    const u = new URL(raw)
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null
+  } catch {
+    return null
+  }
+}
+
 function ExtLink({ href, children }: { href: string; children: ReactNode }) {
+  const safe = safeExternalHref(href)
+  if (!safe) return null
+  href = safe
   return (
     <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
       {children}

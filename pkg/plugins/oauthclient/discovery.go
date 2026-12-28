@@ -85,12 +85,20 @@ func Discover(ctx context.Context, hc *http.Client, serverURL, declaredResource 
 	issuer := origin
 	resource := declaredResource
 	if prm != nil {
+		// RFC 9728 §3.3: the metadata must describe this server, so a
+		// hostile document cannot redirect sign-in to another resource.
+		if prm.Resource != "" && !resourceCovers(prm.Resource, su) {
+			return nil, fmt.Errorf("oauthclient: protected resource metadata is for %q, not %q", prm.Resource, serverURL)
+		}
 		if len(prm.AuthorizationServers) > 0 && prm.AuthorizationServers[0] != "" {
 			issuer = prm.AuthorizationServers[0]
 		}
 		if resource == "" {
 			resource = prm.Resource
 		}
+	}
+	if err := checkEndpoint("authorization server", issuer); err != nil {
+		return nil, err
 	}
 	if resource == "" {
 		resource = serverURL
@@ -102,6 +110,21 @@ func Discover(ctx context.Context, hc *http.Client, serverURL, declaredResource 
 	}
 	if md.AuthorizationEndpoint == "" || md.TokenEndpoint == "" {
 		return nil, errors.New("oauthclient: authorization server metadata lacks authorization or token endpoint")
+	}
+	// RFC 8414 §3.3: the issuer in the metadata must be the one it was
+	// fetched for (OAuth mix-up protection).
+	if md.Issuer != "" && !sameIssuer(md.Issuer, issuer) {
+		return nil, fmt.Errorf("oauthclient: authorization server metadata issuer %q does not match %q", md.Issuer, issuer)
+	}
+	// Discovered endpoints must be https (http only on loopback): the
+	// authorize URL is opened in the user's browser.
+	for label, u := range map[string]string{"authorization endpoint": md.AuthorizationEndpoint, "token endpoint": md.TokenEndpoint, "registration endpoint": md.RegistrationEndpoint} {
+		if u == "" {
+			continue
+		}
+		if err := checkEndpoint(label, u); err != nil {
+			return nil, err
+		}
 	}
 	if len(md.CodeChallengeMethods) > 0 && !contains(md.CodeChallengeMethods, "S256") {
 		return nil, errors.New("oauthclient: authorization server does not support PKCE S256")
@@ -301,4 +324,42 @@ func contains(list []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// checkEndpoint requires an absolute https URL without credentials (plain
+// http only for loopback hosts, which the production HTTP client refuses to
+// dial anyway).
+func checkEndpoint(label, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil {
+		return fmt.Errorf("oauthclient: invalid %s %q", label, raw)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackName(u.Hostname()) {
+			return nil
+		}
+	}
+	return fmt.Errorf("oauthclient: %s must use https: %q", label, raw)
+}
+
+func sameIssuer(a, b string) bool {
+	return strings.TrimSuffix(a, "/") == strings.TrimSuffix(b, "/")
+}
+
+// resourceCovers reports whether resource identifies server: same origin, and
+// the server path is the resource path or below it.
+func resourceCovers(resource string, server *url.URL) bool {
+	r, err := url.Parse(resource)
+	if err != nil || r.Host == "" {
+		return false
+	}
+	if !strings.EqualFold(r.Scheme, server.Scheme) || !strings.EqualFold(r.Host, server.Host) {
+		return false
+	}
+	rp := strings.TrimSuffix(r.EscapedPath(), "/")
+	sp := strings.TrimSuffix(server.EscapedPath(), "/")
+	return rp == "" || sp == rp || strings.HasPrefix(sp, rp+"/")
 }

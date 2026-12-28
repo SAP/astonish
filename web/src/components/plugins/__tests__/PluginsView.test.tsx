@@ -108,6 +108,31 @@ describe('PluginsView', () => {
     expect(onOpenManage).toHaveBeenCalled()
   })
 
+  it('opens the sign-in popup synchronously in the Enable click, before any request', async () => {
+    const plugin = card('linear@x', 'Productivity', { components: { skills: 0, mcp: 1, runs_code: false, sign_in: true } })
+    respond = () => json(listResponse([plugin]))
+    const originalOpen = window.open
+    let requestsAtOpen = -1
+    const popup = { closed: false, location: { href: '' }, close() { this.closed = true } }
+    window.open = vi.fn(() => {
+      requestsAtOpen = calls.length
+      return popup as unknown as Window
+    }) as typeof window.open
+    try {
+      render(<PluginsView onOpenPlugin={noop} onClosePlugin={noop} />)
+      const button = await screen.findByRole('button', { name: 'Enable LINEAR' })
+      const before = calls.length
+      respond = url => (url.endsWith('/enable') ? json({ key: 'linear@x', state: 'enabled', sign_in: [] }) : json({ variables: [] }))
+      fireEvent.click(button)
+      expect(window.open).toHaveBeenCalledTimes(1)
+      expect(requestsAtOpen).toBe(before)
+      // No sign-in was needed after all: the unused popup is closed.
+      await waitFor(() => expect(popup.closed).toBe(true))
+    } finally {
+      window.open = originalOpen
+    }
+  })
+
   it('hides the management link from members', async () => {
     respond = () => json(listResponse([]))
     render(<PluginsView onOpenPlugin={noop} onClosePlugin={noop} onOpenManage={noop} />)

@@ -116,7 +116,7 @@ const ReasonSignInRequired = "sign_in_required"
 func MissingSignIns(p plugins.Plugin, en *store.PluginEnablement) []string {
 	var missing []string
 	for _, s := range OAuthServers(p) {
-		if en == nil || en.Variables[OAuthVariable(s.Name)] == "" {
+		if !OAuthConnected(s, en) {
 			missing = append(missing, s.Name)
 		}
 	}

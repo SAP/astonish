@@ -66,6 +66,17 @@ function isClosed(w: Window): boolean {
   }
 }
 
+/** Only https (or http on loopback, for local providers) may be opened in the sign-in popup. */
+export function isSafeAuthorizeURL(raw: string): boolean {
+  try {
+    const u = new URL(raw)
+    if (u.protocol === 'https:') return true
+    return u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)
+  } catch {
+    return false
+  }
+}
+
 function isRelayMessage(data: unknown): data is RelayMessage {
   if (!data || typeof data !== 'object') return false
   const d = data as Record<string, unknown>
@@ -107,7 +118,7 @@ export function usePluginConnect(): UsePluginConnect {
         resolve(r)
       }
       const onMessage = (e: MessageEvent) => {
-        if (e.origin !== window.location.origin) return
+        if (e.origin !== window.location.origin || e.source !== w) return
         if (!isRelayMessage(e.data) || e.data.state !== state) return
         finish({ kind: 'message', data: e.data })
       }
@@ -151,6 +162,11 @@ export function usePluginConnect(): UsePluginConnect {
             return 'error'
           }
           if (mounted.current) setUnavailable(prev => prev.filter(s => s !== start.server && s !== ANY_SERVER))
+          if (!isSafeAuthorizeURL(start.authorize_url)) {
+            closeQuietly(w)
+            if (mounted.current) setError('The sign-in address of this plugin is not secure.')
+            return 'error'
+          }
           w.location.href = start.authorize_url
           const result = await waitForRelay(w, start.state)
           if (result.kind !== 'message') {

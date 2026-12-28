@@ -3,6 +3,7 @@ package entstore
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -125,5 +126,115 @@ func TestPersonalAuthCodeValidTokenNoRefresh(t *testing.T) {
 	}
 	if got := cs.Get(ctx, "future"); got == nil || got.RefreshToken != "rt" {
 		t.Errorf("credential mutated: %+v", got)
+	}
+}
+
+// TestPersonalAuthCodeConcurrentRefreshSingleFlight: parallel resolves of one
+// expired credential refresh once, so a single-use rotating refresh token is
+// not spent twice (invalid_grant) and the rotation is kept.
+func TestPersonalAuthCodeConcurrentRefreshSingleFlight(t *testing.T) {
+	resetOAuthCache(t)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "fresh", "refresh_token": "rt-2", "expires_in": 3600})
+	}))
+	t.Cleanup(srv.Close)
+	ctx := context.Background()
+	cs, _ := setupPersonalStore(t)
+	cs.cacheScope = personalCredentialScope("org-a", "user-u")
+	if err := cs.Set(ctx, "plugin-x", &store.Credential{Type: store.CredOAuthAuthCode, TokenURL: srv.URL, ClientID: "public-client",
+		AccessToken: "stale", RefreshToken: "rt-1", TokenExpiry: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	const n = 5
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			_, v, err := cs.Resolve(ctx, "plugin-x")
+			if err == nil && v != "Bearer fresh" {
+				err = fmt.Errorf("header %q", v)
+			}
+			errs <- err
+		}()
+	}
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	for i := 0; i < n; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("token endpoint calls = %d, want 1", calls.Load())
+	}
+	if got := cs.Get(ctx, "plugin-x"); got == nil || got.RefreshToken != "rt-2" {
+		t.Fatalf("rotation lost: %+v", got)
+	}
+}
+
+// TestPersonalAuthCodeRefreshDoesNotReviveRemoved: a credential removed while
+// its refresh was in flight (the user disconnected) is not written back.
+func TestPersonalAuthCodeRefreshDoesNotReviveRemoved(t *testing.T) {
+	ctx := context.Background()
+	cs, _ := setupPersonalStore(t)
+	cred := &store.Credential{Type: store.CredOAuthAuthCode, ClientID: "c", AccessToken: "a", RefreshToken: "rt-1"}
+	if err := cs.Set(ctx, "plugin-x", cred); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.Remove(ctx, "plugin-x"); err != nil {
+		t.Fatal(err)
+	}
+	updated := *cred
+	updated.AccessToken, updated.RefreshToken = "new", "rt-2"
+	cs.persistRefreshed(ctx, "plugin-x", &updated, "rt-1", "")
+	if cs.Get(ctx, "plugin-x") != nil {
+		t.Fatal("disconnected credential revived by refresh write-back")
+	}
+	// A newer rotation by another writer is not overwritten either.
+	if err := cs.Set(ctx, "plugin-y", &store.Credential{Type: store.CredOAuthAuthCode, ClientID: "c", RefreshToken: "rt-3"}); err != nil {
+		t.Fatal(err)
+	}
+	cs.persistRefreshed(ctx, "plugin-y", &updated, "rt-1", "")
+	if got := cs.Get(ctx, "plugin-y"); got == nil || got.RefreshToken != "rt-3" {
+		t.Fatalf("newer rotation overwritten: %+v", got)
+	}
+}
+
+// TestPersonalAuthCodeRefreshUsesSecretRef: the client secret of a plugin
+// sign-in lives in a daemon-only record; refresh uses it (Basic auth) and the
+// write-back keeps it out of the user-visible credential.
+func TestPersonalAuthCodeRefreshUsesSecretRef(t *testing.T) {
+	resetOAuthCache(t)
+	var gotUser, gotPass string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUser, gotPass, _ = r.BasicAuth()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "fresh", "refresh_token": "rt-2", "expires_in": 3600})
+	}))
+	t.Cleanup(srv.Close)
+	ctx := context.Background()
+	cs, _ := setupPersonalStore(t)
+	cs.cacheScope = personalCredentialScope("org-a", "user-u")
+	ref := store.InternalCredentialPrefix + "plugin-oauth-client-plugin-x"
+	if err := cs.Set(ctx, ref, &store.Credential{Type: store.CredOAuthAuthCode, ClientID: "conf", ClientSecret: "admin-secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.Set(ctx, "plugin-x", &store.Credential{Type: store.CredOAuthAuthCode, TokenURL: srv.URL, ClientID: "conf", ClientSecretRef: ref,
+		AccessToken: "stale", RefreshToken: "rt-1", TokenExpiry: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, v, err := cs.Resolve(ctx, "plugin-x"); err != nil || v != "Bearer fresh" {
+		t.Fatalf("resolve = %q, %v", v, err)
+	}
+	if gotUser != "conf" || gotPass != "admin-secret" {
+		t.Fatalf("refresh auth = %q/%q", gotUser, gotPass)
+	}
+	got := cs.Get(ctx, "plugin-x")
+	if got == nil || got.ClientSecret != "" || got.ClientSecretRef != ref || got.RefreshToken != "rt-2" {
+		t.Fatalf("stored = %+v", got)
 	}
 }

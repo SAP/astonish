@@ -75,16 +75,32 @@ func workCleanupDelay(n int) time.Duration {
 	return min(d, time.Hour)
 }
 
-// WorkCleanupPending reports whether a deleted work's files are still to be
-// removed automatically; while so its id stays reserved. A blocked cleanup
-// releases the id: nothing removes files any more.
+// WorkCleanupPending reports whether a deleted work's cleanup is recorded.
+// While it is, the work's id stays reserved, also when the cleanup is
+// blocked: the old files may still be in its folder, and a new work of the
+// same name must not start with them. Only finishing the cleanup or the user
+// dismissing it releases the id.
 func (r *Run) WorkCleanupPending(id string) bool {
 	for _, c := range r.WorkCleanups {
-		if c.Work == id && !c.Blocked {
+		if c.Work == id {
 			return true
 		}
 	}
 	return false
+}
+
+// WorkCleanupFirstDelay is how long a new cleanup waits before a background
+// retry may pick it up: the delete request runs it first.
+const WorkCleanupFirstDelay = 2 * time.Minute
+
+// WorkCleanup returns the recorded cleanup of a work, or nil.
+func (r *Run) WorkCleanup(id string) *WorkCleanup {
+	for i := range r.WorkCleanups {
+		if r.WorkCleanups[i].Work == id {
+			return &r.WorkCleanups[i]
+		}
+	}
+	return nil
 }
 
 // DueWorkCleanups are the cleanups to retry now (not blocked, delay over).
@@ -109,6 +125,10 @@ func (r *Run) FailWorkCleanup(id, reason string, permanent bool, now time.Time) 
 		c.Attempts++
 		c.LastError = clipCleanupError(reason)
 		if permanent || c.Attempts >= MaxWorkCleanupAttempts {
+			if !c.Blocked {
+				r.Notices = append(r.Notices, "The files of the deleted work "+id+" could not be removed ("+c.LastError+
+					"); they may still be in its folder. Do not use them; the user decides what to do with them.")
+			}
 			c.Blocked, c.NextAt = true, nil
 			return true
 		}
@@ -420,7 +440,8 @@ func (r *Run) DeleteWork(id string, now time.Time) (*WorkRemoval, error) {
 	}
 	r.Works = works
 	r.FinishWorkCleanup(w)
-	r.WorkCleanups = append(r.WorkCleanups, WorkCleanup{Work: w, Files: rem.Files, Keep: rem.Keep, At: now})
+	next := now.Add(WorkCleanupFirstDelay)
+	r.WorkCleanups = append(r.WorkCleanups, WorkCleanup{Work: w, Files: rem.Files, Keep: rem.Keep, At: now, NextAt: &next})
 	r.UpdatedAt = now
 	return rem, nil
 }

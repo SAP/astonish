@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -297,6 +298,9 @@ func TestBotWorkDeleteCleanupFailureIsRetried(t *testing.T) {
 	}, true); err == nil || !strings.Contains(err.Error(), "just deleted") {
 		t.Fatalf("reuse of a deleted work while its files remain: %v", err)
 	}
+	if c.NextAt.Before(time.Now().Add(20 * time.Second)) {
+		t.Fatalf("the first retry is due too early: %s", c.NextAt)
+	}
 	// Not due yet: a Lead turn does not retry.
 	botRetryWorkCleanups(f.request(f.user), bt, f.run(bt))
 	if len(tried) != 1 {
@@ -358,8 +362,13 @@ func TestBotWorkCleanupPermanentFailureIsBlockedAndDismissable(t *testing.T) {
 	if len(run.WorkCleanups) != 1 || !run.WorkCleanups[0].Blocked || run.WorkCleanups[0].LastError != "outputs folder is a symlink" {
 		t.Fatalf("cleanup %+v", run.WorkCleanups)
 	}
-	if run.WorkCleanupPending("lisbon") {
-		t.Fatal("a blocked cleanup still reserves the id")
+	// A blocked cleanup keeps the name reserved: the old files may still be
+	// in the folder. The Lead is told.
+	if !run.WorkCleanupPending("lisbon") {
+		t.Fatal("a blocked cleanup released the name")
+	}
+	if n := len(run.Notices); n == 0 || !strings.Contains(run.Notices[n-1], "could not be removed") {
+		t.Fatalf("no notice for the Lead: %v", run.Notices)
 	}
 	makeCleanupsDue(t, f, bt)
 	botRetryWorkCleanups(f.request(f.user), bt, f.run(bt))
@@ -374,7 +383,7 @@ func TestBotWorkCleanupPermanentFailureIsBlockedAndDismissable(t *testing.T) {
 		BotWorkCleanupDismissHandler(w, r)
 		return w
 	}
-	if w := dismiss(); w.Code != http.StatusOK || len(f.run(bt).WorkCleanups) != 0 {
+	if w := dismiss(); w.Code != http.StatusOK || len(f.run(bt).WorkCleanups) != 0 || f.run(bt).WorkCleanupPending("lisbon") {
 		t.Fatalf("dismiss HTTP %d cleanups %+v", w.Code, f.run(bt).WorkCleanups)
 	}
 	if w := dismiss(); w.Code != http.StatusNotFound {
@@ -496,5 +505,55 @@ func TestBotLegacyRunRequiresWorks(t *testing.T) {
 		{Kind: "TASK", Title: "no work", Owner: "generalist"},
 	}, true); err == nil || !strings.Contains(err.Error(), "every task needs a work") {
 		t.Fatalf("unlabeled task on a legacy run: %v", err)
+	}
+}
+
+// A delete request removing a work's files and a Lead turn's background
+// retry never run the removal at the same time: the new record is not due
+// yet, and a due one is skipped while the request holds the work's lock.
+func TestBotWorkCleanupNeverRunsTwiceAtOnce(t *testing.T) {
+	f := newBotFixture(t)
+	bt, _ := twoWorkBot(t, f)
+	waitRetries(t)
+	var mu sync.Mutex
+	running, maxRunning, calls := 0, 0, 0
+	inRequest := make(chan struct{})
+	release := make(chan struct{})
+	old := botRemoveWorkFilesFor
+	botRemoveWorkFilesFor = func(_ *http.Request, _ *botTeam, _ string, _ process.WorkCleanup) error {
+		mu.Lock()
+		running++
+		calls++
+		maxRunning = max(maxRunning, running)
+		first := calls == 1
+		mu.Unlock()
+		if first {
+			close(inRequest)
+			<-release
+		}
+		mu.Lock()
+		running--
+		mu.Unlock()
+		return nil
+	}
+	t.Cleanup(func() { botRemoveWorkFilesFor = old })
+	done := make(chan *httptest.ResponseRecorder)
+	go func() { done <- botWorkDelete(f, bt, "lisbon") }()
+	<-inRequest
+	// A Lead turn while the request removes the files: the record is not due.
+	botRetryWorkCleanups(f.request(f.user), bt, f.run(bt))
+	// Even when due, the retry skips the work while the request holds it.
+	makeCleanupsDue(t, f, bt)
+	botRetryWorkCleanups(f.request(f.user), bt, f.run(bt))
+	close(release)
+	if w := <-done; w.Code != http.StatusOK {
+		t.Fatalf("HTTP %d", w.Code)
+	}
+	// After the request finished the cleanup, a retry has nothing to do.
+	botRetryWorkCleanups(f.request(f.user), bt, f.run(bt))
+	mu.Lock()
+	defer mu.Unlock()
+	if maxRunning != 1 || calls != 1 || len(f.run(bt).WorkCleanups) != 0 {
+		t.Fatalf("concurrent removals %d, calls %d, cleanups %+v", maxRunning, calls, f.run(bt).WorkCleanups)
 	}
 }

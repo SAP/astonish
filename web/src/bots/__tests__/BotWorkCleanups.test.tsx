@@ -31,7 +31,7 @@ describe('BotWorkCleanups', () => {
     const madrid = screen.getByTestId('bot-work-cleanup-madrid')
     expect(madrid).toHaveTextContent('Files of the deleted work madrid (outputs/madrid/) could not be removed yet.')
     expect(madrid).toHaveTextContent('computer unavailable')
-    expect(madrid).toHaveTextContent('Retrying automatically')
+    expect(madrid).toHaveTextContent("Tried again on the Lead's next turn after")
     const rome = screen.getByTestId('bot-work-cleanup-rome')
     expect(rome).toHaveTextContent('outputs folder is a symlink')
     expect(rome).toHaveTextContent('Retrying cannot fix this. Fix it in the Computer tab, then dismiss.')

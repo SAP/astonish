@@ -57,7 +57,7 @@ export default function BotActivityPanel({ botId, botName, run, loading, error, 
   ) : undefined
   return (
     <div className="h-full space-y-3 overflow-y-auto p-3 text-xs" data-testid="bot-activity">
-      {run && <BotWorkCleanups botId={botId} cleanups={run.workCleanups ?? []} artifactsDir={run.artifactsDir} onTeamView={onTeamView} />}
+      {run && <BotWorkCleanups botId={botId} cleanups={run.workCleanups ?? []} artifactsDir={run.artifactsDir} leadLabel={BOT_LEAD_LABEL} onTeamView={onTeamView} />}
       {run && run.items.length > 0 ? (
         <>
           <ActivityBoard run={{ ...run, items: [] }} loading={loading} error={error} onRetry={onRetry} leadLabel={BOT_LEAD_LABEL} emptyState={null} header={header} interruptActions={interrupt} />

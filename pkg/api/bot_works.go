@@ -70,7 +70,13 @@ func BotWorkDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	botDeleteWorkSessions(r, rem.Sessions)
 	cleanup := process.WorkCleanup{Work: wk, Files: rem.Files, Keep: rem.Keep}
-	if err := botRunWorkCleanup(r, t, artifactsDir, cleanup); err != nil {
+	// The request runs the cleanup itself, holding the work's cleanup lock;
+	// a background retry skips it meanwhile (and the new record is not due
+	// for WorkCleanupFirstDelay), so two removals never run on one folder.
+	unlock := botLockWorkCleanup(t.bot.ID, wk)
+	err = botRunWorkCleanup(r, t, artifactsDir, cleanup)
+	unlock()
+	if err != nil {
 		slog.Warn("bot delete work: files", "bot", t.bot.ID, "work", wk, "error", err)
 		w.Header().Set(botWorkFilesHeader, "false")
 	} else {
@@ -163,6 +169,36 @@ func botCleanupReason(err error) string {
 // never start a second one.
 var botCleanupRetrying sync.Map
 
+// botCleanupLocks serializes removals of one deleted work's files (the
+// delete request and background retries) within this server. Across
+// servers the first retry is delayed (process.WorkCleanupFirstDelay) and the
+// run lease keeps a Bot's turns on one server.
+var botCleanupLocks sync.Map
+
+func botWorkCleanupKey(botID, work string) string { return botID + "\x00" + work }
+
+// botLockWorkCleanup takes the work's cleanup lock and returns its release.
+func botLockWorkCleanup(botID, work string) func() {
+	m, _ := botCleanupLocks.LoadOrStore(botWorkCleanupKey(botID, work), &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// botTryLockWorkCleanup takes the lock only when it is free.
+func botTryLockWorkCleanup(botID, work string) (func(), bool) {
+	m, _ := botCleanupLocks.LoadOrStore(botWorkCleanupKey(botID, work), &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	if !mu.TryLock() {
+		return nil, false
+	}
+	return mu.Unlock, true
+}
+
+// botCleanupRetryTimeout bounds one background retry pass (starting the
+// computer plus the removal scripts).
+const botCleanupRetryTimeout = 3 * time.Minute
+
 // botRetryWorkCleanups retries, in the background, the file removals of
 // deleted works that failed and are due again. It is called before a Lead
 // turn but never makes the turn wait; one retry runs per Bot at a time, and
@@ -179,15 +215,33 @@ func botRetryWorkCleanups(r *http.Request, t *botTeam, run *process.Run) {
 		return
 	}
 	dir := run.Pack.ArtifactsDir()
-	r2 := r.Clone(context.WithoutCancel(r.Context()))
+	// The request's values (tenant stores, user) are kept, its cancellation
+	// is not; the pass has its own deadline. This is the same pattern the
+	// other background Bot work uses (botAfterUserTurn).
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), botCleanupRetryTimeout)
+	r2 := r.Clone(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer cancel()
 		defer botCleanupRetrying.Delete(t.bot.ID)
 		for _, c := range due {
-			if err := botRunWorkCleanup(r2, t, dir, c); err != nil {
-				slog.Warn("bot work cleanup: retry", "bot", t.bot.ID, "work", c.Work, "error", err)
+			unlock, ok := botTryLockWorkCleanup(t.bot.ID, c.Work)
+			if !ok {
+				continue // the delete request is removing it now
 			}
+			// Re-read under the lock: the request may have finished it.
+			cur, _, err := t.runStore().Load(ctx, t.bot.SessionID)
+			var rec *process.WorkCleanup
+			if err == nil && cur != nil {
+				rec = cur.WorkCleanup(c.Work)
+			}
+			if rec != nil && !rec.Blocked && (rec.NextAt == nil || !time.Now().Before(*rec.NextAt)) {
+				if err := botRunWorkCleanup(r2, t, dir, *rec); err != nil {
+					slog.Warn("bot work cleanup: retry", "bot", t.bot.ID, "work", c.Work, "error", err)
+				}
+			}
+			unlock()
 		}
 	}()
 	if botCleanupRetryWait != nil {

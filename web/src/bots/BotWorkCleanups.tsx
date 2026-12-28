@@ -10,16 +10,18 @@ export interface BotWorkCleanupsProps {
   cleanups: AgentWorkCleanupView[]
   /** The pack's outputs folder name (default outputs). */
   artifactsDir?: string
+  /** Who takes the turns that retry (the Lead's label). */
+  leadLabel?: string
   onTeamView: (view: BotTeamView) => void
 }
 
-function retryText(c: AgentWorkCleanupView): string {
+function retryText(c: AgentWorkCleanupView, leadLabel: string): string {
   if (c.blocked) return 'Retrying cannot fix this. Fix it in the Computer tab, then dismiss.'
   if (c.nextAt) {
     const d = new Date(c.nextAt)
-    if (!Number.isNaN(d.getTime())) return `Retrying automatically (next try after ${d.toLocaleTimeString()}).`
+    if (!Number.isNaN(d.getTime())) return `Tried again on ${leadLabel}'s next turn after ${d.toLocaleTimeString()}.`
   }
-  return 'Retrying automatically.'
+  return `Tried again on ${leadLabel}'s next turn.`
 }
 
 /**
@@ -27,7 +29,7 @@ function retryText(c: AgentWorkCleanupView): string {
  * retried, and Dismiss to stop waiting (the work's name is released).
  * Shown above the works, also when no work is left.
  */
-export default function BotWorkCleanups({ botId, cleanups, artifactsDir, onTeamView }: BotWorkCleanupsProps) {
+export default function BotWorkCleanups({ botId, cleanups, artifactsDir, leadLabel = 'the Lead', onTeamView }: BotWorkCleanupsProps) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   if (cleanups.length === 0) return null
@@ -52,7 +54,7 @@ export default function BotWorkCleanups({ botId, cleanups, artifactsDir, onTeamV
           <div className="min-w-0 flex-1 space-y-0.5">
             <p className="text-foreground">Files of the deleted work {c.work} ({dir}/{c.work}/) could not be removed yet.</p>
             {c.lastError && <p className="break-words text-muted-foreground">{c.lastError}</p>}
-            <p className="text-muted-foreground">{retryText(c)}</p>
+            <p className="text-muted-foreground">{retryText(c, leadLabel)}</p>
           </div>
           <Button size="sm" variant="ghost" className="h-6 shrink-0 px-1.5" disabled={busy === c.work}
             aria-label={`Dismiss file removal of ${c.work}`} onClick={() => { void dismiss(c.work) }}>

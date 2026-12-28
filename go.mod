@@ -49,7 +49,7 @@ require (
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 	google.golang.org/adk v1.12.0
-	google.golang.org/genai v1.77.0
+	google.golang.org/genai v1.85.0
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1

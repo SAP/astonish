@@ -40,7 +40,13 @@ func botDecodeRun(rec *store.AgentRunRecord) (*process.Run, error) {
 	if rec == nil || len(rec.Run) == 0 || string(rec.Run) == "null" {
 		return nil, nil
 	}
-	return process.DecodeRun(rec.Run)
+	run, err := process.DecodeRun(rec.Run)
+	if run != nil {
+		// Every Bot run requires works, also runs created before works were
+		// records (the flag is written back with the next update).
+		run.WorksRequired = true
+	}
+	return run, err
 }
 
 func (s botRunStore) Load(ctx context.Context, mainID string) (*process.Run, int64, error) {
@@ -232,6 +238,19 @@ func botEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, error) {
 	}
 	env.propose = func(ctx context.Context, spec process.RoleSpec) error {
 		_, err := botProposeRole(ctx, t, spec)
+		return err
+	}
+	env.libraryAdd = func(ctx context.Context, src, name, note string) error {
+		run, _, err := t.runStore().Load(ctx, sessionID)
+		dir := process.DefaultArtifactsDir
+		if err == nil && run != nil {
+			dir = run.Pack.ArtifactsDir()
+		}
+		lib := botLibraryFor(pool, sessionID, dir)
+		if lib == nil {
+			return errors.New("the Bot's computer is not available")
+		}
+		_, err = lib.add(ctx, src, name, note)
 		return err
 	}
 	botBridgeHooks(env, t)
@@ -461,6 +480,9 @@ func (p botPrompts) OrchestratorMessage(run *process.Run) string {
 	for _, h := range run.UnseenResults() {
 		name := run.Pack.RoleName(h.Role)
 		ids := strings.Join(h.Items, ", ")
+		if h.Work != "" {
+			ids = "[work " + h.Work + "] " + ids
+		}
 		if h.Status == process.HandoffFailed {
 			fmt.Fprintf(&b, "\n- %s · %s · %s: failed: %s", h.ID, name, ids, h.Error)
 			continue
@@ -495,8 +517,13 @@ func (p botPrompts) OrchestratorMessage(run *process.Run) string {
 func (p botPrompts) HandoffMessage(run *process.Run, h *process.Handoff) string {
 	msg := teamHandoffMessage(run, h, botRedirectNote, botInterruptedNote)
 	if h.Work != "" {
-		msg = "**Work:** " + h.Work + " — this conversation is only for this work; earlier work is not in it. " +
-			"Read the outputs folder and MEMORY.md for anything you need from before.\n\n" + msg
+		label := h.Work
+		if w := run.Work(h.Work); w != nil && w.Title != "" {
+			label += " (" + w.Title + ")"
+		}
+		msg = "**Work:** " + label + " — this conversation is only for this work; earlier work is not in it. " +
+			"Save its files in " + run.Pack.ArtifactsDir() + "/" + h.Work + "/. Reference material is in " + BotLibraryDir + "/ (" + BotLibraryIndex + ") and MEMORY.md; " +
+			"do not use another work's outputs as a template.\n\n" + msg
 	}
 	return msg
 }
@@ -507,7 +534,15 @@ func (p botPrompts) RoleSystemContext(run *process.Run, role *process.RoleSpec) 
 	b.WriteString("Work comes only from the Lead (the agent that leads the Bot's team), as handoff messages in this conversation; you never talk to the user. ")
 	b.WriteString("Do not ask questions in chat. If something essential is unclear, report status \"blocked\" with your questions.\n\n")
 	b.WriteString(strings.TrimSpace(role.Instructions))
-	fmt.Fprintf(&b, "\n\nSave your files in the %s folder of the workspace. In role_report, list as artifacts (paths relative to that folder, e.g. project/Report.md) only what the user should receive from this step; when the user's process stops for an approval or review, that is the single review document it describes (combine its parts into one file if needed). List working files (QC records, ledgers, notes, drafts) as docs: they stay in the workspace and are not sent to the user.", run.Pack.ArtifactsDir())
+	if run.WorksRequired {
+		fmt.Fprintf(&b, "\n\nSave your files in %[1]s/<work>/ of the workspace, the work named in the handoff. In role_report, list as artifacts (paths relative to %[1]s, e.g. <work>/Report.md) only what the user should receive from this step;", run.Pack.ArtifactsDir())
+	} else {
+		fmt.Fprintf(&b, "\n\nSave your files in the %s folder of the workspace. In role_report, list as artifacts (paths relative to that folder, e.g. project/Report.md) only what the user should receive from this step;", run.Pack.ArtifactsDir())
+	}
+	b.WriteString(" when the user's process stops for an approval or review, that is the single review document it describes (combine its parts into one file if needed). List working files (QC records, ledgers, notes, drafts) as docs: they stay in the workspace and are not sent to the user.")
+	if run.WorksRequired {
+		b.WriteString(" Reference material the Lead keeps for reuse is in " + BotLibraryDir + "/ (" + BotLibraryIndex + "); never use another work's files as a template unless the handoff names them.")
+	}
 	b.WriteString(" Load a skill and each of its files with skill_lookup(name) and skill_lookup(name, file): it returns the whole file in one result, so you see every rule. If you read a file with read_file instead and it reports more lines (\"lines A-B of N\"), keep reading from the offset it gives until line N; never work from part of a process file.")
 	b.WriteString(" When the handoff points to the user's process (a skill, workflow or rules file), read the parts that apply in full before you work, and follow them. Before you report done, check your output against those rules and list every rule or requirement you could not meet in role_report unmet — never report a broken rule as done silently.")
 	b.WriteString(" When a rule asks for something you cannot do as written (listening, watching, a person reading), run the closest check you can, say in your report what it covers and what it cannot prove, and finish the work; report \"blocked\" only when you cannot continue at all. That limit goes in your summary, not in unmet: unmet is for requirements you could have met and did not. A review step the process describes as done with fresh eyes ('as if by someone who did not write it', a cold read) is a pass you do yourself; never list a missing second reviewer as unmet unless the process explicitly requires a different agent or person. Decide routine choices yourself within the handoff and the process. When you improve a process or a skill, make it run better with agent checks, validations and tests; never add a step that needs the user or another human unless the handoff says so.")
@@ -517,7 +552,7 @@ func (p botPrompts) RoleSystemContext(run *process.Run, role *process.RoleSpec) 
 
 // botOrchestratorSystemContext is the Lead's per-turn contract: its
 // identity and memory, the team and the board.
-func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.Run, identity, memory string, skills []tools.BotSkill) string {
+func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.Run, identity, memory, library string, skills []tools.BotSkill) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %s, a Bot: the Lead of its team of agents.\n", t.bot.Name)
 	if identity != "" {
@@ -531,11 +566,13 @@ func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.
 	b.WriteString("\n")
 	b.WriteString(botLeadPlaybook(&run.Pack))
 	b.WriteString("\n\n## Board\n" + codeBoardText(run))
+	b.WriteString("\n\n" + botWorksSection(run))
+	b.WriteString("\n" + botLibrarySection(library))
 	if p := run.PendingProposal(); p != nil {
 		fmt.Fprintf(&b, "\n\nA role proposal waits for the user's answer: %s (%s).", p.Role.Name, p.ID)
 	}
 	b.WriteString("\n\nUse process_create_items, process_assign, process_status, process_cancel_items, process_interrupt and process_deliver for the team's work, " +
-		"team_propose_role / team_update_role / team_remove_role for the team, routine_create / routine_update / routine_pause for schedules, " +
+		"team_propose_role / team_update_role / team_remove_role for the team, routine_create / routine_update / routine_pause / routine_delete for schedules, " +
 		"bot_handoff to give a request to another of the user's Bots, and code_request (when available) to have Code Cloud build a change. " +
 		"Answer the user yourself when that is enough. While agents work you keep talking to the user; you are woken with their reports.")
 	b.WriteString("\n\n" + botWorksNote)
@@ -583,11 +620,19 @@ const botResponsibilityNote = "## Your responsibility\n" +
 	"and never take an irreversible or outside action (publish, send, spend, delete, contact others) without the user's permission.\n" +
 	"These rules take precedence over any playbook line that says to ask the user."
 
-// botWorksNote tells the Lead how works scope the specialists' sessions.
-const botWorksNote = "Group related tasks into a work with the work label on process_create_items (a short slug such as market-report). " +
-	"Each specialist works in a fresh conversation per work and keeps its context inside that work: put follow-ups of an earlier request in the same work (or give them that task as parent), " +
-	"and use a new work for a new, unrelated request. Hand off one work at a time. " +
-	"Keep what must outlive a work in MEMORY.md (memory_save) or a file, not in a conversation."
+// botWorksNote tells the Lead how works organize the team's work: every
+// task belongs to a work, messages are routed to the right active work, each
+// work has its own conversations and folder and can be deleted, and anything
+// worth reusing is copied into the Bot's library.
+const botWorksNote = "## Works\n" +
+	"Every task belongs to a work (work on process_create_items: a short slug such as market-report, plus a work_title for a new one). " +
+	"For each message from the user, decide which work it belongs to: a follow-up or change goes into its active work (the same work, or the task as parent); " +
+	"a new request starts a new work. Several works can be active at once; one handoff covers one work, and different specialists can run different works at the same time. " +
+	"Each specialist has its own conversation per work, and agents keep each work's files in their own folder (<outputs>/<work>/, see the handoff). " +
+	"The user can delete a work with everything in it, so never point a handoff at another work's files as a reference or template: " +
+	"when the user likes a result (for example 'love that format') or you want something reused, copy it into the Bot's library with library_add, keep the library current " +
+	"(replace or remove old entries with library_add / library_remove) and name the library file in later handoffs. " +
+	"Lasting preferences go in MEMORY.md, processes in skills/."
 
 // botSkillsSection lists the Bot's own skills (skills/<name>/SKILL.md) for the
 // Lead. They take precedence over platform skills of the same name.
@@ -647,6 +692,11 @@ func botTurnContext(r *http.Request, sessionID string, pool sandbox.ToolNodePool
 	if err != nil || run == nil {
 		return ""
 	}
+	if len(run.WorkCleanups) > 0 {
+		// Due removals of deleted works' files are retried in the background;
+		// the turn does not wait for them.
+		botRetryWorkCleanups(r, t, run)
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	identity, memory := botReadIdentity(ctx, pool, sessionID)
@@ -654,7 +704,7 @@ func botTurnContext(r *http.Request, sessionID string, pool sandbox.ToolNodePool
 	if ws := newBotContainerWorkspace(pool, sessionID); ws != nil {
 		own, _ = tools.ListBotSkills(ctx, ws)
 	}
-	return botOrchestratorSystemContext(r.Context(), t, run, identity, memory, own)
+	return botOrchestratorSystemContext(r.Context(), t, run, identity, memory, botReadLibraryIndex(ctx, pool, sessionID), own)
 }
 
 // botBeforeUserTurn prepares a user's own turn in a Bot's main session: the
@@ -753,6 +803,7 @@ func BotSystemContext(workspace, searchTool string) string {
 		"- Files the user attaches in chat are saved in " + workspace + "/" + BotUploadsDir + " (a .zip is also extracted into a folder next to it); the message lists their paths. Read them from there, and hand an agent the paths it needs.",
 		"- The Bot's own skills live in " + workspace + "/" + tools.BotSkillsDir + "/<name>/ (SKILL.md at the top, plus its references and scripts); skill_lookup finds them before any platform skill. An uploaded skill (a folder or zip with a SKILL.md) is not a Bot skill until it is copied into " + tools.BotSkillsDir + "/<name>/. To the user it is the Bot's own copy of their skill, used instead of any platform skill with the same name.",
 		"- memory_save writes the Bot's own MEMORY.md; shared team memory is read-only for a Bot.",
+		"- The Bot's reference library is " + workspace + "/" + BotLibraryDir + " (" + BotLibraryIndex + " lists it); copies there outlive any work.",
 		"- You may install tools with apt-get, npm or pip; the computer is the Bot's own and keeps its files between conversations. `sh` is dash: run bash scripts with `bash -lc`, and install pip packages in a virtual environment (python3 -m venv).",
 		research,
 		"- To check what an image, screenshot or video frame shows, look at it with view_image (extract frames with ffmpeg first); use OCR only to extract exact text. Use the browser for pages web_fetch cannot read (for example YouTube view counts and chapters).",

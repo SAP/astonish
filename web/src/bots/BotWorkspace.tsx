@@ -53,12 +53,23 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
 
   const [tab, setTabState] = useState(() => loadTab(bot.id))
   const [tabBot, setTabBot] = useState(bot.id)
-  if (tabBot !== bot.id) { setTabBot(bot.id); setTabState(loadTab(bot.id)) }
-  const setTab = useCallback((id: string) => {
+  // roleWork: the work whose conversation a specialist tab shows when it was
+  // opened from a work card (null: the role's current work, as before).
+  const [roleWork, setRoleWork] = useState<string | null>(null)
+  if (tabBot !== bot.id) { setTabBot(bot.id); setTabState(loadTab(bot.id)); setRoleWork(null) }
+  const selectTab = useCallback((id: string) => {
     setTabState(id)
     try { window.sessionStorage.setItem(TAB_KEY + bot.id, id) } catch { /* storage unavailable */ }
   }, [bot.id])
-  const roleSessionId = tab !== LEAD_TAB ? roleSessionIdOf(run?.roles[tab]) : ''
+  const setTab = useCallback((id: string) => { setRoleWork(null); selectTab(id) }, [selectTab])
+  const openWorkRole = useCallback((roleId: string, work: string) => { setRoleWork(work); selectTab(roleId) }, [selectTab])
+  const roleSessionId = tab !== LEAD_TAB
+    ? (roleWork != null ? run?.roles[tab]?.sessions?.[roleWork] ?? '' : roleSessionIdOf(run?.roles[tab]))
+    : ''
+  // A work deleted while its conversation is open: back to the role's
+  // current conversation.
+  if (roleWork != null && run && !run.works?.some(w => w.id === roleWork)) setRoleWork(null)
+  const roleWorkTitle = roleWork != null ? (run?.works?.find(w => w.id === roleWork)?.title ?? roleWork) : null
   const viewingRole = tab !== LEAD_TAB && !!roleSessionId
   const viewedRole = viewingRole ? run?.pack.roles.find(r => r.id === tab) : undefined
 
@@ -149,7 +160,7 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
   const open = openItemCount(run)
   const panelTabs: AgentPanelTab[] = panelOpen ? [
     { id: BotPanelTab.Activity, label: 'Activity', badge: open > 0 ? open : undefined, render: () => (
-      <BotActivityPanel botId={bot.id} botName={bot.name} run={run} loading={live.teamLoading} error={live.teamError} onRetry={live.reloadTeam} onTeamView={live.setTeam} onOpenRole={setTab} />
+      <BotActivityPanel botId={bot.id} botName={bot.name} run={run} loading={live.teamLoading} error={live.teamError} onRetry={live.reloadTeam} onTeamView={live.setTeam} onOpenRole={setTab} onOpenWorkRole={openWorkRole} />
     ) },
     { id: BotPanelTab.Team, label: 'Team', render: () => (
       <BotTeamPanel botId={bot.id} run={run} proposals={team?.proposals ?? []} onOpenRole={setTab} onEditInChat={prefill} onTeamView={live.setTeam} />
@@ -221,6 +232,11 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
   const workspace = bot.session?.workspace
   const transcript = viewingRole ? (
     <div className="flex h-full min-h-0 flex-col">
+      {roleWorkTitle != null && (
+        <div className="shrink-0 border-b border-border px-4 py-1.5 text-xs text-muted-foreground" data-testid="bot-role-work">
+          Work: <span className="font-medium text-foreground">{roleWorkTitle}</span>
+        </div>
+      )}
       {viewedRole && (viewedRole.description || viewedRole.instructions) && (
         <div className="shrink-0 border-b border-border px-4 py-2 text-xs" data-testid="bot-role-header">
           <RoleBrief roleId={`tab-${viewedRole.id}`} description={viewedRole.description} instructions={viewedRole.instructions} />

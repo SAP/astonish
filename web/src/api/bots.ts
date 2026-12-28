@@ -171,6 +171,8 @@ function normalizeTeam(view: Partial<BotTeamView> | null | undefined): BotTeamVi
       roles: run.roles ?? {},
       handoffs: run.handoffs ?? [],
       refusals: run.refusals ?? [],
+      works: run.works ?? [],
+      workCleanups: run.workCleanups ?? [],
     } : null,
     history: Array.isArray(view?.history) ? view.history : [],
     proposals: Array.isArray(view?.proposals) ? view.proposals : [],
@@ -212,6 +214,19 @@ export async function resumeBot(id: string): Promise<BotView> {
   return json<BotView>(await teamFetch(botPath(id, '/resume'), post))
 }
 
+/**
+ * Deletes one work of a Bot for good: its tasks, the agents' conversations for
+ * it and its outputs/<work>/ folder. Refused (409) while an agent works on it.
+ */
+export async function deleteBotWork(id: string, work: string): Promise<BotTeamView> {
+  return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, `/works/${encodeURIComponent(work)}`), { method: 'DELETE' })))
+}
+
+/** Stops waiting for a deleted work's file removal (the work id is released). */
+export async function dismissBotWorkCleanup(id: string, work: string): Promise<BotTeamView> {
+  return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, `/works/${encodeURIComponent(work)}/cleanup`), { method: 'DELETE' })))
+}
+
 export async function getBotTeam(id: string): Promise<BotTeamView> {
   return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, '/team'))))
 }
@@ -242,6 +257,12 @@ async function routineAction(id: string, rid: string, action: 'test' | 'pause' |
 export const testBotRoutine = (id: string, rid: string) => routineAction(id, rid, 'test')
 export const pauseBotRoutine = (id: string, rid: string) => routineAction(id, rid, 'pause')
 export const resumeBotRoutine = (id: string, rid: string) => routineAction(id, rid, 'resume')
+
+/** Deletes a routine for good: it no longer runs. */
+export async function deleteBotRoutine(id: string, rid: string): Promise<void> {
+  const response = await teamFetch(botPath(id, `/routines/${encodeURIComponent(rid)}`), { method: 'DELETE' })
+  if (!response.ok) throw await errorFrom(response)
+}
 
 /** Sets whether a routine's result is also sent to the owner's linked channels. */
 export async function setBotRoutineNotify(id: string, rid: string, notify: boolean, channels: string[] = []): Promise<BotRoutine> {

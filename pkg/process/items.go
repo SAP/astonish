@@ -496,9 +496,9 @@ const (
 // spaces and common punctuation, but never a leading dot or dash.
 var artifactSegmentRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._ ()+-]{0,127}$`)
 
-// validArtifactPath reports whether p is a relative file path inside the
+// ValidArtifactPath reports whether p is a relative file path inside the
 // pack's artifacts folder: 1 to 4 segments, no "." or "..", no leading "/".
-func validArtifactPath(p string) bool {
+func ValidArtifactPath(p string) bool {
 	if p == "" || strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\\\x00") {
 		return false
 	}
@@ -544,12 +544,12 @@ func (r *Run) ValidateReport(h *Handoff, rep Report) error {
 		return fmt.Errorf("verdict must be approved or changes_requested (got %q)", rep.Verdict)
 	}
 	for i, d := range rep.Docs {
-		if !validArtifactPath(d) {
+		if !ValidArtifactPath(d) {
 			return fmt.Errorf("docs[%d]: %q must be a file path inside the %s folder", i, d, r.Pack.ArtifactsDir())
 		}
 	}
 	for i, a := range rep.Artifacts {
-		if !validArtifactPath(a.Name) {
+		if !ValidArtifactPath(a.Name) {
 			return fmt.Errorf("artifacts[%d].name: %q must be a file path inside the %s folder", i, a.Name, r.Pack.ArtifactsDir())
 		}
 	}

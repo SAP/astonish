@@ -32,6 +32,8 @@ func registerBotTeamRoutes(router *mux.Router) {
 	router.HandleFunc("/api/studio/bots/{id}/team/cancel", BotTeamCancelHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/team/roles/{role}/history", BotRoleHistoryHandler).Methods(http.MethodGet)
 	router.HandleFunc("/api/studio/bots/{id}/team/proposals/{pid}/{decision:approve|reject}", BotProposalDecisionHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/studio/bots/{id}/works/{work}", BotWorkDeleteHandler).Methods(http.MethodDelete)
+	router.HandleFunc("/api/studio/bots/{id}/works/{work}/cleanup", BotWorkCleanupDismissHandler).Methods(http.MethodDelete)
 	if codeTestRoutesEnabled() {
 		// Test-only: a message for the Lead without a model turn, and
 		// the user's decision on a role proposal (the card's answer).

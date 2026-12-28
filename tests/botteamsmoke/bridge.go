@@ -30,6 +30,7 @@ type teamItem struct {
 	Status   string            `json:"status"`
 	Title    string            `json:"title"`
 	Answer   string            `json:"answer"`
+	Work     string            `json:"work"`
 	External *teamItemExternal `json:"external"`
 }
 

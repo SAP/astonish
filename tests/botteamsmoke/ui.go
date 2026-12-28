@@ -150,7 +150,11 @@ func uiStage(h *harness) error {
 	if _, err := waitJS(page, 10*time.Second, selectLead); err != nil {
 		return h.fail("delivered", err)
 	}
-	delivered := `(()=>{const b=document.querySelector('[data-testid="process-board"]');return b&&b.innerText.includes('Find flights to Lisbon')&&document.body.innerText.includes('Here are three flights to Lisbon')?'ok':''})()`
+	// A finished work is folded under Done on the works board: open it and
+	// the work's card to see its task.
+	delivered := `(()=>{const d=document.querySelector('[data-testid="bot-works-done"] button');if(d&&d.getAttribute('aria-expanded')!=='true')d.click();` +
+		`for(const c of document.querySelectorAll('[data-testid="bot-works"] section[aria-label]:not([aria-label="Done works"]) > div > button[aria-expanded="false"]'))c.click();` +
+		`const b=document.querySelector('[data-testid="process-board"]');return b&&b.innerText.includes('Find flights to Lisbon')&&document.body.innerText.includes('Here are three flights to Lisbon')?'ok':''})()`
 	if _, err := waitJS(page, 60*time.Second, delivered); err != nil {
 		return h.fail("delivered", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
 	}
@@ -163,6 +167,13 @@ func uiStage(h *harness) error {
 		return h.fail("delivered-file-card", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
 	}
 	h.pass("delivered-file-card")
+
+	if err := uiWorksBoard(h, page); err != nil {
+		return err
+	}
+	if _, err := page.Eval(`(id) => { location.hash = '#/bots/personal/' + encodeURIComponent(id); return 1 }`, b.ID); err != nil {
+		return h.fail("reopen", err)
+	}
 
 	// Reload restores the tabs and the board.
 	if err := page.Reload(); err != nil {
@@ -231,5 +242,76 @@ func uiStage(h *harness) error {
 	} else {
 		h.skip("plain-chat-streams", "set ASTONISH_BOT_TEAM_LLM=1")
 	}
+	return nil
+}
+
+// uiWorksBoard opens a second Bot that ran two works (worksScript): the
+// Activity panel groups its tasks by work, folds the finished works, offers a
+// confirmed Delete and opens a specialist's conversation for one work.
+func uiWorksBoard(h *harness, page *rod.Page) error {
+	b, err := h.createBot("UI Trips "+randToken(), "Plan a Lisbon trip and a Porto trip", worksScript)
+	if err != nil {
+		return h.fail("works-board", err)
+	}
+	defer h.deleteBot(b.ID)
+	if err := h.waitBotRunning(b.ID, 180*time.Second); err != nil {
+		return h.fail("works-board", err)
+	}
+	v, err := h.waitTeam(b.ID, 60*time.Second, func(v *teamView) bool {
+		for _, p := range v.Proposals {
+			if p.Status == "pending" && p.Role.ID == "researcher" {
+				return true
+			}
+		}
+		return false
+	})
+	if err != nil {
+		return h.fail("works-board", err)
+	}
+	if err := h.decide(b.ID, v.Proposals[len(v.Proposals)-1].ID, "approve"); err != nil {
+		return h.fail("works-board", err)
+	}
+	if err := h.input(b.ID, "Approve"); err != nil {
+		return h.fail("works-board", err)
+	}
+	if _, err := h.waitTeam(b.ID, 120*time.Second, func(v *teamView) bool { return v.Run.Status == "delivered" }); err != nil {
+		return h.fail("works-board", err)
+	}
+	if _, err := page.Eval(`(id) => { location.hash = '#/bots/personal/' + encodeURIComponent(id); return 1 }`, b.ID); err != nil {
+		return h.fail("works-board", err)
+	}
+	activity := `const t=[...document.querySelectorAll('[role="tablist"][aria-label="Bot panel"] [role="tab"]')].find(x=>x.textContent.trim().startsWith('Activity'));if(t&&t.getAttribute('aria-selected')!=='true')t.click();`
+	// Both works finished: they sit folded under Done until it is opened.
+	folded := `(()=>{` + activity + `const w=document.querySelector('[data-testid="bot-works"]');const d=document.querySelector('[data-testid="bot-works-done"]');return w&&d&&/Done \(2\)/i.test(d.innerText)&&!document.querySelector('[data-testid="bot-work-lisbon"]')?'ok':''})()`
+	if _, err := waitJS(page, 60*time.Second, folded); err != nil {
+		return h.fail("works-done-folded", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	h.pass("works-done-folded")
+	open := `(()=>{const d=document.querySelector('[data-testid="bot-works-done"] button');if(d&&d.getAttribute('aria-expanded')!=='true')d.click();const l=document.querySelector('[data-testid="bot-work-lisbon"]');const p=document.querySelector('[data-testid="bot-work-porto"]');return l&&p&&l.innerText.includes('Lisbon trip')&&p.innerText.includes('Porto trip')?'ok':''})()`
+	if _, err := waitJS(page, 30*time.Second, open); err != nil {
+		return h.fail("works-board", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	h.pass("works-board")
+	confirm := `(()=>{const c=document.querySelector('[data-testid="bot-work-confirm-porto"]');if(!c){const d=document.querySelector('[data-testid="bot-work-delete-porto"]');if(d)d.click();return ''}if(!c.innerText.includes('removed for good'))return '';const x=[...c.querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancel');x.click();return 'ok'})()`
+	if _, err := waitJS(page, 30*time.Second, confirm); err != nil {
+		return h.fail("work-delete-confirm", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	if _, err := waitJS(page, 10*time.Second, `(()=>!document.querySelector('[data-testid="bot-work-confirm-porto"]')&&document.querySelector('[data-testid="bot-work-porto"]')?'ok':'')()`); err != nil {
+		return h.fail("work-delete-confirm", err)
+	}
+	if v, err := h.team(b.ID); err != nil || len(v.Run.Works) != 2 {
+		return h.fail("work-delete-confirm", fmt.Errorf("cancel must keep both works: %+v %v", v, err))
+	}
+	h.pass("work-delete-confirm")
+	// Expand Lisbon and open its Researcher conversation.
+	conv := `(()=>{const l=document.querySelector('[data-testid="bot-work-lisbon"]');if(!l)return '';const b=[...l.querySelectorAll('button')].find(x=>x.textContent.includes('Open Researcher conversation'));if(!b){const t=l.querySelector('button[aria-expanded]');if(t&&t.getAttribute('aria-expanded')!=='true')t.click();return ''}b.click();return 'ok'})()`
+	if _, err := waitJS(page, 30*time.Second, conv); err != nil {
+		return h.fail("work-open-conversation", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	shown := `(()=>{const w=document.querySelector('[data-testid="bot-role-work"]');const t=[...document.querySelectorAll('[data-testid="code-transcript"]')].find(x=>x.innerText.includes('Plan the Lisbon trip'));return w&&w.innerText.includes('Lisbon trip')&&t?'ok':''})()`
+	if _, err := waitJS(page, 60*time.Second, shown); err != nil {
+		return h.fail("work-open-conversation", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	h.pass("work-open-conversation")
 	return nil
 }

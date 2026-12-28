@@ -347,6 +347,9 @@ func botNewRun(pack *process.Pack, message string, owner *process.RunOwner, scri
 	run.Scripted, run.Script = scripted, script
 	run.OrchPending = true
 	run.Owner = owner
+	// Every Bot task belongs to a work: its own tasks, specialist
+	// conversations and outputs folder, deletable as one.
+	run.WorksRequired = true
 	return run
 }
 

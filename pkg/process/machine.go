@@ -216,6 +216,15 @@ type Run struct {
 	StartedAt  time.Time  `json:"startedAt"`
 	UpdatedAt  time.Time  `json:"updatedAt"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	// Works are the run's works (Bots): a slug id and a title per work;
+	// their status comes from the items (WorkSummaries).
+	Works []Work `json:"works,omitempty"`
+	// WorksRequired: every task created by the Orchestrator needs a work
+	// (Bots). Code Cloud runs never set it.
+	WorksRequired bool `json:"worksRequired,omitempty"`
+	// WorkCleanups are deleted works whose files are still to be removed;
+	// their ids stay reserved until then.
+	WorkCleanups []WorkCleanup `json:"workCleanups,omitempty"`
 }
 
 // ErrInvalidTransition is returned for a lifecycle call from a wrong status.
@@ -308,6 +317,7 @@ func (r *Run) normalize() {
 	if r.Approvals == nil {
 		r.Approvals = map[string]*Approval{}
 	}
+	r.backfillWorks()
 }
 
 // Role returns the state of role id (nil when the pack has no such role).

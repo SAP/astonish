@@ -37,7 +37,9 @@ type CodeProcessItemArg struct {
 	Detail string `json:"detail,omitempty" jsonschema:"What exactly is needed."`
 	Owner  string `json:"owner,omitempty" jsonschema:"Role id; required only for clarification kinds (whoever must answer)."`
 	Parent string `json:"parent,omitempty" jsonschema:"Id of a related item (e.g. the work item a review checks)."`
-	Work   string `json:"work,omitempty" jsonschema:"Optional work label: related tasks share one; a task with a parent inherits its work."`
+	Work   string `json:"work,omitempty" jsonschema:"Bots: the work this task belongs to (a short slug such as market-report); required unless parent is set. Reuse an active work for a follow-up or change; use a new slug for a new request. A task with a parent inherits its work."`
+	// WorkTitle names a new work (Bots).
+	WorkTitle string `json:"work_title,omitempty" jsonschema:"Bots: a readable title when this task starts a new work (e.g. 'Q3 market report')."`
 }
 
 type CodeProcessCreateArgs struct {
@@ -93,7 +95,7 @@ var errCodeNoOpenRun = agentteam.ErrNoOpenRun
 func codeItemArgs(items []CodeProcessItemArg) []agentteam.ItemArg {
 	out := make([]agentteam.ItemArg, len(items))
 	for i, a := range items {
-		out[i] = agentteam.ItemArg{Kind: a.Kind, Title: a.Title, Detail: a.Detail, Owner: a.Owner, Parent: a.Parent, Work: a.Work}
+		out[i] = agentteam.ItemArg{Kind: a.Kind, Title: a.Title, Detail: a.Detail, Owner: a.Owner, Parent: a.Parent, Work: a.Work, WorkTitle: a.WorkTitle}
 	}
 	return out
 }
@@ -386,15 +388,22 @@ type codeScriptStep struct {
 	// (Bots); Text is the request.
 	Bot     string `json:"bot,omitempty"`
 	Project string `json:"project,omitempty"`
-	// Writes are extra feature documents (bare name → content) the scripted
-	// role writes after its turn.
+	// Writes are extra feature documents (relative path → content) the
+	// scripted role writes after its turn.
 	Writes map[string]string `json:"writes,omitempty"`
+	// Work and WorkTitle label a create step's item (Bots).
+	Work      string `json:"work,omitempty"`
+	WorkTitle string `json:"workTitle,omitempty"`
 }
+
+// codeScriptDefaultWork is the work of a scripted Bot create step that names
+// none (and has no parent): Bot tasks always need a work.
+const codeScriptDefaultWork = "general"
 
 // codeScriptOps: wait_gates ends the turn while a gate is pending (the
 // step is retried next turn); on_changes is the scripted owner's report for
 // a "request changes" re-run of its item (never played by the Orchestrator).
-var codeScriptOps = map[string]bool{"create": true, "assign": true, "expect_refusal": true, "deliver": true, "expect_deliver_refused": true, "wait": true,
+var codeScriptOps = map[string]bool{"library_add": true, "create": true, "assign": true, "expect_refusal": true, "deliver": true, "expect_deliver_refused": true, "wait": true,
 	"wait_gates": true, "on_changes": true, "propose_role": true, "reply": true, "bot_handoff": true, "code_request": true}
 
 func codeParseScript(raw json.RawMessage) ([]codeScriptStep, error) {
@@ -416,8 +425,8 @@ func codeParseScript(raw json.RawMessage) ([]codeScriptStep, error) {
 			return nil, fmt.Errorf("steps[%d]: on_changes needs one item and a report", i)
 		}
 		for name := range s.Writes {
-			if name == "" || name == ".." || strings.Contains(name, "/") {
-				return nil, fmt.Errorf("steps[%d]: writes: %q is not a bare file name", i, name)
+			if !process.ValidArtifactPath(name) {
+				return nil, fmt.Errorf("steps[%d]: writes: %q is not a relative file path", i, name)
 			}
 		}
 	}
@@ -528,7 +537,11 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 			if s.Parent != "" {
 				parent = codeScriptRef(cur, s.Parent)
 			}
-			created, err := agentteam.CreateItems(ctx, e.store(), e.sessionID, []agentteam.ItemArg{{Kind: s.Kind, Title: s.Title, Detail: s.Detail, Owner: s.Owner, Parent: parent}})
+			work := s.Work
+			if e.sessionPerWork && work == "" && parent == "" {
+				work = codeScriptDefaultWork
+			}
+			created, err := agentteam.CreateItemsWithWork(ctx, e.store(), e.sessionID, []agentteam.ItemArg{{Kind: s.Kind, Title: s.Title, Detail: s.Detail, Owner: s.Owner, Parent: parent, Work: work, WorkTitle: s.WorkTitle}}, e.sessionPerWork)
 			if stopped(err) {
 				return codeTurnResult{Err: err}
 			}
@@ -598,6 +611,14 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 				e.persist(ctx, e.sessionID, "model", s.Text)
 			}
 			log = append(log, "reply")
+		case "library_add":
+			if e.libraryAdd == nil {
+				return fail(fmt.Errorf("step %d: library_add is not available here", pos))
+			}
+			if err := e.libraryAdd(ctx, s.Text, s.Title, s.Detail); err != nil {
+				return fail(fmt.Errorf("step %d library_add: %w", pos, err))
+			}
+			log = append(log, "library_add → "+BotLibraryDir+"/"+s.Title)
 		case "propose_role":
 			if e.propose == nil || s.RoleSpec == nil {
 				return fail(fmt.Errorf("step %d: propose_role is not available here", pos))

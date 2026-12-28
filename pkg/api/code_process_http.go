@@ -169,9 +169,11 @@ type CodeProcessRoleView struct {
 }
 
 type CodeProcessHandoffView struct {
-	ID        string     `json:"id"`
-	Role      string     `json:"role"`
-	Items     []string   `json:"items"`
+	ID    string   `json:"id"`
+	Role  string   `json:"role"`
+	Items []string `json:"items"`
+	// Work is a Bot handoff's work (Code Cloud handoffs never have one).
+	Work      string     `json:"work,omitempty"`
 	Status    string     `json:"status"`
 	Attempt   int        `json:"attempt"`
 	At        time.Time  `json:"at"`
@@ -234,6 +236,54 @@ type CodeProcessRunView struct {
 	RecoveredAt     *time.Time `json:"recoveredAt,omitempty"`
 	Recoveries      int        `json:"recoveries,omitempty"`
 	InterruptReason string     `json:"interruptReason,omitempty"`
+	// Works are a Bot run's works with their derived status and progress
+	// (active first, newest activity first). Code Cloud runs have none.
+	Works []CodeProcessWorkView `json:"works,omitempty"`
+	// WorkCleanups are deleted works (Bots) whose files are not removed yet:
+	// retried in the background, or blocked until the user dismisses them.
+	WorkCleanups []CodeProcessWorkCleanupView `json:"workCleanups,omitempty"`
+	// ArtifactsDir is the folder agents save into (Bots: outputs/<work>/).
+	ArtifactsDir string `json:"artifactsDir,omitempty"`
+}
+
+// CodeProcessWorkView is one work of a Bot run.
+type CodeProcessWorkView struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	Status    string    `json:"status"`
+	Open      int       `json:"open"`
+	Done      int       `json:"done"`
+	Total     int       `json:"total"`
+	Roles     []string  `json:"roles"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// CodeProcessWorkCleanupView is a deleted work whose files are not removed
+// yet (Bots).
+type CodeProcessWorkCleanupView struct {
+	Work      string     `json:"work"`
+	Attempts  int        `json:"attempts,omitempty"`
+	LastError string     `json:"lastError,omitempty"`
+	NextAt    *time.Time `json:"nextAt,omitempty"`
+	Blocked   bool       `json:"blocked,omitempty"`
+}
+
+// codeWorkViews lists a run's works for the view (nil for runs without works).
+func codeWorkViews(run *process.Run) []CodeProcessWorkView {
+	if !run.WorksRequired && len(run.Works) == 0 {
+		return nil
+	}
+	out := []CodeProcessWorkView{}
+	for _, w := range run.WorkSummaries() {
+		roles := make([]string, len(w.Roles))
+		for i, r := range w.Roles {
+			roles[i] = string(r)
+		}
+		out = append(out, CodeProcessWorkView{ID: w.ID, Title: w.Title, Status: string(w.Status), Open: w.Open, Done: w.Done,
+			Total: w.Total, Roles: roles, CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt})
+	}
+	return out
 }
 
 type CodeProcessHistoryItem struct {
@@ -308,6 +358,14 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 	if run.Status == process.RunInterrupted {
 		v.InterruptReason = run.Error
 	}
+	v.Works = codeWorkViews(run)
+	if v.Works != nil {
+		v.ArtifactsDir = run.Pack.ArtifactsDir()
+		for _, c := range run.WorkCleanups {
+			v.WorkCleanups = append(v.WorkCleanups, CodeProcessWorkCleanupView{Work: c.Work, Attempts: c.Attempts,
+				LastError: c.LastError, NextAt: c.NextAt, Blocked: c.Blocked})
+		}
+	}
 	v.Pack = CodeProcessPackView{ID: run.PackID, Name: run.Pack.Name, Version: run.PackVersion, Digest: run.PackDigest,
 		Roles: []CodeProcessPackRole{}, Kinds: []CodeProcessPackKind{}, Rules: process.RulesSummary(&run.Pack), Gates: []CodeProcessPackGate{}}
 	for i := range run.Pack.Gates {
@@ -343,7 +401,7 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 		}
 	}
 	for _, h := range run.Handoffs {
-		hv := CodeProcessHandoffView{ID: h.ID, Role: string(h.Role), Items: h.Items, Status: string(h.Status), Attempt: h.Attempt,
+		hv := CodeProcessHandoffView{ID: h.ID, Role: string(h.Role), Items: h.Items, Work: h.Work, Status: string(h.Status), Attempt: h.Attempt,
 			At: h.At, StartedAt: h.StartedAt, EndedAt: h.EndedAt, Error: h.Error, Created: h.Created,
 			Interrupted: h.Interrupted, Recoveries: h.Recoveries, Redirects: h.Redirects, Redirect: h.Redirect}
 		if h.Status == process.HandoffRunning && h.StartedAt != nil {

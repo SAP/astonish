@@ -426,3 +426,24 @@ func TestPluginsOAuthForgedHostCannotOverwriteSharedClient(t *testing.T) {
 		t.Fatalf("shared registration overwritten: before=%+v after=%+v", row, after)
 	}
 }
+
+// TestPluginsOAuthStartSweepsExpiredAttempts: abandoned sign-in attempts
+// (which hold the client secret) are removed once expired, on the next start.
+func TestPluginsOAuthStartSweepsExpiredAttempts(t *testing.T) {
+	p := oauthtest.New(true)
+	defer p.Close()
+	w, key := newPluginOAuthWorld(t, p)
+	expectStatus(t, w.do(t, org1User, "POST", "/api/plugins/"+keyPath(key)+"/enable", nil), http.StatusOK, "enable")
+	old := startPluginOAuth(t, w, org1User, key)
+	prevNow := pluginOAuthNow
+	pluginOAuthNow = func() time.Time { return prevNow().Add(pluginOAuthPendingTTL + time.Minute) }
+	t.Cleanup(func() { pluginOAuthNow = prevNow })
+	fresh := startPluginOAuth(t, w, org1User, key)
+	cs := w.creds[org1User.ID]
+	if cs.Get(context.Background(), pluginOAuthPendingPrefix+old.State) != nil {
+		t.Fatal("expired sign-in attempt not swept")
+	}
+	if cs.Get(context.Background(), pluginOAuthPendingPrefix+fresh.State) == nil {
+		t.Fatal("current sign-in attempt removed")
+	}
+}

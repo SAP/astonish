@@ -862,6 +862,19 @@ func AdminCreateMarketplaceHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusConflict, fmt.Sprintf("marketplace %q already exists", req.Name))
 		return
 	}
+	if scope == store.PluginScopePlatform {
+		// The reverse of the org check below: a new platform marketplace
+		// must not take a name an organization already uses, or plugin keys
+		// (name@marketplace) would collide in that org.
+		if org, taken, err := pluginOrgMarketplaceNameTaken(ctx, req.Name); err != nil {
+			respondPluginError(w, r, http.StatusInternalServerError, "check marketplace name", err)
+			return
+		} else if taken {
+			slog.Info("plugins: platform marketplace name used by an organization", "name", req.Name, "org", org)
+			respondError(w, http.StatusConflict, fmt.Sprintf("marketplace name %q is used by an organization marketplace", req.Name))
+			return
+		}
+	}
 	if scope == store.PluginScopeOrg {
 		if service.IsBuiltinName(req.Name) {
 			respondError(w, http.StatusConflict, fmt.Sprintf("marketplace name %q is reserved by the platform", req.Name))
@@ -1269,6 +1282,20 @@ func AdminSetOverrideHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "platform plugin not found")
 		return
 	}
+	// Only plugins actually offered to the org (available, in an enabled
+	// marketplace) can be hidden; anything else would leave a stale row.
+	// Un-hiding is always allowed so stale rows can be cleared.
+	if req.Hidden {
+		mp, err := svc.PlatformPlugins.GetMarketplace(ctx, rec.Marketplace)
+		if err != nil {
+			respondPluginError(w, r, http.StatusInternalServerError, "load marketplace", err)
+			return
+		}
+		if rec.Availability != store.PluginAvailabilityAvailable || mp == nil || !mp.Enabled {
+			respondError(w, http.StatusNotFound, "platform plugin is not offered to this organization")
+			return
+		}
+	}
 	if err := svc.OrgPluginOverrides.SetHidden(ctx, key, req.Hidden, user.ID); err != nil {
 		respondPluginError(w, r, http.StatusInternalServerError, "save override", err)
 		return
@@ -1288,4 +1315,35 @@ func respondPluginError(w http.ResponseWriter, r *http.Request, status int, what
 		code = "upstream_error"
 	}
 	respondJSON(w, status, map[string]string{"error": what + " failed", "code": code})
+}
+
+// pluginOrgMarketplaceNameTaken reports whether any organization has a
+// marketplace named name (and which). It is a seam for tests.
+var pluginOrgMarketplaceNameTaken = func(ctx context.Context, name string) (string, bool, error) {
+	backend := getPlatformBackend()
+	if backend == nil {
+		return "", false, nil
+	}
+	orgs, err := backend.Organizations().List(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("list organizations: %w", err)
+	}
+	for _, org := range orgs {
+		ods, err := backend.ForOrg(org.Slug)
+		if err != nil {
+			return "", false, fmt.Errorf("open org %s: %w", org.Slug, err)
+		}
+		cat, _ := store.OrgPluginStoresFrom(ods)
+		if cat == nil {
+			continue
+		}
+		mp, err := cat.GetMarketplace(ctx, name)
+		if err != nil {
+			return "", false, fmt.Errorf("org %s: %w", org.Slug, err)
+		}
+		if mp != nil {
+			return org.Slug, true, nil
+		}
+	}
+	return "", false, nil
 }

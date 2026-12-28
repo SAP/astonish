@@ -114,7 +114,11 @@ func newPluginWorld(t *testing.T) *pluginWorld {
 	pluginChatReset = func() {}
 	pluginSandboxEnabled = func() bool { return true }
 	pluginSignInProbe = nil
-	t.Cleanup(func() { pluginChatReset, pluginSandboxEnabled, pluginSignInProbe = prevReset, prevSandbox, prevProbe })
+	prevNameTaken := pluginOrgMarketplaceNameTaken
+	t.Cleanup(func() {
+		pluginChatReset, pluginSandboxEnabled, pluginSignInProbe = prevReset, prevSandbox, prevProbe
+		pluginOrgMarketplaceNameTaken = prevNameTaken
+	})
 
 	w := &pluginWorld{
 		platform: service.NewMemCatalog(),
@@ -131,6 +135,14 @@ func newPluginWorld(t *testing.T) *pluginWorld {
 		t.Fatal(err)
 	}
 	registerPluginRoutes(w.router)
+	pluginOrgMarketplaceNameTaken = func(ctx context.Context, name string) (string, bool, error) {
+		for slug, cat := range w.orgs {
+			if mp, err := cat.GetMarketplace(ctx, name); err == nil && mp != nil {
+				return slug, true, nil
+			}
+		}
+		return "", false, nil
+	}
 	return w
 }
 
@@ -410,6 +422,18 @@ func TestPluginsOrgAdminCannotManagePlatform(t *testing.T) {
 	if hasCard(listPlugins(t, w, org2User), key) == nil {
 		t.Fatal("org1 override must not affect org2")
 	}
+	// Plugins not offered to the org cannot be hidden (no stale rows), but
+	// un-hiding still works so existing rows can be cleared.
+	_ = w.platform.SetAvailability(context.Background(), key, store.PluginAvailabilityBlocked, "root")
+	rec = w.do(t, org1Admin, "PUT", "/api/plugins/admin/overrides/"+keyPath(key)+"?scope=org", map[string]bool{"hidden": true})
+	expectStatus(t, rec, http.StatusNotFound, "hide blocked platform plugin")
+	rec = w.do(t, org1Admin, "PUT", "/api/plugins/admin/overrides/"+keyPath(key)+"?scope=org", map[string]bool{"hidden": false})
+	expectStatus(t, rec, http.StatusOK, "unhide blocked platform plugin")
+	_ = w.platform.SetAvailability(context.Background(), key, store.PluginAvailabilityAvailable, "root")
+	// Superadmins cannot create a platform marketplace with a name an org uses.
+	_ = w.org("org1").SaveMarketplace(context.Background(), &store.PluginMarketplace{Name: "team-only", Repo: "a/b"})
+	rec = w.do(t, superadmin, "POST", "/api/plugins/admin/marketplaces?scope=platform", CreateMarketplaceRequest{Name: "team-only", Repo: "a/b"})
+	expectStatus(t, rec, http.StatusConflict, "platform marketplace clashing with org name")
 	// Org admins cannot reuse a platform marketplace name.
 	rec = w.do(t, org1Admin, "POST", "/api/plugins/admin/marketplaces?scope=org", CreateMarketplaceRequest{Name: "openai-curated", Repo: "a/b"})
 	expectStatus(t, rec, http.StatusConflict, "clashing org marketplace name")

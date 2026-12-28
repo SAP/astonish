@@ -239,3 +239,10 @@ func TestChildProgressMonitorAnonIDsUnique(t *testing.T) {
 		t.Fatalf("running = %d, want 2 (anonymous IDs collided)", n)
 	}
 }
+
+func TestSubAgentToolTimeoutClampedToTaskCap(t *testing.T) {
+	m := NewSubAgentManager(SubAgentConfig{MaxTaskDuration: 10 * time.Minute, ToolTimeout: time.Hour})
+	if m.Config.ToolTimeout != 10*time.Minute {
+		t.Fatalf("tool timeout = %v, want clamped to the task cap", m.Config.ToolTimeout)
+	}
+}

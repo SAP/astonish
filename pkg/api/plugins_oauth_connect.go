@@ -269,6 +269,7 @@ func PluginOAuthStartHandler(w http.ResponseWriter, r *http.Request) {
 		TokenURL: md.TokenEndpoint, Verifier: verifier, RedirectURI: redirectURI,
 		Resource: resource, Scopes: scopes, ExpiresAt: pluginOAuthNow().Add(pluginOAuthPendingTTL),
 	}
+	sweepExpiredPluginOAuthPending(ctx, svc.PersonalCredentials)
 	body, _ := json.Marshal(pending)
 	if err := svc.PersonalCredentials.Set(ctx, pluginOAuthPendingPrefix+state, &store.Credential{Type: store.CredRawContent, Content: string(body), ContentType: "application/json"}); err != nil {
 		respondPluginError(w, r, http.StatusInternalServerError, "save sign-in attempt", err)
@@ -453,6 +454,26 @@ func PluginOAuthCallbackHandler(w http.ResponseWriter, _ *http.Request) {
 	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign-in</title></head>`+
 		`<body style="font-family:system-ui,sans-serif;padding:2rem"><p>You can close this window.</p>`+
 		`<script nonce="%s">%s</script></body></html>`, nonce, pluginOAuthCallbackScript)
+}
+
+// sweepExpiredPluginOAuthPending removes the user's abandoned sign-in
+// attempts (they hold the client secret) once they have expired, so they do
+// not linger until the same state is accessed again.
+func sweepExpiredPluginOAuthPending(ctx context.Context, cs store.CredentialStore) {
+	if cs == nil {
+		return
+	}
+	now := pluginOAuthNow()
+	for name := range cs.List(ctx) {
+		if !strings.HasPrefix(name, pluginOAuthPendingPrefix) {
+			continue
+		}
+		var p pluginOAuthPending
+		c := cs.Get(ctx, name)
+		if c == nil || json.Unmarshal([]byte(c.Content), &p) != nil || !now.Before(p.ExpiresAt) {
+			_ = cs.Remove(ctx, name)
+		}
+	}
 }
 
 // removePluginOAuthPending drops the user's pending sign-in attempts of key

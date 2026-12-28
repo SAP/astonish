@@ -568,6 +568,11 @@ func UpdateFullConfigHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.SubAgents != nil {
+		toolSec, maxSec := resolveIntDefault(req.SubAgents.ToolTimeoutSec, 1800), resolveIntDefault(req.SubAgents.MaxTaskDurationSec, 5400)
+		if toolSec > maxSec {
+			respondError(w, http.StatusBadRequest, "sub_agents.tool_timeout_sec must not be greater than sub_agents.max_task_duration_sec")
+			return
+		}
 		enabled := req.SubAgents.Enabled
 		cfg.SubAgents = config.SubAgentAppConfig{
 			Enabled:                  &enabled,

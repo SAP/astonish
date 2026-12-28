@@ -557,6 +557,10 @@ func NewSubAgentManager(cfg SubAgentConfig) *SubAgentManager {
 	if cfg.ToolTimeout <= 0 {
 		cfg.ToolTimeout = DefaultSubAgentToolTimeout
 	}
+	if cfg.ToolTimeout > cfg.MaxTaskDuration {
+		// A tool limit above the task cap could never fire.
+		cfg.ToolTimeout = cfg.MaxTaskDuration
+	}
 
 	sem := make(chan struct{}, cfg.MaxConcurrent)
 	return &SubAgentManager{

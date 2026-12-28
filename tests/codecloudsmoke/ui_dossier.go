@@ -14,7 +14,7 @@ func init() { register("ui-dossier", uiDossierStage) }
 // bar, the run starts from it (scripted: run.sh sets
 // ASTONISH_CODE_PROCESS_SCRIPTED for this stage), the first gate is approved
 // on the card, and the delivered run posts a summary message whose link opens
-// the full Dossier in the Process tab; Publish opens the publish dialog.
+// the full Dossier in the Process tab; the header's Publish opens the dialog.
 func uiDossierStage(h *harness) error {
 	step := "ui-dossier-escalate-visible"
 	_, page, closeFn, err := h.uiBrowser()
@@ -91,7 +91,8 @@ func uiDossierStage(h *harness) error {
 	h.pass(step)
 
 	step = "ui-dossier-publish"
-	publish := `(()=>{const b=document.querySelector('[data-testid="process-dossier"] [data-testid="dossier-publish"]')||[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='Publish to GitHub');if(!b||b.disabled)return '';b.click();return 'ok'})()`
+	// Standalone sessions publish from the session header.
+	publish := `(()=>{const b=[...document.querySelectorAll('header button')].find(x=>x.textContent.trim()==='Publish to GitHub');if(!b||b.disabled)return '';b.click();return 'ok'})()`
 	if _, err := waitJS(page, 30*time.Second, publish); err != nil {
 		return h.fail(step, err)
 	}

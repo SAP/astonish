@@ -561,29 +561,44 @@ func codeDeliverPR(ctx context.Context, r *http.Request, backend sandbox.Backend
 	return pr.URL, nil
 }
 
+// codeRunPRBodyMax keeps a delivery's PR body under GitHub's 65,536-character
+// limit (bytes, which is stricter than characters), with room to spare.
+const codeRunPRBodyMax = 60000
+
 func codeRunPRBody(run *process.Run) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n\nDelivered by a %s process run.\n", strings.TrimSpace(run.Request), run.Pack.Name)
+	fmt.Fprintf(&b, "%s\n\nDelivered by a %s process run.\n", process.ClipRunes(run.Request, 4000), run.Pack.Name)
 	if s := strings.TrimSpace(run.DeliverSummary); s != "" {
-		fmt.Fprintf(&b, "\n%s\n", s)
+		fmt.Fprintf(&b, "\n%s\n", process.ClipRunes(s, 4000))
 	}
 	if docs := codeRunDocs(run); len(docs) > 0 {
 		fmt.Fprintf(&b, "\nDocuments in `%s/`:\n", run.FeatureDir)
-		for _, d := range docs {
+		for i, d := range docs {
+			if i == 50 {
+				fmt.Fprintf(&b, "- … and %d more\n", len(docs)-i)
+				break
+			}
 			fmt.Fprintf(&b, "- `%s/%s`\n", run.FeatureDir, d)
 		}
 	}
 	b.WriteString("\nWork items:\n")
+	n := 0
 	for _, it := range run.Items {
-		if it.Status == process.ItemDone {
-			fmt.Fprintf(&b, "- %s %s: %s\n", it.ID, run.Pack.KindLabel(it.Kind), it.Title)
+		if it.Status != process.ItemDone {
+			continue
 		}
+		if n++; n > 50 {
+			b.WriteString("- … more in the delivery dossier below\n")
+			break
+		}
+		fmt.Fprintf(&b, "- %s %s: %s\n", it.ID, run.Pack.KindLabel(it.Kind), process.ClipRunes(it.Title, 200))
 	}
 	// The dossier of this delivery (MarkDelivered stores the same projection
-	// once the PR exists; this one counts the delivery about to happen).
+	// once the PR exists; this one counts the delivery about to happen),
+	// shortened to the space left.
 	d := process.BuildDossier(run, time.Now())
 	d.Delivery = run.Deliveries + 1
-	b.WriteString(process.DossierMarkdown(d))
+	b.WriteString(process.DossierMarkdownLimit(d, codeRunPRBodyMax-b.Len()))
 	return b.String()
 }
 

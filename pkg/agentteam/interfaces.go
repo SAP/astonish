@@ -112,9 +112,11 @@ type Deliverer interface {
 
 // DeliveredNotifier is optionally implemented by a Deliverer: it is told
 // once a delivery is recorded (the run is delivered, its Dossier built), for
-// example to post a summary into the conversation.
+// example to post a summary into the conversation. The driver records the
+// delivery as posted after a nil error; a post lost to a crash (or an error)
+// is repeated at the start of the next driver pass, so it is at least once.
 type DeliveredNotifier interface {
-	Delivered(ctx context.Context, run *process.Run)
+	Delivered(ctx context.Context, run *process.Run) error
 }
 
 // Gates is optional: approval gates over the documents roles write (Code

@@ -357,7 +357,7 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 		Delivered: run.Delivered, Standalone: standalone, StartedAt: run.StartedAt, UpdatedAt: run.UpdatedAt, FinishedAt: run.FinishedAt,
 		RecoveredAt: run.RecoveredAt, Recoveries: run.Recoveries,
 		Gates: []CodeProcessGateView{}, PendingGates: len(run.PendingGates()), Risk: string(run.Risk),
-		Dossier: run.Dossier, FromConversation: run.Conversation != "",
+		Dossier: run.Dossier, FromConversation: run.FromConversation || run.Conversation != "",
 	}
 	for i := range run.Gates {
 		v.Gates = append(v.Gates, codeGateView(run, &run.Gates[i]))
@@ -897,7 +897,7 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 	run := process.NewRun(pack, uuid.NewString(), req.Request, track, flags, feature, time.Now())
 	run.FeatureDir, run.Branch, run.Scripted, run.Script = featureDir, branch, scripted, script
 	run.GatesOff = req.Gates == "off"
-	run.Conversation = conversation
+	run.Conversation, run.FromConversation = conversation, conversation != ""
 	run.OrchPending = true
 	// The owner lets a server continue the run after its pod died
 	// (code_process_recover.go).

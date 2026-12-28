@@ -42,19 +42,16 @@ describe('DossierCard', () => {
     expect(screen.queryByText('Implemented.')).toBeNull()
   })
 
-  it('expands an item report on click and offers the full dossier from a compact card', async () => {
+  it('expands an item report on click; a compact card lists the first items', async () => {
     const { unmount } = render(<DossierCard dossier={base} standalone />)
     await userEvent.click(screen.getByRole('button', { name: /Implement the field/ }))
     expect(screen.getByText('Implemented.')).toBeInTheDocument()
     unmount()
-    const onShowDetails = vi.fn()
     const many = { ...base, items: Array.from({ length: 8 }, (_, i) => ({ id: `CODE-${i}`, kind: 'CODE', kindLabel: 'Code', title: `Item ${i}` })) }
-    render(<DossierCard dossier={many} standalone compact onShowDetails={onShowDetails} />)
+    render(<DossierCard dossier={many} standalone compact />)
     expect(screen.getByText('Item 4')).toBeInTheDocument()
     expect(screen.queryByText('Item 5')).toBeNull()
-    await userEvent.click(screen.getByText('+3 more in the full dossier'))
-    await userEvent.click(screen.getByTestId('dossier-details'))
-    expect(onShowDetails).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('+3 more items')).toBeInTheDocument()
   })
 
   it('omits empty sections and hides details when compact', () => {
@@ -75,17 +72,6 @@ describe('DossierCard', () => {
     unmount()
     render(<DossierCard dossier={base} standalone />)
     expect(screen.getByTitle('docs/coupon/requirements.md')).toBeDisabled()
-  })
-
-  it('offers Publish for standalone sessions, disabled with the reason', async () => {
-    const onPublish = vi.fn()
-    const { unmount } = render(<DossierCard dossier={base} standalone onPublish={onPublish} />)
-    await userEvent.click(screen.getByTestId('dossier-publish'))
-    expect(onPublish).toHaveBeenCalled()
-    unmount()
-    render(<DossierCard dossier={base} standalone onPublish={onPublish} publishBlocked="Resume the session to publish" />)
-    expect(screen.getByTestId('dossier-publish')).toBeDisabled()
-    expect(screen.getByTestId('dossier-publish').parentElement).toHaveAttribute('title', 'Resume the session to publish')
   })
 
   it('formats the lead time', () => {

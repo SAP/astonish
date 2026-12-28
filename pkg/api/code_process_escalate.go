@@ -5,10 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gorilla/mux"
 	"google.golang.org/adk/session"
+
+	"github.com/SAP/astonish/pkg/credentials"
+	"github.com/SAP/astonish/pkg/process"
+	"github.com/SAP/astonish/pkg/store"
 )
 
 // Escalation ("Take it from here (Factory)"): a run started from the
@@ -20,12 +23,24 @@ const (
 )
 
 // codeClipRunes clips s to n runes (rune-safe) with an ellipsis.
-func codeClipRunes(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) <= n {
-		return s
+func codeClipRunes(s string, n int) string { return process.ClipRunes(s, n) }
+
+// codeTranscriptRedactor is the redactor the session history endpoints use:
+// hydrated from the request's personal and team credential stores, or the
+// chat agent's redactor without scoped stores (local daemon).
+func codeTranscriptRedactor(r *http.Request) *credentials.Redactor {
+	if svc := store.FromRequest(r); svc != nil {
+		if svc.PersonalCredentials == nil && svc.Credentials == nil {
+			return nil
+		}
+		red := credentials.NewRedactor()
+		red.HydrateFromStore(store.NewMergedCredentialStore(svc.PersonalCredentials, svc.Credentials))
+		return red
 	}
-	return strings.TrimSpace(string([]rune(s)[:n])) + "…"
+	if cm := GetChatManager(); cm.components != nil && cm.components.ChatAgent != nil {
+		return cm.components.ChatAgent.Redactor
+	}
+	return nil
 }
 
 // codeConversationTranscript loads the owner's main session history and
@@ -42,17 +57,24 @@ func codeConversationTranscript(r *http.Request, sessionID string) (text, lastUs
 	if resp == nil || resp.Session == nil {
 		return "", "", false, nil
 	}
-	text, lastUser, ok = codeBuildTranscript(eventsToMessages(resp.Session.Events(), nil))
+	// Stored on the run (and sent to the model again): known credential
+	// values are redacted in every message, user-authored ones included.
+	red := codeTranscriptRedactor(r)
+	text, lastUser, ok = codeBuildTranscript(eventsToMessages(resp.Session.Events(), red), red)
 	return text, lastUser, ok, nil
 }
 
 // codeBuildTranscript keeps user and assistant text (timestamps stripped,
-// each message clipped), newest messages first within codeConversationMax.
-func codeBuildTranscript(msgs []StudioMessage) (string, string, bool) {
+// known credential values redacted, each message clipped), newest messages
+// first within codeConversationMax.
+func codeBuildTranscript(msgs []StudioMessage, red *credentials.Redactor) (string, string, bool) {
 	var blocks []string
 	lastUser, hasUser := "", false
 	for _, m := range msgs {
 		text := strings.TrimSpace(m.Content)
+		if red != nil {
+			text = red.Redact(text)
+		}
 		switch m.Type {
 		case "user":
 			text = strings.TrimSpace(userTimestampRe.ReplaceAllString(text, ""))
@@ -112,6 +134,31 @@ func CodeTestSeedMessageHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusServiceUnavailable, errors.New("no session store").Error())
 		return
 	}
-	persistSessionMessage(r.Context(), svc, effectiveUserID(r), m.ID, body.Role, body.Text, codeTurnAppName)
+	if err := codeSeedMessage(r, svc, m.ID, body.Role, body.Text); err != nil {
+		respondError(w, http.StatusInternalServerError, "seed message: "+err.Error())
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// codeSeedMessage appends a text message to the session and reports
+// failures (persistSessionMessage only logs them).
+func codeSeedMessage(r *http.Request, svc session.Service, sessionID, role, text string) error {
+	resp, err := svc.Get(r.Context(), &session.GetRequest{AppName: codeTurnAppName, UserID: effectiveUserID(r), SessionID: sessionID})
+	if err != nil {
+		return err
+	}
+	if resp == nil || resp.Session == nil {
+		return errors.New("session not found")
+	}
+	before := resp.Session.Events().Len()
+	persistSessionMessage(r.Context(), svc, effectiveUserID(r), sessionID, role, text, codeTurnAppName)
+	after, err := svc.Get(r.Context(), &session.GetRequest{AppName: codeTurnAppName, UserID: effectiveUserID(r), SessionID: sessionID})
+	if err != nil {
+		return err
+	}
+	if after == nil || after.Session == nil || after.Session.Events().Len() <= before {
+		return errors.New("the message was not stored")
+	}
+	return nil
 }

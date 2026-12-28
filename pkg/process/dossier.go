@@ -2,6 +2,7 @@ package process
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -92,6 +93,9 @@ type Dossier struct {
 	Interrupts   int            `json:"interrupts,omitempty"`
 }
 
+// ClipRunes trims s and clips it to n runes (rune-safe), ending with "…".
+func ClipRunes(s string, n int) string { return clipRunes(s, n) }
+
 func clipRunes(s string, n int) string {
 	s = strings.TrimSpace(s)
 	if utf8.RuneCountInString(s) <= n {
@@ -174,7 +178,10 @@ func BuildDossier(r *Run, now time.Time) *Dossier {
 		case ItemDone:
 			done = append(done, it)
 			for _, doc := range it.Docs {
-				p := r.FeatureDir + "/" + doc
+				p := doc
+				if r.FeatureDir != "" {
+					p = path.Join(r.FeatureDir, doc)
+				}
 				if !seenDoc[p] {
 					seenDoc[p] = true
 					d.Documents = append(d.Documents, p)
@@ -222,21 +229,67 @@ func FormatLead(seconds int64) string {
 
 func tokens(u Usage) int64 { return u.InputTokens + u.OutputTokens }
 
+// mdText makes agent- or user-written text safe inline markdown: one line,
+// no HTML, links, headings or table pipes.
+func mdText(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	return strings.NewReplacer(`\`, `\\`, "<", "&lt;", ">", "&gt;", "[", `\[`, "]", `\]`, "|", `\|`, "#", `\#`, "`", "\\`", "*", `\*`, "_", `\_`).Replace(s)
+}
+
 // DossierMarkdown renders d as a markdown section (for PR bodies).
-func DossierMarkdown(d *Dossier) string {
+func DossierMarkdown(d *Dossier) string { return dossierMarkdown(d, true, len(d.itemsOrNil())) }
+
+func (d *Dossier) itemsOrNil() []DossierItem {
+	if d == nil {
+		return nil
+	}
+	return d.Items
+}
+
+// DossierMarkdownLimit renders d within max bytes: it drops the item
+// summaries first, then the oldest items, and ends with a pointer to the
+// Process tab when anything was left out ("" when even the header does not
+// fit).
+func DossierMarkdownLimit(d *Dossier, max int) string {
+	if d == nil || max <= 0 {
+		return ""
+	}
+	if s := dossierMarkdown(d, true, len(d.Items)); len(s) <= max {
+		return s
+	}
+	const more = "\n_Shortened to fit the pull request; the full Delivery Dossier is in the session's Process tab._\n"
+	for n := len(d.Items); ; n /= 2 {
+		if s := dossierMarkdown(d, false, n) + more; len(s) <= max {
+			return s
+		}
+		if n == 0 {
+			return ""
+		}
+	}
+}
+
+// dossierMarkdown renders d with the last n items (with or without their
+// report summaries).
+func dossierMarkdown(d *Dossier, summaries bool, n int) string {
 	if d == nil {
 		return ""
+	}
+	items := d.Items
+	omitted := d.ItemsOmitted
+	if n < len(items) {
+		omitted += len(items) - n
+		items = items[len(items)-n:]
 	}
 	var b strings.Builder
 	b.WriteString("\n## Delivery dossier\n\n")
 	fmt.Fprintf(&b, "Delivery %d · lead time %s · %d in / %d out tokens\n", d.Delivery, FormatLead(d.LeadSeconds), d.Usage.InputTokens, d.Usage.OutputTokens)
-	if len(d.Items) > 0 {
+	if len(items) > 0 || omitted > 0 {
 		b.WriteString("\n### What was done\n\n")
-		for _, it := range d.Items {
-			fmt.Fprintf(&b, "- %s %s: %s", it.ID, it.KindLabel, it.Title)
+		for _, it := range items {
+			fmt.Fprintf(&b, "- %s %s: %s", mdText(it.ID), mdText(it.KindLabel), mdText(it.Title))
 			var meta []string
 			if it.OwnerName != "" {
-				meta = append(meta, it.OwnerName)
+				meta = append(meta, mdText(it.OwnerName))
 			}
 			if it.Loops > 0 {
 				meta = append(meta, fmt.Sprintf("%d review loops", it.Loops))
@@ -245,16 +298,16 @@ func DossierMarkdown(d *Dossier) string {
 				fmt.Fprintf(&b, " (%s)", strings.Join(meta, ", "))
 			}
 			b.WriteString("\n")
-			if it.Summary != "" {
-				fmt.Fprintf(&b, "  %s\n", strings.ReplaceAll(it.Summary, "\n", " "))
+			if summaries && it.Summary != "" {
+				fmt.Fprintf(&b, "  %s\n", mdText(it.Summary))
 			}
 		}
-		if d.ItemsOmitted > 0 {
-			fmt.Fprintf(&b, "- … and %d earlier items\n", d.ItemsOmitted)
+		if omitted > 0 {
+			fmt.Fprintf(&b, "- … and %d earlier items\n", omitted)
 		}
 	}
 	var reviews []DossierItem
-	for _, it := range d.Items {
+	for _, it := range items {
 		if it.Verdict != "" {
 			reviews = append(reviews, it)
 		}
@@ -262,7 +315,7 @@ func DossierMarkdown(d *Dossier) string {
 	if len(reviews) > 0 {
 		b.WriteString("\n### Reviews\n\n")
 		for _, it := range reviews {
-			fmt.Fprintf(&b, "- %s: %s\n", it.ID, strings.ReplaceAll(string(it.Verdict), "_", " "))
+			fmt.Fprintf(&b, "- %s: %s\n", mdText(it.ID), strings.ReplaceAll(string(it.Verdict), "_", " "))
 		}
 	}
 	if len(d.Gates) > 0 {
@@ -272,16 +325,16 @@ func DossierMarkdown(d *Dossier) string {
 			if g.Status == GateChangesRequested {
 				st = "changes requested"
 				if g.Feedback != "" {
-					st += ": " + strings.ReplaceAll(g.Feedback, "\n", " ")
+					st += ": " + mdText(g.Feedback)
 				}
 			}
-			fmt.Fprintf(&b, "- %s %s: %s\n", g.ID, g.KindLabel, st)
+			fmt.Fprintf(&b, "- %s %s: %s\n", mdText(g.ID), mdText(g.KindLabel), st)
 		}
 	}
 	b.WriteString("\n### Team\n\n")
 	fmt.Fprintf(&b, "- Orchestrator: %d turns, %d tokens\n", d.Orchestrator.Turns, tokens(d.Orchestrator.Usage))
 	for _, r := range d.Roles {
-		fmt.Fprintf(&b, "- %s: %d turns, %d tokens\n", r.Name, r.Turns, tokens(r.Usage))
+		fmt.Fprintf(&b, "- %s: %d turns, %d tokens\n", mdText(r.Name), r.Turns, tokens(r.Usage))
 	}
 	var extra []string
 	if d.Risk != "" {
@@ -314,10 +367,7 @@ func fmtTok(n int64) string {
 	return fmt.Sprint(n)
 }
 
-func cell(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	return strings.ReplaceAll(s, "|", `\|`)
-}
+func cell(s string) string { return mdText(s) }
 
 // DossierChatSummary renders a short markdown summary of d for the chat:
 // the outcome, the key figures, the work done (at most 10 rows) and the

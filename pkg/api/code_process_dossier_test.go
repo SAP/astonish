@@ -2,10 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/process"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -42,7 +46,7 @@ func TestCodeBuildTranscript(t *testing.T) {
 		{Type: "agent", Content: "  "},
 		{Type: "user", Content: "Also the settings page"},
 	}
-	text, last, ok := codeBuildTranscript(msgs)
+	text, last, ok := codeBuildTranscript(msgs, nil)
 	if !ok || last != "Also the settings page" {
 		t.Fatalf("ok %v last %q", ok, last)
 	}
@@ -59,14 +63,14 @@ func TestCodeBuildTranscript(t *testing.T) {
 		long = append(long, StudioMessage{Type: "user", Content: strings.Repeat("x", 5000)})
 	}
 	long = append(long, StudioMessage{Type: "user", Content: "newest"})
-	text, last, ok = codeBuildTranscript(long)
+	text, last, ok = codeBuildTranscript(long, nil)
 	if !ok || last != "newest" || !strings.HasPrefix(text, "(earlier messages omitted)") || !strings.HasSuffix(text, "**User:** newest") {
 		t.Fatalf("long transcript ok=%v last=%q prefix=%q", ok, last, text[:40])
 	}
 	if len(text) > codeConversationMax+64 {
 		t.Fatalf("transcript too long: %d", len(text))
 	}
-	if _, _, ok := codeBuildTranscript([]StudioMessage{{Type: "agent", Content: "hi"}}); ok {
+	if _, _, ok := codeBuildTranscript([]StudioMessage{{Type: "agent", Content: "hi"}}, nil); ok {
 		t.Fatal("no user message is ok")
 	}
 }
@@ -134,5 +138,101 @@ func TestTeamHandoffMessageNeverIncludesConversation(t *testing.T) {
 	}
 	if strings.Contains(team.RoleSystemContext(run, run.Pack.Role("dev")), "SECRET-CONV") {
 		t.Fatal("role context carries the conversation")
+	}
+}
+
+func TestCodeBuildTranscriptRedactsCredentials(t *testing.T) {
+	red := credentials.NewRedactor()
+	red.AddSecret("gh", "ghp_SECRETVALUE123456")
+	msgs := []StudioMessage{
+		{Type: "user", Content: "use token ghp_SECRETVALUE123456 for the API"},
+		{Type: "agent", Content: "ok, ghp_SECRETVALUE123456 noted"},
+	}
+	text, last, ok := codeBuildTranscript(msgs, red)
+	if !ok || strings.Contains(text, "ghp_SECRETVALUE123456") || strings.Contains(last, "ghp_SECRETVALUE123456") {
+		t.Fatalf("secret kept: %q / %q", text, last)
+	}
+}
+
+func TestCodeRunPRBodyFitsGitHubLimit(t *testing.T) {
+	run := dossierTestRun(t)
+	run.Request = strings.Repeat("é", 8000)
+	long := strings.Repeat("ü", 400)
+	for i := 0; i < 150; i++ {
+		run.Items = append(run.Items, process.Item{ID: fmt.Sprintf("CODE-%d", i+10), Kind: "CODE", Title: long, Owner: "dev", Status: process.ItemDone, DoneSeq: i + 10})
+		run.Handoffs = append(run.Handoffs, process.Handoff{ID: fmt.Sprintf("H-%d", i+10), Role: "dev", Items: []string{fmt.Sprintf("CODE-%d", i+10)}, Status: process.HandoffDone,
+			Report: &process.Report{Status: process.ReportDone, Summary: long}})
+	}
+	body := codeRunPRBody(run)
+	if len(body) >= codePRBodyMax || len(body) > codeRunPRBodyMax {
+		t.Fatalf("body is %d bytes", len(body))
+	}
+	if !strings.Contains(body, "## Delivery dossier") || !strings.Contains(body, "Process tab") {
+		t.Fatalf("shortened dossier missing:\n%s", body[len(body)-600:])
+	}
+}
+
+// codeStartEnv is a running standalone session with a seeded conversation,
+// for start-handler tests (scripted runs; the driver is not exercised).
+func codeStartEnv(t *testing.T) (*codeTestEnv, string) {
+	t.Helper()
+	t.Setenv("ASTONISH_CODE_TEST_ROUTES", "1")
+	env := newCodeTestEnv(t, true)
+	ps := newMemCodeProjects()
+	codeProjectStoreOverride = ps
+	t.Cleanup(func() { codeProjectStoreOverride = nil })
+	s := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", map[string]string{"title": "x"}))
+	waitCodeSessionReady(t, env, s.ID)
+	return env, s.ID
+}
+
+func TestCodeProcessStartFromConversation(t *testing.T) {
+	env, sid := codeStartEnv(t)
+	start := func(body map[string]any) *httptest.ResponseRecorder {
+		body["scripted"], body["gates"], body["script"] = true, "off", json.RawMessage(`[{"op":"wait"}]`)
+		return env.do(t, http.MethodPost, "/api/code/sessions/"+sid+"/process", body)
+	}
+	if rec := start(map[string]any{"fromConversation": true}); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "no conversation") {
+		t.Fatalf("no messages = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do(t, http.MethodPost, "/api/code/sessions/"+sid+"/process", map[string]any{"scripted": true}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("no request without fromConversation = %d", rec.Code)
+	}
+	for _, m := range [][2]string{{"user", "Add dark mode"}, {"model", "Done: ThemeToggle."}, {"user", "Also the settings page"}} {
+		if rec := env.do(t, http.MethodPost, "/api/code/sessions/"+sid+"/_message", map[string]string{"role": m[0], "text": m[1]}); rec.Code != http.StatusNoContent {
+			t.Fatalf("seed = %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	// Another user cannot take over this session's conversation.
+	req := httptest.NewRequest(http.MethodPost, "/api/code/sessions/"+sid+"/process", strings.NewReader(`{"fromConversation":true}`))
+	req = req.WithContext(WithPlatformUser(req.Context(), &PlatformUser{ID: "intruder", OrgSlug: "o", TeamSlug: "t"}))
+	rec := httptest.NewRecorder()
+	env.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound && rec.Code != http.StatusForbidden {
+		t.Fatalf("foreign start = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := start(map[string]any{"fromConversation": true}); rec.Code != http.StatusAccepted {
+		t.Fatalf("start = %d %s", rec.Code, rec.Body.String())
+	}
+	run, _, err := codeLoadRun(t.Context(), codeProjectStoreOverride, sid)
+	if err != nil || run == nil {
+		t.Fatal(err)
+	}
+	if run.Request != "Also the settings page" || !run.FromConversation || !strings.Contains(run.Conversation, "ThemeToggle") {
+		t.Fatalf("request %q from %v conversation %q", run.Request, run.FromConversation, run.Conversation)
+	}
+}
+
+func TestCodeProcessStartFromConversationNoteWins(t *testing.T) {
+	env, sid := codeStartEnv(t)
+	env.do(t, http.MethodPost, "/api/code/sessions/"+sid+"/_message", map[string]string{"role": "user", "text": "Add dark mode"})
+	rec := env.do(t, http.MethodPost, "/api/code/sessions/"+sid+"/process", map[string]any{"fromConversation": true, "request": "Only the toggle",
+		"scripted": true, "gates": "off", "script": json.RawMessage(`[{"op":"wait"}]`)})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start = %d %s", rec.Code, rec.Body.String())
+	}
+	run, _, _ := codeLoadRun(t.Context(), codeProjectStoreOverride, sid)
+	if run == nil || run.Request != "Only the toggle" || !strings.Contains(run.Conversation, "Add dark mode") {
+		t.Fatalf("run %+v", run)
 	}
 }

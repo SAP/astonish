@@ -254,6 +254,10 @@ func (t *Team) Drive(parent context.Context) {
 	_, _ = t.update(ctx, func(run *process.Run) (bool, error) {
 		return run.Status == process.RunRunning && run.Recover(time.Now()).Any(), nil
 	})
+	// A delivery notice lost to a crash after the delivery was recorded.
+	if run, err := t.load(ctx); err == nil && run != nil {
+		t.postDelivered(ctx, run)
+	}
 	orchTurns, stuck := 0, 0
 	for {
 		// Shutdown is checked directly as well: the cancel it triggers runs
@@ -820,9 +824,30 @@ func (t *Team) doDeliver(ctx context.Context) {
 		delivered = cur.MarkDelivered(url, time.Now()) == nil
 		return delivered, nil
 	})
-	if n, ok := t.Deliverer.(DeliveredNotifier); ok && delivered && err == nil && cur != nil {
-		n.Delivered(ctx, cur)
+	if delivered && err == nil && cur != nil {
+		t.postDelivered(ctx, cur)
 	}
+}
+
+// postDelivered tells the deliverer's DeliveredNotifier about a delivery
+// whose notice was not posted yet (Run.DossierPosted) and records it.
+func (t *Team) postDelivered(ctx context.Context, run *process.Run) {
+	n, ok := t.Deliverer.(DeliveredNotifier)
+	if !ok || run.Dossier == nil || run.DossierPosted >= run.Dossier.Delivery {
+		return
+	}
+	delivery := run.Dossier.Delivery
+	if err := n.Delivered(context.WithoutCancel(ctx), run); err != nil {
+		slog.Warn(t.tag()+": delivery notice", "session", t.MainID, "error", err)
+		return
+	}
+	_, _ = t.update(context.WithoutCancel(ctx), func(cur *process.Run) (bool, error) {
+		if cur.DossierPosted >= delivery {
+			return false, nil
+		}
+		cur.DossierPosted = delivery
+		return true, nil
+	})
 }
 
 // orchestratorTurn runs one Orchestrator turn about everything new. It

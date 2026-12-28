@@ -1,12 +1,11 @@
 import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { ChevronDown, ChevronRight, ExternalLink, FileText, FolderGit2, PanelRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, ExternalLink, FileText } from 'lucide-react'
 
 import type { CodeProcessDossier } from '@/api/code'
 import { fmtElapsed, fmtTokens } from '@/agents/format'
 import { markdownComponents } from '@/components/chat/markdownComponents'
-import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { safeHttpUrl } from './safeUrl'
 
@@ -18,18 +17,12 @@ export interface DossierCardProps {
   /** The session has no project: delivered in the sandbox, Publish applies. */
   standalone: boolean
   /**
-   * A short card (chat, earlier runs, last delivery): headline, figures and
-   * the work done as one line per item, no details.
+   * A short card (earlier runs): headline, figures and the first items as
+   * one line each, no details.
    */
   compact?: boolean
-  /** Compact cards: opens the full Dossier (the Process tab). */
-  onShowDetails?: () => void
   /** Opens a document in the Files tab (unset: chips are disabled). */
   onOpenFile?: (path: string) => void
-  /** Standalone only: opens the Publish to GitHub dialog. */
-  onPublish?: () => void
-  /** Why Publish is unavailable right now. */
-  publishBlocked?: string
 }
 
 /** Items listed in a compact card before "+N more". */
@@ -104,7 +97,7 @@ function ItemRow({ it, expandable }: { it: DossierItem; expandable: boolean }) {
 }
 
 /** The Delivery Dossier of a delivered Factory run. */
-export default function DossierCard({ dossier: d, standalone, compact, onShowDetails, onOpenFile, onPublish, publishBlocked }: DossierCardProps) {
+export default function DossierCard({ dossier: d, standalone, compact, onOpenFile }: DossierCardProps) {
   const prUrl = d.outcome === 'pull_request' ? safeHttpUrl(d.prUrl) : undefined
   const items = d.items ?? []
   const gates = d.gates ?? []
@@ -132,19 +125,6 @@ export default function DossierCard({ dossier: d, standalone, compact, onShowDet
               </a>
             ) : d.outcome === 'in_place' && standalone ? 'Delivered in the sandbox' : 'Delivered'}
           </span>
-          <div className="flex-1" />
-          {compact && onShowDetails && (
-            <Button size="sm" variant="ghost" onClick={onShowDetails} data-testid="dossier-details">
-              <PanelRight className="size-3.5" aria-hidden /> Full dossier
-            </Button>
-          )}
-          {standalone && onPublish && (
-            <span title={publishBlocked || undefined}>
-              <Button size="sm" variant="outline" onClick={onPublish} disabled={!!publishBlocked} data-testid="dossier-publish">
-                <FolderGit2 className="size-3.5" aria-hidden /> Publish to GitHub
-              </Button>
-            </span>
-          )}
         </div>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" data-testid="dossier-stats">
           <Stat label="Lead time" value={fmtLead(d.leadSeconds)} />
@@ -162,13 +142,7 @@ export default function DossierCard({ dossier: d, standalone, compact, onShowDet
           <ul className="-mx-1.5">
             {shown.map(it => <ItemRow key={it.id} it={it} expandable={!compact} />)}
           </ul>
-          {more > 0 && (
-            <p className="text-muted-foreground">
-              {compact && onShowDetails
-                ? <button type="button" className="hover:text-foreground hover:underline" onClick={onShowDetails}>+{more} more in the full dossier</button>
-                : `… and ${more} earlier items`}
-            </p>
-          )}
+          {more > 0 && <p className="text-muted-foreground">{compact ? `+${more} more items` : `… and ${more} earlier items`}</p>}
         </Section>
       )}
 

@@ -2,6 +2,7 @@ package process
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -206,5 +207,78 @@ func TestDossierChatSummary(t *testing.T) {
 	}
 	if DossierChatSummary(nil, true) != "" {
 		t.Fatal("nil")
+	}
+}
+
+func TestDossierMarkdownEscapesAgentText(t *testing.T) {
+	d := &Dossier{Items: []DossierItem{{ID: "CODE-1", KindLabel: "Code", Title: "# <details>[x](http://e) | *b*", Summary: "line1\n## h"}},
+		Gates: []DossierGate{{ID: "G-1", KindLabel: "Req", Status: GateChangesRequested, Feedback: "<script>"}}}
+	md := DossierMarkdown(d)
+	for _, bad := range []string{"<details>", "<script>", "[x](http", "\n## h", "| *b*"} {
+		if strings.Contains(md, bad) {
+			t.Fatalf("unescaped %q in:\n%s", bad, md)
+		}
+	}
+}
+
+func TestDossierMarkdownLimit(t *testing.T) {
+	long := strings.Repeat("é", 300)
+	d := &Dossier{}
+	for i := 0; i < 100; i++ {
+		d.Items = append(d.Items, DossierItem{ID: fmt.Sprintf("CODE-%d", i), KindLabel: "Code", Title: long, Summary: long})
+	}
+	full := DossierMarkdown(d)
+	for _, max := range []int{len(full), 40000, 5000, 400} {
+		s := DossierMarkdownLimit(d, max)
+		if len(s) > max || s == "" {
+			t.Fatalf("max %d: got %d bytes", max, len(s))
+		}
+		if max < len(full) && !strings.Contains(s, "Process tab") {
+			t.Fatalf("max %d: no pointer to the full dossier", max)
+		}
+	}
+	if s := DossierMarkdownLimit(d, len(full)); s != full {
+		t.Fatal("a body that fits is changed")
+	}
+	if DossierMarkdownLimit(d, 10) != "" {
+		t.Fatal("too small a budget should give nothing")
+	}
+}
+
+func TestDossierEmptyFeatureDir(t *testing.T) {
+	r := newSoftwareRun(t, nil)
+	runToApproved(t, r)
+	r.FeatureDir = ""
+	r.Items[0].Docs = []string{"requirements.md"}
+	for _, p := range BuildDossier(r, t0).Documents {
+		if strings.HasPrefix(p, "/") {
+			t.Fatalf("absolute document path %q", p)
+		}
+	}
+}
+
+func TestLegacyDeliveredRunCountsOneDelivery(t *testing.T) {
+	r := newSoftwareRun(t, nil)
+	r.Delivered = true
+	raw, _ := json.Marshal(r)
+	got, err := DecodeRun(raw)
+	if err != nil || got.Deliveries != 1 {
+		t.Fatalf("deliveries %d %v", got.Deliveries, err)
+	}
+}
+
+func TestConversationDroppedAfterFirstOrchestratorTurn(t *testing.T) {
+	r := newSoftwareRun(t, nil)
+	r.Conversation, r.FromConversation = "**User:** hi", true
+	r.BeginOrchTurn(nil, 0, 0)
+	// A turn cut off by a restart is repeated with the conversation.
+	r.Recover(t0)
+	if r.Conversation == "" {
+		t.Fatal("conversation dropped by a cut-off turn")
+	}
+	r.BeginOrchTurn(nil, 0, 0)
+	r.EndOrchTurn()
+	if r.Conversation != "" || !r.FromConversation {
+		t.Fatalf("conversation %q from %v", r.Conversation, r.FromConversation)
 	}
 }

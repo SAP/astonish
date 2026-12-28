@@ -61,6 +61,14 @@ extension/dist/
 # Local agent reports (not product documentation)
 docs/reports/
 
+# Keep the repository root free of ad-hoc analysis/report Markdown.
+# Only the canonical root docs are tracked; put design docs in docs/architecture/.
+/*.md
+!/AGENTS.md
+!/CONTRIBUTING.md
+!/PARAMETER_PASSING.md
+!/README.md
+
 # MCP server directories (runtime)
 mcp_servers/
 

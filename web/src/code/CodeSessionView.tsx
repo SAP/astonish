@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import CodeComposer from './CodeComposer'
 import CodeTranscript from './CodeTranscript'
 import PinnedTargets from './PinnedTargets'
+import EscalateFactory from './EscalateFactory'
 import ProcessGateCard from './ProcessGateCard'
 import RoleSelector, { ORCHESTRATOR_TAB } from './RoleSelector'
 import PublishDialog from './PublishDialog'
@@ -112,7 +113,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   const run = processView?.run ?? null
   const runActive = !!run && processActive(run.status)
   const v2 = !!run && run.version >= 2
-  const chat = useCodeChat(session.id, useCallback(() => setRefreshSignal(n => n + 1), []), { ready: session.status === 'running', watch: runActive })
+  const chat = useCodeChat(session.id, useCallback(() => setRefreshSignal(n => n + 1), []), { ready: session.status === 'running', watch: runActive, reloadKey: run?.dossier ? `${run.id}:${run.dossier.delivery}` : undefined })
   // The role whose session the transcript shows ('' = the Orchestrator).
   const [role, setRoleState] = useState<string>(() => loadRole(initial.id))
   useEffect(() => { setRoleState(loadRole(session.id)) }, [session.id])
@@ -151,6 +152,13 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   const showPlan = useCallback(() => {
     setPanelOpen(true)
     setPanelFocus(f => ({ tab: SandboxTab.Plan, seq: (f?.seq ?? 0) + 1 }))
+  }, [])
+  // Opens the Process tab at the full Delivery Dossier (the chat summary's link).
+  const [dossierSignal, setDossierSignal] = useState(0)
+  const showDossier = useCallback(() => {
+    setPanelOpen(true)
+    setPanelFocus(f => ({ tab: SandboxTab.Process, seq: (f?.seq ?? 0) + 1 }))
+    setDossierSignal(n => n + 1)
   }, [])
   // Opens a workspace file (chat links, approval cards) in the Files tab.
   const openFile = useCallback((path: string) => {
@@ -193,22 +201,26 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   // A Factory run handed off by the home starts once the session runs.
   const [processStartError, setProcessStartError] = useState<{ pending: PendingProcess; message: string } | null>(null)
   const [processStarting, setProcessStarting] = useState(false)
+  // After a run starts: show it in the Process tab and reload the views.
+  const onProcessStarted = useCallback(() => {
+    setPanelOpen(true)
+    setPanelFocus(f => ({ tab: SandboxTab.Process, seq: (f?.seq ?? 0) + 1 }))
+    setRefreshSignal(n => n + 1)
+    setProcessSignal(n => n + 1)
+    onChangedRef.current()
+  }, [])
   const startProcess = useCallback(async (pending: PendingProcess) => {
     setProcessStarting(true)
     setProcessStartError(null)
     try {
       await startCodeProcess(pending.sessionId, { request: pending.request, ...(pending.track ? { track: pending.track } : {}) })
-      setPanelOpen(true)
-      setPanelFocus(f => ({ tab: SandboxTab.Process, seq: (f?.seq ?? 0) + 1 }))
-      setRefreshSignal(n => n + 1)
-      setProcessSignal(n => n + 1)
-      onChangedRef.current()
+      onProcessStarted()
     } catch (err) {
       setProcessStartError({ pending, message: err instanceof Error ? err.message : String(err) })
     } finally {
       setProcessStarting(false)
     }
-  }, [])
+  }, [onProcessStarted])
   // The pane reports every view it loads; the session view loads on
   // refresh and polls while a run is active.
   useEffect(() => {
@@ -223,6 +235,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     }, SESSION_PROCESS_POLL_MS)
     return () => window.clearInterval(timer)
   }, [runActive, session.id])
+  const hasConversation = useMemo(() => chat.messages.some(m => m.type === 'user'), [chat.messages])
   const openItems = run ? run.items.filter(it => it.status !== 'done' && it.status !== 'cancelled').length : 0
   const sessionRunning = session.status === 'running'
   useEffect(() => {
@@ -456,6 +469,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               onAnswerQuestion={(id, answer) => chat.answerQuestion(id, answer, mode, autoApprove)}
               onRetry={chat.lastUserText ? () => chat.send(chat.lastUserText!, { mode, autoApprove }) : undefined}
               onOpenFile={session.status === 'running' ? openFile : undefined}
+              onOpenDossier={run?.dossier ? showDossier : undefined}
             />
           )}
           {!viewingRole && runActive && pendingGates(run).length > 0 && (
@@ -470,6 +484,15 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
                   onOpenFile={session.status === 'running' ? openFile : undefined}
                 />
               ))}
+            </div>
+          )}
+          {!viewingRole && !runActive && hasConversation && !processStarting && run?.status !== 'delivered' && (
+            <div className="mx-auto w-full max-w-3xl px-6 pb-2">
+              <EscalateFactory
+                sessionId={session.id}
+                disabledReason={!running ? 'Resume the session first' : chat.isStreaming ? 'Wait for the agent to finish' : undefined}
+                onStarted={onProcessStarted}
+              />
             </div>
           )}
           <div className="mx-auto w-full max-w-3xl px-6 pb-5">
@@ -529,6 +552,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
                 process={processView}
                 processSignal={processSignal + refreshSignal}
                 onProcessView={setProcessView}
+                dossierSignal={dossierSignal}
                 onOpenRole={setRole}
               />
             </div>

@@ -579,6 +579,11 @@ func codeRunPRBody(run *process.Run) string {
 			fmt.Fprintf(&b, "- %s %s: %s\n", it.ID, run.Pack.KindLabel(it.Kind), it.Title)
 		}
 	}
+	// The dossier of this delivery (MarkDelivered stores the same projection
+	// once the PR exists; this one counts the delivery about to happen).
+	d := process.BuildDossier(run, time.Now())
+	d.Delivery = run.Deliveries + 1
+	b.WriteString(process.DossierMarkdown(d))
 	return b.String()
 }
 
@@ -860,6 +865,12 @@ func codeOrchestratorMessage(run *process.Run) string {
 	var b strings.Builder
 	if run.OrchPending {
 		fmt.Fprintf(&b, "**New request** · %s\n\n%s\n", run.Track, strings.TrimSpace(run.Request))
+		if conv := strings.TrimSpace(run.Conversation); conv != "" {
+			b.WriteString("\n**Conversation so far** — the user worked on this with an assistant in this session and handed it to you (\"Take it from here\"). " +
+				"The workspace already holds that work: build on it, do not start over. " +
+				"The agents do not see this conversation; put what they need into the items and handoffs.\n\n")
+			b.WriteString(conv + "\n")
+		}
 	} else {
 		b.WriteString("**Reports**\n")
 	}

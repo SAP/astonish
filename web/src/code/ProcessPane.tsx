@@ -12,6 +12,7 @@ import { fmtTokens } from '@/agents/format'
 import { Button } from '@/components/ui/button'
 import { TrackSelect } from './CodeComposer'
 import { CODE_LEAD_LABEL, fromCodeRun } from './agentView'
+import DossierCard from './DossierCard'
 import ProcessGateCard from './ProcessGateCard'
 import { PROCESS_POLL_ACTIVE_MS, PROCESS_POLL_IDLE_MS } from './processPoll'
 import { safeHttpUrl } from './safeUrl'
@@ -31,6 +32,8 @@ export interface ProcessPaneProps {
   onView?: (view: CodeProcessView) => void
   /** Opens a role's session in the transcript. */
   onOpenRole?: (roleId: string) => void
+  /** Bumped to scroll to the Delivery Dossier (the chat summary's link). */
+  dossierSignal?: number
 }
 
 
@@ -106,7 +109,7 @@ function StartForm({ sessionId, running, streaming, initial = '', onStarted }: {
 }
 
 /** The session's process run: agents, work items, usage and controls. */
-export default function ProcessPane({ sessionId, visible, running, streaming, refreshSignal = 0, onOpenFile, onView, onOpenRole }: ProcessPaneProps) {
+export default function ProcessPane({ sessionId, visible, running, streaming, refreshSignal = 0, onOpenFile, onView, onOpenRole, dossierSignal = 0 }: ProcessPaneProps) {
   const [view, setView] = useState<CodeProcessView | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<null | 'pause' | 'continue' | 'cancel'>(null)
@@ -115,6 +118,9 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
   const [restart, setRestart] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyDossier, setHistoryDossier] = useState<Record<string, boolean>>({})
+  const [lastDeliveryOpen, setLastDeliveryOpen] = useState(false)
+  const dossierRef = useRef<HTMLDivElement>(null)
   const onViewRef = useRef(onView)
   useEffect(() => { onViewRef.current = onView }, [onView])
 
@@ -130,6 +136,16 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
   }, [sessionId])
 
   useEffect(() => { void load() }, [load, refreshSignal])
+  // The chat summary's "full Delivery Dossier" link: open (a reopened run's
+  // "Last delivery") and scroll to it once the view has it.
+  const [dossierWanted, setDossierWanted] = useState(0)
+  useEffect(() => { if (dossierSignal) { setDossierWanted(dossierSignal); setLastDeliveryOpen(true) } }, [dossierSignal])
+  const hasDossier = !!view?.run?.dossier
+  useEffect(() => {
+    if (!dossierWanted || !hasDossier) return
+    dossierRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
+    setDossierWanted(0)
+  }, [dossierWanted, hasDossier])
   const status = view?.run?.status
   useEffect(() => {
     if (!visible) return
@@ -201,6 +217,7 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
             </button>
             <div className="flex flex-wrap gap-1">
               <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-foreground">{run.track}</span>
+              {run.fromConversation && <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground" data-testid="process-from-conversation">from conversation</span>}
               {run.flags.map(f => <span key={f} className="rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">{f}</span>)}
               <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground" title={run.pack.name}>{`${run.pack.id}@${run.pack.version}`}</span>
               <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground">#{run.pack.digest}</span>
@@ -282,6 +299,20 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
                 ) : run.standalone ? <span className="text-muted-foreground">in the sandbox</span> : null}
               </p>
             )}
+            {run.status === 'delivered' && run.dossier && (
+              <div ref={dossierRef} data-testid="process-dossier">
+                <DossierCard dossier={run.dossier} standalone={run.standalone} onOpenFile={running ? onOpenFile : undefined} />
+              </div>
+            )}
+            {run.status !== 'delivered' && run.dossier && (
+              <div ref={dossierRef}>
+                <button type="button" onClick={() => setLastDeliveryOpen(o => !o)} aria-expanded={lastDeliveryOpen} data-testid="process-last-delivery" className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground">
+                  {lastDeliveryOpen ? <ChevronDown className="size-3.5" aria-hidden /> : <ChevronRight className="size-3.5" aria-hidden />}
+                  Last delivery
+                </button>
+                {lastDeliveryOpen && <div className="mt-1"><DossierCard dossier={run.dossier} standalone={run.standalone} onOpenFile={running ? onOpenFile : undefined} /></div>}
+              </div>
+            )}
             {(run.status === 'failed' || run.status === 'cancelled' || run.status === 'delivered') && (
               restart ? startForm(run.status === 'failed' ? run.request : '') : (
                 <Button size="sm" variant="outline" onClick={() => setRestart(true)}>Start a new run</Button>
@@ -300,10 +331,24 @@ export default function ProcessPane({ sessionId, visible, running, streaming, re
           {historyOpen && (
             <ul className="mt-1 space-y-1" aria-label="Earlier runs">
               {view.history.map(h => (
-                <li key={h.id} className="flex gap-2 text-muted-foreground">
-                  <span className="min-w-0 flex-1 truncate text-foreground">{h.request}</span>
-                  <span>{h.status}</span>
-                  {h.finishedAt && <span>{new Date(h.finishedAt).toLocaleDateString()}</span>}
+                <li key={h.id} className="space-y-1 text-muted-foreground">
+                  <div className="flex gap-2">
+                    <span className="min-w-0 flex-1 truncate text-foreground">{h.request}</span>
+                    <span>{h.status}</span>
+                    {h.finishedAt && <span>{new Date(h.finishedAt).toLocaleDateString()}</span>}
+                    {h.dossier && (
+                      <button
+                        type="button"
+                        className="text-primary hover:underline"
+                        aria-expanded={!!historyDossier[h.id]}
+                        data-testid="history-dossier-toggle"
+                        onClick={() => setHistoryDossier(o => ({ ...o, [h.id]: !o[h.id] }))}
+                      >
+                        Dossier
+                      </button>
+                    )}
+                  </div>
+                  {h.dossier && historyDossier[h.id] && <DossierCard dossier={h.dossier} standalone={run ? run.standalone : h.dossier.outcome === 'in_place'} compact />}
                 </li>
               ))}
             </ul>

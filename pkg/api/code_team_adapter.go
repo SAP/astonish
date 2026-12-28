@@ -139,6 +139,16 @@ func (c codeTeam) Deliver(ctx context.Context, run *process.Run) (string, error)
 	return c.e.deliver(ctx, run)
 }
 
+// Delivered posts the Dossier's chat summary into the main session (a model
+// message with a link to the full Dossier in the Process tab), so it stays
+// in the transcript where the delivery happened.
+func (c codeTeam) Delivered(ctx context.Context, run *process.Run) {
+	if c.e.persist == nil || run.Dossier == nil {
+		return
+	}
+	c.e.persist(context.WithoutCancel(ctx), c.e.sessionID, "model", process.DossierChatSummary(run.Dossier, c.e.project == nil))
+}
+
 func (c codeTeam) ScriptedOrchestrator(ctx context.Context, msg string) agentteam.TurnResult {
 	c.e.touch()
 	res := c.e.scriptedOrchestrator(ctx, msg)

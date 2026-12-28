@@ -48,6 +48,8 @@ export interface CodeTranscriptProps {
   workspace?: string
   /** Opens a workspace text file the agent mentions (links and inline paths). */
   onOpenFile?: (path: string) => void
+  /** Opens the full Delivery Dossier (the Process tab) from the chat summary's link. */
+  onOpenDossier?: () => void
 }
 
 function startingSteps(source: string): string[] {
@@ -117,8 +119,8 @@ function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMess
   )
 }
 
-export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace, onOpenFile }: CodeTranscriptProps) {
-  const files = useMemo<FileLinkOptions | null>(() => (onDownloadFile || onOpenFile ? { download: onDownloadFile, workspace, onOpenFile } : null), [onDownloadFile, workspace, onOpenFile])
+export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace, onOpenFile, onOpenDossier }: CodeTranscriptProps) {
+  const files = useMemo<FileLinkOptions | null>(() => (onDownloadFile || onOpenFile || onOpenDossier ? { download: onDownloadFile, workspace, onOpenFile, onOpenDossier } : null), [onDownloadFile, workspace, onOpenFile, onOpenDossier])
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
   const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])

@@ -59,7 +59,7 @@ export ASTONISH_CODE_TEST_ROUTES=1
 # Test-only: process runs started from the UI use scripted stage turns (no
 # model). Honoured only together with ASTONISH_CODE_TEST_ROUTES=1.
 case ",${STAGES}," in
-  *,all,*|*,ui-process,*)
+  *,all,*|*,ui-process,*|*,ui-dossier,*)
     export ASTONISH_CODE_PROCESS_SCRIPTED=1
     # Scripted role turns stream through a runner (UI live-attach check).
     export ASTONISH_CODE_PROCESS_SCRIPTED_STREAM=1

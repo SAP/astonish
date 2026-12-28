@@ -1,4 +1,4 @@
-# Code Cloud (P1–P4b)
+# Code Cloud (P1–P4c)
 
 Code Cloud is the browser counterpart of `astonish code`: the same code-mode agent, tools, codegraph and Normal / Plan modes (Plan is the TUI's codegraph-guided plan mode, sent as `graphPlanMode`), but every action happens inside an isolated per-session sandbox container instead of the user's machine. P1 covers standalone ("from scratch") sessions inside Studio. P2 adds Publish to GitHub: a session becomes a GitHub repository plus a team-visible Project whose environment is a snapshot of that session, proven in a fresh container and saved as a versioned template (Env vN) that new project sessions boot from. P3 adds importing existing GitHub repositories (connect-only: ready in seconds with no environment), optional and redoable setup steps that run as chat sessions (understand the project, set up the environment, live preview), **Save as environment** from any project session, an environment version history, and garbage collection of old environment templates. There is no environment recipe: an environment is a snapshot of a working session (see [Environments (snapshots)](#environments-snapshots)). P4a adds process runs: in **Factory** mode an Orchestrator agent leads a team of role agents — each in its own persistent session — through one request under rules declared by a process pack (see [Process runs (P4a)](#process-runs-p4a)); P4b adds approval gates: results the user approves before dependent work starts (see [Approval gates (P4b)](#approval-gates-p4b)); the rest of P4 are later phases (see [Forward compatibility](#forward-compatibility)).
 
@@ -18,14 +18,14 @@ or `ASTONISH_CODE_CLOUD=1`, then restart the daemon. While the flag is off:
 
 See api-studio.md for the full resolution order. The smoke harness (`tests/codecloudsmoke/run.sh`) enables it for the throwaway daemon.
 
-## Scope (P1–P4b)
+## Scope (P1–P4c)
 
 | In | Out (later phases) |
 |---|---|
 | Code area in Studio (`#/code`, `#/code/s/:id`, `#/code/p/:id`, `#/code/import`) | Webhooks / GitHub App (changes are polled) |
 | Session = chat session + sandbox container from the base layer chain | Follow-up pushes / PRs from project sessions (P4) |
 | Normal and Plan per turn (Plan = codegraph-guided `graphPlanMode`, as in the TUI); plan approval | Multi-layer template chains |
-| In-container codegraph, tools, stdio MCP | Delivery Dossier and Vibe→Factory escalation (P4c); acceptance drills (P4d) |
+| In-container codegraph, tools, stdio MCP | Acceptance drills (P4d, postponed: the proof method is still to be decided) |
 | Token-gated live previews of any listening port | Standalone (non-Studio) shell |
 | Session terminal, files, container browser (KasmVNC) | |
 | Pause / resume (restarts the Makefile targets that were running) / delete | |
@@ -33,6 +33,7 @@ See api-studio.md for the full resolution order. The smoke harness (`tests/codec
 | P3: one pipeline engine (publish / environment), env version history, connect-only repo import with a repo map, setup steps as chat sessions, Save as environment (snapshots; Docker and Kubernetes), refresh loop (records the tip only), env GC. The earlier unattended onboarding turn, onboarding-PR merge gate, environment recipe and Rebuild are removed | Snapshots on OpenShell |
 | P4a: process packs as data (`pkg/process`: roles, item kinds, generic rules), the Orchestrator agent, persistent role sessions, Factory mode, the role selector and the Process tab item board | Artifacts in another repository, editing processes (P5) |
 | P4b: approval gates as pack data (`gates:`), content-hash approvals, risk-based gates, the approval card in the chat and the Process tab | Gates outside the session (bell, PR comments, chat apps) (P5) |
+| P4c: Delivery Dossier (stored at delivery; chat and Process tab cards; PR body), "Take it from here (Factory)" escalation from the conversation | Money cost in the Dossier (tokens and time only) |
 
 ## Runtime composition
 
@@ -586,6 +587,31 @@ Some results must be approved by the user before the work that depends on them s
 - **UI.** A pending gate shows an approval card (`ProcessGateCard.tsx`) above the composer in the main chat (not in a role's read-only view) and at the top of the Process tab ("Needs your approval"): the kind, gate id, reason, approver label, document chips ("new", "changed since approval", "missing"), "Show document" / "Show changes" (a line diff against the approved text), Approve and Request changes (Send enabled once feedback is entered). A 409 reads "This approval was already decided" and reloads the view. The item shows "awaiting approval", the sidebar row "Factory · needs your approval", and the Process tab lists decided gates under "Approvals (n)".
 - **Tests.** A scripted start with `gates: "off"` (only with test routes and a scripted run, else 400) ignores the pack's gates; the restart, interrupt and process stages use it. Script ops: `wait_gates` ends the scripted Orchestrator's turn while a gate is pending (retried on the next turn), `on_changes {items:[x], report}` scripts the owner's re-run after a request for changes, and `writes {name: content}` on a step writes extra feature documents. The `gates` stage plays G-1 → request changes → G-2 → approve (a second decision is 409) → an unchanged answer (no gate) → a changing answer (G-3 with approved and current text) → delivered; `ui-gates` checks the card in the chat and the Process tab, the sidebar label, and that Approve delivers the run; `ui-process` approves the composer-started runs' gates over HTTP.
 
+### Delivery Dossier and escalation (P4c)
+
+**Dossier.** `Run.MarkDelivered` counts the delivery (`Run.Deliveries`) and stores `Run.Dossier = process.BuildDossier(run, now)` in the same compare-and-set write that records the delivery. `BuildDossier` is a pure projection of the run:
+
+- the request, track, pack name, version and digest; the outcome (`pull_request` with the PR URL, or `in_place`: a standalone sandbox or a Bot) and the Orchestrator's delivery summary;
+- start and delivery time and the lead time; total tokens, the Orchestrator's turns and share (total minus the roles), and each role's turns and tokens (roles with no turn are left out);
+- the documents of the done items; the done items in completion order with kind label, owner name, loop count, the last report summary and the review verdict; the number of cancelled items;
+- the decided gates (approved, changes requested with feedback); the highest reported risk and the refusal, recovery and interrupt counts.
+
+It is bounded (the last 100 items with `itemsOmitted`, the last 20 gates, texts clipped), because the record lives in the run JSON. A follow-up that reopens the run keeps the Dossier until the next delivery rebuilds it (`delivery` 2, 3, …). The run JSON is what moves into history on the next start, so earlier runs keep their Dossier with no schema change. Bot runs share `MarkDelivered` and carry a Dossier too; the Bot UI does not show it. Project PRs append `process.DossierMarkdown` (What was done, Reviews, Approvals, Team) to the existing body; no file is added to the repository.
+
+**Chat summary.** After the delivery is recorded, the driver calls the deliverer's optional `agentteam.DeliveredNotifier`; the Code adapter posts `process.DossierChatSummary` into the main session as a model message: the outcome ("Delivered in the sandbox" or a pull request link), a table of lead time, tokens, items done and risk, a "What was done" table (at most 10 rows: item, title, owner, verdict and review loops), the approvals, and a link `[Open the full Delivery Dossier](#dossier)`. The summary is part of the transcript, so a continuing conversation scrolls past it like any message; the chat reloads its history when a new Dossier appears (`reloadKey`). In the transcript the `#dossier` link opens the Process tab and scrolls to the Dossier.
+
+**UI.** `DossierCard.tsx` renders the full stored record only in the Process tab (never above the chat composer): under the delivered line; a reopened run keeps it under "Last delivery"; earlier runs with a Dossier get a "Dossier" toggle (compact card). The header shows the outcome badge and four figures (lead time, tokens in/out, items done, risk); the summary renders as markdown; each done item is one line (kind, title, review loops, verdict, owner) and expands to its report (markdown); approvals, a Team table (agent, turns, tokens) and document chips that open the file in the Files tab while the container runs follow. Standalone sessions publish with the header's **Publish to GitHub**. Runs from before P4c have no Dossier and render as before.
+
+**Escalation.** A Normal/Plan session with a conversation and no open run (no run, or a failed or cancelled one) shows "Take it from here (Factory)" above the composer (`EscalateFactory.tsx`: optional note, track, Start; hidden in a role view, Start disabled with the reason while the session is not running or the agent works). Start is `POST …/process {fromConversation: true, request?, track?}`:
+
+- the server loads the main session's history as its owner and builds a transcript of user and assistant text only (the timestamp prefix stripped, each message clipped to 4000 characters, the newest messages kept within 24 KiB, "(earlier messages omitted)" when cut). Without a user message the start is `400 "this session has no conversation to take over"`;
+- `request` is optional and defaults to the last user message (feature slug, classification);
+- the transcript is stored as `Run.Conversation` and read only by the Orchestrator's first message, which appends "**Conversation so far**" and says the workspace already holds that work. Role handoffs and role system context never include it; the view reports only `fromConversation: true`.
+
+All other start checks are unchanged. The test-only route `POST /api/code/sessions/{id}/_message` `{role: user|model, text}` (only with `ASTONISH_CODE_TEST_ROUTES=1`) seeds a chat message.
+
+**Tests.** Smoke stages: `dossier` (a scripted standalone run with G-1, a QA finding and an approved review: the Dossier has the owners, the loop, the verdict, per-role turns, the requirements document and G-1 approved; after a second start the first run in history keeps it), `escalate` (400 without messages; with a seeded conversation the run delivers, the Orchestrator's first message carries "Conversation so far" and no role session does), `ui-dossier` (browser: the escalate bar starts the run, the gate card approves, the chat shows the summary message with tables and no Dossier card, its link opens the full Dossier in the Process tab, and Publish opens the dialog).
+
 ### Storage
 
 The run lives on the session's `code_session_bindings` row: `process` (current run, the last 10 runs, the feature slug), `process_rev` (compare-and-set revision) and the lease. Standalone sessions get a binding with a nil project id. **Legacy P4a runs** (the earlier fixed stage list) are shown only in history and are never resumed.
@@ -598,8 +624,8 @@ The run lives on the session's `code_session_bindings` row: `process` (current r
 
 | Method & path | Behaviour |
 |---|---|
-| `POST /api/code/sessions/{id}/process` | `{request, track?, packId?, scripted?}` (+ test-only `flags`, `script`) → 202 with the view. 400 for an unknown pack or a track the pack does not declare; 403 for a role session; 409 when a run is open or the agent is working; 412 when the session is not running |
-| `GET /api/code/sessions/{id}/process` | `{run, history}`: the frozen pack (`id, name, version, digest, roles, kinds, rules`), status (`waiting_user` too), items (kind, owner, parent, docs with `exists`, loops, answer, verdict), roles (`sessionId`, status, usage, turns), handoffs, `lastRefusal` and the refusal log, usage, PR URL |
+| `POST /api/code/sessions/{id}/process` | `{request, track?, packId?, scripted?, fromConversation?}` (+ test-only `flags`, `script`) → 202 with the view. `request` is optional with `fromConversation` (400 when the session has no user message). 400 for an unknown pack or a track the pack does not declare; 403 for a role session; 409 when a run is open or the agent is working; 412 when the session is not running |
+| `GET /api/code/sessions/{id}/process` | `{run, history}`: the frozen pack (`id, name, version, digest, roles, kinds, rules`), status (`waiting_user` too), items (kind, owner, parent, docs with `exists`, loops, answer, verdict), roles (`sessionId`, status, usage, turns), handoffs, `lastRefusal` and the refusal log, usage, PR URL, `dossier` and `fromConversation`; history items carry their `dossier` |
 | `POST …/process/input` | `{text}` for the Orchestrator; reopens a delivered run and wakes a waiting one; 409 without an open run, 413 over the limits |
 | `POST …/process/pause` · `…/continue` · `…/cancel` | Pause stops every turn of the run; Continue needs a running session (412) and restarts the driver with this request; Cancel ends the run |
 | `PUT /api/code/projects/{id}/process` | `{artifactsBase}` (project creator or team admin; others `403`) → the project view. The folder is relative to the repository root and is cleaned (`\` → `/`, trailing `/` dropped); 400 for an absolute path, `..`, `.git`, `.github`, the root itself, characters other than letters, digits, `.`, `_`, `-`, `/`, or more than 200 characters. Empty resets to `docs`. The project view carries `process {artifactsBase, effectiveBase, defaultBase}` |
@@ -629,6 +655,7 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 | `CodeApp.tsx` | Layout: sessions sidebar + home or session view; polling while sessions start/run |
 | `CodeHome.tsx`, `CodeComposer.tsx`, `codeModes.ts`, `pendingTurn.ts` | Hero composer, Normal/Plan/Factory segmented control (Shift+Tab cycles; Plan sends `graphPlanMode`; Factory only on the home composer, with a Track select and Start instead of Auto-approve), suggestion chips; first-turn and Factory-run hand-off |
 | `ProcessPane.tsx`, `ProcessItemRow.tsx` | Process tab: loading/error/empty (Start a Factory run form) states, request, track, flags, pack version and digest, feature folder, branch, usage, waiting-user and last-refusal notes, the roles strip (Open shows a role's session), the item board grouped by status with labels from the run's pack, Pause/Cancel, Continue, failed/cancelled/delivered footers with the PR link, earlier runs; polls every 3 s while active, 15 s otherwise |
+| `DossierCard.tsx`, `EscalateFactory.tsx` | The Delivery Dossier (Process tab: current run, Last delivery, earlier runs; the chat has only the summary message and its `#dossier` link) and the "Take it from here (Factory)" bar |
 | `RoleSelector.tsx` | Orchestrator plus the run's pack roles above the transcript; role views are read-only and the composer says to talk to the Orchestrator |
 | `CodeSessionView.tsx` | Header (status, Pause/Resume, two-step Delete, panel toggle), transcript, docked composer, resizable Sandbox panel |
 | `useCodeChat.ts` | `applyCodeEvent` pure reducer + `historyToCodeMessages`: one ordered source of truth for live, reconnect and restore; `watch` attaches to server-started turns (status poll every 2 s, history reload when the stream ends); `readOnly` for role views |
@@ -659,8 +686,8 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 | Cross-session services | Services stay inside each project container today; connecting sessions of different microservices is deferred |
 | Secret sidecar / proxy | Replaces the daemon-side push; containers still never see tokens |
 | P4b approval gates | Done: pack `gates:`, content-hash approvals, the owner-only decision route and the approval card |
-| P4c Delivery Dossier, Vibe→Factory escalation | The run record keeps items, handoffs with reports, refusals and per-role usage |
-| P4d acceptance drills | A rule type or review kind backed by a drill |
+| P4c Delivery Dossier, escalation | Done: `Run.Dossier` built at delivery, the Dossier card and PR body, "Take it from here (Factory)" from the conversation |
+| P4d acceptance proofs | Postponed: the proof method is to be decided (drills or another check); the Dossier is where the results would show |
 | P5 editing processes, packs per team or project, artifacts in another repository | `PackSource` (a store-backed source in front of the built-ins), the project `packId`, frozen per-run packs, roles' `model` and `tool_groups`, `<base>/<feature>/<file>` paths; a copied pack edits `gates:` (what needs approval, approver labels that P5 maps to people) |
 | Standalone shell | `web/src/code` mounted by a second Vite entry; it depends only on `/api/code/*` and `/api/studio/chat` |
 

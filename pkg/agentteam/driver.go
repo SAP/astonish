@@ -806,7 +806,9 @@ func (t *Team) doDeliver(ctx context.Context) {
 	if t.shuttingDown() {
 		return // delivery is re-run after recovery (it is idempotent)
 	}
-	_, _ = t.update(ctx, func(cur *process.Run) (bool, error) {
+	delivered := false
+	cur, err := t.update(ctx, func(cur *process.Run) (bool, error) {
+		delivered = false
 		if cur.Status != process.RunRunning || !cur.DeliverRequested {
 			return false, nil
 		}
@@ -815,8 +817,12 @@ func (t *Team) doDeliver(ctx context.Context) {
 			cur.Notices = append(cur.Notices, "Delivery failed: "+derr.Error())
 			return true, nil
 		}
-		return cur.MarkDelivered(url, time.Now()) == nil, nil
+		delivered = cur.MarkDelivered(url, time.Now()) == nil
+		return delivered, nil
 	})
+	if n, ok := t.Deliverer.(DeliveredNotifier); ok && delivered && err == nil && cur != nil {
+		n.Delivered(ctx, cur)
+	}
 }
 
 // orchestratorTurn runs one Orchestrator turn about everything new. It

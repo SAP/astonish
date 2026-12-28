@@ -1255,6 +1255,10 @@ export interface CodeProcessRun {
   workCleanups?: CodeProcessWorkCleanup[]
   /** Bot runs: the folder agents save into (outputs/<work>/). */
   artifactsDir?: string
+  /** Summary of the last delivery (kept when a follow-up reopens the run). */
+  dossier?: CodeProcessDossier
+  /** The run took over the session's conversation ("Take it from here"). */
+  fromConversation?: boolean
 }
 
 /** A deleted Bot work whose files are not removed yet. */
@@ -1281,12 +1285,43 @@ export interface CodeProcessWork {
   updatedAt: string
 }
 
+export type CodeProcessDossierOutcome = 'pull_request' | 'in_place'
+
+/** The Delivery Dossier: what a delivered run did, by whom, time and tokens. */
+export interface CodeProcessDossier {
+  delivery: number
+  request: string
+  track: string
+  pack: string
+  packVersion: string
+  packDigest: string
+  outcome: CodeProcessDossierOutcome
+  prUrl?: string
+  summary?: string
+  startedAt: string
+  deliveredAt: string
+  leadSeconds: number
+  usage: CodeProcessUsage
+  orchestrator: { turns: number; usage: CodeProcessUsage }
+  roles?: { role: string; name: string; turns: number; usage: CodeProcessUsage }[]
+  documents?: string[]
+  items?: { id: string; kind: string; kindLabel: string; title: string; owner?: string; ownerName?: string; loops?: number; summary?: string; verdict?: string }[]
+  itemsOmitted?: number
+  cancelled?: number
+  gates?: { id: string; kindLabel: string; status: CodeProcessGateStatus; decidedAt?: string; feedback?: string }[]
+  risk?: 'low' | 'medium' | 'high'
+  refusals?: number
+  recoveries?: number
+  interrupts?: number
+}
+
 export interface CodeProcessHistoryItem {
   id: string
   request: string
   status: CodeProcessRunStatus
   prUrl?: string
   finishedAt?: string
+  dossier?: CodeProcessDossier
 }
 
 export interface CodeProcessView {
@@ -1295,7 +1330,10 @@ export interface CodeProcessView {
 }
 
 export interface StartCodeProcessRequest {
-  request: string
+  /** Required unless fromConversation (then it defaults to the last user message). */
+  request?: string
+  /** Take over the session's conversation ("Take it from here (Factory)"). */
+  fromConversation?: boolean
   track?: CodeProcessTrack
   packId?: string
   scripted?: boolean

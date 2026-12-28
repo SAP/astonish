@@ -298,6 +298,47 @@ describe('ProcessPane', () => {
     expect(await screen.findByTestId('process-delivered')).toHaveTextContent('Delivered in the sandbox')
   })
 
+  it('shows the Delivery Dossier under a delivered run, and none for runs without one', async () => {
+    const dossier = { delivery: 1, request: 'Write a haiku', track: 'piece', pack: 'Writing desk', packVersion: '3', packDigest: 'd', outcome: 'in_place' as const,
+      startedAt: '2026-01-01T00:00:00Z', deliveredAt: '2026-01-01T00:10:00Z', leadSeconds: 600, usage, orchestrator: { turns: 2, usage },
+      items: [{ id: 'DRAFT-1', kind: 'DRAFT', kindLabel: 'Draft', title: 'Draft item', ownerName: 'Writer' }] }
+    getCodeProcess.mockResolvedValue(view(run({ status: 'delivered', standalone: true, dossier })))
+    const { unmount } = render(<ProcessPane {...props} />)
+    const card = await screen.findByTestId('dossier-card')
+    expect(card).toHaveTextContent('Delivered in the sandbox')
+    expect(card).toHaveTextContent('Draft item')
+    unmount()
+    getCodeProcess.mockResolvedValue(view(run({ status: 'delivered' })))
+    render(<ProcessPane {...props} />)
+    await screen.findByTestId('process-delivered')
+    expect(screen.queryByTestId('dossier-card')).toBeNull()
+  })
+
+  it('scrolls to the Dossier when the chat link asks for it', async () => {
+    const dossier = { delivery: 1, request: 'Write a haiku', track: 'piece', pack: 'Writing desk', packVersion: '3', packDigest: 'd', outcome: 'in_place' as const,
+      startedAt: '', deliveredAt: '', leadSeconds: 60, usage, orchestrator: { turns: 1, usage } }
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    getCodeProcess.mockResolvedValue(view(run({ status: 'delivered', standalone: true, dossier })))
+    const { rerender } = render(<ProcessPane {...props} />)
+    await screen.findByTestId('process-dossier')
+    expect(scroll).not.toHaveBeenCalled()
+    rerender(<ProcessPane {...props} dossierSignal={1} />)
+    await waitFor(() => expect(scroll).toHaveBeenCalled())
+  })
+
+  it('expands an earlier run\'s dossier', async () => {
+    const dossier = { delivery: 1, request: 'Older request', track: 'piece', pack: 'Writing desk', packVersion: '3', packDigest: 'd', outcome: 'in_place' as const,
+      startedAt: '2026-01-01T00:00:00Z', deliveredAt: '2026-01-01T00:10:00Z', leadSeconds: 600, usage, orchestrator: { turns: 1, usage },
+      items: [{ id: 'DRAFT-9', kind: 'DRAFT', kindLabel: 'Draft', title: 'Old draft' }] }
+    getCodeProcess.mockResolvedValue(view(null, [{ id: 'old', request: 'Older request', status: 'delivered', dossier }]))
+    render(<ProcessPane {...props} />)
+    await userEvent.click(await screen.findByRole('button', { name: /Earlier runs \(1\)/ }))
+    expect(screen.queryByTestId('dossier-card')).toBeNull()
+    await userEvent.click(screen.getByTestId('history-dossier-toggle'))
+    expect(screen.getByTestId('dossier-card')).toHaveTextContent('Old draft')
+  })
+
   it('lists earlier runs collapsed', async () => {
     getCodeProcess.mockResolvedValue(view(null, [{ id: 'old', request: 'Older request', status: 'delivered', finishedAt: '2026-01-01T00:00:00Z' }]))
     render(<ProcessPane {...props} />)

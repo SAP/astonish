@@ -408,6 +408,67 @@ describe('CodeSessionView', () => {
     getCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
   })
 
+  it('offers Take it from here (Factory) for a conversation without an open run', async () => {
+    startCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+    getCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+    chat.messages = [] as ChatMsg[]
+    const { unmount } = render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    await waitFor(() => expect(getCodeProcess).toHaveBeenCalled())
+    expect(screen.queryByTestId('escalate-open')).toBeNull()
+    unmount()
+    chat.messages = [{ type: 'user', content: 'Add dark mode' }, { type: 'agent', content: 'Done.' }] as ChatMsg[]
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    await userEvent.click(await screen.findByTestId('escalate-open'))
+    await userEvent.click(screen.getByTestId('escalate-start'))
+    await waitFor(() => expect(startCodeProcess).toHaveBeenCalledWith('s1', { fromConversation: true }))
+    await waitFor(() => expect(screen.getByTestId('sandbox').dataset.focus).toBe('process'))
+    chat.messages = []
+  })
+
+  it('hides Take it from here while a run is open', async () => {
+    const usage = { inputTokens: 0, outputTokens: 0, seconds: 0 }
+    getCodeProcess.mockReset().mockResolvedValue({
+      run: {
+        id: 'r', version: 2, status: 'running', waitingUser: false, request: 'x', track: 'feature', flags: [], feature: 'x', featureDir: 'docs/x',
+        pack: { id: 'p', name: 'P', version: '1', digest: 'd', rules: '', kinds: [], roles: [] },
+        roles: {}, items: [], handoffs: [], refusals: [], inbox: 0, orchTurns: 1, usage, delivered: false, standalone: true, startedAt: '', updatedAt: '',
+      },
+      history: [],
+    })
+    chat.messages = [{ type: 'user', content: 'Add dark mode' }] as ChatMsg[]
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    await screen.findByTestId('factory-run-pill')
+    expect(screen.queryByTestId('escalate-open')).toBeNull()
+    chat.messages = []
+    getCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+  })
+
+  it('keeps the Dossier out of the chat; the summary message links to it in the Process tab', async () => {
+    const usage = { inputTokens: 100, outputTokens: 20, seconds: 0 }
+    getCodeProcess.mockReset().mockResolvedValue({
+      run: {
+        id: 'r', version: 2, status: 'delivered', waitingUser: false, request: 'x', track: 'feature', flags: [], feature: 'x', featureDir: 'docs/x',
+        pack: { id: 'p', name: 'P', version: '1', digest: 'd', rules: '', kinds: [], roles: [] },
+        roles: {}, items: [], handoffs: [], refusals: [], inbox: 0, orchTurns: 1, usage, delivered: true, standalone: true, startedAt: '', updatedAt: '',
+        dossier: { delivery: 1, request: 'x', track: 'feature', pack: 'P', packVersion: '1', packDigest: 'd', outcome: 'in_place', startedAt: '', deliveredAt: '', leadSeconds: 120, usage, orchestrator: { turns: 1, usage } },
+      },
+      history: [],
+    })
+    chat.messages = [
+      { type: 'user', content: 'Add dark mode' },
+      { type: 'agent', content: '**Delivery Dossier** · Delivered in the sandbox\n\n| Lead time | Items done |\n|---|---|\n| 2 min | 3 |\n\n[Open the full Delivery Dossier](#dossier)' },
+    ] as ChatMsg[]
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const link = await screen.findByRole('link', { name: 'Open the full Delivery Dossier' })
+    expect(screen.queryByTestId('dossier-card')).toBeNull()
+    expect(screen.getByRole('table')).toHaveTextContent('2 min')
+    expect(screen.queryByTestId('escalate-open')).toBeNull()
+    await userEvent.click(link)
+    expect(screen.getByTestId('sandbox').dataset.focus).toBe('process')
+    chat.messages = []
+    getCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+  })
+
   it('has no role selector without a run', async () => {
     getCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
     render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)

@@ -57,7 +57,12 @@ export interface FileLinkOptions {
   download?: (path: string) => Promise<void>
   /** Absolute workspace path inside the container (default /root/workspace). */
   workspace?: string
+  /** Opens the full Delivery Dossier (the chat summary's `#dossier` link). */
+  onOpenDossier?: () => void
 }
+
+/** The chat summary's link to the full Delivery Dossier (process.DossierChatLink). */
+export const DOSSIER_LINK = '#dossier'
 
 function plainLabel(children: ReactNode): string | undefined {
   if (typeof children === 'string') return children
@@ -71,12 +76,17 @@ function plainLabel(children: ReactNode): string | undefined {
  * files, or any file when only download is set); inline code naming a file
  * opens it. Other links open in a new tab.
  */
-export function fileLinkComponents({ onOpenFile, download, workspace }: FileLinkOptions = {}): Partial<Components> {
-  if (!onOpenFile && !download) return markdownComponents
+export function fileLinkComponents({ onOpenFile, download, workspace, onOpenDossier }: FileLinkOptions = {}): Partial<Components> {
+  if (!onOpenFile && !download && !onOpenDossier) return markdownComponents
   const baseCode = markdownComponents.code
   return {
     ...markdownComponents,
     a({ href, children, node: _node, ...props }) {
+      if (href === DOSSIER_LINK) {
+        return onOpenDossier
+          ? <a href={DOSSIER_LINK} onClick={e => { e.preventDefault(); onOpenDossier() }} data-dossier-link {...props}>{children}</a>
+          : <span {...props}>{children}</span>
+      }
       const linked = linkedWorkspaceFile(href, workspace)
       const path = linked?.path
       if (linked && path && onOpenFile && !isBinaryFileName(path) && (linked.explicit || openablePath(path))) {

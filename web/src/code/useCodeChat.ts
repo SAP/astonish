@@ -50,6 +50,8 @@ export interface UseCodeChatOptions {
   watch?: boolean
   /** View only (role sessions): send and the turn actions do nothing. */
   readOnly?: boolean
+  /** Reloads the history when it changes (e.g. the delivery summary the server posts). */
+  reloadKey?: string
 }
 
 /** Status poll interval while watching for server-started turns. */
@@ -76,6 +78,7 @@ export default function useCodeChat(sessionId: string, onTurnDone?: () => void, 
     ready: opts?.ready,
     watch: opts?.watch,
     readOnly: opts?.readOnly,
+    reloadKey: opts?.reloadKey,
     onTurnDone,
     requestFlags: codeRequestFlags,
     hasPendingTurn,

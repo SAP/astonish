@@ -255,6 +255,20 @@ func TestCodeProcessScriptedSoftwareDevRun(t *testing.T) {
 	if strings.Count(strings.Join(f.messages["s1"], "\n"), "**Reports**") < 5 {
 		t.Fatalf("Orchestrator turns %v", f.messages["s1"])
 	}
+	// The delivery posts the Dossier summary into the main chat once, with
+	// a link to the full Dossier in the Process tab.
+	summaries := 0
+	for _, m := range f.messages["s1"] {
+		if strings.HasPrefix(m, "model: **Delivery Dossier**") {
+			summaries++
+			if !strings.Contains(m, "[pull request](https://example.test/pull/1)") || !strings.Contains(m, "]("+process.DossierChatLink+")") || !strings.Contains(m, "| Lead time |") {
+				t.Fatalf("summary %s", m)
+			}
+		}
+	}
+	if summaries != 1 || run.Dossier == nil {
+		t.Fatalf("dossier summaries %d dossier %v", summaries, run.Dossier != nil)
+	}
 }
 
 func TestCodeProcessFollowupReopensDeliveredRun(t *testing.T) {

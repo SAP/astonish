@@ -244,6 +244,11 @@ type CodeProcessRunView struct {
 	WorkCleanups []CodeProcessWorkCleanupView `json:"workCleanups,omitempty"`
 	// ArtifactsDir is the folder agents save into (Bots: outputs/<work>/).
 	ArtifactsDir string `json:"artifactsDir,omitempty"`
+	// Dossier summarizes the last delivery; FromConversation marks a run
+	// that took over the session's conversation (the transcript itself is
+	// never sent to the client).
+	Dossier          *process.Dossier `json:"dossier,omitempty"`
+	FromConversation bool             `json:"fromConversation,omitempty"`
 }
 
 // CodeProcessWorkView is one work of a Bot run.
@@ -287,11 +292,12 @@ func codeWorkViews(run *process.Run) []CodeProcessWorkView {
 }
 
 type CodeProcessHistoryItem struct {
-	ID         string     `json:"id"`
-	Request    string     `json:"request"`
-	Status     string     `json:"status"`
-	PRURL      string     `json:"prUrl,omitempty"`
-	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	ID         string           `json:"id"`
+	Request    string           `json:"request"`
+	Status     string           `json:"status"`
+	PRURL      string           `json:"prUrl,omitempty"`
+	FinishedAt *time.Time       `json:"finishedAt,omitempty"`
+	Dossier    *process.Dossier `json:"dossier,omitempty"`
 }
 
 type CodeProcessView struct {
@@ -351,6 +357,7 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 		Delivered: run.Delivered, Standalone: standalone, StartedAt: run.StartedAt, UpdatedAt: run.UpdatedAt, FinishedAt: run.FinishedAt,
 		RecoveredAt: run.RecoveredAt, Recoveries: run.Recoveries,
 		Gates: []CodeProcessGateView{}, PendingGates: len(run.PendingGates()), Risk: string(run.Risk),
+		Dossier: run.Dossier, FromConversation: run.FromConversation || run.Conversation != "",
 	}
 	for i := range run.Gates {
 		v.Gates = append(v.Gates, codeGateView(run, &run.Gates[i]))
@@ -438,6 +445,8 @@ func registerCodeProcessRoutes(router *mux.Router) {
 	if codeTestRoutesEnabled() {
 		// Test-only stand-in for the Orchestrator's process_interrupt tool.
 		router.HandleFunc("/api/code/sessions/{id}/process/_interrupt", CodeProcessTestInterruptHandler).Methods(http.MethodPost)
+		// Test-only: seed a chat message (escalation smoke stages).
+		router.HandleFunc("/api/code/sessions/{id}/_message", CodeTestSeedMessageHandler).Methods(http.MethodPost)
 	}
 }
 
@@ -694,6 +703,9 @@ type codeProcessStartRequest struct {
 	// Gates "off" ignores the pack's approval gates (test-only, scripted
 	// runs).
 	Gates string `json:"gates,omitempty"`
+	// FromConversation takes over the session's chat conversation ("Take
+	// it from here"); request is then optional.
+	FromConversation bool `json:"fromConversation,omitempty"`
 }
 
 // codeCheckGatesOption validates the test-only gates option: "off" is
@@ -735,7 +747,7 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Request = strings.TrimSpace(req.Request)
-	if req.Request == "" || len(req.Request) > codeProcessRequestMax {
+	if (req.Request == "" && !req.FromConversation) || len(req.Request) > codeProcessRequestMax {
 		respondError(w, http.StatusBadRequest, fmt.Sprintf("request is required (at most %d bytes)", codeProcessRequestMax))
 		return
 	}
@@ -760,6 +772,22 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 	if _, isRole := codeRoleMain(r, id); isRole {
 		respondError(w, http.StatusForbidden, errCodeRoleSessionForbidden)
 		return
+	}
+	conversation := ""
+	if req.FromConversation {
+		conv, last, ok, err := codeConversationTranscript(r, id)
+		switch {
+		case err != nil:
+			respondError(w, http.StatusInternalServerError, "load conversation: "+err.Error())
+			return
+		case !ok:
+			respondError(w, http.StatusBadRequest, "this session has no conversation to take over")
+			return
+		}
+		conversation = conv
+		if req.Request == "" {
+			req.Request = codeClipRunes(last, 2000)
+		}
 	}
 	project := codeBoundProject(r, id)
 	pack, err := codeResolvePack(r.Context(), req.PackID, project)
@@ -869,6 +897,7 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 	run := process.NewRun(pack, uuid.NewString(), req.Request, track, flags, feature, time.Now())
 	run.FeatureDir, run.Branch, run.Scripted, run.Script = featureDir, branch, scripted, script
 	run.GatesOff = req.Gates == "off"
+	run.Conversation, run.FromConversation = conversation, conversation != ""
 	run.OrchPending = true
 	// The owner lets a server continue the run after its pod died
 	// (code_process_recover.go).

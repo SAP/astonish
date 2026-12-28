@@ -65,6 +65,8 @@ export interface SandboxPanelProps {
   processSignal?: number
   /** Called with every view the Process tab loads. */
   onProcessView?: (view: CodeProcessView) => void
+  /** Bumped to scroll the Process tab to the Delivery Dossier. */
+  dossierSignal?: number
   /** Opens a role's session in the transcript (Process tab). */
   onOpenRole?: (roleId: string) => void
 }
@@ -72,7 +74,7 @@ export interface SandboxPanelProps {
 /** Tabs that render while the container is stopped (they read stored state). */
 const STOPPED_TABS: readonly SandboxTabId[] = [SandboxTab.Plan, SandboxTab.Process]
 
-export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus, browserSignal = 0, starting = false, projectId, onPinsChanged, process = null, processSignal = 0, onProcessView, onOpenRole }: SandboxPanelProps) {
+export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus, browserSignal = 0, starting = false, projectId, onPinsChanged, process = null, processSignal = 0, onProcessView, onOpenRole, dossierSignal = 0 }: SandboxPanelProps) {
   const initial = focus?.tab ?? SandboxTab.Preview
   const [tab, setTab] = useState<SandboxTabId>(initial)
   // Panes mount on first open and stay mounted (terminal keeps its shell).
@@ -106,7 +108,7 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
       case SandboxTab.Plan:
         return <CodePlanPane plan={plan} visible={visible} disabled={streaming} onApprove={onApprovePlan} />
       case SandboxTab.Process:
-        return <ProcessPane sessionId={sessionId} visible={visible} running={running} streaming={streaming} refreshSignal={processSignal} onView={onProcessView} onOpenRole={onOpenRole} onOpenFile={openFile} />
+        return <ProcessPane sessionId={sessionId} visible={visible} running={running} streaming={streaming} refreshSignal={processSignal} onView={onProcessView} onOpenRole={onOpenRole} onOpenFile={openFile} dossierSignal={dossierSignal} />
       case SandboxTab.Preview:
         return <PreviewPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
       case SandboxTab.Services:

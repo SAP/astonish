@@ -178,13 +178,27 @@ type Run struct {
 	// at or before it were already delivered.
 	DeliveredSeq int `json:"deliveredSeq,omitempty"`
 
-	Delivered        bool        `json:"delivered,omitempty"`
-	DeliverRequested bool        `json:"deliverRequested,omitempty"`
-	DeliverSummary   string      `json:"deliverSummary,omitempty"`
-	PRURL            string      `json:"prUrl,omitempty"`
-	LastRefusal      *RuleError  `json:"lastRefusal,omitempty"`
-	Refusals         []RuleError `json:"refusals,omitempty"`
-	Inbox            []string    `json:"inbox,omitempty"`
+	Delivered        bool   `json:"delivered,omitempty"`
+	DeliverRequested bool   `json:"deliverRequested,omitempty"`
+	DeliverSummary   string `json:"deliverSummary,omitempty"`
+	PRURL            string `json:"prUrl,omitempty"`
+	// Deliveries counts completed deliveries; Dossier summarizes the last
+	// one (built by MarkDelivered, kept when the run reopens).
+	Deliveries int      `json:"deliveries,omitempty"`
+	Dossier    *Dossier `json:"dossier,omitempty"`
+	// Conversation is the session's chat transcript a run took over
+	// ("Take it from here"); only the Orchestrator's first message reads it.
+	Conversation string `json:"conversation,omitempty"`
+	// FromConversation marks a run started from the conversation; it stays
+	// set after Conversation is dropped (when the first Orchestrator turn
+	// ends, its only reader).
+	FromConversation bool `json:"fromConversation,omitempty"`
+	// DossierPosted is the delivery whose chat summary was posted; a lost
+	// post is repeated by the next driver pass.
+	DossierPosted int         `json:"dossierPosted,omitempty"`
+	LastRefusal   *RuleError  `json:"lastRefusal,omitempty"`
+	Refusals      []RuleError `json:"refusals,omitempty"`
+	Inbox         []string    `json:"inbox,omitempty"`
 	// RoleProposals are roles the Orchestrator proposed for the team and
 	// the user's decision on each (Bots).
 	RoleProposals []RoleProposal `json:"roleProposals,omitempty"`
@@ -317,6 +331,10 @@ func (r *Run) normalize() {
 	if r.Approvals == nil {
 		r.Approvals = map[string]*Approval{}
 	}
+	// Runs delivered before deliveries were counted had one delivery.
+	if r.Delivered && r.Deliveries == 0 {
+		r.Deliveries = 1
+	}
 	r.backfillWorks()
 }
 
@@ -377,6 +395,9 @@ func (r *Run) EndOrchTurn() {
 		return
 	}
 	r.MarkSeen(r.OrchSeenPending)
+	// The conversation a run took over is read only by the first
+	// Orchestrator turn; once a turn ended it is not needed again.
+	r.Conversation = ""
 	r.Inbox = append([]string(nil), r.Inbox[min(r.OrchInboxN, len(r.Inbox)):]...)
 	r.Notices = append([]string(nil), r.Notices[min(r.OrchNoticesN, len(r.Notices)):]...)
 	r.dropOrchTurn()
@@ -638,10 +659,12 @@ func (r *Run) MarkDelivered(prURL string, now time.Time) error {
 	r.Delivered = true
 	r.DeliverRequested = false
 	r.DeliveredSeq = r.DoneSeq
+	r.Deliveries++
 	r.Status = RunDelivered
 	t := now
 	r.FinishedAt = &t
 	r.UpdatedAt = now
+	r.Dossier = BuildDossier(r, now)
 	return nil
 }
 

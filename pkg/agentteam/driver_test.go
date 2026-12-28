@@ -998,3 +998,44 @@ func TestDriverInterruptWriteFailureReleasesLease(t *testing.T) {
 		t.Fatalf("after recovery: %+v", h)
 	}
 }
+
+// noticeDeliverer is a deliverer with a DeliveredNotifier whose first post
+// fails (a lost notice).
+type noticeDeliverer struct {
+	fakeDeliverer
+	fail  atomic.Int32
+	posts atomic.Int32
+}
+
+func (d *noticeDeliverer) Delivered(_ context.Context, run *process.Run) error {
+	if run.Dossier == nil {
+		return errors.New("no dossier")
+	}
+	if d.fail.Add(-1) >= 0 {
+		return errors.New("post failed")
+	}
+	d.posts.Add(1)
+	return nil
+}
+
+func TestDeliveredNoticePostedOnceAndRetried(t *testing.T) {
+	s := &memStore{}
+	run := process.NewRun(twoRolePack(t), "r1", "write", "piece", nil, "f", time.Now())
+	run.DeliverRequested = true
+	s.put(t, run)
+	d := &noticeDeliverer{}
+	d.fail.Store(1)
+	team := newTeam(s, &fakeHost{store: s})
+	team.Deliverer = d
+	team.doDeliver(context.Background())
+	got := s.run(t)
+	if got.Status != process.RunDelivered || got.Dossier == nil || got.DossierPosted != 0 || d.posts.Load() != 0 {
+		t.Fatalf("after a failed post: status %s posted %d posts %d", got.Status, got.DossierPosted, d.posts.Load())
+	}
+	// The next pass (recovery, a later driver) posts the lost notice once.
+	team.postDelivered(context.Background(), got)
+	team.postDelivered(context.Background(), s.run(t))
+	if got := s.run(t); got.DossierPosted != 1 || d.posts.Load() != 1 {
+		t.Fatalf("posted %d posts %d", got.DossierPosted, d.posts.Load())
+	}
+}

@@ -146,31 +146,6 @@ export async function checkMcpDependencies(dependencies: McpDependency[]): Promi
   return response.json()
 }
 
-export async function getMcpStoreServer(storeId: string): Promise<Record<string, unknown>> {
-  const encodedId = encodeURIComponent(storeId).replace(/%2F/g, '/')
-  const response = await teamFetch(`${API_BASE}/mcp-store/${encodedId}`)
-  if (!response.ok) {
-    throw new Error(`Failed to fetch server details (${response.status})`)
-  }
-  return response.json()
-}
-
-export async function installMcpServer(storeId: string, env: Record<string, string> = {}): Promise<McpInstallResult> {
-  const encodedId = encodeURIComponent(storeId).replace(/%2F/g, '/')
-  const response = await teamFetch(`${API_BASE}/mcp-store/${encodedId}/install?scope=team`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ env }),
-  })
-  if (!response.ok) {
-    const errorText = await response.text()
-    throw new Error(errorText || `Failed to install MCP server (${response.status})`)
-  }
-  return response.json()
-}
-
 export async function installInlineMcpServer(
   serverName: string,
   config: Record<string, unknown>

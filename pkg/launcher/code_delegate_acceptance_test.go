@@ -109,7 +109,6 @@ func TestCodeDelegateCoreOnlyGraphAndCappedGrepAcceptance(t *testing.T) {
 	}
 	// Keep the factory's identity defaults: the Code turn must bind its owner.
 	mgr.Config.MaxRetries = 1
-	mgr.Config.TaskTimeout = 12 * time.Second
 	mgr.Config.InactivityTimeout = 10 * time.Second
 
 	var graphCalls atomic.Int32

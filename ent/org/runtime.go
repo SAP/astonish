@@ -12,6 +12,11 @@ import (
 	"github.com/SAP/astonish/ent/org/orgmcpserver"
 	"github.com/SAP/astonish/ent/org/orgmemory"
 	"github.com/SAP/astonish/ent/org/orgnetworkpolicy"
+	"github.com/SAP/astonish/ent/org/orgplugin"
+	"github.com/SAP/astonish/ent/org/orgpluginmarketplace"
+	"github.com/SAP/astonish/ent/org/orgpluginoauthclient"
+	"github.com/SAP/astonish/ent/org/orgpluginoverride"
+	"github.com/SAP/astonish/ent/org/orgpluginpackage"
 	"github.com/SAP/astonish/ent/org/orgskill"
 	"github.com/SAP/astonish/ent/org/orgskillfile"
 	"github.com/SAP/astonish/ent/org/orgslidetemplate"
@@ -195,6 +200,256 @@ func init() {
 	orgnetworkpolicyDescID := orgnetworkpolicyFields[0].Descriptor()
 	// orgnetworkpolicy.DefaultID holds the default value on creation for the id field.
 	orgnetworkpolicy.DefaultID = orgnetworkpolicyDescID.Default.(func() uuid.UUID)
+	orgpluginFields := schema.OrgPlugin{}.Fields()
+	_ = orgpluginFields
+	// orgpluginDescPluginKey is the schema descriptor for plugin_key field.
+	orgpluginDescPluginKey := orgpluginFields[1].Descriptor()
+	// orgplugin.PluginKeyValidator is a validator for the "plugin_key" field. It is called by the builders before save.
+	orgplugin.PluginKeyValidator = orgpluginDescPluginKey.Validators[0].(func(string) error)
+	// orgpluginDescMarketplace is the schema descriptor for marketplace field.
+	orgpluginDescMarketplace := orgpluginFields[2].Descriptor()
+	// orgplugin.MarketplaceValidator is a validator for the "marketplace" field. It is called by the builders before save.
+	orgplugin.MarketplaceValidator = orgpluginDescMarketplace.Validators[0].(func(string) error)
+	// orgpluginDescName is the schema descriptor for name field.
+	orgpluginDescName := orgpluginFields[3].Descriptor()
+	// orgplugin.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	orgplugin.NameValidator = orgpluginDescName.Validators[0].(func(string) error)
+	// orgpluginDescVersion is the schema descriptor for version field.
+	orgpluginDescVersion := orgpluginFields[4].Descriptor()
+	// orgplugin.DefaultVersion holds the default value on creation for the version field.
+	orgplugin.DefaultVersion = orgpluginDescVersion.Default.(string)
+	// orgpluginDescDigest is the schema descriptor for digest field.
+	orgpluginDescDigest := orgpluginFields[5].Descriptor()
+	// orgplugin.DefaultDigest holds the default value on creation for the digest field.
+	orgplugin.DefaultDigest = orgpluginDescDigest.Default.(string)
+	// orgpluginDescPendingDigest is the schema descriptor for pending_digest field.
+	orgpluginDescPendingDigest := orgpluginFields[6].Descriptor()
+	// orgplugin.DefaultPendingDigest holds the default value on creation for the pending_digest field.
+	orgplugin.DefaultPendingDigest = orgpluginDescPendingDigest.Default.(string)
+	// orgpluginDescPendingReason is the schema descriptor for pending_reason field.
+	orgpluginDescPendingReason := orgpluginFields[7].Descriptor()
+	// orgplugin.DefaultPendingReason holds the default value on creation for the pending_reason field.
+	orgplugin.DefaultPendingReason = orgpluginDescPendingReason.Default.(string)
+	// orgpluginDescExecFingerprint is the schema descriptor for exec_fingerprint field.
+	orgpluginDescExecFingerprint := orgpluginFields[8].Descriptor()
+	// orgplugin.DefaultExecFingerprint holds the default value on creation for the exec_fingerprint field.
+	orgplugin.DefaultExecFingerprint = orgpluginDescExecFingerprint.Default.(string)
+	// orgpluginDescPendingExecFingerprint is the schema descriptor for pending_exec_fingerprint field.
+	orgpluginDescPendingExecFingerprint := orgpluginFields[9].Descriptor()
+	// orgplugin.DefaultPendingExecFingerprint holds the default value on creation for the pending_exec_fingerprint field.
+	orgplugin.DefaultPendingExecFingerprint = orgpluginDescPendingExecFingerprint.Default.(string)
+	// orgpluginDescStatus is the schema descriptor for status field.
+	orgpluginDescStatus := orgpluginFields[10].Descriptor()
+	// orgplugin.DefaultStatus holds the default value on creation for the status field.
+	orgplugin.DefaultStatus = orgpluginDescStatus.Default.(string)
+	// orgpluginDescStatusError is the schema descriptor for status_error field.
+	orgpluginDescStatusError := orgpluginFields[11].Descriptor()
+	// orgplugin.DefaultStatusError holds the default value on creation for the status_error field.
+	orgplugin.DefaultStatusError = orgpluginDescStatusError.Default.(string)
+	// orgpluginDescAvailability is the schema descriptor for availability field.
+	orgpluginDescAvailability := orgpluginFields[12].Descriptor()
+	// orgplugin.DefaultAvailability holds the default value on creation for the availability field.
+	orgplugin.DefaultAvailability = orgpluginDescAvailability.Default.(string)
+	// orgpluginDescUpdatedBy is the schema descriptor for updated_by field.
+	orgpluginDescUpdatedBy := orgpluginFields[15].Descriptor()
+	// orgplugin.DefaultUpdatedBy holds the default value on creation for the updated_by field.
+	orgplugin.DefaultUpdatedBy = orgpluginDescUpdatedBy.Default.(string)
+	// orgpluginDescCreatedAt is the schema descriptor for created_at field.
+	orgpluginDescCreatedAt := orgpluginFields[16].Descriptor()
+	// orgplugin.DefaultCreatedAt holds the default value on creation for the created_at field.
+	orgplugin.DefaultCreatedAt = orgpluginDescCreatedAt.Default.(func() time.Time)
+	// orgpluginDescUpdatedAt is the schema descriptor for updated_at field.
+	orgpluginDescUpdatedAt := orgpluginFields[17].Descriptor()
+	// orgplugin.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	orgplugin.DefaultUpdatedAt = orgpluginDescUpdatedAt.Default.(func() time.Time)
+	// orgplugin.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	orgplugin.UpdateDefaultUpdatedAt = orgpluginDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// orgpluginDescID is the schema descriptor for id field.
+	orgpluginDescID := orgpluginFields[0].Descriptor()
+	// orgplugin.DefaultID holds the default value on creation for the id field.
+	orgplugin.DefaultID = orgpluginDescID.Default.(func() uuid.UUID)
+	orgpluginmarketplaceFields := schema.OrgPluginMarketplace{}.Fields()
+	_ = orgpluginmarketplaceFields
+	// orgpluginmarketplaceDescName is the schema descriptor for name field.
+	orgpluginmarketplaceDescName := orgpluginmarketplaceFields[1].Descriptor()
+	// orgpluginmarketplace.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	orgpluginmarketplace.NameValidator = func() func(string) error {
+		validators := orgpluginmarketplaceDescName.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(name string) error {
+			for _, fn := range fns {
+				if err := fn(name); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// orgpluginmarketplaceDescDisplayName is the schema descriptor for display_name field.
+	orgpluginmarketplaceDescDisplayName := orgpluginmarketplaceFields[2].Descriptor()
+	// orgpluginmarketplace.DefaultDisplayName holds the default value on creation for the display_name field.
+	orgpluginmarketplace.DefaultDisplayName = orgpluginmarketplaceDescDisplayName.Default.(string)
+	// orgpluginmarketplaceDescRepo is the schema descriptor for repo field.
+	orgpluginmarketplaceDescRepo := orgpluginmarketplaceFields[3].Descriptor()
+	// orgpluginmarketplace.RepoValidator is a validator for the "repo" field. It is called by the builders before save.
+	orgpluginmarketplace.RepoValidator = orgpluginmarketplaceDescRepo.Validators[0].(func(string) error)
+	// orgpluginmarketplaceDescRef is the schema descriptor for ref field.
+	orgpluginmarketplaceDescRef := orgpluginmarketplaceFields[4].Descriptor()
+	// orgpluginmarketplace.DefaultRef holds the default value on creation for the ref field.
+	orgpluginmarketplace.DefaultRef = orgpluginmarketplaceDescRef.Default.(string)
+	// orgpluginmarketplaceDescContentRef is the schema descriptor for content_ref field.
+	orgpluginmarketplaceDescContentRef := orgpluginmarketplaceFields[5].Descriptor()
+	// orgpluginmarketplace.DefaultContentRef holds the default value on creation for the content_ref field.
+	orgpluginmarketplace.DefaultContentRef = orgpluginmarketplaceDescContentRef.Default.(string)
+	// orgpluginmarketplaceDescPath is the schema descriptor for path field.
+	orgpluginmarketplaceDescPath := orgpluginmarketplaceFields[6].Descriptor()
+	// orgpluginmarketplace.DefaultPath holds the default value on creation for the path field.
+	orgpluginmarketplace.DefaultPath = orgpluginmarketplaceDescPath.Default.(string)
+	// orgpluginmarketplaceDescBuiltin is the schema descriptor for builtin field.
+	orgpluginmarketplaceDescBuiltin := orgpluginmarketplaceFields[7].Descriptor()
+	// orgpluginmarketplace.DefaultBuiltin holds the default value on creation for the builtin field.
+	orgpluginmarketplace.DefaultBuiltin = orgpluginmarketplaceDescBuiltin.Default.(bool)
+	// orgpluginmarketplaceDescEnabled is the schema descriptor for enabled field.
+	orgpluginmarketplaceDescEnabled := orgpluginmarketplaceFields[8].Descriptor()
+	// orgpluginmarketplace.DefaultEnabled holds the default value on creation for the enabled field.
+	orgpluginmarketplace.DefaultEnabled = orgpluginmarketplaceDescEnabled.Default.(bool)
+	// orgpluginmarketplaceDescFormat is the schema descriptor for format field.
+	orgpluginmarketplaceDescFormat := orgpluginmarketplaceFields[9].Descriptor()
+	// orgpluginmarketplace.DefaultFormat holds the default value on creation for the format field.
+	orgpluginmarketplace.DefaultFormat = orgpluginmarketplaceDescFormat.Default.(string)
+	// orgpluginmarketplaceDescResolvedSha is the schema descriptor for resolved_sha field.
+	orgpluginmarketplaceDescResolvedSha := orgpluginmarketplaceFields[10].Descriptor()
+	// orgpluginmarketplace.DefaultResolvedSha holds the default value on creation for the resolved_sha field.
+	orgpluginmarketplace.DefaultResolvedSha = orgpluginmarketplaceDescResolvedSha.Default.(string)
+	// orgpluginmarketplaceDescLastError is the schema descriptor for last_error field.
+	orgpluginmarketplaceDescLastError := orgpluginmarketplaceFields[12].Descriptor()
+	// orgpluginmarketplace.DefaultLastError holds the default value on creation for the last_error field.
+	orgpluginmarketplace.DefaultLastError = orgpluginmarketplaceDescLastError.Default.(string)
+	// orgpluginmarketplaceDescPluginCount is the schema descriptor for plugin_count field.
+	orgpluginmarketplaceDescPluginCount := orgpluginmarketplaceFields[13].Descriptor()
+	// orgpluginmarketplace.DefaultPluginCount holds the default value on creation for the plugin_count field.
+	orgpluginmarketplace.DefaultPluginCount = orgpluginmarketplaceDescPluginCount.Default.(int)
+	// orgpluginmarketplaceDescCreatedBy is the schema descriptor for created_by field.
+	orgpluginmarketplaceDescCreatedBy := orgpluginmarketplaceFields[14].Descriptor()
+	// orgpluginmarketplace.DefaultCreatedBy holds the default value on creation for the created_by field.
+	orgpluginmarketplace.DefaultCreatedBy = orgpluginmarketplaceDescCreatedBy.Default.(string)
+	// orgpluginmarketplaceDescCreatedAt is the schema descriptor for created_at field.
+	orgpluginmarketplaceDescCreatedAt := orgpluginmarketplaceFields[15].Descriptor()
+	// orgpluginmarketplace.DefaultCreatedAt holds the default value on creation for the created_at field.
+	orgpluginmarketplace.DefaultCreatedAt = orgpluginmarketplaceDescCreatedAt.Default.(func() time.Time)
+	// orgpluginmarketplaceDescUpdatedAt is the schema descriptor for updated_at field.
+	orgpluginmarketplaceDescUpdatedAt := orgpluginmarketplaceFields[16].Descriptor()
+	// orgpluginmarketplace.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	orgpluginmarketplace.DefaultUpdatedAt = orgpluginmarketplaceDescUpdatedAt.Default.(func() time.Time)
+	// orgpluginmarketplace.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	orgpluginmarketplace.UpdateDefaultUpdatedAt = orgpluginmarketplaceDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// orgpluginmarketplaceDescID is the schema descriptor for id field.
+	orgpluginmarketplaceDescID := orgpluginmarketplaceFields[0].Descriptor()
+	// orgpluginmarketplace.DefaultID holds the default value on creation for the id field.
+	orgpluginmarketplace.DefaultID = orgpluginmarketplaceDescID.Default.(func() uuid.UUID)
+	orgpluginoauthclientFields := schema.OrgPluginOAuthClient{}.Fields()
+	_ = orgpluginoauthclientFields
+	// orgpluginoauthclientDescPluginKey is the schema descriptor for plugin_key field.
+	orgpluginoauthclientDescPluginKey := orgpluginoauthclientFields[1].Descriptor()
+	// orgpluginoauthclient.PluginKeyValidator is a validator for the "plugin_key" field. It is called by the builders before save.
+	orgpluginoauthclient.PluginKeyValidator = orgpluginoauthclientDescPluginKey.Validators[0].(func(string) error)
+	// orgpluginoauthclientDescServerName is the schema descriptor for server_name field.
+	orgpluginoauthclientDescServerName := orgpluginoauthclientFields[2].Descriptor()
+	// orgpluginoauthclient.ServerNameValidator is a validator for the "server_name" field. It is called by the builders before save.
+	orgpluginoauthclient.ServerNameValidator = orgpluginoauthclientDescServerName.Validators[0].(func(string) error)
+	// orgpluginoauthclientDescMode is the schema descriptor for mode field.
+	orgpluginoauthclientDescMode := orgpluginoauthclientFields[3].Descriptor()
+	// orgpluginoauthclient.DefaultMode holds the default value on creation for the mode field.
+	orgpluginoauthclient.DefaultMode = orgpluginoauthclientDescMode.Default.(string)
+	// orgpluginoauthclientDescClientID is the schema descriptor for client_id field.
+	orgpluginoauthclientDescClientID := orgpluginoauthclientFields[4].Descriptor()
+	// orgpluginoauthclient.DefaultClientID holds the default value on creation for the client_id field.
+	orgpluginoauthclient.DefaultClientID = orgpluginoauthclientDescClientID.Default.(string)
+	// orgpluginoauthclientDescAuthorizeURL is the schema descriptor for authorize_url field.
+	orgpluginoauthclientDescAuthorizeURL := orgpluginoauthclientFields[6].Descriptor()
+	// orgpluginoauthclient.DefaultAuthorizeURL holds the default value on creation for the authorize_url field.
+	orgpluginoauthclient.DefaultAuthorizeURL = orgpluginoauthclientDescAuthorizeURL.Default.(string)
+	// orgpluginoauthclientDescTokenURL is the schema descriptor for token_url field.
+	orgpluginoauthclientDescTokenURL := orgpluginoauthclientFields[7].Descriptor()
+	// orgpluginoauthclient.DefaultTokenURL holds the default value on creation for the token_url field.
+	orgpluginoauthclient.DefaultTokenURL = orgpluginoauthclientDescTokenURL.Default.(string)
+	// orgpluginoauthclientDescRegisteredRedirectURI is the schema descriptor for registered_redirect_uri field.
+	orgpluginoauthclientDescRegisteredRedirectURI := orgpluginoauthclientFields[8].Descriptor()
+	// orgpluginoauthclient.DefaultRegisteredRedirectURI holds the default value on creation for the registered_redirect_uri field.
+	orgpluginoauthclient.DefaultRegisteredRedirectURI = orgpluginoauthclientDescRegisteredRedirectURI.Default.(string)
+	// orgpluginoauthclientDescUpdatedBy is the schema descriptor for updated_by field.
+	orgpluginoauthclientDescUpdatedBy := orgpluginoauthclientFields[10].Descriptor()
+	// orgpluginoauthclient.DefaultUpdatedBy holds the default value on creation for the updated_by field.
+	orgpluginoauthclient.DefaultUpdatedBy = orgpluginoauthclientDescUpdatedBy.Default.(string)
+	// orgpluginoauthclientDescCreatedAt is the schema descriptor for created_at field.
+	orgpluginoauthclientDescCreatedAt := orgpluginoauthclientFields[11].Descriptor()
+	// orgpluginoauthclient.DefaultCreatedAt holds the default value on creation for the created_at field.
+	orgpluginoauthclient.DefaultCreatedAt = orgpluginoauthclientDescCreatedAt.Default.(func() time.Time)
+	// orgpluginoauthclientDescUpdatedAt is the schema descriptor for updated_at field.
+	orgpluginoauthclientDescUpdatedAt := orgpluginoauthclientFields[12].Descriptor()
+	// orgpluginoauthclient.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	orgpluginoauthclient.DefaultUpdatedAt = orgpluginoauthclientDescUpdatedAt.Default.(func() time.Time)
+	// orgpluginoauthclient.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	orgpluginoauthclient.UpdateDefaultUpdatedAt = orgpluginoauthclientDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// orgpluginoauthclientDescID is the schema descriptor for id field.
+	orgpluginoauthclientDescID := orgpluginoauthclientFields[0].Descriptor()
+	// orgpluginoauthclient.DefaultID holds the default value on creation for the id field.
+	orgpluginoauthclient.DefaultID = orgpluginoauthclientDescID.Default.(func() uuid.UUID)
+	orgpluginoverrideFields := schema.OrgPluginOverride{}.Fields()
+	_ = orgpluginoverrideFields
+	// orgpluginoverrideDescPluginKey is the schema descriptor for plugin_key field.
+	orgpluginoverrideDescPluginKey := orgpluginoverrideFields[1].Descriptor()
+	// orgpluginoverride.PluginKeyValidator is a validator for the "plugin_key" field. It is called by the builders before save.
+	orgpluginoverride.PluginKeyValidator = orgpluginoverrideDescPluginKey.Validators[0].(func(string) error)
+	// orgpluginoverrideDescHidden is the schema descriptor for hidden field.
+	orgpluginoverrideDescHidden := orgpluginoverrideFields[2].Descriptor()
+	// orgpluginoverride.DefaultHidden holds the default value on creation for the hidden field.
+	orgpluginoverride.DefaultHidden = orgpluginoverrideDescHidden.Default.(bool)
+	// orgpluginoverrideDescUpdatedBy is the schema descriptor for updated_by field.
+	orgpluginoverrideDescUpdatedBy := orgpluginoverrideFields[3].Descriptor()
+	// orgpluginoverride.DefaultUpdatedBy holds the default value on creation for the updated_by field.
+	orgpluginoverride.DefaultUpdatedBy = orgpluginoverrideDescUpdatedBy.Default.(string)
+	// orgpluginoverrideDescCreatedAt is the schema descriptor for created_at field.
+	orgpluginoverrideDescCreatedAt := orgpluginoverrideFields[4].Descriptor()
+	// orgpluginoverride.DefaultCreatedAt holds the default value on creation for the created_at field.
+	orgpluginoverride.DefaultCreatedAt = orgpluginoverrideDescCreatedAt.Default.(func() time.Time)
+	// orgpluginoverrideDescUpdatedAt is the schema descriptor for updated_at field.
+	orgpluginoverrideDescUpdatedAt := orgpluginoverrideFields[5].Descriptor()
+	// orgpluginoverride.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	orgpluginoverride.DefaultUpdatedAt = orgpluginoverrideDescUpdatedAt.Default.(func() time.Time)
+	// orgpluginoverride.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	orgpluginoverride.UpdateDefaultUpdatedAt = orgpluginoverrideDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// orgpluginoverrideDescID is the schema descriptor for id field.
+	orgpluginoverrideDescID := orgpluginoverrideFields[0].Descriptor()
+	// orgpluginoverride.DefaultID holds the default value on creation for the id field.
+	orgpluginoverride.DefaultID = orgpluginoverrideDescID.Default.(func() uuid.UUID)
+	orgpluginpackageFields := schema.OrgPluginPackage{}.Fields()
+	_ = orgpluginpackageFields
+	// orgpluginpackageDescDigest is the schema descriptor for digest field.
+	orgpluginpackageDescDigest := orgpluginpackageFields[1].Descriptor()
+	// orgpluginpackage.DigestValidator is a validator for the "digest" field. It is called by the builders before save.
+	orgpluginpackage.DigestValidator = orgpluginpackageDescDigest.Validators[0].(func(string) error)
+	// orgpluginpackageDescSize is the schema descriptor for size field.
+	orgpluginpackageDescSize := orgpluginpackageFields[2].Descriptor()
+	// orgpluginpackage.DefaultSize holds the default value on creation for the size field.
+	orgpluginpackage.DefaultSize = orgpluginpackageDescSize.Default.(int)
+	// orgpluginpackageDescCreatedAt is the schema descriptor for created_at field.
+	orgpluginpackageDescCreatedAt := orgpluginpackageFields[4].Descriptor()
+	// orgpluginpackage.DefaultCreatedAt holds the default value on creation for the created_at field.
+	orgpluginpackage.DefaultCreatedAt = orgpluginpackageDescCreatedAt.Default.(func() time.Time)
+	// orgpluginpackageDescUpdatedAt is the schema descriptor for updated_at field.
+	orgpluginpackageDescUpdatedAt := orgpluginpackageFields[5].Descriptor()
+	// orgpluginpackage.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	orgpluginpackage.DefaultUpdatedAt = orgpluginpackageDescUpdatedAt.Default.(func() time.Time)
+	// orgpluginpackage.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	orgpluginpackage.UpdateDefaultUpdatedAt = orgpluginpackageDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// orgpluginpackageDescID is the schema descriptor for id field.
+	orgpluginpackageDescID := orgpluginpackageFields[0].Descriptor()
+	// orgpluginpackage.DefaultID holds the default value on creation for the id field.
+	orgpluginpackage.DefaultID = orgpluginpackageDescID.Default.(func() uuid.UUID)
 	orgskillFields := schema.OrgSkill{}.Fields()
 	_ = orgskillFields
 	// orgskillDescName is the schema descriptor for name field.

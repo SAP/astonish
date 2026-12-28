@@ -287,8 +287,8 @@ export default function SandboxBaseTab() {
             <button
               onClick={handleSaveImage}
               disabled={savingImage || imageInput === (openshell.sandbox_image || '')}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium text-white transition-opacity"
-              style={{ background: 'var(--brand)', opacity: (savingImage || imageInput === (openshell.sandbox_image || '')) ? 0.5 : 1 }}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-opacity"
+              style={{ background: 'var(--brand)', color: 'var(--brand-foreground)', opacity: (savingImage || imageInput === (openshell.sandbox_image || '')) ? 0.5 : 1 }}
             >
               {savingImage ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
               {savingImage ? 'Saving...' : 'Save Image'}
@@ -423,8 +423,8 @@ export default function SandboxBaseTab() {
                 })
               }}
               disabled={building || !dockerfileBody.trim()}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium text-white transition-opacity"
-              style={{ background: 'var(--brand)', opacity: (building || !dockerfileBody.trim()) ? 0.5 : 1 }}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-opacity"
+              style={{ background: 'var(--brand)', color: 'var(--brand-foreground)', opacity: (building || !dockerfileBody.trim()) ? 0.5 : 1 }}
             >
               {building ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
               {building ? 'Building...' : 'Build Image'}
@@ -655,8 +655,8 @@ export default function SandboxBaseTab() {
           <button
             onClick={handleBuild}
             disabled={building}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium text-white transition-opacity"
-            style={{ background: 'var(--brand)', opacity: building ? 0.5 : 1 }}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-opacity"
+            style={{ background: 'var(--brand)', color: 'var(--brand-foreground)', opacity: building ? 0.5 : 1 }}
           >
             {building ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
             {building ? 'Building...' : (summary?.legacy_config ? 'Rebuild Base Layer' : 'Build Base Layer')}

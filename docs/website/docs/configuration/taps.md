@@ -1,6 +1,6 @@
 # Taps & Flow Store
 
-Taps are git-based extension repositories that distribute community flows, skills, and MCP server configurations for Astonish.
+Taps are git-based extension repositories that distribute community flows for Astonish. Packaged MCP servers and skills come from [Agent Plugins](./mcp-servers.md); the `mcps:` section of a tap manifest is ignored with a warning.
 
 ## What Are Taps?
 

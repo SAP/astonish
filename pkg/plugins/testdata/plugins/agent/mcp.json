@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+  "mcpServers": {
+    "local": {"type": "stdio", "command": "./bin/server", "args": ["--root", "${PLUGIN_ROOT}"], "env": {"DATA": "${PLUGIN_DATA}"}},
+    "remote": {"type": "streamable-http", "url": "https://mcp.acme.test/mcp"},
+    "events": {"type": "sse", "url": "http://localhost:8080/sse", "headers": {"X-Key": "v"}},
+    "insecure": {"type": "sse", "url": "http://acme.test/sse"},
+    "untyped": {"command": "node"},
+    "spaced": {"type": "stdio", "command": "node server.js"}
+  }
+}

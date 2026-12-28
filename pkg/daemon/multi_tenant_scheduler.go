@@ -393,7 +393,47 @@ func (mts *MultiTenantScheduler) buildPersonalExecContext(
 	if mts.executor.ChatAgent != nil && mts.executor.ChatAgent.PlatformReflector != nil {
 		execCtx = store.WithMemorySaveOrMerge(execCtx, mts.executor.ChatAgent.PlatformReflector.MemorySaveOrMergeFunc())
 	}
+	execCtx = withPersonalPluginServices(execCtx, mts.backend, orgStore, personalStore)
 	return execCtx
+}
+
+// withPersonalPluginServices exposes the plugin stores of a single-user
+// runtime through the Services in ctx. An existing Services value is copied,
+// never mutated. Team-owned runtimes must not call this: enablement is per
+// user, so team executions get no plugins.
+func withPersonalPluginServices(
+	ctx context.Context,
+	backend any,
+	orgStore store.OrgDataStore,
+	personalStore store.PersonalDataStore,
+) context.Context {
+	var svc store.Services
+	if existing := store.FromContext(ctx); existing != nil {
+		svc = *existing
+	}
+	applyPersonalPluginServices(&svc, backend, orgStore, personalStore)
+	return store.WithServices(ctx, &svc)
+}
+
+// applyPersonalPluginServices sets the plugin fields of svc from the
+// optional provider interfaces of the backend, org store and personal store.
+func applyPersonalPluginServices(
+	svc *store.Services,
+	backend any,
+	orgStore store.OrgDataStore,
+	personalStore store.PersonalDataStore,
+) {
+	svc.PlatformPlugins = store.PlatformPluginsFrom(backend)
+	svc.PlatformPluginOAuthClients = store.PlatformPluginOAuthClientsFrom(backend)
+	svc.OrgPlugins, svc.OrgPluginOverrides, svc.OrgPluginOAuthClients = nil, nil, nil
+	if orgStore != nil {
+		svc.OrgPlugins, svc.OrgPluginOverrides = store.OrgPluginStoresFrom(orgStore)
+		svc.OrgPluginOAuthClients = store.OrgPluginOAuthClientsFrom(orgStore)
+	}
+	svc.PluginEnablements = nil
+	if personalStore != nil {
+		svc.PluginEnablements = store.PluginEnablementsFrom(personalStore)
+	}
 }
 
 func (mts *MultiTenantScheduler) withNetworkPolicyStores(

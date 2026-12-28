@@ -114,6 +114,7 @@ type DelegationTaskState struct {
 	Error          string    // failure/retry reason
 	Attempt        int       // 1-based attempt
 	NoActivity     bool      // inactivity watchdog warning
+	RunningTool    string    // tool call in flight from the liveness heartbeat ("shell_command (running 3m10s)")
 	// Activity log: tool calls and text output from this sub-task.
 	Activity []DelegationActivity
 }
@@ -665,6 +666,9 @@ func (t *Transcript) applyDelegation(ev Event) {
 				task.Attempt = ev.DelegationAttempt
 			}
 			task.NoActivity = ev.DelegationNoActivity
+			if ev.DelegationType == "task_state" {
+				task.RunningTool = ev.DelegationToolName
+			}
 		})
 	case "task_complete":
 		t.updateDelegationTask(ev, func(task *DelegationTaskState) {

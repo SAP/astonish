@@ -19,6 +19,11 @@ import (
 	"github.com/SAP/astonish/ent/org/orgmcpserver"
 	"github.com/SAP/astonish/ent/org/orgmemory"
 	"github.com/SAP/astonish/ent/org/orgnetworkpolicy"
+	"github.com/SAP/astonish/ent/org/orgplugin"
+	"github.com/SAP/astonish/ent/org/orgpluginmarketplace"
+	"github.com/SAP/astonish/ent/org/orgpluginoauthclient"
+	"github.com/SAP/astonish/ent/org/orgpluginoverride"
+	"github.com/SAP/astonish/ent/org/orgpluginpackage"
 	"github.com/SAP/astonish/ent/org/orgskill"
 	"github.com/SAP/astonish/ent/org/orgskillfile"
 	"github.com/SAP/astonish/ent/org/orgslidetemplate"
@@ -84,18 +89,23 @@ var (
 func checkColumn(t, c string) error {
 	initCheck.Do(func() {
 		columnCheck = sql.NewColumnCheck(map[string]func(string) bool{
-			orga2aagent.Table:      orga2aagent.ValidColumn,
-			orgapp.Table:           orgapp.ValidColumn,
-			orgauditlog.Table:      orgauditlog.ValidColumn,
-			orgencryptionkey.Table: orgencryptionkey.ValidColumn,
-			orgmcpserver.Table:     orgmcpserver.ValidColumn,
-			orgmemory.Table:        orgmemory.ValidColumn,
-			orgnetworkpolicy.Table: orgnetworkpolicy.ValidColumn,
-			orgskill.Table:         orgskill.ValidColumn,
-			orgskillfile.Table:     orgskillfile.ValidColumn,
-			orgslidetemplate.Table: orgslidetemplate.ValidColumn,
-			team.Table:             team.ValidColumn,
-			teammembership.Table:   teammembership.ValidColumn,
+			orga2aagent.Table:          orga2aagent.ValidColumn,
+			orgapp.Table:               orgapp.ValidColumn,
+			orgauditlog.Table:          orgauditlog.ValidColumn,
+			orgencryptionkey.Table:     orgencryptionkey.ValidColumn,
+			orgmcpserver.Table:         orgmcpserver.ValidColumn,
+			orgmemory.Table:            orgmemory.ValidColumn,
+			orgnetworkpolicy.Table:     orgnetworkpolicy.ValidColumn,
+			orgplugin.Table:            orgplugin.ValidColumn,
+			orgpluginmarketplace.Table: orgpluginmarketplace.ValidColumn,
+			orgpluginoauthclient.Table: orgpluginoauthclient.ValidColumn,
+			orgpluginoverride.Table:    orgpluginoverride.ValidColumn,
+			orgpluginpackage.Table:     orgpluginpackage.ValidColumn,
+			orgskill.Table:             orgskill.ValidColumn,
+			orgskillfile.Table:         orgskillfile.ValidColumn,
+			orgslidetemplate.Table:     orgslidetemplate.ValidColumn,
+			team.Table:                 team.ValidColumn,
+			teammembership.Table:       teammembership.ValidColumn,
 		})
 	})
 	return columnCheck(t, c)

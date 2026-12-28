@@ -27,7 +27,7 @@ func ServerConfigLogAttrs(serverName string, cfg config.MCPServerConfig) []any {
 	}
 
 	switch transport {
-	case "sse", "streamable-http":
+	case "sse", "streamable-http", "streamableHTTP":
 		attrs = append(attrs, safeURLAttrs(cfg.URL)...)
 	default:
 		attrs = append(attrs,

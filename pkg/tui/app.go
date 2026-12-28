@@ -5009,6 +5009,8 @@ func delegationTaskStatusLine(task events.DelegationTaskState, maxWidth int) str
 		if task.Error != "" {
 			line += ": " + task.Error
 		}
+	case task.RunningTool != "" && task.Status != "complete" && task.Status != "failed":
+		line = "→ " + task.RunningTool
 	case task.Status == "queued":
 		line = "queued — waiting for a worker slot"
 	case task.Status == "waiting_on_model":

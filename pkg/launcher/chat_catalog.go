@@ -26,6 +26,9 @@ import (
 	"google.golang.org/adk/tool"
 )
 
+// warnSubAgentConfigOnce logs deprecated sub-agent settings once per process.
+var warnSubAgentConfigOnce sync.Once
+
 // ChatCatalogResources contains executables or explicitly supplied scoped resources.
 // Prepared is used by the ordinary factory after its existing host initialization.
 // Scoped callers leave Prepared false and must supply a sandbox pool. Browser and
@@ -319,9 +322,14 @@ func buildChatBaseWithTools(cfg *ChatFactoryConfig, coreTools []tool.Tool) (*Cha
 	var subAgentMgr *agent.SubAgentManager
 	if cfg.AppConfig.SubAgents.IsSubAgentsEnabled() {
 		subAgentCfg := agent.SubAgentConfig{
-			MaxDepth:      cfg.AppConfig.SubAgents.MaxDepth,
-			MaxConcurrent: cfg.AppConfig.SubAgents.MaxConcurrent,
-			TaskTimeout:   cfg.AppConfig.SubAgents.TaskTimeout(),
+			MaxDepth:              cfg.AppConfig.SubAgents.MaxDepth,
+			MaxConcurrent:         cfg.AppConfig.SubAgents.MaxConcurrent,
+			ProgressCheckInterval: cfg.AppConfig.SubAgents.ProgressCheckInterval(),
+			MaxTaskDuration:       cfg.AppConfig.SubAgents.MaxTaskDuration(),
+			ToolTimeout:           cfg.AppConfig.SubAgents.ToolTimeout(),
+		}
+		for _, w := range cfg.AppConfig.SubAgents.DeprecationWarnings() {
+			warnSubAgentConfigOnce.Do(func() { slog.Warn(w) })
 		}
 		subAgentMgr = agent.NewSubAgentManager(subAgentCfg)
 		delegateTool, delegateErr := tools.NewDelegateTasksToolForManager(subAgentMgr)

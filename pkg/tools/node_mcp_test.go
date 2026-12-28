@@ -82,3 +82,42 @@ func TestNodeMCPProxyPreserved(t *testing.T) {
 		t.Fatal("node bypassed denying proxy")
 	}
 }
+
+// TestNodeMCPCallSendsEmptyObjectForNoArguments reproduces Cloudflare's
+// whoami failing with "expected record, received null": a tool called with no
+// arguments must receive {} rather than null.
+func TestNodeMCPCallSendsEmptyObjectForNoArguments(t *testing.T) {
+	SetAllowPrivateNetworks(true)
+	defer SetAllowPrivateNetworks(false)
+	var gotArgs atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"t","version":"1"}}}`, req.ID)
+		case "tools/call":
+			var p struct {
+				Arguments json.RawMessage `json:"arguments"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			gotArgs.Store(string(p.Arguments))
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}`, req.ID)
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer srv.Close()
+	ctx := store.WithCredentialStore(context.Background(), sessioncreds.NewStore(nil))
+	if _, err := nodeMCP(ctx, astonishmcp.NodeRequest{Action: astonishmcp.NodeCall, Tool: "whoami", Config: config.MCPServerConfig{Transport: "streamableHTTP", URL: srv.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := gotArgs.Load().(string); got != "{}" {
+		t.Fatalf("arguments = %q, want {}", got)
+	}
+}

@@ -94,13 +94,23 @@ func SkillLookup(allSkills []skills.Skill, modes ...SkillLookupMode) func(ctx to
 
 		if mode == SkillLookupModePlatform && ctx != nil {
 			if ss := store.SkillStoresFromContext(ctx); ss != nil {
-				for _, skillStore := range []store.SkillStore{ss.Team, ss.Org, ss.Platform} {
+				for _, skillStore := range []store.SkillStore{ss.Team, ss.Org, ss.Platform, ss.Plugin} {
 					if skillStore == nil {
 						continue
 					}
 					if skill, err := skillStore.Get(ctx, name); err == nil && skill != nil {
 						return handlePlatformSkillLookup(ctx, skillStore, skill, args), nil
 					}
+				}
+			}
+		}
+
+		// Plugin skills (the requesting user's enabled Agent Plugins) are
+		// bound per request; outside platform mode they are the only DB tier.
+		if mode != SkillLookupModePlatform && ctx != nil {
+			if ss := store.SkillStoresFromContext(ctx); ss != nil && ss.Plugin != nil {
+				if skill, err := ss.Plugin.Get(ctx, name); err == nil && skill != nil {
+					return handlePlatformSkillLookup(ctx, ss.Plugin, skill, args), nil
 				}
 			}
 		}
@@ -305,9 +315,13 @@ func collectAllSkillNames(staticIndex map[string]*skills.Skill, ctx tool.Context
 	for _, skill := range staticIndex {
 		nameSet[skill.Name] = struct{}{}
 	}
-	if mode == SkillLookupModePlatform && ctx != nil {
+	if ctx != nil {
 		if ss := store.SkillStoresFromContext(ctx); ss != nil {
-			for _, skillStore := range []store.SkillStore{ss.Platform, ss.Org, ss.Team} {
+			tiers := []store.SkillStore{ss.Plugin}
+			if mode == SkillLookupModePlatform {
+				tiers = []store.SkillStore{ss.Platform, ss.Org, ss.Team, ss.Plugin}
+			}
+			for _, skillStore := range tiers {
 				if skillStore == nil {
 					continue
 				}

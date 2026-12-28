@@ -26,6 +26,16 @@ type Tx struct {
 	OrgMemory *OrgMemoryClient
 	// OrgNetworkPolicy is the client for interacting with the OrgNetworkPolicy builders.
 	OrgNetworkPolicy *OrgNetworkPolicyClient
+	// OrgPlugin is the client for interacting with the OrgPlugin builders.
+	OrgPlugin *OrgPluginClient
+	// OrgPluginMarketplace is the client for interacting with the OrgPluginMarketplace builders.
+	OrgPluginMarketplace *OrgPluginMarketplaceClient
+	// OrgPluginOAuthClient is the client for interacting with the OrgPluginOAuthClient builders.
+	OrgPluginOAuthClient *OrgPluginOAuthClientClient
+	// OrgPluginOverride is the client for interacting with the OrgPluginOverride builders.
+	OrgPluginOverride *OrgPluginOverrideClient
+	// OrgPluginPackage is the client for interacting with the OrgPluginPackage builders.
+	OrgPluginPackage *OrgPluginPackageClient
 	// OrgSkill is the client for interacting with the OrgSkill builders.
 	OrgSkill *OrgSkillClient
 	// OrgSkillFile is the client for interacting with the OrgSkillFile builders.
@@ -174,6 +184,11 @@ func (tx *Tx) init() {
 	tx.OrgMCPServer = NewOrgMCPServerClient(tx.config)
 	tx.OrgMemory = NewOrgMemoryClient(tx.config)
 	tx.OrgNetworkPolicy = NewOrgNetworkPolicyClient(tx.config)
+	tx.OrgPlugin = NewOrgPluginClient(tx.config)
+	tx.OrgPluginMarketplace = NewOrgPluginMarketplaceClient(tx.config)
+	tx.OrgPluginOAuthClient = NewOrgPluginOAuthClientClient(tx.config)
+	tx.OrgPluginOverride = NewOrgPluginOverrideClient(tx.config)
+	tx.OrgPluginPackage = NewOrgPluginPackageClient(tx.config)
 	tx.OrgSkill = NewOrgSkillClient(tx.config)
 	tx.OrgSkillFile = NewOrgSkillFileClient(tx.config)
 	tx.OrgSlideTemplate = NewOrgSlideTemplateClient(tx.config)

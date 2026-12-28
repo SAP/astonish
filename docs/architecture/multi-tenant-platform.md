@@ -326,6 +326,43 @@ CREATE TABLE login_sessions (
     user_agent  TEXT,
     ip_address  INET
 );
+
+-- Agent Plugins, platform curation scope (see plugins.md). Managed by
+-- superadmins; offered to every org. Packages are deterministic tar.gz
+-- blobs keyed by sha256 digest so every pod can rebuild its local cache.
+CREATE TABLE platform_plugin_marketplaces (
+    id            UUID PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,   -- e.g. openai-curated
+    display_name  TEXT, repo TEXT NOT NULL, ref TEXT, content_ref TEXT, path TEXT,
+    builtin       BOOLEAN NOT NULL, enabled BOOLEAN NOT NULL,
+    token_secret  TEXT,                   -- platform secret holding a GitHub token
+    format        TEXT, resolved_sha TEXT, last_sync_at TIMESTAMPTZ,
+    last_error    TEXT, plugin_count INT, created_by TEXT,
+    created_at    TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE platform_plugins (
+    id            UUID PRIMARY KEY,
+    plugin_key    TEXT NOT NULL UNIQUE,   -- name@marketplace
+    marketplace   TEXT NOT NULL,          -- indexed
+    name          TEXT NOT NULL, version TEXT,
+    digest        TEXT,                   -- served package
+    pending_digest TEXT, pending_reason TEXT,          -- update awaiting review
+    exec_fingerprint TEXT, pending_exec_fingerprint TEXT,
+    status        TEXT NOT NULL,          -- ok | invalid | removed_upstream
+    status_error  TEXT,
+    availability  TEXT NOT NULL,          -- blocked (default) | available
+    metadata      JSONB,                  -- normalised plugin model
+    cached_tools  JSONB,                  -- server -> discovered tool schemas
+    updated_by    TEXT,
+    created_at    TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE platform_plugin_packages (
+    id          UUID PRIMARY KEY,
+    digest      TEXT NOT NULL UNIQUE,     -- sha256:<hex>
+    size        INT NOT NULL,
+    data        BYTEA NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL
+);
 ```
 
 ### Org Database — Public Schema (shared tables within an org)
@@ -575,6 +612,20 @@ CREATE TABLE session_events (
 -- credential/flow fallback at tick time; see daemon-scheduler.md.
 CREATE TABLE credentials ( /* same as team.credentials */ );
 CREATE TABLE scheduled_jobs ( /* same as team.scheduled_jobs */ );
+
+-- Agent Plugins: per-user enablement (see plugins.md). Variable values
+-- live in the personal credentials table; this row maps names only.
+CREATE TABLE plugin_enablements (
+    id          UUID PRIMARY KEY,
+    user_id     UUID NOT NULL,
+    plugin_key  TEXT NOT NULL,          -- name@marketplace
+    scope       TEXT NOT NULL,          -- platform | org
+    enabled     BOOLEAN NOT NULL,
+    variables   JSONB,                  -- variable -> personal credential name
+    created_at  TIMESTAMPTZ NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL,
+    UNIQUE (user_id, plugin_key)
+);
 ```
 
 ---
@@ -1363,6 +1414,7 @@ This design touches many existing subsystems. See these docs for current archite
 - [Daemon & Scheduler](daemon-scheduler.md) — scheduler being scoped to teams (handler scoping deferred)
 - [API & Studio](api-studio.md) — API layer being extended with auth and team context
 - [Skills](skills.md) — skills being extended with org-level sharing
+- [Agent Plugins](plugins.md) — platform/org plugin catalogs and per-user enablement tables
 - [Channels](channels.md) — channels being scoped to teams
 - [Configuration](configuration.md) — config being extended with storage and auth sections
 - [Chat Rendering Pipeline](chat-rendering-pipeline.md) — authoritative reference for SSE transport (unchanged by platform mode)

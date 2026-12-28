@@ -194,12 +194,14 @@ describe('SubAgentsSettings', () => {
 
     render(
       <SubAgentsSettings
-        config={{ enabled: true, max_depth: 2, max_concurrent: 5, task_timeout_sec: 300 }}
+        config={{ enabled: true, max_depth: 2, max_concurrent: 5, progress_check_interval_sec: 600, tool_timeout_sec: 1800, max_task_duration_sec: 5400 }}
         onSaved={onSaved}
       />
     )
 
     fireEvent.change(screen.getByLabelText(/max concurrent/i), { target: { value: '8' } })
+    fireEvent.change(screen.getByLabelText(/max task duration/i), { target: { value: '7200' } })
+    fireEvent.change(screen.getByLabelText(/tool time limit/i), { target: { value: '900' } })
     await user.click(screen.getByRole('switch', { name: /enable sub-agents/i }))
     await user.click(screen.getByRole('button', { name: /save changes/i }))
 
@@ -207,6 +209,8 @@ describe('SubAgentsSettings', () => {
       expect(saveFullConfigSection).toHaveBeenCalledWith('sub_agents', expect.objectContaining({
         enabled: false,
         max_concurrent: 8,
+        max_task_duration_sec: 7200,
+        tool_timeout_sec: 900,
       }))
     })
     expect(onSaved).toHaveBeenCalled()

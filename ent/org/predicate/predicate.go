@@ -27,6 +27,21 @@ type OrgMemory func(*sql.Selector)
 // OrgNetworkPolicy is the predicate function for orgnetworkpolicy builders.
 type OrgNetworkPolicy func(*sql.Selector)
 
+// OrgPlugin is the predicate function for orgplugin builders.
+type OrgPlugin func(*sql.Selector)
+
+// OrgPluginMarketplace is the predicate function for orgpluginmarketplace builders.
+type OrgPluginMarketplace func(*sql.Selector)
+
+// OrgPluginOAuthClient is the predicate function for orgpluginoauthclient builders.
+type OrgPluginOAuthClient func(*sql.Selector)
+
+// OrgPluginOverride is the predicate function for orgpluginoverride builders.
+type OrgPluginOverride func(*sql.Selector)
+
+// OrgPluginPackage is the predicate function for orgpluginpackage builders.
+type OrgPluginPackage func(*sql.Selector)
+
 // OrgSkill is the predicate function for orgskill builders.
 type OrgSkill func(*sql.Selector)
 

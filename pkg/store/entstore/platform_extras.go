@@ -127,6 +127,10 @@ func postgresPlatformAutoMigrateTables() []*schema.Table {
 		platformmigrate.OauthConsentsTable,
 		platformmigrate.OauthSigningKeysTable,
 		platformmigrate.OauthTokensTable,
+		platformmigrate.PlatformPluginMarketplacesTable,
+		platformmigrate.PlatformPluginsTable,
+		platformmigrate.PlatformPluginPackagesTable,
+		platformmigrate.PlatformPluginOauthClientsTable,
 	}
 }
 
@@ -174,7 +178,11 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 				OrgSettings:             s.OrgSettings(tc.OrgSlug),
 				NetworkPolicies:         orgStore.OrgNetworkPolicies(),
 				PlatformNetworkPolicies: s.PlatformNetworkPolicies(),
+				PlatformPlugins:         s.PlatformPlugins(),
 			}
+			reqSvc.OrgPlugins, reqSvc.OrgPluginOverrides = store.OrgPluginStoresFrom(orgStore)
+			reqSvc.PlatformPluginOAuthClients = s.PlatformPluginOAuthClients()
+			reqSvc.OrgPluginOAuthClients = store.OrgPluginOAuthClientsFrom(orgStore)
 
 			// Populate team-scoped stores if team is known
 			if tc.TeamSlug != "" {
@@ -224,6 +232,7 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 					reqSvc.PersonalCredentials = personalStore.Credentials()
 					reqSvc.PersonalScheduler = personalStore.ScheduledJobs()
 					reqSvc.PersonalSettings = personalStore.PersonalSettings()
+					reqSvc.PluginEnablements = store.PluginEnablementsFrom(personalStore)
 					if at := store.AgentTeamStoresFor(personalStore, store.BotScopePersonal); at != nil {
 						reqSvc.PersonalBots, reqSvc.PersonalAgentRuns, reqSvc.PersonalAgentPacks = at.Bots, at.Runs, at.Packs
 					}
@@ -252,6 +261,7 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 					return
 				}
 				reqSvc.PersonalSessions = personalStore.Sessions()
+				reqSvc.PluginEnablements = store.PluginEnablementsFrom(personalStore)
 				if at := store.AgentTeamStoresFor(personalStore, store.BotScopePersonal); at != nil {
 					reqSvc.PersonalBots, reqSvc.PersonalAgentRuns, reqSvc.PersonalAgentPacks = at.Bots, at.Runs, at.Packs
 				}

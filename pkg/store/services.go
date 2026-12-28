@@ -149,6 +149,33 @@ type Services struct {
 	// Only superadmins can manage these. Nil in personal mode.
 	PlatformMCPServers MCPServerStore
 
+	// PlatformPlugins provides access to the platform Agent Plugins catalog
+	// (marketplaces, plugin entries, packages) managed by superadmins and
+	// offered to every org. Nil when the backend has no plugin storage.
+	PlatformPlugins PluginCatalogStore
+
+	// OrgPlugins provides access to the org's own Agent Plugins catalog,
+	// managed by org owners/admins and visible only inside that org.
+	// Nil when no org is resolved or the backend has no plugin storage.
+	OrgPlugins PluginCatalogStore
+
+	// OrgPluginOverrides provides access to the org's overrides of platform
+	// plugins (e.g. hidden in this org). Nil when no org is resolved.
+	OrgPluginOverrides PluginOverrideStore
+
+	// PluginEnablements provides access to the requesting user's plugin
+	// enablements. Personal scope only: nil for team-owned executions
+	// (team bots, scheduled team jobs, fleets), which get no plugins.
+	PluginEnablements PluginEnablementStore
+
+	// PlatformPluginOAuthClients provides access to admin sign-in client
+	// configs of platform plugins' OAuth MCP servers. Nil when unsupported.
+	PlatformPluginOAuthClients PluginOAuthClientStore
+
+	// OrgPluginOAuthClients provides access to admin sign-in client configs
+	// of the org's own plugins. Nil when no org is resolved.
+	OrgPluginOAuthClients PluginOAuthClientStore
+
 	// A2AAgents provides access to org-level A2A agent connection configurations.
 	// In platform mode, these are remote A2A agents shared across all teams in the org.
 	A2AAgents A2AAgentStore

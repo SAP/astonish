@@ -343,6 +343,17 @@ func SaveCredentialHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Plugin sign-in bindings are daemon-managed: a user must not point a
+	// credential at a daemon-only client secret or re-bind its server URL.
+	if req.Credential.ClientSecretRef != "" || req.Credential.PluginServerURL != "" {
+		respondError(w, http.StatusBadRequest, "client_secret_ref and plugin_server_url are managed by Astonish")
+		return
+	}
+	if existing := cs.Get(r.Context(), req.Name); existing != nil && (existing.ClientSecretRef != "" || existing.PluginServerURL != "") {
+		respondError(w, http.StatusBadRequest, "This credential is managed by a plugin sign-in. Disconnect and connect the plugin again instead.")
+		return
+	}
+
 	if err := cs.Set(r.Context(), req.Name, &req.Credential); err != nil {
 		respondError(w, http.StatusInternalServerError, "Failed to save credential: "+err.Error())
 		return

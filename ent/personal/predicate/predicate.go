@@ -42,6 +42,9 @@ type Memory func(*sql.Selector)
 // PersonalSettings is the predicate function for personalsettings builders.
 type PersonalSettings func(*sql.Selector)
 
+// PluginEnablement is the predicate function for pluginenablement builders.
+type PluginEnablement func(*sql.Selector)
+
 // ScheduledJob is the predicate function for scheduledjob builders.
 type ScheduledJob func(*sql.Selector)
 

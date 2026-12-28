@@ -10,6 +10,7 @@ import (
 	"github.com/SAP/astonish/pkg/cache"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
+	pluginsvc "github.com/SAP/astonish/pkg/plugins/service"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"google.golang.org/adk/tool"
@@ -66,9 +67,13 @@ func BuildMCPToolGroupsChecked(ctx context.Context, svc *store.Services, mcpCfg 
 		}
 		sanitized := agent.NewSanitizedToolset(lt, debug)
 		groupName := "mcp:" + name
+		desc := fmt.Sprintf("MCP server: %s (%d tools)", name, lt.ToolCount())
+		if key, ok := pluginsvc.PluginKeyForServer(ctx, name); ok {
+			desc = fmt.Sprintf("Agent Plugin %s — MCP server, signed in as the current user (%d tools)", key, lt.ToolCount())
+		}
 		groups[groupName] = &agent.ToolGroup{
 			Name:        groupName,
-			Description: fmt.Sprintf("MCP server: %s (%d tools)", name, lt.ToolCount()),
+			Description: desc,
 			Toolsets:    []tool.Toolset{sanitized},
 		}
 	}
@@ -94,6 +99,9 @@ func CachedToolsFromServices(ctx context.Context, svc *store.Services, serverNam
 	return entries
 }
 func cachedToolsFromServices(ctx context.Context, svc *store.Services, name string, fallback FallbackPolicy) ([]cache.ToolEntry, error) {
+	if pluginsvc.IsPluginServerName(name) {
+		return PluginCachedTools(ctx, name), nil
+	}
 	if svc == nil {
 		return nil, nil
 	}
@@ -158,4 +166,23 @@ func CachedToolsForMCPServerChecked(ctx context.Context, svc *store.Services, na
 		return cache.GetToolsForServer(name), nil
 	}
 	return nil, nil
+}
+
+// PluginCachedTools returns the cached tools of a plugin-contributed server
+// from the contributions on ctx (nil when unknown or not yet discovered).
+func PluginCachedTools(ctx context.Context, name string) []cache.ToolEntry {
+	c := pluginsvc.ContributionsFromContext(ctx)
+	if c == nil {
+		return nil
+	}
+	raw := c.CachedTools[name]
+	if len(raw) == 0 {
+		return nil
+	}
+	entries, err := ParseCachedToolsJSONBytes(raw)
+	if err != nil {
+		slog.Warn("plugins: invalid cached tools", "server", name, "error", err)
+		return nil
+	}
+	return entries
 }

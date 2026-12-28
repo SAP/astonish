@@ -4,7 +4,9 @@ package chatruntime
 import (
 	"context"
 	"fmt"
+	pluginsvc "github.com/SAP/astonish/pkg/plugins/service"
 	"iter"
+	"log/slog"
 	"reflect"
 	"sync"
 
@@ -59,6 +61,8 @@ type BuildOptions struct {
 	Templates              SandboxSelectors
 	FallbackPolicy         FallbackPolicy
 	Debug                  bool
+	// PluginCache overrides the local plugin package cache (tests).
+	PluginCache *pluginsvc.PackageCache
 }
 
 // Inputs owns a resolved snapshot. Bind never detaches cancellation or replaces a
@@ -76,6 +80,7 @@ type Inputs struct {
 	skillIndex  string
 	sandbox     sandboxSelection
 	disabled    []string
+	plugins     *pluginsvc.Contributions
 	once        sync.Once
 }
 
@@ -194,8 +199,13 @@ func BuildScopedChatRuntimeInputs(ctx context.Context, o BuildOptions) (*Inputs,
 			}
 			in.memoryScope = store.MemoryScopeTeam
 		}
-		if s.Mode == store.ModePlatform || o.FallbackPolicy == FallbackForbidden {
-			in.skillIndex, err = buildMergedSkillIndex(ctx, o.FilesystemSkills, s.PlatformSkills, s.Skills, s.TeamSkills, o.FallbackPolicy)
+		in.plugins = buildPluginContributions(ctx, &s, o)
+		var pluginSkills []skills.Skill
+		if in.plugins != nil {
+			pluginSkills = in.plugins.Skills
+		}
+		if s.Mode == store.ModePlatform || o.FallbackPolicy == FallbackForbidden || len(pluginSkills) > 0 {
+			in.skillIndex, err = buildMergedSkillIndex(ctx, o.FilesystemSkills, pluginSkills, s.PlatformSkills, s.Skills, s.TeamSkills, o.FallbackPolicy)
 			if err != nil {
 				return nil, fmt.Errorf("scoped skills: %w", err)
 			}
@@ -237,6 +247,20 @@ func BuildScopedChatRuntimeInputs(ctx context.Context, o BuildOptions) (*Inputs,
 		if err != nil {
 			return nil, err
 		}
+	}
+	if in.plugins != nil && o.Pool == nil {
+		// Plugin stdio servers only ever run in the sandbox; without a pool
+		// they are left out instead of failing the whole runtime.
+		for name, srv := range in.plugins.MCPServers {
+			if srv.Bundle != nil {
+				delete(in.plugins.MCPServers, name)
+				slog.Info("plugins: stdio server skipped (no sandbox pool)", "server", name)
+			}
+		}
+	}
+	o.MCPConfig = MergePluginMCP(o.MCPConfig, in.plugins)
+	if in.plugins != nil {
+		ctx = pluginsvc.WithContributions(ctx, in.plugins)
 	}
 	if o.FallbackPolicy == FallbackForbidden {
 		for name, server := range o.MCPConfig.MCPServers {
@@ -376,7 +400,12 @@ func (in *Inputs) Bind(ctx context.Context) (context.Context, error) {
 			ctx = store.WithDrillReportStore(ctx, s.DrillReports)
 		}
 		if s.Mode == store.ModePlatform {
-			ctx = store.WithSkillStores(ctx, &store.SkillStores{Platform: s.PlatformSkills, Org: s.Skills, Team: s.TeamSkills})
+			ctx = store.WithSkillStores(ctx, &store.SkillStores{Platform: s.PlatformSkills, Org: s.Skills, Team: s.TeamSkills, Plugin: in.pluginSkillStore()})
+		} else if ps := in.pluginSkillStore(); ps != nil {
+			ctx = store.WithSkillStores(ctx, &store.SkillStores{Plugin: ps})
+		}
+		if in.plugins != nil {
+			ctx = pluginsvc.WithContributions(ctx, in.plugins)
 		}
 		ctx = store.WithMCPServerStores(ctx, &store.MCPServerStores{Platform: s.PlatformMCPServers, Org: s.MCPServers, Team: s.TeamMCPServers})
 		ctx = store.WithA2AAgentStores(ctx, &store.A2AAgentStores{Platform: s.PlatformA2AAgents, Org: s.A2AAgents, Team: s.TeamA2AAgents})
@@ -466,3 +495,39 @@ func (in *Inputs) RequestToolGroups() map[string]*agent.ToolGroup {
 
 // Close is idempotent. Inputs does not own shared pools, LLMs, or stores.
 func (in *Inputs) Close() error { in.once.Do(func() {}); return nil }
+
+// Plugins returns the plugin contributions of this runtime (nil when none).
+func (in *Inputs) Plugins() *pluginsvc.Contributions {
+	if in == nil {
+		return nil
+	}
+	return in.plugins
+}
+
+func (in *Inputs) pluginSkillStore() store.SkillStore {
+	if in == nil || in.plugins == nil || in.plugins.SkillStore == nil {
+		return nil
+	}
+	return in.plugins.SkillStore
+}
+
+// buildPluginContributions resolves the requesting user's enabled plugins.
+// Plugins are per user, so team-scoped runtimes get none. Failures are logged
+// and never block the runtime.
+func buildPluginContributions(ctx context.Context, s *store.Services, o BuildOptions) *pluginsvc.Contributions {
+	if s == nil || s.PluginEnablements == nil || o.ResourceScope != ResourceScopePersonal {
+		return nil
+	}
+	sandboxEnabled := false
+	if o.AppConfig != nil {
+		sandboxEnabled = sandbox.IsSandboxEnabled(&o.AppConfig.Sandbox)
+	}
+	c, err := pluginsvc.BuildContributions(ctx, s, pluginsvc.RuntimeOptions{SandboxEnabled: sandboxEnabled, Cache: o.PluginCache, UserID: o.Principal.Subject})
+	if err != nil {
+		slog.Warn("plugins: building runtime contributions failed; continuing without the affected plugins", "error", err)
+	}
+	if c.Empty() {
+		return nil
+	}
+	return c
+}

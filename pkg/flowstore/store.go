@@ -29,30 +29,16 @@ type Manifest struct {
 	Author      string              `yaml:"author" json:"author"`
 	Description string              `yaml:"description" json:"description"`
 	Flows       map[string]FlowMeta `yaml:"flows" json:"flows"`
-	MCPs        map[string]MCPMeta  `yaml:"mcps" json:"mcps"` // MCP servers from this tap
+	// LegacyMCPs captures the deprecated `mcps:` section of older tap
+	// manifests. It is ignored: the MCP Store was removed in favour of Agent
+	// Plugins. Kept only so such manifests still parse (and we can warn).
+	LegacyMCPs map[string]any `yaml:"mcps" json:"-"`
 }
 
 // FlowMeta contains metadata about a flow from the manifest
 type FlowMeta struct {
 	Description string   `yaml:"description" json:"description"`
 	Tags        []string `yaml:"tags" json:"tags"`
-}
-
-// MCPMeta contains metadata about an MCP server from the manifest
-type MCPMeta struct {
-	ID             string            `yaml:"id" json:"id"`     // Unique identifier (e.g., "github.com/owner/repo")
-	Name           string            `yaml:"name" json:"name"` // Display name (can have spaces)
-	Description    string            `yaml:"description" json:"description"`
-	Author         string            `yaml:"author" json:"author"`
-	GithubUrl      string            `yaml:"githubUrl" json:"githubUrl"`
-	GithubStars    int               `yaml:"githubStars" json:"githubStars"`
-	RequiresApiKey bool              `yaml:"requiresApiKey" json:"requiresApiKey"`
-	Command        string            `yaml:"command" json:"command"`
-	Args           []string          `yaml:"args" json:"args"`
-	Env            map[string]string `yaml:"env" json:"env"`
-	Tags           []string          `yaml:"tags" json:"tags"`
-	Transport      string            `yaml:"transport" json:"transport"` // "stdio" or "sse"
-	URL            string            `yaml:"url" json:"url"`             // For SSE transport
 }
 
 // Tap represents a flow store repository
@@ -71,24 +57,6 @@ type Flow struct {
 	TapName     string   `json:"tap_name"`   // Which tap this flow belongs to
 	Installed   bool     `json:"installed"`  // Whether it's installed locally
 	LocalPath   string   `json:"local_path"` // Path if installed
-}
-
-// TappedMCP represents an MCP server available from a tapped repository
-type TappedMCP struct {
-	ID             string            `json:"id"`   // Unique identifier
-	Name           string            `json:"name"` // Display name
-	Description    string            `json:"description"`
-	Author         string            `json:"author"`
-	GithubUrl      string            `json:"githubUrl"`
-	GithubStars    int               `json:"githubStars"`
-	RequiresApiKey bool              `json:"requiresApiKey"`
-	Command        string            `json:"command"`
-	Args           []string          `json:"args"`
-	Env            map[string]string `json:"env"`
-	Tags           []string          `json:"tags"`
-	Transport      string            `json:"transport"` // "stdio" or "sse"
-	URL            string            `json:"url"`       // For SSE transport
-	TapName        string            `json:"tap_name"`  // Which tap this MCP belongs to
 }
 
 // StoreConfig is persisted in config.yaml
@@ -447,80 +415,6 @@ func (s *Store) ListAllFlows() []Flow {
 	}
 
 	return flows
-}
-
-// ListAllMCPs returns all MCP servers from all taps (requires manifests to be loaded)
-func (s *Store) ListAllMCPs() []TappedMCP {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var mcps []TappedMCP
-
-	// Add official MCPs
-	if s.official.Manifest != nil && s.official.Manifest.MCPs != nil {
-		for key, meta := range s.official.Manifest.MCPs {
-			// Use meta.ID if set, otherwise use map key
-			id := meta.ID
-			if id == "" {
-				id = key
-			}
-			// Use meta.Name if set, otherwise use map key
-			name := meta.Name
-			if name == "" {
-				name = key
-			}
-			mcps = append(mcps, TappedMCP{
-				ID:             id,
-				Name:           name,
-				Description:    meta.Description,
-				Author:         meta.Author,
-				GithubUrl:      meta.GithubUrl,
-				GithubStars:    meta.GithubStars,
-				RequiresApiKey: meta.RequiresApiKey,
-				Command:        meta.Command,
-				Args:           meta.Args,
-				Env:            meta.Env,
-				Tags:           meta.Tags,
-				Transport:      meta.Transport,
-				URL:            meta.URL,
-				TapName:        OfficialStoreName,
-			})
-		}
-	}
-
-	// Add custom tap MCPs
-	for _, tap := range s.config.Taps {
-		if tap.Manifest != nil && tap.Manifest.MCPs != nil {
-			for key, meta := range tap.Manifest.MCPs {
-				id := meta.ID
-				if id == "" {
-					id = key
-				}
-				name := meta.Name
-				if name == "" {
-					name = key
-				}
-				mcps = append(mcps, TappedMCP{
-					ID:             id,
-					Name:           name,
-					Description:    meta.Description,
-					Author:         meta.Author,
-					GithubUrl:      meta.GithubUrl,
-					GithubStars:    meta.GithubStars,
-					RequiresApiKey: meta.RequiresApiKey,
-					Command:        meta.Command,
-					Args:           meta.Args,
-					Env:            meta.Env,
-					Tags:           meta.Tags,
-					Transport:      meta.Transport,
-					URL:            meta.URL,
-					TapName:        tap.Name,
-				})
-			}
-		}
-	}
-
-	return mcps
 }
 
 // GetStoreDir returns the store directory

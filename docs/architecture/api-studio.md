@@ -83,6 +83,7 @@ The API is organized by domain:
 | **Fleet** | `POST /fleet/sessions`, `GET /fleet/sessions/:id/stream`, `POST /fleet/sessions/:id/message` | `fleet_handlers.go` |
 | **Drills** | `GET /drills/suites`, `POST /drills/run`, `GET /drills/results` | `drill_handlers.go` |
 | **MCP** | `GET /mcp/servers`, `POST /mcp/servers`, `GET /mcp/inspector` | `mcp_handlers.go` |
+| **Plugins** | `GET /api/plugins`, `GET /api/plugins/skills`, `GET /api/plugins/{key}`, `POST /api/plugins/{key}/enable\|disable`, `/api/plugins/admin/{marketplaces,catalog,overrides}*`; sign-in: `GET /api/plugins/admin/catalog/{key}/oauth`, `PUT\|DELETE /api/plugins/admin/catalog/{key}/oauth/{server}`, `POST /api/plugins/{key}/oauth/start\|complete`, `DELETE /api/plugins/{key}/oauth/{server}`, public `GET /api/plugins/oauth/callback` (relay page) | `plugins_handlers.go`, `plugins_oauth_admin.go`, `plugins_oauth_connect.go` (see [plugins.md](./plugins.md); the former `/api/mcp-store*` routes are removed) |
 | **Sandbox** | `POST /sandbox/init`, `GET /sandbox/templates`, `POST /sandbox/proxy` | `sandbox_handlers.go` |
 | **Scheduler** | `GET /scheduler/jobs`, `POST /scheduler/jobs`, `POST /scheduler/jobs/:id/run` | `scheduler_handlers.go` |
 | **Credentials** | `GET /credentials`, `POST /credentials`, `DELETE /credentials/:name` | `credential_handlers.go` |
@@ -146,7 +147,7 @@ The Studio UI is built with React 19, Vite 7, and Tailwind CSS 4. Key components
 | `SetupWizard` | First-run setup flow |
 | `MCPInspector` | MCP server debugging and testing |
 | `FlowStorePanel` | Flow marketplace browser |
-| `MCPStoreModal` | MCP server catalog browser |
+| `PluginsView`, `OrgPluginsAdmin`, `PlatformPluginsAdmin` (`components/plugins/`) | Agent Plugins in Settings ▸ Personal / Organization / Platform ▸ Plugins (catalog, org management with inherited platform plugins, platform management, sign-in settings and per-user Connect), backed by `/api/plugins*`; legacy `#/plugins` links redirect to Settings; see [plugins.md](./plugins.md) |
 | `AIChatPanel` | AI-powered UI assistant |
 | `ProviderModelSelector` | Provider and model picker with validation |
 

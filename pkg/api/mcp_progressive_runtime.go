@@ -13,6 +13,8 @@ import (
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/execution"
+	pluginsvc "github.com/SAP/astonish/pkg/plugins/service"
+	"github.com/SAP/astonish/pkg/skills"
 	"github.com/SAP/astonish/pkg/store"
 	adkagent "google.golang.org/adk/agent"
 	"google.golang.org/adk/memory"
@@ -99,12 +101,20 @@ func hydrateMCPProgressiveContext(request *http.Request, ctx context.Context, co
 		ctx = credentials.WithRedactor(ctx, redactor)
 	}
 	if services := store.FromContext(ctx); services != nil && services.Mode == store.ModePlatform {
+		// Plugin contributions are attached by the runtime Bind; reuse them so
+		// the progressive surface sees the same per-user plugin skills.
+		var pluginSkills []skills.Skill
+		var pluginStore store.SkillStore
+		if c := pluginsvc.ContributionsFromContext(ctx); c != nil {
+			pluginSkills, pluginStore = c.Skills, c.SkillStore
+		}
 		ctx = store.WithSkillStores(ctx, &store.SkillStores{
 			Platform: services.PlatformSkills,
 			Org:      services.Skills,
 			Team:     services.TeamSkills,
+			Plugin:   pluginStore,
 		})
-		prompt.SkillIndex = buildMergedSkillIndex(ctx, components.FilesystemSkills, services.PlatformSkills, services.Skills, services.TeamSkills)
+		prompt.SkillIndex = buildMergedSkillIndex(ctx, components.FilesystemSkills, pluginSkills, services.PlatformSkills, services.Skills, services.TeamSkills)
 	}
 	return ctx
 }

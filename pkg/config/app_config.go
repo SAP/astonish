@@ -1536,7 +1536,18 @@ type SubAgentAppConfig struct {
 	MaxDepth int `yaml:"max_depth,omitempty" json:"max_depth,omitempty"`
 	// MaxConcurrent is the maximum number of parallel sub-agents. Default: 5.
 	MaxConcurrent int `yaml:"max_concurrent,omitempty" json:"max_concurrent,omitempty"`
-	// TaskTimeoutSec is the per-task timeout in seconds. Default: 600 (10 minutes).
+	// ProgressCheckIntervalSec is how often a running delegated task is
+	// checked for progress (a task repeating the same tool call is stopped as
+	// a loop). Delegated tasks have no absolute timeout. Default: 600.
+	ProgressCheckIntervalSec int `yaml:"progress_check_interval_sec,omitempty" json:"progress_check_interval_sec,omitempty"`
+	// MaxTaskDurationSec is the generous absolute cap per delegated task
+	// attempt (a backstop against children that never finish). Default: 5400.
+	MaxTaskDurationSec int `yaml:"max_task_duration_sec,omitempty" json:"max_task_duration_sec,omitempty"`
+	// ToolTimeoutSec bounds a single tool call of a delegated task (a hung
+	// tool otherwise counts as activity). Default: 1800.
+	ToolTimeoutSec int `yaml:"tool_timeout_sec,omitempty" json:"tool_timeout_sec,omitempty"`
+	// TaskTimeoutSec is deprecated and ignored (a warning is logged when it
+	// is set): use MaxTaskDurationSec. Kept so existing config files load.
 	TaskTimeoutSec int `yaml:"task_timeout_sec,omitempty" json:"task_timeout_sec,omitempty"`
 }
 
@@ -1549,12 +1560,37 @@ func (c *SubAgentAppConfig) IsSubAgentsEnabled() bool {
 	return *c.Enabled
 }
 
-// TaskTimeout returns the per-task timeout as a time.Duration.
-func (c *SubAgentAppConfig) TaskTimeout() time.Duration {
-	if c.TaskTimeoutSec <= 0 {
-		return 10 * time.Minute
+// ProgressCheckInterval returns the delegated-task progress check interval
+// (0 = the sub-agent default, 10 minutes).
+func (c *SubAgentAppConfig) ProgressCheckInterval() time.Duration {
+	if c.ProgressCheckIntervalSec <= 0 {
+		return 0
 	}
-	return time.Duration(c.TaskTimeoutSec) * time.Second
+	return time.Duration(c.ProgressCheckIntervalSec) * time.Second
+}
+
+// MaxTaskDuration returns the delegated-task absolute cap (0 = default).
+func (c *SubAgentAppConfig) MaxTaskDuration() time.Duration {
+	if c.MaxTaskDurationSec <= 0 {
+		return 0
+	}
+	return time.Duration(c.MaxTaskDurationSec) * time.Second
+}
+
+// ToolTimeout returns the per-tool-call limit of delegated tasks (0 = default).
+func (c *SubAgentAppConfig) ToolTimeout() time.Duration {
+	if c.ToolTimeoutSec <= 0 {
+		return 0
+	}
+	return time.Duration(c.ToolTimeoutSec) * time.Second
+}
+
+// DeprecationWarnings lists settings that are set but no longer used.
+func (c *SubAgentAppConfig) DeprecationWarnings() []string {
+	if c.TaskTimeoutSec > 0 {
+		return []string{"sub_agents.task_timeout_sec is deprecated and ignored; delegated tasks are bounded by progress checks, sub_agents.tool_timeout_sec and sub_agents.max_task_duration_sec"}
+	}
+	return nil
 }
 
 // SkillsConfig controls the skills system.

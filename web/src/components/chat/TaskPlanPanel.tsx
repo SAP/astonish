@@ -237,7 +237,7 @@ export default function TaskPlanPanel({ data, sessionId }: { data: SubTaskExecut
                   {task.status === 'running' && (
                     <span className="text-[11px] flex items-center gap-1" style={{ color: 'var(--brand)' }}>
                       {task.retrying && <RotateCcw size={10} />}
-                      {task.evaluating ? '⟳ Evaluating…' : task.retrying ? 'retrying' : 'running'}
+                      {task.evaluating ? '⟳ Evaluating…' : task.retrying ? 'retrying' : task.runningTool ? `→ ${task.runningTool}` : 'running'}
                     </span>
                   )}
                   {task.status === 'interrupted' && <span>interrupted</span>}

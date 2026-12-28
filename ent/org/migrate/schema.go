@@ -196,6 +196,151 @@ var (
 			},
 		},
 	}
+	// OrgPluginsColumns holds the columns for the "org_plugins" table.
+	OrgPluginsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "plugin_key", Type: field.TypeString},
+		{Name: "marketplace", Type: field.TypeString},
+		{Name: "name", Type: field.TypeString},
+		{Name: "version", Type: field.TypeString, Default: ""},
+		{Name: "digest", Type: field.TypeString, Default: ""},
+		{Name: "pending_digest", Type: field.TypeString, Default: ""},
+		{Name: "pending_reason", Type: field.TypeString, Default: ""},
+		{Name: "exec_fingerprint", Type: field.TypeString, Default: ""},
+		{Name: "pending_exec_fingerprint", Type: field.TypeString, Default: ""},
+		{Name: "status", Type: field.TypeString, Default: "ok"},
+		{Name: "status_error", Type: field.TypeString, Default: ""},
+		{Name: "availability", Type: field.TypeString, Default: "blocked"},
+		{Name: "metadata", Type: field.TypeJSON, Nullable: true},
+		{Name: "cached_tools", Type: field.TypeJSON, Nullable: true},
+		{Name: "updated_by", Type: field.TypeString, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// OrgPluginsTable holds the schema information for the "org_plugins" table.
+	OrgPluginsTable = &schema.Table{
+		Name:       "org_plugins",
+		Columns:    OrgPluginsColumns,
+		PrimaryKey: []*schema.Column{OrgPluginsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "orgplugin_plugin_key",
+				Unique:  true,
+				Columns: []*schema.Column{OrgPluginsColumns[1]},
+			},
+			{
+				Name:    "orgplugin_marketplace",
+				Unique:  false,
+				Columns: []*schema.Column{OrgPluginsColumns[2]},
+			},
+		},
+	}
+	// OrgPluginMarketplacesColumns holds the columns for the "org_plugin_marketplaces" table.
+	OrgPluginMarketplacesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "name", Type: field.TypeString},
+		{Name: "display_name", Type: field.TypeString, Default: ""},
+		{Name: "repo", Type: field.TypeString},
+		{Name: "ref", Type: field.TypeString, Default: ""},
+		{Name: "content_ref", Type: field.TypeString, Default: ""},
+		{Name: "path", Type: field.TypeString, Default: ""},
+		{Name: "builtin", Type: field.TypeBool, Default: false},
+		{Name: "enabled", Type: field.TypeBool, Default: false},
+		{Name: "format", Type: field.TypeString, Default: ""},
+		{Name: "resolved_sha", Type: field.TypeString, Default: ""},
+		{Name: "last_sync_at", Type: field.TypeTime, Nullable: true},
+		{Name: "last_error", Type: field.TypeString, Default: ""},
+		{Name: "plugin_count", Type: field.TypeInt, Default: 0},
+		{Name: "created_by", Type: field.TypeString, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// OrgPluginMarketplacesTable holds the schema information for the "org_plugin_marketplaces" table.
+	OrgPluginMarketplacesTable = &schema.Table{
+		Name:       "org_plugin_marketplaces",
+		Columns:    OrgPluginMarketplacesColumns,
+		PrimaryKey: []*schema.Column{OrgPluginMarketplacesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "orgpluginmarketplace_name",
+				Unique:  true,
+				Columns: []*schema.Column{OrgPluginMarketplacesColumns[1]},
+			},
+		},
+	}
+	// OrgPluginOauthClientsColumns holds the columns for the "org_plugin_oauth_clients" table.
+	OrgPluginOauthClientsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "plugin_key", Type: field.TypeString},
+		{Name: "server_name", Type: field.TypeString},
+		{Name: "mode", Type: field.TypeString, Default: "dynamic"},
+		{Name: "client_id", Type: field.TypeString, Default: ""},
+		{Name: "client_secret", Type: field.TypeBytes, Nullable: true},
+		{Name: "authorize_url", Type: field.TypeString, Default: ""},
+		{Name: "token_url", Type: field.TypeString, Default: ""},
+		{Name: "registered_redirect_uri", Type: field.TypeString, Default: ""},
+		{Name: "scopes", Type: field.TypeJSON, Nullable: true},
+		{Name: "updated_by", Type: field.TypeString, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// OrgPluginOauthClientsTable holds the schema information for the "org_plugin_oauth_clients" table.
+	OrgPluginOauthClientsTable = &schema.Table{
+		Name:       "org_plugin_oauth_clients",
+		Columns:    OrgPluginOauthClientsColumns,
+		PrimaryKey: []*schema.Column{OrgPluginOauthClientsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "orgpluginoauthclient_plugin_key_server_name",
+				Unique:  true,
+				Columns: []*schema.Column{OrgPluginOauthClientsColumns[1], OrgPluginOauthClientsColumns[2]},
+			},
+		},
+	}
+	// OrgPluginOverridesColumns holds the columns for the "org_plugin_overrides" table.
+	OrgPluginOverridesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "plugin_key", Type: field.TypeString},
+		{Name: "hidden", Type: field.TypeBool, Default: false},
+		{Name: "updated_by", Type: field.TypeString, Default: ""},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// OrgPluginOverridesTable holds the schema information for the "org_plugin_overrides" table.
+	OrgPluginOverridesTable = &schema.Table{
+		Name:       "org_plugin_overrides",
+		Columns:    OrgPluginOverridesColumns,
+		PrimaryKey: []*schema.Column{OrgPluginOverridesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "orgpluginoverride_plugin_key",
+				Unique:  true,
+				Columns: []*schema.Column{OrgPluginOverridesColumns[1]},
+			},
+		},
+	}
+	// OrgPluginPackagesColumns holds the columns for the "org_plugin_packages" table.
+	OrgPluginPackagesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "digest", Type: field.TypeString},
+		{Name: "size", Type: field.TypeInt, Default: 0},
+		{Name: "data", Type: field.TypeBytes},
+		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
+	}
+	// OrgPluginPackagesTable holds the schema information for the "org_plugin_packages" table.
+	OrgPluginPackagesTable = &schema.Table{
+		Name:       "org_plugin_packages",
+		Columns:    OrgPluginPackagesColumns,
+		PrimaryKey: []*schema.Column{OrgPluginPackagesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "orgpluginpackage_digest",
+				Unique:  true,
+				Columns: []*schema.Column{OrgPluginPackagesColumns[1]},
+			},
+		},
+	}
 	// OrgSkillsColumns holds the columns for the "org_skills" table.
 	OrgSkillsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -370,6 +515,11 @@ var (
 		OrgMcpServersTable,
 		OrgMemoriesTable,
 		OrgNetworkPoliciesTable,
+		OrgPluginsTable,
+		OrgPluginMarketplacesTable,
+		OrgPluginOauthClientsTable,
+		OrgPluginOverridesTable,
+		OrgPluginPackagesTable,
 		OrgSkillsTable,
 		OrgSkillFilesTable,
 		OrgSlideTemplatesTable,
@@ -399,6 +549,21 @@ func init() {
 	}
 	OrgNetworkPoliciesTable.Annotation = &entsql.Annotation{
 		Table: "org_network_policies",
+	}
+	OrgPluginsTable.Annotation = &entsql.Annotation{
+		Table: "org_plugins",
+	}
+	OrgPluginMarketplacesTable.Annotation = &entsql.Annotation{
+		Table: "org_plugin_marketplaces",
+	}
+	OrgPluginOauthClientsTable.Annotation = &entsql.Annotation{
+		Table: "org_plugin_oauth_clients",
+	}
+	OrgPluginOverridesTable.Annotation = &entsql.Annotation{
+		Table: "org_plugin_overrides",
+	}
+	OrgPluginPackagesTable.Annotation = &entsql.Annotation{
+		Table: "org_plugin_packages",
 	}
 	OrgSkillsTable.Annotation = &entsql.Annotation{
 		Table: "org_skills",

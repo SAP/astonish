@@ -134,6 +134,11 @@ func isAuthExemptPath(path string) bool {
 	if strings.HasPrefix(path, "/api/auth/") {
 		return true
 	}
+	// Plugin sign-in callback: a static relay page the OAuth provider
+	// redirects to; it reads no cookies and performs no work.
+	if path == PluginOAuthCallbackPath {
+		return true
+	}
 	if strings.HasPrefix(path, "/.well-known/") || strings.HasPrefix(path, "/oauth/") {
 		return true
 	}

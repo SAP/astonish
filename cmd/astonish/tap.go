@@ -33,7 +33,7 @@ func handleTapCommand(args []string) error {
 func printTapUsage() {
 	fmt.Println("usage: astonish tap <command> [arguments]")
 	fmt.Println("")
-	fmt.Println("Manage extension repositories (taps) that provide flows and MCP servers.")
+	fmt.Println("Manage extension repositories (taps) that provide flows.")
 	fmt.Println("")
 	fmt.Println("commands:")
 	fmt.Println("  add <repo> [--as <alias>]   Add a tap repository")
@@ -82,7 +82,6 @@ func handleTapAddCommand(args []string) error {
 	fmt.Println(successStyle.Render(fmt.Sprintf("✓ Added tap '%s' successfully", name)))
 	fmt.Println("")
 	fmt.Println("Tip: Run 'astonish flows store list' to see available flows from this tap")
-	fmt.Println("     Run 'astonish tools store list' to see available MCP servers from this tap")
 
 	return nil
 }

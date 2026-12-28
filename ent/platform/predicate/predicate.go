@@ -48,6 +48,18 @@ type PlatformMCPServer func(*sql.Selector)
 // PlatformNetworkPolicy is the predicate function for platformnetworkpolicy builders.
 type PlatformNetworkPolicy func(*sql.Selector)
 
+// PlatformPlugin is the predicate function for platformplugin builders.
+type PlatformPlugin func(*sql.Selector)
+
+// PlatformPluginMarketplace is the predicate function for platformpluginmarketplace builders.
+type PlatformPluginMarketplace func(*sql.Selector)
+
+// PlatformPluginOAuthClient is the predicate function for platformpluginoauthclient builders.
+type PlatformPluginOAuthClient func(*sql.Selector)
+
+// PlatformPluginPackage is the predicate function for platformpluginpackage builders.
+type PlatformPluginPackage func(*sql.Selector)
+
 // PlatformSecret is the predicate function for platformsecret builders.
 type PlatformSecret func(*sql.Selector)
 

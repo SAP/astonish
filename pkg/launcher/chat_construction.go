@@ -220,8 +220,13 @@ func newStudioChatRuntimeFactory(base ChatFactoryConfig, resources ChatCatalogRe
 			r.Pool, bound, hooks.Context = turn.Pool, turn.Context, turn
 			for _, group := range req.Inputs.RequestToolGroups() {
 				for _, ts := range group.Toolsets {
-					if lazy, ok := ts.(*agent.LazyMCPToolset); ok {
+					// Request MCP toolsets arrive wrapped (SanitizedToolset);
+					// route the underlying lazy toolset to this turn's
+					// admitted pool so remote node calls and credential vault
+					// pushes carry the run's dispatch token.
+					if lazy := unwrapLazyMCPToolset(ts); lazy != nil {
 						lazy.SetSandboxPool(turn.Pool)
+						ts = lazy
 					}
 					if closer, ok := ts.(interface {
 						CleanupSessionRun(context.Context, string) error
@@ -321,6 +326,22 @@ var (
 	// indexing" notice. Large repositories take a few minutes.
 	codeCloudCodegraphTimeout = 3 * time.Minute
 )
+
+// unwrapLazyMCPToolset returns the LazyMCPToolset under ts (through
+// Unwrap() wrappers such as SanitizedToolset), or nil.
+func unwrapLazyMCPToolset(ts tool.Toolset) *agent.LazyMCPToolset {
+	for ts != nil {
+		if lazy, ok := ts.(*agent.LazyMCPToolset); ok {
+			return lazy
+		}
+		u, ok := ts.(interface{ Unwrap() tool.Toolset })
+		if !ok {
+			return nil
+		}
+		ts = u.Unwrap()
+	}
+	return nil
+}
 
 // routeMCPToolsetsToPool points every lazy stdio MCP server (including the
 // user's codegraph server) at the session sandbox pool so it starts inside

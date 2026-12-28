@@ -576,3 +576,45 @@ func TestBackendPoolSessionLimitsOverride(t *testing.T) {
 		t.Fatal("nil pool should report zero limits")
 	}
 }
+
+type runKey struct{}
+
+// tokenBindingBackend marks contexts bound to a run, like the Docker
+// backend's dispatch token.
+type tokenBindingBackend struct{ *verifiedLifecyclePoolBackend }
+
+func (*tokenBindingBackend) BindComputeRunContext(ctx context.Context, t ComputeRunToken) context.Context {
+	return context.WithValue(ctx, runKey{}, t)
+}
+
+// TestClientRunContextBindsAdmittedRun covers the plugin MCP vault push in
+// Studio Chat failing with "missing or stale dispatch token": direct backend
+// operations made for a managed client must run in its admitted run context.
+func TestClientRunContextBindsAdmittedRun(t *testing.T) {
+	backend := &tokenBindingBackend{&verifiedLifecyclePoolBackend{&lifecyclePoolBackend{}}}
+	p, id := bindLifecyclePool(t, backend, time.Now)
+	lease, err := p.AcquireRun(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, finish, err := ClientRunContext(context.Background(), p.GetOrCreate(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := ctx.Value(runKey{}).(ComputeRunToken); got != lease.Token {
+		t.Fatalf("bound token = %v, want %v", got, lease.Token)
+	}
+	finish()
+	if err := p.ReleaseRun(context.Background(), id, lease.Token); err != nil {
+		t.Fatal(err)
+	}
+	// Unmanaged clients keep the caller's context.
+	legacy := newBackendNodeClient(backend, "default", nil, "", ResourceLimits{}, nil)
+	defer legacy.discard()
+	base := context.WithValue(context.Background(), runKey{}, "caller")
+	got, done, err := ClientRunContext(base, legacy)
+	if err != nil || got != base {
+		t.Fatalf("legacy ctx changed: %v", err)
+	}
+	done()
+}

@@ -304,8 +304,8 @@ export default function DistillPreviewCard({ data, isActive = false, fillWidth =
           <div className="px-4 py-3 flex items-center gap-2" style={{ borderTop: '1px solid var(--border-color)' }}>
             <button
               onClick={onSave}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white transition-colors cursor-pointer"
-              style={{ background: 'var(--brand)', border: '1px solid var(--accent-strong)' }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+              style={{ background: 'var(--brand)', color: 'var(--brand-foreground)', border: '1px solid var(--accent-strong)' }}
             >
               <Save size={13} />
               Save Flow

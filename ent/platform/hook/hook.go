@@ -177,6 +177,54 @@ func (f PlatformNetworkPolicyFunc) Mutate(ctx context.Context, m platform.Mutati
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *platform.PlatformNetworkPolicyMutation", m)
 }
 
+// The PlatformPluginFunc type is an adapter to allow the use of ordinary
+// function as PlatformPlugin mutator.
+type PlatformPluginFunc func(context.Context, *platform.PlatformPluginMutation) (platform.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f PlatformPluginFunc) Mutate(ctx context.Context, m platform.Mutation) (platform.Value, error) {
+	if mv, ok := m.(*platform.PlatformPluginMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *platform.PlatformPluginMutation", m)
+}
+
+// The PlatformPluginMarketplaceFunc type is an adapter to allow the use of ordinary
+// function as PlatformPluginMarketplace mutator.
+type PlatformPluginMarketplaceFunc func(context.Context, *platform.PlatformPluginMarketplaceMutation) (platform.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f PlatformPluginMarketplaceFunc) Mutate(ctx context.Context, m platform.Mutation) (platform.Value, error) {
+	if mv, ok := m.(*platform.PlatformPluginMarketplaceMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *platform.PlatformPluginMarketplaceMutation", m)
+}
+
+// The PlatformPluginOAuthClientFunc type is an adapter to allow the use of ordinary
+// function as PlatformPluginOAuthClient mutator.
+type PlatformPluginOAuthClientFunc func(context.Context, *platform.PlatformPluginOAuthClientMutation) (platform.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f PlatformPluginOAuthClientFunc) Mutate(ctx context.Context, m platform.Mutation) (platform.Value, error) {
+	if mv, ok := m.(*platform.PlatformPluginOAuthClientMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *platform.PlatformPluginOAuthClientMutation", m)
+}
+
+// The PlatformPluginPackageFunc type is an adapter to allow the use of ordinary
+// function as PlatformPluginPackage mutator.
+type PlatformPluginPackageFunc func(context.Context, *platform.PlatformPluginPackageMutation) (platform.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f PlatformPluginPackageFunc) Mutate(ctx context.Context, m platform.Mutation) (platform.Value, error) {
+	if mv, ok := m.(*platform.PlatformPluginPackageMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *platform.PlatformPluginPackageMutation", m)
+}
+
 // The PlatformSecretFunc type is an adapter to allow the use of ordinary
 // function as PlatformSecret mutator.
 type PlatformSecretFunc func(context.Context, *platform.PlatformSecretMutation) (platform.Value, error)

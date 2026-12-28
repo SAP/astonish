@@ -263,7 +263,7 @@ function ChannelCard({ channel, expanded, onToggle, onSaved, onError, onDeleted 
                   {testing ? 'Testing...' : 'Test Connection'}
                 </button>
               )}
-              <button onClick={handleSave} disabled={saving} className="px-4 py-2 rounded-lg text-xs font-medium text-white" style={{ background: 'var(--brand)' }}>
+              <button onClick={handleSave} disabled={saving} className="px-4 py-2 rounded-lg text-xs font-medium" style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}>
                 {saving ? <Loader2 size={12} className="animate-spin inline mr-1" /> : null}
                 Save & Apply
               </button>

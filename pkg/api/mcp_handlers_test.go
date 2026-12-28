@@ -743,7 +743,6 @@ func TestMCPMutationScopeRejectionHasNoStartEffects(t *testing.T) {
 		{"legacy_settings", http.MethodPut, UpdateMCPSettingsHandler},
 		{"inline_install", http.MethodPost, InstallInlineMCPServerHandler},
 		{"internet_install", http.MethodPost, InternetMCPInstallHandler},
-		{"catalog_install", http.MethodPost, InstallMCPStoreServerHandler},
 	} {
 		for _, tc := range []struct {
 			name, scope, role, platformRole string

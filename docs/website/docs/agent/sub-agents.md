@@ -29,7 +29,9 @@ Each child agent operates in its own session context:
 - Independent tool execution
 - No cross-talk between children
 - Only concise result summaries enter the parent's context (not raw output)
-- 10-minute timeout per child (automatically retried once if making progress)
+- No short time limit per child: it runs while active (a running tool call such as a test run counts) and is stopped when idle or stuck repeating the same tool call (checked every 10 minutes, `sub_agents.progress_check_interval_sec`), retried once if it had made progress
+- Backstops: one tool call may run at most 30 minutes (`sub_agents.tool_timeout_sec`), and one task attempt at most 90 minutes (`sub_agents.max_task_duration_sec`); a task stopped by the 90-minute cap is not retried. `sub_agents.task_timeout_sec` is deprecated and ignored (a warning is logged). The tool limit is clamped to the task cap, and Settings rejects a tool limit above it
+- Cost: one delegation batch can now run up to `max_task_duration_sec` × `max_concurrent` (default 90 minutes × 5 children) instead of the former 25-minute batch deadline; lower `max_task_duration_sec` to bound spend
 
 ## Tool Groups
 
@@ -65,7 +67,7 @@ Poor use cases:
 
 - Maximum 10 concurrent child agents per delegation call
 - Each child has its own token budget
-- 10-minute timeout per child (retried once if making progress)
+- No fixed time limit per child (stopped only when idle or looping; retried once if making progress)
 - Children have read-only memory access
 
 See [Chat](./chat.md) for the primary agent loop and [Tools Overview](./tools/index.md) for available tools.

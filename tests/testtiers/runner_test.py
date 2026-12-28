@@ -45,6 +45,9 @@ CONTROLLED_EXTENSIONS = frozenset({
     ('./pkg/api', 'TestBotHandoffRepliesClosesItem', 'pkg/api/bot_team_bridge_test.go'),
     ('./pkg/api', 'TestCodeRequestCreatesFactoryRun', 'pkg/api/bot_team_bridge_test.go'),
     ('./pkg/daemon', 'TestBotTeamRecoverSweepPicksExpiredRuns', 'pkg/daemon/bot_team_recover_test.go'),
+    # Agent Plugins journey (docs/architecture/plugins.md).
+    ('./pkg/api', 'TestPluginsAcceptanceJourney', 'pkg/api/plugins_acceptance_test.go'),
+    ('./pkg/api', 'TestPluginsOAuthAcceptanceJourney', 'pkg/api/plugins_oauth_acceptance_test.go'),
 })
 
 

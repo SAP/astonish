@@ -821,7 +821,7 @@ func TestBuildMergedSkillIndex_FilesystemBaseAndCaseInsensitiveLaterWins(t *test
 	org := &apiSkillStore{skills: []store.Skill{{Name: "shared", Description: "org overridden"}}}
 	team := &apiSkillStore{skills: []store.Skill{{Name: "sHaReD", Description: "team wins"}}}
 
-	result := buildMergedSkillIndex(context.Background(), filesystem, platform, org, team)
+	result := buildMergedSkillIndex(context.Background(), filesystem, nil, platform, org, team)
 	if !strings.Contains(result, "filesystem survives") || !strings.Contains(result, "team wins") {
 		t.Fatalf("merged index missing base or winning entry:\n%s", result)
 	}

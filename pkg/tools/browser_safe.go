@@ -43,7 +43,7 @@ const browserToolTimeout = 4 * time.Minute
 //     fires and wg.Wait() blocks forever, hanging the entire sub-agent.
 //
 //  2. Indefinite blocking: If a browser tool blocks forever (dead CDP connection,
-//     unresponsive page), the only backstop is the 10-minute task timeout. The
+//     unresponsive page), the only backstop is the sub-agent inactivity/loop watchdog. The
 //     per-tool timeout ensures individual operations fail fast.
 //
 // Usage: wrap the handler function before passing to functiontool.New:

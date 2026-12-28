@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -175,10 +176,31 @@ type authCodeTokenResponse struct {
 	ErrorDesc    string `json:"error_description"`
 }
 
-// refreshAuthCodeToken uses a refresh_token to obtain a new access_token.
+// refreshAuthCodeToken is the package-internal alias kept for the local file
+// store caller.
+func refreshAuthCodeToken(cred *Credential) (accessToken, newRefreshToken string, expiresIn int, err error) {
+	return RefreshAuthCodeToken(cred)
+}
+
+// RefreshAuthCodeToken uses a refresh_token to obtain a new access_token.
 // Returns the new access token, an optional new refresh token (for providers
 // that rotate refresh tokens), and the expiry time in seconds.
-func refreshAuthCodeToken(cred *Credential) (accessToken, newRefreshToken string, expiresIn int, err error) {
+//
+// Confidential clients (with a client secret) authenticate with HTTP Basic
+// auth (RFC 6749 §2.3.1). Public clients (no secret, e.g. dynamically
+// registered PKCE clients) send client_id in the form body instead
+// (RFC 6749 §3.2.1).
+func RefreshAuthCodeToken(cred *Credential) (accessToken, newRefreshToken string, expiresIn int, err error) {
+	return RefreshAuthCodeTokenWithClient(cred, nil)
+}
+
+// RefreshAuthCodeTokenWithClient is RefreshAuthCodeToken with an explicit
+// HTTP client (nil = a plain client with the OAuth timeout). Plugin sign-ins
+// pass the SSRF-guarded OAuth client.
+func RefreshAuthCodeTokenWithClient(cred *Credential, client *http.Client) (accessToken, newRefreshToken string, expiresIn int, err error) {
+	if cred == nil {
+		return "", "", 0, fmt.Errorf("credential is required")
+	}
 	if cred.TokenURL == "" {
 		return "", "", 0, fmt.Errorf("token_url is required for oauth_authorization_code credentials")
 	}
@@ -188,13 +210,13 @@ func refreshAuthCodeToken(cred *Credential) (accessToken, newRefreshToken string
 	if cred.ClientID == "" {
 		return "", "", 0, fmt.Errorf("client_id is required for oauth_authorization_code credentials")
 	}
-	if cred.ClientSecret == "" {
-		return "", "", 0, fmt.Errorf("client_secret is required for oauth_authorization_code credentials")
-	}
 
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {cred.RefreshToken},
+	}
+	if cred.ClientSecret == "" {
+		form.Set("client_id", cred.ClientID)
 	}
 
 	req, err := http.NewRequest("POST", cred.TokenURL, strings.NewReader(form.Encode()))
@@ -202,9 +224,14 @@ func refreshAuthCodeToken(cred *Credential) (accessToken, newRefreshToken string
 		return "", "", 0, fmt.Errorf("build refresh token request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.SetBasicAuth(cred.ClientID, cred.ClientSecret)
+	req.Header.Set("Accept", "application/json")
+	if cred.ClientSecret != "" {
+		req.SetBasicAuth(cred.ClientID, cred.ClientSecret)
+	}
 
-	client := &http.Client{Timeout: oauthTimeout}
+	if client == nil {
+		client = &http.Client{Timeout: oauthTimeout}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", "", 0, fmt.Errorf("refresh token request: %w", err)
@@ -222,7 +249,7 @@ func refreshAuthCodeToken(cred *Credential) (accessToken, newRefreshToken string
 	}
 
 	if tokenResp.Error != "" {
-		return "", "", 0, fmt.Errorf("OAuth refresh error: %s (%s)", tokenResp.Error, tokenResp.ErrorDesc)
+		return "", "", 0, fmt.Errorf("OAuth refresh error: %s (%s)", truncateProviderText(tokenResp.Error, 80), truncateProviderText(tokenResp.ErrorDesc, 200))
 	}
 
 	if tokenResp.AccessToken == "" {
@@ -235,4 +262,36 @@ func refreshAuthCodeToken(cred *Credential) (accessToken, newRefreshToken string
 	}
 
 	return tokenResp.AccessToken, tokenResp.RefreshToken, expiresIn, nil
+}
+
+// TokenPlaceholderCredentialNames returns the unique credential names
+// referenced as {{CREDENTIAL:<name>:token}} placeholders in values, sorted.
+// Callers use it to refresh OAuth tokens on the daemon before the credential
+// vault is synced to a sandbox; the placeholders themselves stay unexpanded.
+func TokenPlaceholderCredentialNames(values map[string]string) []string {
+	seen := map[string]bool{}
+	for _, v := range values {
+		for _, m := range credentialPlaceholderRe.FindAllStringSubmatch(normalizeCredentialPlaceholderText(v), -1) {
+			if len(m) >= 3 && m[2] == "token" {
+				seen[m[1]] = true
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(seen))
+	for n := range seen {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// truncateProviderText bounds provider-supplied error text in messages.
+func truncateProviderText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
 }

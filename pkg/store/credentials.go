@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // InternalCredentialPrefix marks daemon-only credentials (e.g. the Code Cloud
@@ -15,6 +16,14 @@ const InternalCredentialPrefix = "astonish-internal:"
 
 // IsInternalCredential reports whether name is a daemon-only credential.
 func IsInternalCredential(name string) bool { return strings.HasPrefix(name, InternalCredentialPrefix) }
+
+// PluginOAuthClientRecordName is the daemon-only record holding the OAuth
+// client (ID, secret, token URL) used to refresh the plugin sign-in
+// credential name. It is derived from the credential name and never taken
+// from the (user-editable) credential itself.
+func PluginOAuthClientRecordName(name string) string {
+	return InternalCredentialPrefix + "plugin-oauth-client-" + name
+}
 
 // CredentialType identifies the type of a stored credential.
 type CredentialType = string
@@ -32,28 +41,37 @@ const (
 
 // Credential represents a stored credential entry.
 type Credential struct {
-	Type                        CredentialType `json:"type"`
-	Header                      string         `json:"header,omitempty"`
-	Value                       string         `json:"value,omitempty"`
-	Token                       string         `json:"token,omitempty"`
-	Username                    string         `json:"username,omitempty"`
-	Password                    string         `json:"password,omitempty"`
-	AuthURL                     string         `json:"auth_url,omitempty"`
-	ClientID                    string         `json:"client_id,omitempty"`
-	ClientSecret                string         `json:"client_secret,omitempty"`
-	Scope                       string         `json:"scope,omitempty"`
-	TokenURL                    string         `json:"token_url,omitempty"`
-	AccessToken                 string         `json:"access_token,omitempty"`
-	RefreshToken                string         `json:"refresh_token,omitempty"`
-	TokenExpiry                 string         `json:"token_expiry,omitempty"`
-	UserDomain                  string         `json:"user_domain,omitempty"`
-	ProjectID                   string         `json:"project_id,omitempty"`
-	ProjectName                 string         `json:"project_name,omitempty"`
-	ProjectDomain               string         `json:"project_domain,omitempty"`
-	ApplicationCredentialID     string         `json:"application_credential_id,omitempty"`
-	ApplicationCredentialSecret string         `json:"application_credential_secret,omitempty"`
-	Content                     string         `json:"content,omitempty"`
-	ContentType                 string         `json:"content_type,omitempty"`
+	Type         CredentialType `json:"type"`
+	Header       string         `json:"header,omitempty"`
+	Value        string         `json:"value,omitempty"`
+	Token        string         `json:"token,omitempty"`
+	Username     string         `json:"username,omitempty"`
+	Password     string         `json:"password,omitempty"`
+	AuthURL      string         `json:"auth_url,omitempty"`
+	ClientID     string         `json:"client_id,omitempty"`
+	ClientSecret string         `json:"client_secret,omitempty"`
+	// ClientSecretRef names a daemon-only (InternalCredentialPrefix)
+	// credential in the same store that holds the OAuth client secret, so a
+	// shared admin client secret is never stored in, served from, or synced
+	// with a user-visible credential. Used for plugin sign-ins.
+	ClientSecretRef string `json:"client_secret_ref,omitempty"`
+	// PluginServerURL is the remote MCP server URL a plugin sign-in was
+	// granted for. Plugin credentials refresh only through the SSRF-guarded
+	// client, and the runtime never sends the token to a different URL.
+	PluginServerURL             string `json:"plugin_server_url,omitempty"`
+	Scope                       string `json:"scope,omitempty"`
+	TokenURL                    string `json:"token_url,omitempty"`
+	AccessToken                 string `json:"access_token,omitempty"`
+	RefreshToken                string `json:"refresh_token,omitempty"`
+	TokenExpiry                 string `json:"token_expiry,omitempty"`
+	UserDomain                  string `json:"user_domain,omitempty"`
+	ProjectID                   string `json:"project_id,omitempty"`
+	ProjectName                 string `json:"project_name,omitempty"`
+	ProjectDomain               string `json:"project_domain,omitempty"`
+	ApplicationCredentialID     string `json:"application_credential_id,omitempty"`
+	ApplicationCredentialSecret string `json:"application_credential_secret,omitempty"`
+	Content                     string `json:"content,omitempty"`
+	ContentType                 string `json:"content_type,omitempty"`
 }
 
 // OAuthTokenFetcher fetches an OAuth access token for a credential.
@@ -98,12 +116,21 @@ func ResolveCredentialHeader(name string, cred *Credential, oauthFetcher OAuthTo
 		return "Authorization", "Bearer " + token, nil
 
 	case CredOAuthAuthCode:
-		if cred.AccessToken != "" {
+		// Use the stored access token while it is comfortably valid (or has
+		// no known expiry); otherwise refresh through the fetcher when one
+		// is available.
+		if cred.AccessToken != "" && (oauthFetcher == nil || authCodeTokenFresh(cred.TokenExpiry, time.Now())) {
 			return "Authorization", "Bearer " + cred.AccessToken, nil
 		}
 		if oauthFetcher != nil {
 			token, err := oauthFetcher(cred)
 			if err != nil {
+				if cred.AccessToken != "" {
+					// Refresh unavailable (e.g. a sandbox-side copy without a
+					// refresh path): fall back to the stored token so the
+					// upstream server reports the authoritative error.
+					return "Authorization", "Bearer " + cred.AccessToken, nil
+				}
 				return "", "", fmt.Errorf("credential %q OAuth: %w", name, err)
 			}
 			return "Authorization", "Bearer " + token, nil
@@ -129,6 +156,24 @@ func ResolveCredentialHeader(name string, cred *Credential, oauthFetcher OAuthTo
 	default:
 		return "", "", fmt.Errorf("credential %q: unsupported type %q", name, cred.Type)
 	}
+}
+
+// AuthCodeRefreshSkew is how close to expiry a stored authorization-code
+// access token may be before ResolveCredentialHeader refreshes it.
+const AuthCodeRefreshSkew = 60 * time.Second
+
+// authCodeTokenFresh reports whether an access token with the given RFC3339
+// expiry can still be used at now. An empty or unparseable expiry is treated
+// as "no known expiry" (fresh).
+func authCodeTokenFresh(expiry string, now time.Time) bool {
+	if strings.TrimSpace(expiry) == "" {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, expiry)
+	if err != nil || t.IsZero() {
+		return true
+	}
+	return t.After(now.Add(AuthCodeRefreshSkew))
 }
 
 // CredentialStore manages encrypted credentials and secrets.

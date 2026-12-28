@@ -166,6 +166,67 @@ func TestDeleteWorkFilesExcludeShared(t *testing.T) {
 	}
 }
 
+// A file under the deleted work's folder that another work still reports is
+// listed in Keep, so the folder removal leaves it in place.
+func TestDeleteWorkKeepsSharedFilesInItsFolder(t *testing.T) {
+	r, a, b := twoWorks(t)
+	finish(t, r, []string{a}, Report{Status: ReportDone, Summary: "ok", Artifacts: []ArtifactRef{{Name: "lisbon/Plan.md"}, {Name: "lisbon/map.png"}}})
+	finish(t, r, []string{b}, Report{Status: ReportDone, Summary: "ok", Artifacts: []ArtifactRef{{Name: "lisbon/map.png"}}})
+	rem, err := r.DeleteWork("lisbon", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rem.Keep, []string{"lisbon/map.png"}) || !reflect.DeepEqual(rem.Files, []string{"lisbon/Plan.md"}) {
+		t.Fatalf("keep %v files %v", rem.Keep, rem.Files)
+	}
+	if len(r.WorkCleanups) != 1 || !reflect.DeepEqual(r.WorkCleanups[0].Keep, rem.Keep) {
+		t.Fatalf("cleanup %+v", r.WorkCleanups)
+	}
+}
+
+// A deleted work's id stays reserved until its files are removed.
+func TestDeletedWorkReservedUntilCleanup(t *testing.T) {
+	r, _, _ := twoWorks(t)
+	if _, err := r.DeleteWork("lisbon", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.EnsureWork("lisbon", "", time.Now()); !errors.Is(err, ErrWorkDeleting) {
+		t.Fatalf("reuse before cleanup: %v", err)
+	}
+	if !r.FinishWorkCleanup("lisbon") || r.WorkCleanups != nil {
+		t.Fatalf("finish: %+v", r.WorkCleanups)
+	}
+	if _, err := r.EnsureWork("lisbon", "", time.Now()); err != nil {
+		t.Fatalf("reuse after cleanup: %v", err)
+	}
+}
+
+// A kept task whose parent was in the deleted work loses the parent.
+func TestDeleteWorkClearsDanglingParents(t *testing.T) {
+	r, a, _ := twoWorks(t)
+	child, err := r.CreateItem("TASK", "child", "", "generalist", a, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	child.Work = "porto" // a cross-work parent from an older run
+	if _, err := r.DeleteWork("lisbon", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if it := r.Item(child.ID); it == nil || it.Parent != "" {
+		t.Fatalf("child %+v", it)
+	}
+}
+
+// A work known only through a handoff or a role session can be deleted.
+func TestDeleteWorkKnownOnlyByHandoffOrSession(t *testing.T) {
+	r := workRun(t)
+	r.Role("generalist").SetSession("ghost", "s-ghost")
+	rem, err := r.DeleteWork("ghost", time.Now())
+	if err != nil || !reflect.DeepEqual(rem.Sessions, []string{"s-ghost"}) {
+		t.Fatalf("rem %+v err %v", rem, err)
+	}
+}
+
 func TestNormalizeBackfillsWorks(t *testing.T) {
 	r := workRun(t)
 	workItem(t, r, "one", "trip")

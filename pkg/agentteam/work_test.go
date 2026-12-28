@@ -104,6 +104,13 @@ func TestCreateItemsRequiresWorkForBots(t *testing.T) {
 	if err != nil || child[0].Work != "lisbon" {
 		t.Fatalf("parent inherited: %+v %v", child, err)
 	}
+	// A task stays in its parent's work.
+	if _, err := CreateItemsWithWork(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "x", Owner: "generalist", Parent: first[0].ID, Work: "porto"}}, true); err == nil || !strings.Contains(err.Error(), "belongs to the work lisbon") {
+		t.Fatalf("cross-work parent: %v", err)
+	}
+	if _, err := CreateItemsWithWork(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "y", Owner: "generalist", Parent: first[0].ID, Work: "lisbon"}}, true); err != nil {
+		t.Fatalf("same-work parent refused: %v", err)
+	}
 	// Code Cloud tools (works=false) never refuse.
 	if _, err := CreateItems(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "c", Owner: "generalist"}}); err != nil {
 		t.Fatalf("works=false refused: %v", err)

@@ -184,6 +184,10 @@ export interface AgentRunView {
   interruptReason?: string
   /** Bots: the run's works (active first, newest activity first). */
   works?: AgentWorkView[]
+  /** Bots: deleted works whose files are still being removed. */
+  pendingWorkCleanups?: string[]
+  /** Bots: the folder agents save into (default outputs). */
+  artifactsDir?: string
 }
 
 /** Derived status of a Bot work. */

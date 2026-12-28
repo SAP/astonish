@@ -66,6 +66,9 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
   const roleSessionId = tab !== LEAD_TAB
     ? (roleWork != null ? run?.roles[tab]?.sessions?.[roleWork] ?? '' : roleSessionIdOf(run?.roles[tab]))
     : ''
+  // A work deleted while its conversation is open: back to the role's
+  // current conversation.
+  if (roleWork != null && run && !run.works?.some(w => w.id === roleWork)) setRoleWork(null)
   const roleWorkTitle = roleWork != null ? (run?.works?.find(w => w.id === roleWork)?.title ?? roleWork) : null
   const viewingRole = tab !== LEAD_TAB && !!roleSessionId
   const viewedRole = viewingRole ? run?.pack.roles.find(r => r.id === tab) : undefined

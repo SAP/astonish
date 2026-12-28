@@ -40,7 +40,13 @@ func botDecodeRun(rec *store.AgentRunRecord) (*process.Run, error) {
 	if rec == nil || len(rec.Run) == 0 || string(rec.Run) == "null" {
 		return nil, nil
 	}
-	return process.DecodeRun(rec.Run)
+	run, err := process.DecodeRun(rec.Run)
+	if run != nil {
+		// Every Bot run requires works, also runs created before works were
+		// records (the flag is written back with the next update).
+		run.WorksRequired = true
+	}
+	return run, err
 }
 
 func (s botRunStore) Load(ctx context.Context, mainID string) (*process.Run, int64, error) {
@@ -622,7 +628,7 @@ const botWorksNote = "## Works\n" +
 	"Every task belongs to a work (work on process_create_items: a short slug such as market-report, plus a work_title for a new one). " +
 	"For each message from the user, decide which work it belongs to: a follow-up or change goes into its active work (the same work, or the task as parent); " +
 	"a new request starts a new work. Several works can be active at once; one handoff covers one work, and different specialists can run different works at the same time. " +
-	"Each specialist has its own conversation per work, and agents keep each work's files in outputs/<work>/. " +
+	"Each specialist has its own conversation per work, and agents keep each work's files in their own folder (<outputs>/<work>/, see the handoff). " +
 	"The user can delete a work with everything in it, so never point a handoff at another work's files as a reference or template: " +
 	"when the user likes a result (for example 'love that format') or you want something reused, copy it into the Bot's library with library_add, keep the library current " +
 	"(replace or remove old entries with library_add / library_remove) and name the library file in later handoffs. " +
@@ -685,6 +691,11 @@ func botTurnContext(r *http.Request, sessionID string, pool sandbox.ToolNodePool
 	run, _, err := t.runStore().Load(r.Context(), sessionID)
 	if err != nil || run == nil {
 		return ""
+	}
+	if len(run.WorkCleanups) > 0 {
+		// Files of deleted works whose removal failed are removed before the
+		// Lead turn, so the Lead never sees them.
+		botRetryWorkCleanups(r, t, run)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()

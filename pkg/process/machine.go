@@ -222,6 +222,9 @@ type Run struct {
 	// WorksRequired: every task created by the Orchestrator needs a work
 	// (Bots). Code Cloud runs never set it.
 	WorksRequired bool `json:"worksRequired,omitempty"`
+	// WorkCleanups are deleted works whose files are still to be removed;
+	// their ids stay reserved until then.
+	WorkCleanups []WorkCleanup `json:"workCleanups,omitempty"`
 }
 
 // ErrInvalidTransition is returned for a lifecycle call from a wrong status.

@@ -172,6 +172,7 @@ function normalizeTeam(view: Partial<BotTeamView> | null | undefined): BotTeamVi
       handoffs: run.handoffs ?? [],
       refusals: run.refusals ?? [],
       works: run.works ?? [],
+      pendingWorkCleanups: run.pendingWorkCleanups ?? [],
     } : null,
     history: Array.isArray(view?.history) ? view.history : [],
     proposals: Array.isArray(view?.proposals) ? view.proposals : [],

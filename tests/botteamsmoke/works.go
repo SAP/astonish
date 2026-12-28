@@ -163,6 +163,11 @@ func worksAfterDelivery(h *harness, id, lisbonSession string) error {
 	if len(v.Run.Works) != 1 || v.Run.Works[0].ID != "porto" {
 		return h.fail("delete-work", fmt.Errorf("works %+v", v.Run.Works))
 	}
+	// The files were removed in the same request, so no cleanup is left
+	// and the lisbon id is free again.
+	if len(v.Run.PendingWorkCleanups) != 0 {
+		return h.fail("delete-work", fmt.Errorf("cleanup still pending: %v", v.Run.PendingWorkCleanups))
+	}
 	for _, it := range v.Run.Items {
 		if it.Work == "lisbon" {
 			return h.fail("delete-work", fmt.Errorf("item kept: %+v", it))

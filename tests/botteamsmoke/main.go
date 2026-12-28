@@ -149,7 +149,9 @@ type teamRun struct {
 	Roles       map[string]teamRoleRef `json:"roles"`
 	Items       []teamItem             `json:"items"`
 	Works       []teamWork             `json:"works"`
-	Pack        struct {
+	// PendingWorkCleanups: deleted works whose files are not removed yet.
+	PendingWorkCleanups []string `json:"pendingWorkCleanups"`
+	Pack                struct {
 		Roles []struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`

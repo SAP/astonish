@@ -83,6 +83,13 @@ describe('BotWorksBoard', () => {
     expect(onTeamView).not.toHaveBeenCalled()
   })
 
+  it('warns while a deleted work\'s files are still to be removed, and uses the pack\'s folder name', async () => {
+    renderBoard(makeWorksRun({ pendingWorkCleanups: ['madrid'], artifactsDir: 'deliverables' }))
+    expect(screen.getByTestId('bot-works-cleanup')).toHaveTextContent('Files of deleted work madrid could not be removed yet')
+    await userEvent.click(screen.getByTestId('bot-work-delete-porto'))
+    expect(screen.getByTestId('bot-work-confirm-porto')).toHaveTextContent('deliverables/porto/')
+  })
+
   it("opens a specialist's conversation for one work", async () => {
     const onOpenWorkRole = vi.fn()
     renderBoard(undefined, { onOpenWorkRole })

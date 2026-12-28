@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -110,8 +111,12 @@ func stubWorkFiles(t *testing.T) *[]string {
 	t.Helper()
 	var calls []string
 	old := botRemoveWorkFilesFor
-	botRemoveWorkFilesFor = func(_ *http.Request, _ *botTeam, dir, wk string, files []string) error {
-		calls = append(calls, botRemoveWorkScript("/root/workspace", dir, wk, files))
+	botRemoveWorkFilesFor = func(_ *http.Request, _ *botTeam, dir string, c process.WorkCleanup) error {
+		s, err := botRemoveWorkScript("/root/workspace", dir, c)
+		if err != nil {
+			return err
+		}
+		calls = append(calls, s)
 		return nil
 	}
 	t.Cleanup(func() { botRemoveWorkFilesFor = old })
@@ -192,8 +197,14 @@ func TestBotWorkDeleteRemovesSessionsAndKeepsOther(t *testing.T) {
 	if len(run.Notices) == 0 || !strings.Contains(run.Notices[len(run.Notices)-1], "deleted the work lisbon (Lisbon trip)") {
 		t.Fatalf("notice %v", run.Notices)
 	}
-	if len(*calls) != 1 || !strings.Contains((*calls)[0], "rm -rf -- 'outputs/lisbon'") || !strings.Contains((*calls)[0], "'outputs/lisbon/Plan.md'") {
+	if len(*calls) != 1 || !strings.Contains((*calls)[0], `D="$O"/'lisbon'`) {
 		t.Fatalf("file removal %q", *calls)
+	}
+	if run.WorkCleanupPending("lisbon") {
+		t.Fatal("the cleanup stayed recorded after the files were removed")
+	}
+	if w.Header().Get(botWorkFilesHeader) != "true" {
+		t.Fatalf("files header %q", w.Header().Get(botWorkFilesHeader))
 	}
 	if !strings.Contains(w.Body.String(), `"works":[`) {
 		t.Fatalf("response is not the team view: %s", w.Body)
@@ -242,26 +253,98 @@ func TestBotWorkDeleteUnknown404AndBadSlug400(t *testing.T) {
 	}
 }
 
-// TestBotWorkDeleteScriptConfined: the removal only ever touches the work's
-// folder and realpath-checked regular files under the outputs folder.
-func TestBotWorkDeleteScriptConfined(t *testing.T) {
-	s := botRemoveWorkScript("/root/workspace", "outputs", "lisbon", []string{"lisbon/Plan.md", "../MEMORY.md", "/etc/passwd", "library/x.md"})
-	if !strings.Contains(s, "rm -rf -- 'outputs/lisbon'") {
-		t.Fatalf("folder removal missing: %s", s)
-	}
-	if strings.Contains(s, "MEMORY.md") || strings.Contains(s, "/etc/passwd") {
-		t.Fatalf("unsafe path in script: %s", s)
-	}
-	if !strings.Contains(s, `case "$f" in '/root/workspace/outputs/'*)`) {
-		t.Fatalf("realpath confinement missing: %s", s)
-	}
-	// library/x.md is resolved under outputs/ (outputs/library/x.md), never the Bot's library.
-	if strings.Contains(s, "-- 'library") {
-		t.Fatalf("touches the library: %s", s)
-	}
-	for _, bad := range [][3]string{{"/root/workspace", "outputs", "../x"}, {"/root/workspace", "outputs", ""}, {"/root/workspace", "../x", "w"}, {"rel", "outputs", "w"}, {"/root/workspace", "a/b", "w"}} {
-		if botRemoveWorkScript(bad[0], bad[1], bad[2], nil) != "" {
-			t.Fatalf("unsafe input accepted: %v", bad)
+// A failed file removal keeps the cleanup on the run: the work's id stays
+// reserved, the response says the files were not removed, and the next
+// Lead turn retries it.
+func TestBotWorkDeleteCleanupFailureIsRetried(t *testing.T) {
+	f := newBotFixture(t)
+	bt, _ := twoWorkBot(t, f)
+	fail := true
+	var tried []process.WorkCleanup
+	old := botRemoveWorkFilesFor
+	botRemoveWorkFilesFor = func(_ *http.Request, _ *botTeam, _ string, c process.WorkCleanup) error {
+		tried = append(tried, c)
+		if fail {
+			return errors.New("computer unavailable")
 		}
+		return nil
+	}
+	t.Cleanup(func() { botRemoveWorkFilesFor = old })
+	w := botWorkDelete(f, bt, "lisbon")
+	if w.Code != http.StatusOK || w.Header().Get(botWorkFilesHeader) != "false" {
+		t.Fatalf("HTTP %d header %q", w.Code, w.Header().Get(botWorkFilesHeader))
+	}
+	run := f.run(bt)
+	if !run.WorkCleanupPending("lisbon") {
+		t.Fatal("failed cleanup not recorded")
+	}
+	if len(run.WorkCleanups) != 1 || len(run.WorkCleanups[0].Files) != 1 || run.WorkCleanups[0].Files[0] != "lisbon/Plan.md" {
+		t.Fatalf("cleanup %+v", run.WorkCleanups)
+	}
+	// The id is reserved while the files are still there.
+	ctx := f.request(f.user).Context()
+	if _, err := agentteam.CreateItemsWithWork(ctx, bt.runStore(), bt.bot.SessionID, []agentteam.ItemArg{
+		{Kind: "TASK", Title: "again", Owner: "generalist", Work: "lisbon"},
+	}, true); err == nil || !strings.Contains(err.Error(), "just deleted") {
+		t.Fatalf("reuse of a deleted work while its files remain: %v", err)
+	}
+	fail = false
+	botRetryWorkCleanups(f.request(f.user), bt, run)
+	if len(tried) != 2 || f.run(bt).WorkCleanupPending("lisbon") {
+		t.Fatalf("retry: tried %d, pending %v", len(tried), f.run(bt).WorkCleanups)
+	}
+	if _, err := agentteam.CreateItemsWithWork(ctx, bt.runStore(), bt.bot.SessionID, []agentteam.ItemArg{
+		{Kind: "TASK", Title: "again", Owner: "generalist", Work: "lisbon"},
+	}, true); err != nil {
+		t.Fatalf("the id stays reserved after the cleanup: %v", err)
+	}
+}
+
+// Another user cannot delete a work of someone else's Bot.
+func TestBotWorkDeleteOtherUser404(t *testing.T) {
+	calls := stubWorkFiles(t)
+	f := newBotFixture(t)
+	bt, _ := twoWorkBot(t, f)
+	base := f.request(f.other)
+	r := httptest.NewRequest(http.MethodDelete, "/api/studio/bots/"+bt.bot.ID+"/works/lisbon", nil).WithContext(base.Context())
+	r = mux.SetURLVars(r, map[string]string{"id": bt.bot.ID, "work": "lisbon"})
+	w := httptest.NewRecorder()
+	BotWorkDeleteHandler(w, r)
+	if w.Code != http.StatusNotFound || len(f.run(bt).Works) != 2 || len(*calls) != 0 {
+		t.Fatalf("HTTP %d works %d calls %d", w.Code, len(f.run(bt).Works), len(*calls))
+	}
+}
+
+// A Bot run stored before works were required gets the requirement when it
+// is loaded, so its tasks need a work too.
+func TestBotLegacyRunRequiresWorks(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Old", false, nil)
+	ctx := f.request(f.user).Context()
+	rec, err := bt.stores.Runs.Get(ctx, bt.bot.SessionID)
+	if err != nil || rec == nil {
+		t.Fatalf("run record: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Run, &raw); err != nil {
+		t.Fatal(err)
+	}
+	delete(raw, "worksRequired")
+	legacy, _ := json.Marshal(raw)
+	next := *rec
+	next.Run = legacy
+	if _, err := bt.stores.Runs.CAS(ctx, bt.bot.SessionID, rec.Rev, next); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := bt.stores.Runs.Get(ctx, bt.bot.SessionID); strings.Contains(string(got.Run), "worksRequired") {
+		t.Fatal("fixture still has the flag")
+	}
+	if !f.run(bt).WorksRequired {
+		t.Fatal("a legacy Bot run does not require works")
+	}
+	if _, err := agentteam.CreateItemsWithWork(ctx, bt.runStore(), bt.bot.SessionID, []agentteam.ItemArg{
+		{Kind: "TASK", Title: "no work", Owner: "generalist"},
+	}, true); err == nil || !strings.Contains(err.Error(), "every task needs a work") {
+		t.Fatalf("unlabeled task on a legacy run: %v", err)
 	}
 }

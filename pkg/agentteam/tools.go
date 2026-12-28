@@ -75,9 +75,16 @@ func CreateItemsWithWork(ctx context.Context, s RunStore, mainID string, items [
 			}
 			if works {
 				w := a.Work
-				if w == "" && a.Parent != "" {
+				if a.Parent != "" {
 					if p := run.Item(a.Parent); p != nil {
-						w = p.Work
+						pw := p.Work
+						if w == "" {
+							w = pw
+						} else if nw, _ := process.NormalizeWork(w); pw != "" && nw != pw {
+							// A task stays in its parent's work, so deleting one work
+							// never leaves another work's tasks with a missing parent.
+							return false, fmt.Errorf("items[%d]: its parent %s belongs to the work %s; leave work empty or give no parent", i, p.ID, pw)
+						}
 					}
 				}
 				if w == "" && run.WorksRequired {

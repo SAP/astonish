@@ -239,6 +239,11 @@ type CodeProcessRunView struct {
 	// Works are a Bot run's works with their derived status and progress
 	// (active first, newest activity first). Code Cloud runs have none.
 	Works []CodeProcessWorkView `json:"works,omitempty"`
+	// PendingWorkCleanups are deleted works (Bots) whose files are still
+	// being removed; the removal is retried before the Lead's next turn.
+	PendingWorkCleanups []string `json:"pendingWorkCleanups,omitempty"`
+	// ArtifactsDir is the folder agents save into (Bots: outputs/<work>/).
+	ArtifactsDir string `json:"artifactsDir,omitempty"`
 }
 
 // CodeProcessWorkView is one work of a Bot run.
@@ -344,6 +349,12 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 		v.InterruptReason = run.Error
 	}
 	v.Works = codeWorkViews(run)
+	if v.Works != nil {
+		v.ArtifactsDir = run.Pack.ArtifactsDir()
+		for _, c := range run.WorkCleanups {
+			v.PendingWorkCleanups = append(v.PendingWorkCleanups, c.Work)
+		}
+	}
 	v.Pack = CodeProcessPackView{ID: run.PackID, Name: run.Pack.Name, Version: run.PackVersion, Digest: run.PackDigest,
 		Roles: []CodeProcessPackRole{}, Kinds: []CodeProcessPackKind{}, Rules: process.RulesSummary(&run.Pack), Gates: []CodeProcessPackGate{}}
 	for i := range run.Pack.Gates {

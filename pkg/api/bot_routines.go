@@ -282,6 +282,10 @@ func botDeleteRoutine(ctx context.Context, t *botTeam, id string) (*store.Schedu
 		return nil, errors.New("schedules are not available for this Bot")
 	}
 	if err := ss.Remove(ctx, j.ID); err != nil {
+		// Removed concurrently (another request or the Bot's own delete).
+		if botFindRoutine(ctx, t, id) == nil {
+			return nil, errBotRoutineNotFound
+		}
 		return nil, err
 	}
 	return j, nil
@@ -633,8 +637,9 @@ func botRoutineTools(t *botTeam) []tool.Tool {
 		return map[string]any{"ok": true, "routine": j.Payload.BotRoutineID, "paused": !j.Enabled}, nil
 	}))
 	add(functiontool.New(functiontool.Config{
-		Name:        "routine_delete",
-		Description: "Delete a routine for good when the user asks to remove it (use routine_pause to stop it for a while).",
+		Name: "routine_delete",
+		Description: "Delete a routine for good. Only when the user asked to remove it, and confirm first with ask_user (name the routine and its schedule); " +
+			"to stop it for a while use routine_pause instead.",
 	}, func(ctx tool.Context, args BotRoutineArgs) (map[string]any, error) {
 		j, err := botDeleteRoutine(ctx, t, args.ID)
 		if err != nil {

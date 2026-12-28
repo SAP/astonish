@@ -25,6 +25,8 @@ export function fromCodeRun(run: CodeProcessRun): AgentRunView {
     recoveries: run.recoveries,
     interruptReason: run.interruptReason,
     works: run.works,
+    pendingWorkCleanups: run.pendingWorkCleanups,
+    artifactsDir: run.artifactsDir,
   }
 }
 

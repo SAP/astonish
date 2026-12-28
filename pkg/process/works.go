@@ -2,6 +2,7 @@ package process
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -37,6 +38,50 @@ type Work struct {
 
 // ErrUnknownWork is returned for a work the run does not know.
 var ErrUnknownWork = errors.New("process: unknown work")
+
+// ErrWorkDeleting is returned when a task names a work that was deleted and
+// whose files are still being removed: the id stays reserved until then.
+var ErrWorkDeleting = errors.New("process: work is being deleted")
+
+// WorkCleanup is a deleted work whose files are still to be removed from
+// the computer. Files are the paths (relative to the outputs folder) only
+// the work reported; Keep are paths under the work's folder that other works
+// still report, which the cleanup leaves in place.
+type WorkCleanup struct {
+	Work  string    `json:"work"`
+	Files []string  `json:"files,omitempty"`
+	Keep  []string  `json:"keep,omitempty"`
+	At    time.Time `json:"at"`
+}
+
+// WorkCleanupPending reports whether a deleted work's files are still to be
+// removed.
+func (r *Run) WorkCleanupPending(id string) bool {
+	for _, c := range r.WorkCleanups {
+		if c.Work == id {
+			return true
+		}
+	}
+	return false
+}
+
+// FinishWorkCleanup drops the cleanup of a work once its files are gone.
+func (r *Run) FinishWorkCleanup(id string) bool {
+	out := r.WorkCleanups[:0]
+	found := false
+	for _, c := range r.WorkCleanups {
+		if c.Work == id {
+			found = true
+			continue
+		}
+		out = append(out, c)
+	}
+	r.WorkCleanups = out
+	if len(r.WorkCleanups) == 0 {
+		r.WorkCleanups = nil
+	}
+	return found
+}
 
 // ErrWorkBusy is returned when a work cannot be deleted because an agent is
 // on it (a pending or running handoff, or an active item).
@@ -82,6 +127,9 @@ func (r *Run) EnsureWork(id, title string, now time.Time) (*Work, error) {
 	}
 	if w == "" {
 		return nil, errors.New("a work needs a name")
+	}
+	if r.WorkCleanupPending(w) {
+		return nil, fmt.Errorf("%w: %s was just deleted; use another name", ErrWorkDeleting, w)
 	}
 	title = clipWorkTitle(title)
 	if cur := r.Work(w); cur != nil {
@@ -159,11 +207,16 @@ type WorkRemoval struct {
 	// Files are report paths (relative to the outputs folder) that only
 	// the removed handoffs reported.
 	Files []string
+	// Keep are paths under the work's folder that kept handoffs still
+	// report; the file cleanup leaves them in place.
+	Keep []string
 }
 
 // DeleteWork removes a work and everything on the board that belongs to it:
 // its items, its handoffs, the gates of its items and the roles' sessions
-// for it. It is refused (ErrWorkBusy) while an agent is on the work.
+// for it. It is refused (ErrWorkBusy) while an agent is on the work. A
+// WorkCleanup is recorded in the same change: the work's id stays reserved
+// until the caller has removed its files (FinishWorkCleanup).
 func (r *Run) DeleteWork(id string, now time.Time) (*WorkRemoval, error) {
 	r.normalize()
 	w, err := NormalizeWork(id)
@@ -178,6 +231,16 @@ func (r *Run) DeleteWork(id string, now time.Time) (*WorkRemoval, error) {
 			if it.Status == ItemActive {
 				return nil, ErrWorkBusy
 			}
+		}
+	}
+	for _, h := range r.Handoffs {
+		if h.Work == w {
+			known = true
+		}
+	}
+	for _, rs := range r.Roles {
+		if rs != nil && rs.Sessions[w] != "" {
+			known = true
 		}
 	}
 	if !known {
@@ -204,6 +267,13 @@ func (r *Run) DeleteWork(id string, now time.Time) (*WorkRemoval, error) {
 		items = append(items, it)
 	}
 	r.Items = items
+	// A kept task whose parent was removed (a cross-work parent from older
+	// runs) loses the parent, so no reference dangles.
+	for i := range r.Items {
+		if removedItem[r.Items[i].Parent] {
+			r.Items[i].Parent = ""
+		}
+	}
 
 	reported := func(h *Handoff, add func(string)) {
 		for _, rep := range []*Report{h.Report, h.Pending} {
@@ -242,6 +312,12 @@ func (r *Run) DeleteWork(id string, now time.Time) (*WorkRemoval, error) {
 			rem.Files = append(rem.Files, f)
 		}
 	}
+	for f := range kept {
+		if strings.HasPrefix(f, w+"/") {
+			rem.Keep = append(rem.Keep, f)
+		}
+	}
+	sort.Strings(rem.Keep)
 
 	removedGate := map[string]bool{}
 	gates := r.Gates[:0]
@@ -280,6 +356,8 @@ func (r *Run) DeleteWork(id string, now time.Time) (*WorkRemoval, error) {
 		}
 	}
 	r.Works = works
+	r.FinishWorkCleanup(w)
+	r.WorkCleanups = append(r.WorkCleanups, WorkCleanup{Work: w, Files: rem.Files, Keep: rem.Keep, At: now})
 	r.UpdatedAt = now
 	return rem, nil
 }

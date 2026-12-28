@@ -22,12 +22,14 @@ const getBotTeam = vi.fn()
 const getBot = vi.fn()
 const resumeBot = vi.fn()
 const uploadBotFile = vi.fn()
+const deleteBotWork = vi.fn()
 vi.mock('@/api/bots', async (orig) => ({
   ...(await orig<typeof import('@/api/bots')>()),
   getBotTeam: (...a: unknown[]) => getBotTeam(...a),
   getBot: (...a: unknown[]) => getBot(...a),
   resumeBot: (...a: unknown[]) => resumeBot(...a),
   uploadBotFile: (...a: unknown[]) => uploadBotFile(...a),
+  deleteBotWork: (...a: unknown[]) => deleteBotWork(...a),
   listBotRoutines: vi.fn().mockResolvedValue([]),
   listBotFiles: vi.fn().mockResolvedValue({ path: '', entries: [] }),
   readBotFile: vi.fn().mockRejectedValue(new Error('not found')),
@@ -148,6 +150,29 @@ describe('BotWorkspace', () => {
     await userEvent.click(screen.getByRole('tab', { name: /Researcher/ }))
     await waitFor(() => expect(chatCalls.filter(c => c.opts.readOnly).pop()).toMatchObject({ sessionId: 'role-porto' }))
     expect(screen.queryByTestId('bot-role-work')).toBeNull()
+  })
+
+  it('goes back to the role\'s current conversation when the opened work is deleted', async () => {
+    const roles = { researcher: {
+      sessionId: '', sessions: { lisbon: 'role-lisbon', porto: 'role-porto' }, work: 'porto',
+      status: 'idle' as const, usage: { inputTokens: 1, outputTokens: 1, seconds: 1 }, turns: 2,
+    } }
+    const run = makeWorksRun({ roles })
+    getBotTeam.mockResolvedValue(makeTeam({ run }))
+    renderWs()
+    const lisbon = await screen.findByTestId('bot-work-lisbon')
+    await userEvent.click(within(lisbon).getByRole('button', { name: 'Open Researcher conversation' }))
+    await waitFor(() => expect(screen.getByTestId('bot-role-work')).toHaveTextContent('Lisbon trip'))
+    // lisbon is deleted from the Activity panel: the team view no longer lists it.
+    const after = makeWorksRun({ roles: { researcher: { ...roles.researcher, sessions: { porto: 'role-porto' } } }, updatedAt: '2026-12-28T00:00:00Z' })
+    after.works = (after.works ?? []).filter(w => w.id !== 'lisbon')
+    after.items = after.items.filter(it => it.work !== 'lisbon')
+    deleteBotWork.mockResolvedValue(makeTeam({ run: after }))
+    getBotTeam.mockResolvedValue(makeTeam({ run: after }))
+    await userEvent.click(within(screen.getByTestId('bot-work-lisbon')).getByTestId('bot-work-delete-lisbon'))
+    await userEvent.click(within(screen.getByTestId('bot-work-confirm-lisbon')).getByRole('button', { name: /Delete work/ }))
+    await waitFor(() => expect(screen.queryByTestId('bot-role-work')).toBeNull())
+    await waitFor(() => expect(chatCalls.filter(c => c.opts.readOnly).pop()).toMatchObject({ sessionId: 'role-porto' }))
   })
 
   it("shows the agent's brief above its conversation", async () => {

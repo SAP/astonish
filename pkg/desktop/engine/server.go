@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -75,6 +76,9 @@ type ReadyEvent struct {
 	Port    int    `json:"port"`
 	Version string `json:"version"`
 	API     string `json:"api"`
+	// LogDir is the engine's log folder (<configDir>/logs); the desktop
+	// shell opens it from the app menu (Show Logs).
+	LogDir string `json:"logDir,omitempty"`
 }
 
 // Run starts the engine and blocks until ctx is cancelled or stdin closes.
@@ -153,7 +157,7 @@ func Run(ctx context.Context, opts Options) error {
 
 	port := ln.Addr().(*net.TCPAddr).Port
 	srv.port = port
-	ready, _ := json.Marshal(ReadyEvent{Event: "ready", Port: port, Version: opts.Version, API: APIVersion})
+	ready, _ := json.Marshal(ReadyEvent{Event: "ready", Port: port, Version: opts.Version, API: APIVersion, LogDir: filepath.Join(configDir, "logs")})
 	if _, err := fmt.Fprintf(opts.Stdout, "%s\n", ready); err != nil {
 		return fmt.Errorf("desktop-engine: write ready line: %w", err)
 	}

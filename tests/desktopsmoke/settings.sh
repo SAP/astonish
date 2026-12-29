@@ -10,7 +10,7 @@
 set -euo pipefail
 
 # Modes `all` runs (later phases add theirs).
-IMPLEMENTED=(providers)
+IMPLEMENTED=(providers turn)
 
 MODE="${1:-all}"
 case "$MODE" in
@@ -138,9 +138,53 @@ mode_providers() {
   pass "delete 204, no longer configured"
 }
 
+# turn_text RID SID MESSAGE -> the SSE stream of one turn in $TMP/sse
+turn_text() {
+  curl -s -N --max-time 90 -X POST "${AUTH[@]}" -H 'Content-Type: application/json' \
+    -d "$(jq -cn --arg m "$3" '{message:$m}')" "$BASE/repositories/$1/sessions/$2/turn" >"$TMP/sse" || true
+  [[ "$(grep '^event: ' "$TMP/sse" | tail -n1)" == "event: done" ]] || fail "turn did not end with done: $(tail -c 2000 "$TMP/sse")"
+}
+
+mode_turn() {
+  echo "==> turn"
+  api POST /providers "{\"name\":\"fake\",\"type\":\"openai_compat\",\"fields\":{\"base_url\":\"$MODEL_URL\",\"api_key\":\"$KEY\"}}" >/dev/null
+  [[ "$(code)" == 201 || "$(code)" == 409 ]] || fail "create provider: $(code) $(cat "$TMP/body")"
+  api PUT /config/default '{"provider":"fake","model":"fake-a"}' >/dev/null; expect_code 200 "default fake-a"
+  local repo rid sid
+  repo="$TMP/turn-repo"; mkdir -p "$repo"
+  git -C "$repo" init -q -b main && git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+  rid="$(api POST /repositories "$(jq -cn --arg p "$repo" '{path:$p}')" | jq -r .id)"; expect_code 201 "add repository"
+  sid="$(api POST "/repositories/$rid/sessions" | jq -r .session.id)"; expect_code 201 "create session"
+  pass "provider fake (fake-a), repository and session ready"
+
+  turn_text "$rid" "$sid" "ping"
+  grep -q "pong from fake-a" "$TMP/sse" || fail "turn 1 did not answer from fake-a: $(tail -c 2000 "$TMP/sse")"
+  no_key "$TMP/sse" "turn stream"
+  pass "turn answered 'pong from fake-a'"
+
+  out="$(api PUT "/repositories/$rid/sessions/$sid/model" '{"provider":"fake","model":"fake-b"}')"; expect_code 200 "switch model"
+  [[ "$(jq -r .model <<<"$out")" == "fake-b" ]] || fail "switch response: $out"
+  grep -q "default_model: fake-b" "$CFG/config.yaml" || fail "default not persisted: $(grep default_ "$CFG/config.yaml")"
+  pass "live session switched to fake-b; default persisted"
+  turn_text "$rid" "$sid" "ping again"
+  grep -q "pong from fake-b" "$TMP/sse" || fail "turn 2 did not answer from fake-b: $(tail -c 2000 "$TMP/sse")"
+  pass "next turn answered 'pong from fake-b'"
+
+  api POST /providers "{\"name\":\"fake2\",\"type\":\"openai_compat\",\"fields\":{\"base_url\":\"$MODEL_URL\",\"api_key\":\"$KEY\"}}" >/dev/null; expect_code 201 "second provider"
+  turn_text "$rid" "$sid" "after settings change"
+  grep -q "pong from fake-b" "$TMP/sse" || fail "turn after restart: $(tail -c 2000 "$TMP/sse")"
+  grep -q "restarting session $sid for new settings" "$(LOG)" || fail "no restart logged"
+  pass "idle stale child restarted for new settings; turn still answers"
+
+  out="$(api GET "/repositories/$rid/sessions/$sid/permissions")"; expect_code 200 "permissions"
+  [[ "$(jq -r .allFolders <<<"$out")" == "false" ]] || fail "permissions: $out"
+  pass "session permissions: allFolders false"
+}
+
 run_mode() {
   case "$1" in
     providers) mode_providers ;;
+    turn) mode_turn ;;
     *) echo "skip $1: not implemented yet" ;;
   esac
 }

@@ -41,6 +41,8 @@ export interface CodeComposerProps {
   placeholder?: string
   /** Tooltip of the Auto-approve switch (where the tools run). */
   autoApproveHint?: string
+  /** Extra toolbar controls before the spacer (the desktop app's model chip). */
+  toolbarSlot?: ReactNode
 }
 
 /** The processes offered for a target (the project's, or all for a standalone session). */
@@ -197,7 +199,7 @@ export default function CodeComposer({
   disabled, disabledReason, busy, onStop, variant, autoFocus,
   projects = [], projectId = '', onProjectChange,
   allowFactory, track = '', onTrackChange, pack = '', onPackChange, modeSlot, placeholder: placeholderOverride,
-  autoApproveHint = 'Tools run inside the isolated container',
+  autoApproveHint = 'Tools run inside the isolated container', toolbarSlot,
 }: CodeComposerProps) {
   const factory = allowFactory && mode === CodeMode.Factory
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -289,6 +291,7 @@ export default function CodeComposer({
               Auto-approve
             </label>
           )}
+          {toolbarSlot}
           <div className="flex-1" />
           <span className="hidden text-[11px] text-muted-foreground md:inline" aria-hidden>
             ⏎ send · ⇧⏎ newline · ⇧⇥ mode

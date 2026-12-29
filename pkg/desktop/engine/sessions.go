@@ -150,7 +150,7 @@ type child struct {
 	started time.Time
 
 	streams atomic.Int32
-	// gen is the config generation the child was spawned under.
+	// gen is the config generation the child runs with (guarded by mu).
 	gen      uint64
 	mu       sync.Mutex
 	lastUsed time.Time
@@ -738,6 +738,10 @@ func (s *server) registerSessionRoutes(mux *http.ServeMux) {
 	s.registerGitRoutes(mux)
 	mux.HandleFunc("POST "+pathRepoSession+"/reintegrate/{step}", s.handleReintegrate)
 	mux.HandleFunc("POST "+pathRepositories+"/{rid}/open", s.handleRepositoryOpen)
+	mux.HandleFunc("GET "+pathRepoSession+"/model", s.handleGetSessionModel)
+	mux.HandleFunc("PUT "+pathRepoSession+"/model", s.handleSetSessionModel)
+	mux.HandleFunc("GET "+pathRepoSession+"/permissions", s.handleSessionPermissions)
+	mux.HandleFunc("POST "+pathRepoSession+"/permissions", s.handleSessionPermissions)
 	mux.HandleFunc("PATCH "+pathRepoSession, s.handleRenameSession)
 	mux.HandleFunc("DELETE "+pathRepoSession, s.handleDeleteSession)
 	mux.HandleFunc("GET "+pathSessionsActive, s.handleSessionsActive)
@@ -965,7 +969,10 @@ func (s *server) handleSessionTurn(w http.ResponseWriter, r *http.Request) {
 // The session id is unchanged (resume). On any failure the old child is
 // kept, so a turn is never lost to a restart attempt.
 func (s *server) refreshStaleChild(ctx context.Context, repo Repository, c *child) *child {
-	if c.gen >= s.sessions.gen.Load() || c.streams.Load() > 0 {
+	c.mu.Lock()
+	cgen := c.gen
+	c.mu.Unlock()
+	if cgen >= s.sessions.gen.Load() || c.streams.Load() > 0 {
 		return c
 	}
 	st, err := c.status(ctx)

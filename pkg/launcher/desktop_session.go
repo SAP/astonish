@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
+	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/desktop/sessionhost"
 	"github.com/SAP/astonish/pkg/gitutil"
@@ -20,8 +22,8 @@ import (
 )
 
 // desktopNoModelMessage is shown when a desktop turn runs without a model.
-// The desktop app has no /model picker, so it points at `astonish setup`.
-const desktopNoModelMessage = "No AI model is configured. Run `astonish setup` in a terminal, then try again."
+// It points at the composer's model chip and Settings.
+const desktopNoModelMessage = "No AI model is configured. Choose a model with the model button below the message box, or set one up in Settings."
 
 // DesktopSessionOptions configures RunDesktopSession.
 type DesktopSessionOptions struct {
@@ -431,3 +433,89 @@ func reintegrateStateError(err error) bool {
 	}
 	return err.Error() == reintegrateUnavailable
 }
+
+// SetModel switches the session's model (sessionhost.ModelSetter). It reloads
+// the shared config and stored secrets first, so providers added in Settings
+// after the child started are usable, then runs the TUI's /model path, which
+// also persists the choice as the default.
+func (a *desktopAgent) SetModel(ctx context.Context, providerName, modelName string) (sessionhost.Info, error) {
+	b := a.b
+	if b.result == nil || b.result.SwappableLLM == nil {
+		return sessionhost.Info{}, fmt.Errorf("%w: model switching is not available in this session", sessionhost.ErrModelUnavailable)
+	}
+	cfg, err := config.LoadAppConfig()
+	if err != nil {
+		return sessionhost.Info{}, fmt.Errorf("load config: %w", err)
+	}
+	if cfg.Providers == nil {
+		cfg.Providers = map[string]config.ProviderConfig{}
+	}
+	if cs := b.result.CredentialStore; cs != nil {
+		config.InjectProviderSecretsToConfig(cfg, cs.GetSecret)
+	}
+	b.mu.Lock()
+	if b.appConfig != nil {
+		cfg.ProviderTokenRefresh = b.appConfig.ProviderTokenRefresh
+	}
+	b.originalSandboxEnabled = cfg.Sandbox.Enabled
+	forceHostExecution(cfg)
+	b.appConfig = cfg
+	b.mu.Unlock()
+	if _, _, err := b.SetModelPin(ctx, providerName, modelName); err != nil {
+		if strings.Contains(err.Error(), "not available") {
+			return sessionhost.Info{}, fmt.Errorf("%w: %v", sessionhost.ErrModelUnavailable, err)
+		}
+		return sessionhost.Info{}, err
+	}
+	return a.Info(), nil
+}
+
+var _ sessionhost.ModelSetter = (*desktopAgent)(nil)
+
+func desktopPermissions(s backend.CodePermissionsSnapshot) sessionhost.Permissions {
+	return sessionhost.Permissions{
+		AllFolders: s.SessionAllFolders, AllTools: s.AllToolsSession,
+		PlanFullAccess: s.PlanFullAccess, CLIOverride: s.CLIOverride, Source: string(s.Source),
+	}
+}
+
+// Permissions reports the session's grants (sessionhost.PermissionsController).
+func (a *desktopAgent) Permissions(ctx context.Context) (sessionhost.Permissions, error) {
+	snap, err := a.b.CodePermissions(ctx)
+	if err != nil {
+		return sessionhost.Permissions{}, err
+	}
+	return desktopPermissions(snap), nil
+}
+
+// SetPermission grants or revokes one session grant, through the same backend
+// methods as the TUI's permissions overlay.
+func (a *desktopAgent) SetPermission(ctx context.Context, scope sessionhost.PermissionScope, allow bool) (sessionhost.Permissions, error) {
+	b := a.b
+	snap, err := b.CodePermissions(ctx)
+	if err != nil {
+		return sessionhost.Permissions{}, err
+	}
+	if snap.CLIOverride {
+		return sessionhost.Permissions{}, fmt.Errorf("%w: auto-approve is on", sessionhost.ErrPermissionLocked)
+	}
+	switch scope {
+	case sessionhost.PermissionAllFolders:
+		_, err = b.SetCodeSessionPermission(ctx, snap.SessionID, backend.CodePermissionSessionAllFolders, allow)
+	case sessionhost.PermissionAllTools:
+		_, err = b.SetCodeSessionPermission(ctx, snap.SessionID, backend.CodePermissionSessionAllTools, allow)
+	case sessionhost.PermissionPlanFullAccess:
+		if allow {
+			return sessionhost.Permissions{}, errors.New("plan full access can only be revoked")
+		}
+		err = b.RevokeCodePermission(ctx, backend.CodePermissionPlanFullAccess)
+	default:
+		return sessionhost.Permissions{}, fmt.Errorf("unknown permission scope %q", scope)
+	}
+	if err != nil {
+		return sessionhost.Permissions{}, err
+	}
+	return a.Permissions(ctx)
+}
+
+var _ sessionhost.PermissionsController = (*desktopAgent)(nil)

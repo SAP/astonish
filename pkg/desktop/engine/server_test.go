@@ -8,12 +8,15 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/SAP/astonish/pkg/config"
 )
 
 const testToken = "0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -71,6 +74,13 @@ func startEngine(t *testing.T, devOrigins ...string) *runningEngine {
 	}
 	if ready.Event != "ready" || ready.Port == 0 || ready.API != APIVersion || ready.Version != "test" {
 		t.Fatalf("unexpected ready event %+v", ready)
+	}
+	configDir, err := config.ConfigDirFromBase(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(configDir, "logs"); ready.LogDir != want {
+		t.Fatalf("ready logDir = %q, want %q", ready.LogDir, want)
 	}
 	e := &runningEngine{base: fmt.Sprintf("http://127.0.0.1:%d", ready.Port), stdin: pw, done: done, config: base}
 	t.Cleanup(func() {

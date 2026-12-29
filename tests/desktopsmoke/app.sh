@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Live smoke test for the Astonish desktop app (macOS, Phase 0).
-# Launches the debug bundle with an isolated config dir, checks that exactly
+# Launches the app bundle (APP_PATH, default: the debug bundle) with an
+# isolated config dir, checks that exactly
 # one bundled `astonish desktop-engine` child starts, then quits the app and
 # checks that no engine process is left behind.
 set -euo pipefail
@@ -11,7 +12,9 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-APP="$ROOT/desktop/src-tauri/target/debug/bundle/macos/Astonish.app"
+APP="${APP_PATH:-$ROOT/desktop/src-tauri/target/debug/bundle/macos/Astonish.app}"
+# Resolve symlinks in the bundle path (see dmg.sh).
+[[ -d "$APP" ]] && APP="$(cd "$APP" && pwd -P)"
 BIN="$APP/Contents/MacOS/astonish-desktop"
 [[ -x "$BIN" ]] || BIN="$APP/Contents/MacOS/Astonish"
 [[ -x "$BIN" ]] || { echo "FAIL: $APP not found; run make desktop-build-debug"; exit 1; }

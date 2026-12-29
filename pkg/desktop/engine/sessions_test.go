@@ -51,8 +51,10 @@ func TestMain(m *testing.M) {
 // fakeAgent is a scripted sessionhost.Agent: "slow" emits two texts 300ms
 // apart, "block" waits until stopped, anything else echoes once.
 type fakeAgent struct {
-	id, dir   string
-	workspace *sessionhost.WorkspaceInfo
+	id, dir         string
+	workspace       *sessionhost.WorkspaceInfo
+	provider, model string
+	allFolders      bool
 }
 
 func (a *fakeAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, emit func(sessionhost.Event)) error {
@@ -83,7 +85,7 @@ func (a *fakeAgent) History(context.Context) (json.RawMessage, error) {
 	return json.RawMessage(`[{"role":"user","content":"from-child"}]`), nil
 }
 func (a *fakeAgent) Info() sessionhost.Info {
-	return sessionhost.Info{SessionID: a.id, WorkingDir: a.dir, Configured: true, Workspace: a.workspace}
+	return sessionhost.Info{SessionID: a.id, WorkingDir: a.dir, Configured: true, Workspace: a.workspace, Provider: a.provider, Model: a.model}
 }
 
 // Reintegrate makes the fake child a sessionhost.Reintegrator.
@@ -94,6 +96,27 @@ func (a *fakeAgent) Reintegrate(_ context.Context, step sessionhost.ReintegrateS
 	return sessionhost.Reintegration{Phase: sessionhost.ReintegratePhase("step-" + string(step)), SourceBranch: a.workspace.SourceBranch, WorkspaceBranch: a.workspace.Branch, SourceTip: tip, NeedsStash: allowStash}, nil
 }
 func (a *fakeAgent) Close() error { return nil }
+
+// SetModel makes the fake child a sessionhost.ModelSetter: "nope" is
+// unavailable, anything else switches.
+func (a *fakeAgent) SetModel(_ context.Context, provider, model string) (sessionhost.Info, error) {
+	if model == "nope" {
+		return sessionhost.Info{}, fmt.Errorf("%w: no swap", sessionhost.ErrModelUnavailable)
+	}
+	a.provider, a.model = provider, model
+	return a.Info(), nil
+}
+
+func (a *fakeAgent) Permissions(context.Context) (sessionhost.Permissions, error) {
+	return sessionhost.Permissions{AllFolders: a.allFolders, Source: "current_approvals"}, nil
+}
+
+func (a *fakeAgent) SetPermission(_ context.Context, scope sessionhost.PermissionScope, allow bool) (sessionhost.Permissions, error) {
+	if scope == sessionhost.PermissionAllFolders {
+		a.allFolders = allow
+	}
+	return a.Permissions(context.Background())
+}
 
 // SetTitle makes the fake child a sessionhost.TitleSetter.
 func (a *fakeAgent) SetTitle(_ context.Context, title string) error {
@@ -1037,5 +1060,61 @@ func TestChildStatusPending(t *testing.T) {
 		if st.hasPending() != want {
 			t.Errorf("%s pending = %v", raw, !want)
 		}
+	}
+}
+
+func TestEngineSessionModelAndPermissions(t *testing.T) {
+	fs := newFakeSettings()
+	fs.providers["fake"] = ProviderEntry{Name: "fake"}
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{list: []SessionSummary{{ID: "stored-1"}}}, settings: fs})
+	id := e.create(t)
+	path := e.sessionsPath() + "/" + id
+	call := func(method, p, body string) (int, string) {
+		t.Helper()
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		resp := e.do(t, method, p, rd, auth())
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, out := call("PUT", path+"/model", `{"provider":"fake","model":"fake-b"}`); code != 200 || !strings.Contains(out, `"model":"fake-b"`) {
+		t.Fatalf("switch = %d %s", code, out)
+	}
+	if code, out := call("GET", path+"/model", ""); code != 200 || !strings.Contains(out, "fake-b") {
+		t.Fatalf("get = %d %s", code, out)
+	}
+	// The child cannot switch: the default is saved instead.
+	if code, _ := call("PUT", path+"/model", `{"provider":"fake","model":"nope"}`); code != 200 || fs.def != [2]string{"fake", "nope"} {
+		t.Fatalf("fallback default = %d %v", code, fs.def)
+	}
+	if code, _ := call("PUT", path+"/model", `{"provider":"fake"}`); code != 400 {
+		t.Fatalf("missing model = %d", code)
+	}
+	// Without a child: the default is set.
+	if code, _ := call("PUT", e.sessionsPath()+"/stored-1/model", `{"provider":"fake","model":"m2"}`); code != 200 || fs.def != [2]string{"fake", "m2"} {
+		t.Fatalf("no child default = %d %v", code, fs.def)
+	}
+	if code, _ := call("PUT", e.sessionsPath()+"/stored-1/model", `{"provider":"ghost","model":"m"}`); code != 400 {
+		t.Fatalf("unknown provider = %d", code)
+	}
+	// Busy while a turn runs.
+	resp := e.turn(t, id, "block")
+	first := make(chan struct{})
+	go func() {
+		once := sync.Once{}
+		sseEvents(resp.Body, func(string) { once.Do(func() { close(first) }) })
+	}()
+	<-first
+	if code, _ := call("PUT", path+"/model", `{"provider":"fake","model":"x"}`); code != 409 {
+		t.Fatalf("busy = %d", code)
+	}
+	e.do(t, http.MethodPost, path+"/stop", nil, auth())
+	if code, out := call("GET", path+"/permissions", ""); code != 200 || !strings.Contains(out, `"allFolders":false`) {
+		t.Fatalf("permissions = %d %s", code, out)
+	}
+	if code, out := call("POST", path+"/permissions", `{"scope":"all_folders","allow":true}`); code != 200 || !strings.Contains(out, `"allFolders":true`) {
+		t.Fatalf("grant = %d %s", code, out)
 	}
 }

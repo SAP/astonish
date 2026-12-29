@@ -17,8 +17,56 @@ no login, and uses the same Astonish install and configuration as the
 make desktop-sidecar      # build desktop/src-tauri/binaries/astonish-<host triple>
 make desktop-dev          # run the app with the Vite dev server on :1420
 make desktop-build-debug  # unsigned debug bundle: desktop/src-tauri/target/debug/bundle/macos/Astonish.app
+make desktop-dmg          # ad-hoc signed release Astonish.app + Astonish_<version>_<arch>.dmg (host arch)
+DESKTOP_UNIVERSAL=1 make desktop-dmg  # universal (arm64 + x86_64) dmg
 make desktop-smoke        # tests/desktopsmoke/engine.sh + tests/desktopsmoke/app.sh
 ```
+
+## Install (macOS beta)
+
+1. Open `Astonish_<version>_<arch>.dmg` (from a GitHub release, or built with
+   `make desktop-dmg`: `desktop/src-tauri/target/release/bundle/dmg/`, or
+   `target/universal-apple-darwin/release/bundle/dmg/` with `DESKTOP_UNIVERSAL=1`).
+2. Drag **Astonish** onto **Applications**.
+3. First launch: beta builds are ad-hoc signed, not signed with an Apple
+   Developer ID or notarized, so Gatekeeper blocks a plain double-click.
+   Control-click `Astonish.app` in Applications and choose **Open** (then
+   **Open** again), or remove the quarantine flag once:
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/Astonish.app
+   ```
+
+Only one Astonish window runs at a time: launching it again focuses the
+running app. The window size and position are remembered.
+
+The app menu has **About Astonish**, **Settings… (⌘,)**, **Check for Updates…**,
+**Show Logs** (opens `<config>/astonish/logs`) and **Quit**.
+
+## Updates
+
+Updates use the Tauri updater with the feed
+`https://github.com/SAP/astonish/releases/latest/download/latest-desktop.json`.
+They are only active in builds made with `TAURI_UPDATER_PUBKEY` set:
+
+- `desktop/scripts/build-dmg.sh` then passes a temporary `--config` with the
+  public key and `createUpdaterArtifacts: true`, and compiles the shell with
+  `ASTONISH_UPDATER_CONFIGURED=1`. The private key
+  (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) is read
+  from the environment only.
+- Builds without a key never contact the network; **Check for Updates…** says
+  "Updates are not configured in this build."
+- **Check for Updates…** reports "up to date" or offers **Install and
+  restart**, which downloads the signed update, stops the engine and restarts.
+
+Releases: pushing a `desktop-v<version>` tag (or running the *Desktop Release*
+workflow manually) builds the universal dmg, `Astonish.app.tar.gz` + `.sig`
+and `latest-desktop.json`, and creates a **draft** GitHub release. Publish the
+draft to make the update available.
+
+Packaging smoke: `make desktop-dmg && bash tests/desktopsmoke/dmg.sh` mounts
+the dmg, checks the ad-hoc signature, the main executable and sidecar and their
+architectures, and launches the app from it with a fresh config.
 
 ## Layout
 
@@ -28,7 +76,9 @@ make desktop-smoke        # tests/desktopsmoke/engine.sh + tests/desktopsmoke/ap
 | `desktop/src-tauri/src/engine.rs` | Spawns and supervises `astonish desktop-engine` (token on stdin, ready line) |
 | `desktop/src-tauri/tauri.conf.json` | Window, CSP, sidecar (`externalBin`) |
 | `desktop/src-tauri/capabilities/default.json` | Webview permissions (folder picker, quit dialog, notifications) |
-| `desktop/scripts/prepare-sidecar.sh` | Builds the Go sidecar for the host triple |
+| `desktop/scripts/prepare-sidecar.sh` | Builds the Go sidecar for the host triple (`--target <triple>`, `--universal`) |
+| `desktop/scripts/build-dmg.sh` | Builds the ad-hoc signed app + dmg (`DESKTOP_UNIVERSAL=1`, `TAURI_UPDATER_PUBKEY`) |
+| `desktop/src-tauri/src/menu.rs`, `updater.rs` | App menu; update check/install commands |
 | `web/desktop.html`, `web/src/desktop/` | Local-first UI, built to `web/dist-desktop` |
 | `pkg/desktop/engine` | The Go local engine (`/local/v1/*`) |
 

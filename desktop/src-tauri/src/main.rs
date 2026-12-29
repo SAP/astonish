@@ -3,6 +3,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod engine;
+mod menu;
+mod updater;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -18,6 +20,12 @@ const QUIT_FALLBACK: Duration = Duration::from_secs(5);
 
 /// Event asking the UI to confirm quitting (it checks for working sessions).
 const QUIT_REQUESTED_EVENT: &str = "app://quit-requested";
+/// Menu: Settings… (⌘,).
+const OPEN_SETTINGS_EVENT: &str = "app://open-settings";
+/// Menu: Check for Updates…
+const CHECK_UPDATES_EVENT: &str = "app://check-updates";
+/// Short informational message for the UI to show.
+const NOTICE_EVENT: &str = "app://notice";
 
 /// Set once the app has decided to exit; later exit requests are let through.
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
@@ -32,6 +40,74 @@ static QUIT_GEN: AtomicU64 = AtomicU64::new(0);
 /// fallback thread and `quit_app` never both drive the exit.
 fn begin_exit() -> bool {
     !ALLOW_EXIT.swap(true, Ordering::SeqCst)
+}
+
+/// Lets the next exit through without the quit handshake (used before an
+/// update restart).
+pub(crate) fn allow_exit() {
+    ALLOW_EXIT.store(true, Ordering::SeqCst);
+}
+
+/// Asks the UI to confirm quitting and arms the 5 s fallback.
+fn request_quit(handle: &tauri::AppHandle) {
+    let generation = QUIT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = handle.emit(QUIT_REQUESTED_EVENT, ());
+    let fallback = handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(QUIT_FALLBACK);
+        // Skip if the UI acknowledged or a newer request re-armed;
+        // only exit if neither quit_app nor another fallback has.
+        if QUIT_GEN.load(Ordering::SeqCst) == generation && begin_exit() {
+            exit_now(&fallback);
+        }
+    });
+}
+
+fn focus_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn show_logs(app: &tauri::AppHandle) {
+    match app.state::<EngineSupervisor>().log_dir() {
+        Some(dir) => {
+            if let Err(err) = std::process::Command::new("open").arg(&dir).spawn() {
+                let _ = app.emit(NOTICE_EVENT, format!("Could not open {dir}: {err}"));
+            }
+        }
+        None => {
+            let _ = app.emit(NOTICE_EVENT, "Logs are not available yet");
+        }
+    }
+}
+
+fn on_menu_event(app: &tauri::AppHandle, id: &str) {
+    match id {
+        menu::SETTINGS_ID => {
+            focus_main(app);
+            let _ = app.emit(OPEN_SETTINGS_EVENT, ());
+        }
+        menu::CHECK_UPDATES_ID => {
+            focus_main(app);
+            let _ = app.emit(CHECK_UPDATES_EVENT, ());
+        }
+        menu::SHOW_LOGS_ID => show_logs(app),
+        menu::QUIT_ID => {
+            if !ALLOW_EXIT.load(Ordering::SeqCst) {
+                request_quit(app);
+            }
+        }
+        #[cfg(debug_assertions)]
+        menu::RELOAD_ID => {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.eval("window.location.reload()");
+            }
+        }
+        _ => {}
+    }
 }
 
 fn exit_now(app: &tauri::AppHandle) {
@@ -79,6 +155,15 @@ fn quit_ack() {
 
 fn main() {
     let app = tauri::Builder::default()
+        // Must be first: a second launch only focuses the running window.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            focus_main(app);
+        }))
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // Always registered; it only contacts the feed when the build is
+        // configured (see updater.rs).
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -88,10 +173,15 @@ fn main() {
             engine_logs,
             restart_engine,
             quit_app,
-            quit_ack
+            quit_ack,
+            updater::check_for_update,
+            updater::install_update
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            let app_menu = menu::build(&handle)?;
+            app.set_menu(app_menu)?;
+            app.on_menu_event(|app, event| on_menu_event(app, event.id().as_ref()));
             app.state::<EngineSupervisor>().start(&handle);
             Ok(())
         })
@@ -105,17 +195,7 @@ fn main() {
             if code.is_none() && !ALLOW_EXIT.load(Ordering::SeqCst) =>
         {
             api.prevent_exit();
-            let generation = QUIT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-            let _ = handle.emit(QUIT_REQUESTED_EVENT, ());
-            let fallback = handle.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(QUIT_FALLBACK);
-                // Skip if the UI acknowledged or a newer request re-armed;
-                // only exit if neither quit_app nor another fallback has.
-                if QUIT_GEN.load(Ordering::SeqCst) == generation && begin_exit() {
-                    exit_now(&fallback);
-                }
-            });
+            request_quit(handle);
         }
         RunEvent::ExitRequested { .. } | RunEvent::Exit => {
             handle.state::<EngineSupervisor>().stop();

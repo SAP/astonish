@@ -15,6 +15,7 @@ import (
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/desktop/sessionhost"
 	"github.com/SAP/astonish/pkg/gitutil"
+	"github.com/SAP/astonish/pkg/provider"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/tui"
 	"github.com/SAP/astonish/pkg/tui/backend"
@@ -119,7 +120,7 @@ func TestDesktopSessionUnconfiguredModel(t *testing.T) {
 	}
 	var sys map[string]string
 	_ = json.Unmarshal(evs[0].Data, &sys)
-	if !strings.Contains(sys["content"], "No AI model is configured. Run `astonish setup`") {
+	if !strings.Contains(sys["content"], "No AI model is configured. Choose a model") {
 		t.Fatalf("system content = %q", sys["content"])
 	}
 	if a.b.sessionID != "" {
@@ -491,4 +492,57 @@ type failingGetService struct{ adksession.Service }
 
 func (failingGetService) Get(context.Context, *adksession.GetRequest) (*adksession.GetResponse, error) {
 	return nil, errors.New("store unavailable")
+}
+
+func TestDesktopSessionSetModelReloadsConfigAndPersistsDefault(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", base)
+	srv := fakeOpenAIModels(t)
+	b := newTestBackend()
+	b.appConfig = &config.AppConfig{Providers: map[string]config.ProviderConfig{}}
+	b.result = &ChatFactoryResult{SwappableLLM: provider.NewSwappableLLM(provider.NewPlaceholderLLM())}
+	a := newDesktopAgent(b)
+	// A provider added (by Settings) after the child started.
+	added := &config.AppConfig{Providers: map[string]config.ProviderConfig{
+		"fake": {"type": "openai_compat", "base_url": srv.URL + "/v1", "api_key": desktopTestKey},
+	}}
+	if err := config.SaveAppConfigTo(base, added); err != nil {
+		t.Fatal(err)
+	}
+	info, err := a.SetModel(context.Background(), "fake", "fake-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Provider != "fake" || info.Model != "fake-b" || !info.Configured {
+		t.Fatalf("info = %+v", info)
+	}
+	saved, err := config.LoadAppConfigFromBase(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.General.DefaultProvider != "fake" || saved.General.DefaultModel != "fake-b" {
+		t.Fatalf("default not persisted: %+v", saved.General)
+	}
+	if _, err := a.SetModel(context.Background(), "ghost", "m"); err == nil {
+		t.Fatal("unknown provider accepted")
+	}
+}
+
+func TestDesktopSessionSetModelUnavailable(t *testing.T) {
+	a := newDesktopAgent(newTestBackend())
+	if _, err := a.SetModel(context.Background(), "p", "m"); !errors.Is(err, sessionhost.ErrModelUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDesktopSessionPermissionsWithoutAgent(t *testing.T) {
+	a := newDesktopAgent(newTestBackend())
+	p, err := a.Permissions(context.Background())
+	if err != nil || p.AllFolders || p.Source != string(backend.CodePermissionSourceCurrent) {
+		t.Fatalf("permissions = %+v %v", p, err)
+	}
+	a.b.autoApprove = true
+	if _, err := a.SetPermission(context.Background(), sessionhost.PermissionAllFolders, true); !errors.Is(err, sessionhost.ErrPermissionLocked) {
+		t.Fatalf("locked = %v", err)
+	}
 }

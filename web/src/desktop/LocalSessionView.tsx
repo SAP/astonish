@@ -10,10 +10,14 @@ import { loadCodeMode, saveCodeMode, type CodeModeId } from '@/code/codeModes'
 import { planKey } from '@/code/planProgress'
 import useCodeChat from '@/code/useCodeChat'
 import useResizablePanel from '@/code/useResizablePanel'
+import { loadAutoApproveDefault } from './desktopPrefs'
+import LocalModelChip from './LocalModelChip'
 import LocalSidePanel, { LocalPanelTab, type LocalPanelFocus } from './LocalSidePanel'
-import type { LocalSession, Repository } from './localEngine'
+import { getSessionModel, setSessionModel, type LocalSession, type Repository, type SessionModel } from './localEngine'
+import { listProviderModels, listProviders } from './localSettings'
 import { makeLocalTransport, READ_ONLY_TEXT } from './localTransport'
 import ReintegrateDialog from './ReintegrateDialog'
+import SessionPermissionsButton from './SessionPermissionsButton'
 import { localGitSource, openInEngine, OpenTarget, revealLabel } from './localWorkbench'
 
 /** How long "Opened in …" stays in the header. */
@@ -36,6 +40,10 @@ export interface LocalSessionViewProps {
   transport?: AgentChatTransport
   /** Reports whether a turn is streaming (sidebar spinner). */
   onStreamingChange?: (streaming: boolean) => void
+  /** Opens Settings at Models & providers. */
+  onManageProviders?: () => void
+  /** Called after the model changed (it is also the new default). */
+  onModelChanged?: () => void
 }
 
 type OnEvent = (type: string, data: Record<string, unknown>) => void
@@ -58,7 +66,9 @@ function loadPanelOpen(): boolean {
   try { return window.localStorage.getItem(PANEL_OPEN_KEY) !== '0' } catch { return true }
 }
 
-export default function LocalSessionView({ repository, session, onChanged, transport: override, onStreamingChange }: LocalSessionViewProps) {
+export const AFTER_TURN_TEXT = 'Available after this turn'
+
+export default function LocalSessionView({ repository, session, onChanged, transport: override, onStreamingChange, onManageProviders, onModelChanged }: LocalSessionViewProps) {
   const title = session.title || 'New session'
   const titleRef = useRef(title)
   useEffect(() => { titleRef.current = title }, [title])
@@ -71,18 +81,28 @@ export default function LocalSessionView({ repository, session, onChanged, trans
   // Files and Git reload after every turn (the agent may have changed them).
   const [refreshSignal, setRefreshSignal] = useState(0)
   const turnDoneRef = useRef<() => void>(() => {})
+  const [sessionModel, setSessionModelState] = useState<SessionModel | null>(null)
+  const loadSessionModel = useCallback(() => {
+    getSessionModel(repository.id, session.id).then(setSessionModelState).catch(() => { /* keep the last known model */ })
+  }, [repository.id, session.id])
+  useEffect(() => { loadSessionModel() }, [loadSessionModel])
+  const [providerNames, setProviderNames] = useState<string[]>([])
+  const loadProviderNames = useCallback(() => {
+    listProviders().then(list => setProviderNames(list.map(p => p.name))).catch(() => setProviderNames([]))
+  }, [])
   const turnDone = useCallback(() => {
     setRefreshSignal(n => n + 1)
+    loadSessionModel()
     turnDoneRef.current()
     onChanged?.()
-  }, [onChanged])
+  }, [onChanged, loadSessionModel])
   const chat = useCodeChat(session.id, turnDone, { transport, appName: LOCAL_CODE_APP, readOnly })
   useEffect(() => { if (chat.error === READ_ONLY_TEXT) setLockedByOther(true) }, [chat.error])
   useEffect(() => { onStreamingChange?.(chat.isStreaming) }, [chat.isStreaming, onStreamingChange])
 
   const [input, setInput] = useState('')
   const [mode, setModeState] = useState<CodeModeId>(() => loadCodeMode())
-  const [autoApprove, setAutoApprove] = useState(false)
+  const [autoApprove, setAutoApprove] = useState(loadAutoApproveDefault)
   const setMode = useCallback((m: CodeModeId) => { setModeState(m); saveCodeMode(m) }, [])
 
   const [panelOpen, setPanelOpenState] = useState(loadPanelOpen)
@@ -175,6 +195,7 @@ export default function LocalSessionView({ repository, session, onChanged, trans
             {openNote.text}
           </span>
         )}
+        <SessionPermissionsButton repoId={repository.id} sessionId={session.id} readOnly={readOnly} />
         <Button size="sm" variant="ghost" aria-label="Open in editor" title="Open in editor" onClick={() => { void openOutside(OpenTarget.Editor) }}>
           <Code2 className="size-3.5" aria-hidden />
         </Button>
@@ -229,6 +250,23 @@ export default function LocalSessionView({ repository, session, onChanged, trans
               busy={chat.isStreaming}
               onStop={chat.stop}
               autoFocus
+              toolbarSlot={(
+                <LocalModelChip
+                  provider={sessionModel?.provider ?? ''}
+                  model={sessionModel?.model ?? ''}
+                  configured={!!sessionModel?.configured}
+                  providers={providerNames}
+                  onOpen={loadProviderNames}
+                  disabled={readOnly || chat.isStreaming}
+                  disabledReason={readOnly ? READ_ONLY_TEXT : AFTER_TURN_TEXT}
+                  loadModels={listProviderModels}
+                  onSelect={async (p, m) => {
+                    setSessionModelState(await setSessionModel(repository.id, session.id, p, m))
+                    onModelChanged?.()
+                  }}
+                  onManageProviders={onManageProviders}
+                />
+              )}
             />
           </div>
         </section>

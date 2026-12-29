@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, FolderGit2, GitBranchPlus, Loader2, Monitor } from 'lucide-react'
 
 import CodeComposer from '@/code/CodeComposer'
 import { loadCodeMode, saveCodeMode, type CodeModeId } from '@/code/codeModes'
-import { WorkspaceCopy, type Repository, type WorkspaceCopyId } from './localEngine'
+import { loadAutoApproveDefault } from './desktopPrefs'
+import { fetchConfigSummary, WorkspaceCopy, type ConfigSummary, type Repository, type WorkspaceCopyId } from './localEngine'
+import LocalModelChip from './LocalModelChip'
 import { LOCAL_AUTO_APPROVE_HINT } from './LocalSessionView'
+import { listProviderModels, listProviders, setDefaultModel } from './localSettings'
 
 export const MISSING_FOLDER_TEXT = 'This folder no longer exists.'
 
@@ -32,17 +35,27 @@ export interface LocalHomeProps {
   error?: string | null
   /** Changes when the composer should take focus again (the sidebar +). */
   focusSignal?: number
+  /** Opens Settings at Models & providers. */
+  onManageProviders?: () => void
+  /** Called after the default model changed. */
+  onModelChanged?: () => void
 }
 
 /** A repository's start page, like the Code Cloud home: describe the change to start a session. */
-export default function LocalHome({ repository, onStart, starting, error, focusSignal = 0 }: LocalHomeProps) {
+export default function LocalHome({ repository, onStart, starting, error, focusSignal = 0, onManageProviders, onModelChanged }: LocalHomeProps) {
   const composerRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (focusSignal > 0) composerRef.current?.querySelector('textarea')?.focus()
   }, [focusSignal])
   const [text, setText] = useState('')
   const [mode, setModeState] = useState<CodeModeId>(() => loadCodeMode())
-  const [autoApprove, setAutoApprove] = useState(false)
+  const [autoApprove, setAutoApprove] = useState(loadAutoApproveDefault)
+  const [summary, setSummary] = useState<ConfigSummary | null>(null)
+  useEffect(() => { fetchConfigSummary().then(setSummary).catch(() => { /* the chip shows Choose a model */ }) }, [])
+  const [providerNames, setProviderNames] = useState<string[]>([])
+  const loadProviderNames = useCallback(() => {
+    listProviders().then(list => setProviderNames(list.map(p => p.name))).catch(() => setProviderNames([]))
+  }, [])
   const [where, setWhere] = useState<SessionWhereId>(SessionWhere.CurrentBranch)
   const [copy, setCopy] = useState<WorkspaceCopyId>(WorkspaceCopy.Committed)
   const setMode = (m: CodeModeId) => { setModeState(m); saveCodeMode(m) }
@@ -129,6 +142,21 @@ export default function LocalHome({ repository, onStart, starting, error, focusS
                 busy={starting}
                 autoFocus
                 placeholder={`Describe what you want to change in ${repository.name}…`}
+                toolbarSlot={(
+                  <LocalModelChip
+                    provider={summary?.defaultProvider ?? ''}
+                    model={summary?.defaultModel ?? ''}
+                    configured={!!summary?.configured}
+                    providers={providerNames}
+                    onOpen={loadProviderNames}
+                    loadModels={listProviderModels}
+                    onSelect={async (p, m) => {
+                      setSummary(await setDefaultModel(p, m))
+                      onModelChanged?.()
+                    }}
+                    onManageProviders={onManageProviders}
+                  />
+                )}
               />
               </div>
             </div>

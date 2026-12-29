@@ -1,0 +1,104 @@
+name: Desktop Release
+
+# Builds the universal (arm64 + x86_64) ad-hoc signed Astonish.dmg, the
+# updater tarball + signature and latest-desktop.json, and creates a DRAFT
+# GitHub release. The updater feed URL in tauri.conf.json points at
+# releases/latest/download/latest-desktop.json, so publishing the draft (as
+# the latest release) makes the update visible to installed apps.
+#
+# Secrets: TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+# Variable: TAURI_UPDATER_PUBKEY (without it the app is built with updates
+# disabled and no updater artifacts are produced).
+on:
+  push:
+    tags: ['desktop-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and draft the desktop release (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Set up Rust (both macOS targets)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Check desktop versions match web/package.json
+        run: bash desktop/scripts/check-version.sh
+
+      - name: Build universal dmg
+        env:
+          DESKTOP_UNIVERSAL: '1'
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: make desktop-dmg
+
+      - name: dmg smoke
+        run: bash tests/desktopsmoke/dmg.sh
+
+      - name: Collect assets and latest-desktop.json
+        id: assets
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+          tag="${GITHUB_REF_NAME}"
+          [[ "$tag" == desktop-v* ]] || tag="desktop-v$version"
+          bundle=desktop/src-tauri/target/universal-apple-darwin/release/bundle
+          mkdir -p dist-desktop
+          cp "$bundle"/dmg/*.dmg dist-desktop/
+          tarball="$bundle/macos/Astonish.app.tar.gz"
+          if [[ -f "$tarball" && -f "$tarball.sig" ]]; then
+            cp "$tarball" "$tarball.sig" dist-desktop/
+            url="https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag/Astonish.app.tar.gz"
+            jq -n \
+              --arg version "$version" \
+              --arg notes "Astonish Desktop $version" \
+              --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --arg url "$url" \
+              --rawfile sig "$tarball.sig" \
+              '{version: $version, notes: $notes, pub_date: $pub_date,
+                platforms: {
+                  "darwin-aarch64": {signature: $sig, url: $url},
+                  "darwin-x86_64": {signature: $sig, url: $url}}}' \
+              > dist-desktop/latest-desktop.json
+          else
+            echo "::warning::No updater artifacts (TAURI_UPDATER_PUBKEY or signing key missing); releasing the dmg only"
+          fi
+          ls -la dist-desktop
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.assets.outputs.tag }}" dist-desktop/* \
+            --draft \
+            --target "${GITHUB_SHA}" \
+            --title "Astonish Desktop ${{ steps.assets.outputs.version }} (beta)" \
+            --notes "Ad-hoc signed macOS beta (universal). First launch: Control-click Astonish.app → Open, or run: xattr -dr com.apple.quarantine /Applications/Astonish.app"

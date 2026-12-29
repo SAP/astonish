@@ -26,6 +26,7 @@ import type { LocalSession, Repository } from '../localEngine'
 import LocalSessionView from '../LocalSessionView'
 import { READ_ONLY_TEXT } from '../localTransport'
 import { resetNotificationPermission } from '../useDesktopLifecycle'
+import { AFTER_TURN_TEXT } from '../LocalSessionView'
 
 const repo: Repository = { id: 'r1', name: 'anvil', path: '/src/anvil', branch: 'main', remote: '', isGit: true, missing: false, addedAt: '' }
 const sess = (over: Partial<LocalSession> = {}): LocalSession => ({
@@ -246,5 +247,19 @@ describe('LocalSessionView', () => {
     await send('switch branch')
     t.done()
     await waitFor(() => expect(screen.getByTestId('session-context')).toHaveTextContent('This Mac · anvil · feature/x'))
+  })
+
+  it('shows the model chip in the composer, disabled while a turn runs, and the permissions shield', async () => {
+    const t = fakeTransport()
+    render(<LocalSessionView repository={repo} session={sess()} transport={t} />)
+    const chip = await screen.findByRole('button', { name: 'Model' })
+    expect(chip).toHaveTextContent('Choose a model')
+    expect(chip).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Session permissions' })).toBeInTheDocument()
+    await send('go')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Model' })).toBeDisabled())
+    expect(screen.getByRole('button', { name: 'Model' })).toHaveAttribute('title', AFTER_TURN_TEXT)
+    t.done()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Model' })).toBeEnabled())
   })
 })

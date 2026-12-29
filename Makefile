@@ -69,6 +69,7 @@ help:
 	@echo "  make desktop-sidecar     - Build the astonish sidecar for the Tauri app"
 	@echo "  make desktop-dev         - Run the desktop app in dev mode (Vite on :1420)"
 	@echo "  make desktop-build-debug - Build an unsigned debug Astonish.app"
+	@echo "  make desktop-dmg         - Build an ad-hoc signed Astonish.dmg (DESKTOP_UNIVERSAL=1 for arm64+x86_64)"
 	@echo "  make desktop-smoke       - Run the desktop engine + app smoke tests"
 	@echo ""
 	@echo "Kubernetes Platform Init:"
@@ -141,7 +142,7 @@ build-ui:
 	@echo "React UI built successfully: $(WEB_DIR)/dist"
 
 # Astonish desktop app (Tauri v2) — see docs/architecture/desktop-app.md
-.PHONY: desktop-sidecar desktop-dev desktop-build-debug desktop-smoke
+.PHONY: desktop-sidecar desktop-dev desktop-build-debug desktop-dmg desktop-smoke
 desktop-sidecar:
 	bash desktop/scripts/prepare-sidecar.sh
 
@@ -153,6 +154,9 @@ desktop-build-debug: desktop-sidecar
 	cd $(WEB_DIR) && npm install
 	cd desktop && npm install && npm run build:debug
 	@echo "Debug app: desktop/src-tauri/target/debug/bundle/macos/Astonish.app"
+
+desktop-dmg:
+	bash desktop/scripts/build-dmg.sh
 
 desktop-smoke:
 	bash tests/desktopsmoke/engine.sh

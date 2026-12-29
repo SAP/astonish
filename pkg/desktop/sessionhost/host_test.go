@@ -646,3 +646,109 @@ func TestHostExclusiveBlocksTurnStart(t *testing.T) {
 	}
 	collect(t, sub)
 }
+
+// modelAgent implements ModelSetter and PermissionsController.
+type modelAgent struct {
+	fakeAgent
+	model  string
+	err    error
+	perms  Permissions
+	setErr error
+}
+
+func (a *modelAgent) SetModel(_ context.Context, provider, model string) (Info, error) {
+	if a.err != nil {
+		return Info{}, a.err
+	}
+	a.mu.Lock()
+	a.model = provider + "/" + model
+	a.mu.Unlock()
+	return Info{SessionID: "sess-1", Provider: provider, Model: model, Configured: true}, nil
+}
+
+func (a *modelAgent) Permissions(context.Context) (Permissions, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.perms, nil
+}
+
+func (a *modelAgent) SetPermission(_ context.Context, scope PermissionScope, allow bool) (Permissions, error) {
+	if a.setErr != nil {
+		return Permissions{}, a.setErr
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch scope {
+	case PermissionAllFolders:
+		a.perms.AllFolders = allow
+	case PermissionAllTools:
+		a.perms.AllTools = allow
+	case PermissionPlanFullAccess:
+		a.perms.PlanFullAccess = false
+	}
+	return a.perms, nil
+}
+
+func TestServeModelRoute(t *testing.T) {
+	if resp, _ := startServe(t, &fakeAgent{}).do(t, "POST", pathModel, `{"provider":"p","model":"m"}`, nil); resp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("without ModelSetter: %d", resp.StatusCode)
+	}
+	a := &modelAgent{}
+	s := startServe(t, a)
+	resp, body := s.do(t, "POST", pathModel, `{"provider":"p","model":"m"}`, nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"model":"m"`) || a.model != "p/m" {
+		t.Fatalf("set model: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := s.do(t, "POST", pathModel, `{"provider":"p"}`, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing model: %d", resp.StatusCode)
+	}
+	a.err = fmt.Errorf("%w: no swap", ErrModelUnavailable)
+	if resp, body := s.do(t, "POST", pathModel, `{"provider":"p","model":"m"}`, nil); resp.StatusCode != http.StatusConflict || !strings.Contains(body, "unavailable") {
+		t.Fatalf("unavailable: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestServeModelBusyDuringTurn(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	a := &modelAgent{}
+	a.turn = func(ctx context.Context, _ TurnRequest, emit func(Event)) error {
+		close(started)
+		<-release
+		return nil
+	}
+	s := startServe(t, a)
+	go func() { _, _ = s.do(t, "POST", pathTurn, `{"message":"go"}`, nil) }()
+	<-started
+	if resp, _ := s.do(t, "POST", pathModel, `{"provider":"p","model":"m"}`, nil); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("model during turn: %d", resp.StatusCode)
+	}
+	close(release)
+}
+
+func TestServePermissionsRoutes(t *testing.T) {
+	if resp, _ := startServe(t, &fakeAgent{}).do(t, "GET", pathPermissions, "", nil); resp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("without controller: %d", resp.StatusCode)
+	}
+	a := &modelAgent{perms: Permissions{PlanFullAccess: true, Source: "plan_full_access"}}
+	s := startServe(t, a)
+	if resp, body := s.do(t, "GET", pathPermissions, "", nil); resp.StatusCode != 200 || !strings.Contains(body, `"planFullAccess":true`) {
+		t.Fatalf("get: %d %s", resp.StatusCode, body)
+	}
+	if resp, body := s.do(t, "POST", pathPermissions, `{"scope":"all_folders","allow":true}`, nil); resp.StatusCode != 200 || !strings.Contains(body, `"allFolders":true`) {
+		t.Fatalf("grant: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := s.do(t, "POST", pathPermissions, `{"scope":"plan_full_access","allow":true}`, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("grant plan: %d", resp.StatusCode)
+	}
+	if resp, body := s.do(t, "POST", pathPermissions, `{"scope":"plan_full_access","allow":false}`, nil); resp.StatusCode != 200 || !strings.Contains(body, `"planFullAccess":false`) {
+		t.Fatalf("revoke plan: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := s.do(t, "POST", pathPermissions, `{"scope":"nope","allow":true}`, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad scope: %d", resp.StatusCode)
+	}
+	a.setErr = fmt.Errorf("%w: cli", ErrPermissionLocked)
+	if resp, _ := s.do(t, "POST", pathPermissions, `{"scope":"all_tools","allow":true}`, nil); resp.StatusCode != http.StatusConflict {
+		t.Fatalf("locked: %d", resp.StatusCode)
+	}
+}

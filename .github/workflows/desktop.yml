@@ -7,6 +7,8 @@ on:
     branches: [main]
     paths:
       - 'desktop/**'
+      - 'desktop/scripts/**'
+      - 'Makefile'
       - 'pkg/desktop/**'
       - 'cmd/astonish/desktop_engine*.go'
       - 'tests/desktopsmoke/**'
@@ -19,6 +21,8 @@ on:
     branches: [main]
     paths:
       - 'desktop/**'
+      - 'desktop/scripts/**'
+      - 'Makefile'
       - 'pkg/desktop/**'
       - 'cmd/astonish/desktop_engine*.go'
       - 'tests/desktopsmoke/**'
@@ -122,3 +126,54 @@ jobs:
 
       - name: Engine smoke (real binary)
         run: bash tests/desktopsmoke/engine.sh
+
+  dmg:
+    name: Universal dmg + smoke (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Set up Rust (both macOS targets)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/src-tauri/target
+          key: cargo-dmg-${{ runner.os }}-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+
+      - name: Build universal dmg
+        env:
+          DESKTOP_UNIVERSAL: '1'
+        run: make desktop-dmg
+
+      - name: dmg smoke
+        run: bash tests/desktopsmoke/dmg.sh
+
+      - name: Upload dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: Astonish-dmg
+          path: desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          retention-days: 7

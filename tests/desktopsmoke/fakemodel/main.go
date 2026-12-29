@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 )
 
@@ -69,9 +68,8 @@ func main() {
 			}
 		}
 		chunk(map[string]any{"role": "assistant", "content": ""}, nil)
-		for _, part := range strings.SplitAfter(text, " ") {
-			chunk(map[string]any{"content": part}, nil)
-		}
+		// One content chunk, so the smoke can grep the whole answer.
+		chunk(map[string]any{"content": text}, nil)
 		chunk(map[string]any{}, "stop")
 		b, _ := json.Marshal(map[string]any{"id": "cmpl-1", "object": "chat.completion.chunk", "created": created, "model": req.Model, "choices": []any{}, "usage": map[string]int{"prompt_tokens": 1, "completion_tokens": 3, "total_tokens": 4}})
 		fmt.Fprintf(w, "data: %s\n\n", b)

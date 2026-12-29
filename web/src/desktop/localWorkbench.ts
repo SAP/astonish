@@ -70,9 +70,13 @@ export function localFiles(rid: string) {
       const res = await call(withQuery(sessionPath(rid, sid, 'files/content'), { path }))
       return { content: await res.text(), truncated: res.headers.get('X-Astonish-Truncated') === '1' }
     },
-    /** "Download" on the desktop opens the file with its default application. */
+    /**
+     * "Download" on the desktop reveals the file in Finder. It never opens it
+     * with its default application, which would run or mount binaries
+     * (`.jar`, `.dmg`, `.app`…) written by the agent or a cloned repository.
+     */
     download: async (sid: string, path: string): Promise<void> => {
-      await openInEngine(rid, sid, { path, target: OpenTarget.Default })
+      await openInEngine(rid, sid, { path, target: OpenTarget.Finder })
     },
   }
 }

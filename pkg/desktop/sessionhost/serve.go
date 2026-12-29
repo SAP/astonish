@@ -282,13 +282,18 @@ func routes(h *Host) http.Handler {
 				return
 			}
 		}
-		// Reintegration changes the checkout the agent works in: never while
-		// a turn runs.
-		if h.Running() {
+		// Reintegration changes the checkout the agent works in: it runs
+		// only while no turn runs, and no turn can start until it is done.
+		var st Reintegration
+		err := h.RunExclusive(func() error {
+			var e error
+			st, e = ri.Reintegrate(r.Context(), step, req.AllowStash, req.ExpectedSourceTip)
+			return e
+		})
+		if errors.Is(err, ErrBusy) {
 			writeError(w, http.StatusConflict, "busy")
 			return
 		}
-		st, err := ri.Reintegrate(r.Context(), step, req.AllowStash, req.ExpectedSourceTip)
 		if errors.Is(err, ErrReintegrateSourceMoved) {
 			writeError(w, http.StatusConflict, ErrReintegrateSourceMoved.Error())
 			return

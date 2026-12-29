@@ -36,9 +36,17 @@ export default function useLocalSessions(repositories: Repository[], onError: (e
   const errorRef = useRef(onError)
   useEffect(() => { errorRef.current = onError }, [onError])
 
+  // Bumped when a rename or delete starts and when it ends: a poll that was
+  // in flight across a mutation carries stale rows and is dropped (the next
+  // poll is current), so it can neither resurrect a deleted row nor revert a
+  // rename.
+  const mutationGen = useRef(0)
+
   const refresh = useCallback(async () => {
     const repos = reposRef.current.filter(r => !r.missing)
+    const gen = mutationGen.current
     const results = await Promise.allSettled(repos.map(r => listSessions(r.id)))
+    if (gen !== mutationGen.current) return
     const next: Record<string, LocalSession[]> = {}
     let failure: unknown = null
     results.forEach((res, i) => {
@@ -81,17 +89,25 @@ export default function useLocalSessions(repositories: Repository[], onError: (e
       [repoId]: (prev[repoId] ?? []).map(s => (s.id === id ? { ...s, title: t } : s)),
     }))
     setTitle(trimmed)
+    mutationGen.current++
     try {
       await renameSession(repoId, id, trimmed)
     } catch (err) {
       if (previous !== undefined) setTitle(previous)
       throw err
+    } finally {
+      mutationGen.current++
     }
   }, [])
 
   const remove = useCallback(async (repoId: string, id: string) => {
-    await deleteSession(repoId, id)
-    setByRepo(prev => ({ ...prev, [repoId]: (prev[repoId] ?? []).filter(s => s.id !== id) }))
+    mutationGen.current++
+    try {
+      await deleteSession(repoId, id)
+      setByRepo(prev => ({ ...prev, [repoId]: (prev[repoId] ?? []).filter(s => s.id !== id) }))
+    } finally {
+      mutationGen.current++
+    }
   }, [])
 
   return { byRepo, loaded, add, rename, remove, refresh }

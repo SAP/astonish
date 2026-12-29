@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestWorkbenchConfine(t *testing.T) {
@@ -273,6 +274,12 @@ func TestLoginEnvParse(t *testing.T) {
 	if envValue(merged, "PATH") != "/login" || envValue(merged, "XDG_CONFIG_HOME") != "/own-cfg" || envValue(merged, "ASTONISH_X") != "1" || envValue(merged, "ONLY_OWN") != "1" {
 		t.Fatalf("merged = %q", merged)
 	}
+	stripped := mergeOwnEnv([]string{"PATH=/l", "PWD=/tmp/probe", "OLDPWD=/x", "SHLVL=2"}, []string{"PWD=/engine"})
+	for _, k := range []string{"PWD", "OLDPWD", "SHLVL"} {
+		if envValue(stripped, k) != "" {
+			t.Fatalf("%s leaked from the login probe: %q", k, stripped)
+		}
+	}
 	if got := withEnv([]string{"A=1", "B=2"}, "A=3"); fmt.Sprint(got) != "[B=2 A=3]" {
 		t.Fatalf("withEnv = %v", got)
 	}
@@ -297,5 +304,25 @@ func TestWorkbenchOpenRepository(t *testing.T) {
 	}
 	if resp := e.do(t, http.MethodPost, pathRepositories+"/nope/open", strings.NewReader(`{"target":"editor"}`), auth("Content-Type", "application/json")); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown repository = %d", resp.StatusCode)
+	}
+}
+
+func TestWorkbenchFileContentRejectsFIFO(t *testing.T) {
+	e, dir := workbenchEngine(t, nil)
+	if err := syscallMkfifo(filepath.Join(dir, "pipe")); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan int, 1)
+	go func() {
+		resp := e.do(t, http.MethodGet, e.sessionURL("s1", "files/content")+"?path=pipe", nil, auth())
+		done <- resp.StatusCode
+	}()
+	select {
+	case code := <-done:
+		if code != http.StatusBadRequest {
+			t.Fatalf("fifo = %d, want 400", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading a FIFO blocked the handler")
 	}
 }

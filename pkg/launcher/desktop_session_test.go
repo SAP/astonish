@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/agent"
@@ -17,6 +18,7 @@ import (
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/tui"
 	"github.com/SAP/astonish/pkg/tui/backend"
+	adksession "google.golang.org/adk/session"
 )
 
 func TestRawEventTapReceivesApprovalPayload(t *testing.T) {
@@ -290,7 +292,9 @@ func TestDesktopSessionManualTitle(t *testing.T) {
 		t.Fatalf("backend title = %q", b.title)
 	}
 	// A refined LLM title arriving after the rename is not persisted.
-	generateCodeSessionTitleGuarded(ctx, nil, b.fileStore, id, "msg", "prov", func() bool { return b.autoTitleAllowed(id, gen) }, nil)
+	if b.writeAutoTitle(ctx, id, gen, "refined later") {
+		t.Fatal("an automatic title was written after a manual rename")
+	}
 	if got, _ := b.fileStore.GetSessionTitle(ctx, id); got != "My rename" {
 		t.Fatalf("stored title after refine = %q", got)
 	}
@@ -412,4 +416,79 @@ func TestDesktopSessionReintegrateOutsideWorkspace(t *testing.T) {
 	if da.Info().Workspace != nil {
 		t.Fatal("workspace info outside a workspace")
 	}
+}
+
+// A rename racing the automatic titles always wins: whatever the order, the
+// stored title ends as the manual one.
+func TestDesktopSessionManualTitleRacesAutoTitle(t *testing.T) {
+	ctx := context.Background()
+	for i := 0; i < 50; i++ {
+		b := newLockTestBackend(t, t.TempDir())
+		id, _, err := b.ensureSession(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.mu.Lock()
+		gen := b.sessionGeneration
+		b.mu.Unlock()
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); _ = b.SetManualTitle(ctx, "Manual") }()
+		go func() { defer wg.Done(); b.writeAutoTitle(ctx, id, gen, "Auto") }()
+		wg.Wait()
+		if got, _ := b.fileStore.GetSessionTitle(ctx, id); got != "Manual" {
+			t.Fatalf("run %d: stored title = %q, want the manual one", i, got)
+		}
+		_ = b.Close()
+	}
+}
+
+// An empty workspace session whose checkout was edited outside the agent
+// (Terminal tab, editor) keeps its checkout, branch and session on close.
+func TestDesktopWorkspaceEditedCheckoutSurvivesClose(t *testing.T) {
+	dir := workspaceLaunchRepo(t)
+	da := buildDesktopWorkspaceAgent(t, dir, backend.WorkspaceCommitted)
+	info := da.Info()
+	id := info.SessionID
+	if err := os.WriteFile(filepath.Join(info.WorkingDir, "by-hand.txt"), []byte("terminal edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := da.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(info.WorkingDir, "by-hand.txt")); err != nil {
+		t.Fatalf("edited workspace checkout removed: %v", err)
+	}
+	if out := workspaceLaunchGit(t, dir, "branch", "--list", info.Workspace.Branch); out == "" {
+		t.Fatal("edited workspace branch removed")
+	}
+	if meta, _ := da.b.fileStore.GetSessionMeta(id); meta == nil {
+		t.Fatal("session of an edited workspace deleted")
+	}
+}
+
+// A failed event read is never taken as "empty": nothing is deleted.
+func TestDesktopSessionCloseKeepsSessionWhenEventsUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	b := newLockTestBackend(t, dir)
+	da := newDesktopAgent(b)
+	id, _, err := b.ensureSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	da.created = true
+	b.sessionSvc = failingGetService{b.sessionSvc}
+	if err := da.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if meta, _ := b.fileStore.GetSessionMeta(id); meta == nil {
+		t.Fatal("session deleted although its events could not be read")
+	}
+}
+
+// failingGetService fails every Get, like a transient store error.
+type failingGetService struct{ adksession.Service }
+
+func (failingGetService) Get(context.Context, *adksession.GetRequest) (*adksession.GetResponse, error) {
+	return nil, errors.New("store unavailable")
 }

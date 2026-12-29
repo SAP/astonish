@@ -12,6 +12,7 @@ import (
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/desktop/sessionhost"
+	"github.com/SAP/astonish/pkg/gitutil"
 	"github.com/SAP/astonish/pkg/tui"
 	"github.com/SAP/astonish/pkg/tui/backend"
 	"github.com/SAP/astonish/pkg/tui/events"
@@ -309,8 +310,10 @@ func (a *desktopAgent) Info() sessionhost.Info {
 	return info
 }
 
-// Close deletes the session when this child created it and it has no events,
-// then closes the backend. Sessions with events are never deleted.
+// Close deletes the session when this child created it and it provably has no
+// events (and, in a workspace, the checkout is untouched), then closes the
+// backend. Sessions with events, unreadable sessions and edited workspaces
+// are never deleted.
 func (a *desktopAgent) Close() error {
 	a.closeOnce.Do(func() {
 		b := a.b
@@ -318,7 +321,21 @@ func (a *desktopAgent) Close() error {
 		id := b.sessionID
 		b.mu.Unlock()
 		ctx := context.Background()
-		empty := a.created && id != "" && b.sessionEventCount(ctx, id) == 0
+		// Only a session whose events were read successfully and are zero is
+		// "empty"; a failed read never deletes anything.
+		empty := false
+		if a.created && id != "" {
+			if n, err := b.sessionEventCountErr(ctx, id); err == nil && n == 0 {
+				empty = true
+			}
+		}
+		if empty && b.workspace != nil && b.workspace.record != nil {
+			// The checkout may have been edited without the agent (Terminal
+			// tab, Open in editor): only an untouched checkout is discarded.
+			if untouched, err := gitutil.WorkspaceUntouched(ctx, *b.workspace.record); err != nil || !untouched {
+				empty = false
+			}
+		}
 		if empty && b.workspace != nil && b.workspace.record != nil {
 			// The checkout keeps its writer lease until the backend closes,
 			// so an empty workspace session is deleted (with its checkout and

@@ -15,6 +15,8 @@ export interface FilesPaneProps {
   read?: (sessionId: string, path: string) => Promise<string | { content: string; truncated: boolean }>
   /** Downloads a file (defaults to the Code session files API). */
   download?: (sessionId: string, path: string) => Promise<void>
+  /** Label of the download action (the desktop reveals files in Finder instead). */
+  downloadLabel?: string
   /** Opens this workspace-relative file; `seq` changes on every request. */
   openPath?: { path: string; seq: number }
 }
@@ -34,7 +36,7 @@ function parentDir(path: string): string {
   return path.split('/').slice(0, -1).join('/')
 }
 
-export default function FilesPane({ sessionId, visible, refreshSignal, list = listCodeFiles, read = readCodeFileContent, download = downloadCodeFile, openPath }: FilesPaneProps) {
+export default function FilesPane({ sessionId, visible, refreshSignal, list = listCodeFiles, read = readCodeFileContent, download = downloadCodeFile, downloadLabel = 'Download', openPath }: FilesPaneProps) {
   const [dir, setDir] = useState(() => (openPath ? parentDir(openPath.path) : ''))
   // The listed entries remember their folder: while another folder loads,
   // the old folder's entries are not shown under the new breadcrumb.
@@ -61,7 +63,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
     try {
       await download(sessionId, entry.path)
     } catch (err) {
-      setDownloadError(`Could not download ${entry.name}: ${err instanceof Error ? err.message : String(err)}`)
+      setDownloadError(`Could not ${downloadLabel === 'Download' ? 'download' : 'open'} ${entry.name}: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
       setDownloading(null)
     }
@@ -159,7 +161,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
           workspace/{open ? open.path : dir}
         </span>
         {open && (
-          <button type="button" onClick={() => { void save(open) }} disabled={downloading === open.path} aria-label={`Download ${open.name}`} title="Download"
+          <button type="button" onClick={() => { void save(open) }} disabled={downloading === open.path} aria-label={`${downloadLabel} ${open.name}`} title={downloadLabel}
             className="rounded-md p-1.5 text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground disabled:opacity-50">
             {downloading === open.path ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Download className="size-3.5" aria-hidden />}
           </button>
@@ -183,7 +185,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
                 <p className="text-xs text-muted-foreground">This file can't be shown here.</p>
                 <button type="button" onClick={() => { void save(open) }} disabled={downloading === open.path}
                   className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition hover:opacity-90 disabled:opacity-50">
-                  {downloading === open.path ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Download className="size-3.5" aria-hidden />} Download
+                  {downloading === open.path ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Download className="size-3.5" aria-hidden />} {downloadLabel}
                 </button>
               </div>
             )
@@ -217,7 +219,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
             {entries.map(entry => (
               <li key={entry.path} className="group flex items-center hover:bg-[color:var(--item-hover)]">
                 <button type="button" onClick={() => { void openFile(entry) }}
-                  title={!entry.dir && isBinaryFileName(entry.path) ? `Download ${entry.name}` : undefined}
+                  title={!entry.dir && isBinaryFileName(entry.path) ? `${downloadLabel} ${entry.name}` : undefined}
                   className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground">
                   {entry.dir
                     ? <Folder className="size-3.5 shrink-0 text-primary" aria-hidden />
@@ -227,7 +229,7 @@ export default function FilesPane({ sessionId, visible, refreshSignal, list = li
                 </button>
                 {!entry.dir && (
                   <button type="button" onClick={() => { void save(entry) }} disabled={downloading === entry.path}
-                    aria-label={`Download ${entry.name}`} title="Download"
+                    aria-label={`${downloadLabel} ${entry.name}`} title={downloadLabel}
                     className="mr-2 shrink-0 rounded-md p-1 text-muted-foreground opacity-60 transition hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-50">
                     {downloading === entry.path ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Download className="size-3.5" aria-hidden />}
                   </button>

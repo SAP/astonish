@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func gitT(t *testing.T, dir string, args ...string) string {
@@ -330,5 +331,23 @@ func TestGitPushWithoutOrigin(t *testing.T) {
 	ctx := context.Background()
 	if _, err := newGitRunner(ctx, repo).push(ctx); err == nil || err.Error() != "No remote named origin" {
 		t.Fatalf("push without origin err = %v", err)
+	}
+}
+
+// A git call whose helper processes keep the output pipes open (like ssh
+// during push) returns soon after its timeout instead of hanging.
+func TestGitRunTimeoutKillsHelpers(t *testing.T) {
+	repo, _ := gitTestRepo(t)
+	g := newGitRunner(context.Background(), repo)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	// An alias runs through a shell child of git that inherits the pipes.
+	_, err := g.run(ctx, []string{"-c", "alias.hang=!sleep 30", "hang"})
+	if err == nil {
+		t.Fatal("hanging git call succeeded")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("git call returned after %v; helpers kept it alive past the timeout", d)
 	}
 }

@@ -153,6 +153,28 @@ type Host struct {
 	nextID  int
 	run     *run
 	pending *Approval
+	// exclusive is set while an operation that must not overlap a turn
+	// (reintegration) runs; StartTurn answers ErrBusy meanwhile.
+	exclusive bool
+}
+
+// RunExclusive runs fn while no turn runs and no turn can start: it fails
+// with ErrBusy when a turn is running or another exclusive operation is in
+// progress, and StartTurn answers ErrBusy until fn returns.
+func (h *Host) RunExclusive(fn func() error) error {
+	h.mu.Lock()
+	if (h.run != nil && !h.run.done) || h.exclusive {
+		h.mu.Unlock()
+		return ErrBusy
+	}
+	h.exclusive = true
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		h.exclusive = false
+		h.mu.Unlock()
+	}()
+	return fn()
 }
 
 // NewHost returns a Host driving agent.
@@ -203,6 +225,10 @@ func (h *Host) subscribeLocked(r *run) *Subscription {
 // subscription to the run the caller should stream.
 func (h *Host) StartTurn(req TurnRequest) (*Subscription, error) {
 	h.mu.Lock()
+	if h.exclusive {
+		h.mu.Unlock()
+		return nil, ErrBusy
+	}
 	if r := h.run; r != nil && !r.done {
 		h.mu.Unlock()
 		// Never call into the agent under h.mu: RespondSubAgent may block

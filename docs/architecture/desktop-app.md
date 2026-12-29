@@ -498,14 +498,21 @@ through `open` with `target: browser`, which only accepts `http(s)` URLs on
 `code`, `zed` found on the login `PATH`, else `open -t` (file) / `open`
 (folder) on macOS and `xdg-open` on Linux. `finder` is `open -R` (macOS) or
 `xdg-open <dir>`; `default` is `open` / `xdg-open`. Programs start detached.
-The desktop "Download" of a binary file is `default`.
+The desktop "Download" of a binary file is `finder` (labelled "Reveal in
+Finder"): it never opens the file with its default application, which would
+run or mount binaries written by the agent or a cloned repository.
+`files/content` reads only regular files (a FIFO or device gives 400). Git
+calls run in their own process group: on timeout the whole group (ssh, remote
+and credential helpers) is killed and the call returns within a few seconds,
+so the per-folder git lock is released.
 
 ### Session management
 
 - **Rename** stores a manual title (`localAgentBackend.SetManualTitle` in the
   child, `FileStore.SetSessionTitle` otherwise). The automatic title — the
-  provisional one and the LLM refinement — never replaces a manual one; this
-  is the only change visible in the TUI.
+  provisional one and the LLM refinement — never replaces a manual one: every
+  title write checks and writes under one title lock, and the manual flag is
+  set before its write. This is the only change visible in the TUI.
 - **Delete** goes through the TUI's `deleteCodeSessionData` from a backend
   rooted at the repository (current-checkout mode), holding the session lock:
   a session that owns a managed workspace also loses its checkout and
@@ -527,7 +534,11 @@ The desktop "Download" of a binary file is `default`.
   `workspace{id, path, branch, sourceBranch, retained}`; history, root,
   rename and delete accept them. Listing never takes a lease.
 - **Empty sessions.** A workspace session the child created and never used is
-  deleted with its checkout and branch after the child closes (the lease is
+  deleted with its checkout and branch after the child closes — only when its
+  events were read successfully and are zero, and the checkout is untouched
+  (`gitutil.WorkspaceUntouched`: HEAD is the base commit and the working tree
+  matches the recorded snapshot). A failed read or an edit made in the
+  Terminal or an editor keeps everything (the lease is
   released first; deletion runs from the original checkout through
   `finishCodeSessionDeletion`).
 - **Reintegrate.** The child implements the optional `sessionhost.Reintegrator`
@@ -536,7 +547,9 @@ The desktop "Download" of a binary file is `default`.
   Reintegrating → Done, with a stash prompt when the original checkout is
   dirty, workspace conflicts ("Ask the agent to resolve" / "Check again"),
   restore conflicts (Finish = stash-pop), "Nothing to reintegrate", and errors
-  with Retry. A moved source branch prepares again once.
+  with Retry. A moved source branch prepares again once. A step runs under
+  the host's exclusive lock (`Host.RunExclusive`): it is refused while a turn
+  runs, and no turn can start until it finishes.
 - `astonish code --resume <id>` continues a workspace session whenever the app
   does not hold it, and the reverse.
 

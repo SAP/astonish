@@ -144,3 +144,21 @@ func (s *workspaceSnapshot) verify(ctx context.Context, root string) error {
 	}
 	return nil
 }
+
+// WorkspaceUntouched reports whether a managed workspace checkout is still
+// exactly as it was created: HEAD is the recorded base commit and the
+// working tree (tracked changes and non-excluded untracked files) matches the
+// recorded full tree. Callers that delete "unused" workspaces automatically
+// must require it, so edits made outside the agent (a terminal, an editor)
+// are never discarded. It never writes the checkout's own index.
+func WorkspaceUntouched(ctx context.Context, r WorkspaceRecord) (bool, error) {
+	if r.Root == "" || r.BaseCommit == "" || r.FullTree == "" {
+		return false, fmt.Errorf("workspace record lacks its baseline")
+	}
+	s, err := captureWorkspaceSnapshot(ctx, r.Root)
+	if err != nil {
+		return false, err
+	}
+	defer s.close()
+	return s.head == r.BaseCommit && s.full == r.FullTree, nil
+}

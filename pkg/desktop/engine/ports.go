@@ -126,6 +126,8 @@ func (s *server) scanPorts(ctx context.Context, root string) ([]localPort, bool)
 	run := func(args ...string) string {
 		cmd := exec.CommandContext(ctx, lsof, args...) // #nosec G204 -- fixed program, numeric pids
 		cmd.Env = env
+		killGroupOnCancel(cmd)
+		cmd.WaitDelay = subprocessWaitDelay
 		out, _ := cmd.Output() // lsof exits 1 when nothing matches
 		return string(out)
 	}

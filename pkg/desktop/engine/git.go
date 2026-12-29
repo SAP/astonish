@@ -107,6 +107,12 @@ func (g gitRunner) run(ctx context.Context, args []string, okCodes ...int) (stri
 	full := append([]string{"-C", g.root}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...) // #nosec G204 -- argv, no shell; paths are confined
 	cmd.Env = g.env
+	// git push/pull start ssh, remote helpers and credential helpers that
+	// inherit the output pipes: on timeout, kill the whole process group and
+	// stop waiting for the pipes shortly after, so the per-folder git lock is
+	// released.
+	killGroupOnCancel(cmd)
+	cmd.WaitDelay = subprocessWaitDelay
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -270,15 +276,15 @@ func (g gitRunner) diff(ctx context.Context, path string, staged bool) (string, 
 	}
 	p := rel[0]
 	if staged {
-		out, err := g.run(ctx, []string{"diff", "--no-color", "--no-ext-diff", "--cached", "-M", "--", p})
+		out, err := g.run(ctx, []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--cached", "-M", "--", p})
 		return capText(out), err
 	}
 	if _, err := g.run(ctx, []string{"ls-files", "--error-unmatch", "--", p}); err == nil {
-		out, err := g.run(ctx, []string{"diff", "--no-color", "--no-ext-diff", "--", p})
+		out, err := g.run(ctx, []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--", p})
 		return capText(out), err
 	}
 	// Untracked: diff against nothing (exit 1 means "differences").
-	out, err := g.run(ctx, []string{"diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", p}, 1)
+	out, err := g.run(ctx, []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", p}, 1)
 	return capText(out), err
 }
 
@@ -317,7 +323,7 @@ func (g gitRunner) show(ctx context.Context, rev string) (string, error) {
 	if err := g.requireRepo(ctx); err != nil {
 		return "", err
 	}
-	out, err := g.run(ctx, []string{"show", "--no-color", "--no-ext-diff", "-M",
+	out, err := g.run(ctx, []string{"show", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
 		"--format=commit %H%nAuthor: %an <%ae>%nDate:   %aI%n%n%w(0,4,4)%B", rev, "--"})
 	return capText(out), err
 }

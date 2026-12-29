@@ -45,6 +45,17 @@ func LoginEnv(ctx context.Context) []string {
 // XDG_CONFIG_HOME / ASTONISH_* always come from the engine, so an isolated
 // config directory (tests, smoke runs) is never swapped for the user's.
 func mergeOwnEnv(login, own []string) []string {
+	// The probe ran in a temp directory: its working-directory variables
+	// describe that probe, not the children's folders.
+	probe := map[string]bool{"PWD": true, "OLDPWD": true, "SHLVL": true, "_": true}
+	kept := login[:0:0]
+	for _, kv := range login {
+		if eq := strings.IndexByte(kv, '='); eq > 0 && probe[kv[:eq]] {
+			continue
+		}
+		kept = append(kept, kv)
+	}
+	login = kept
 	have := map[string]bool{}
 	for _, kv := range login {
 		if eq := strings.IndexByte(kv, '='); eq > 0 {
@@ -58,6 +69,9 @@ func mergeOwnEnv(login, own []string) []string {
 			continue
 		}
 		k := kv[:eq]
+		if probe[k] {
+			continue
+		}
 		if !have[k] || k == "XDG_CONFIG_HOME" || strings.HasPrefix(k, "ASTONISH_") {
 			add = append(add, kv)
 		}

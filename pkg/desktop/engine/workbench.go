@@ -275,6 +275,14 @@ func handleFileContent(w http.ResponseWriter, r *http.Request, root string) {
 		writePathError(w, err)
 		return
 	}
+	// Only regular files: opening a FIFO or device would block or stream.
+	if st, err := os.Stat(abs); err != nil {
+		writeError(w, http.StatusNotFound, "file not found")
+		return
+	} else if !st.Mode().IsRegular() {
+		writeError(w, http.StatusBadRequest, "not a regular file")
+		return
+	}
 	f, err := os.Open(abs) // #nosec G304 -- confined to the session root
 	if err != nil {
 		writeError(w, http.StatusNotFound, "file not found")

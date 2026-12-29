@@ -615,3 +615,30 @@ func TestServeReintegrateBusyDuringTurn(t *testing.T) {
 	}
 	s.do(t, "POST", pathStop, "", nil)
 }
+
+// While an exclusive operation (reintegration) runs, no turn can start.
+func TestHostExclusiveBlocksTurnStart(t *testing.T) {
+	h := NewHost(&fakeAgent{})
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- h.RunExclusive(func() error { close(inside); <-release; return nil })
+	}()
+	<-inside
+	if _, err := h.StartTurn(TurnRequest{Message: "hi"}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("StartTurn during exclusive = %v, want ErrBusy", err)
+	}
+	if err := h.RunExclusive(func() error { return nil }); !errors.Is(err, ErrBusy) {
+		t.Fatalf("nested exclusive = %v, want ErrBusy", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	sub, err := h.StartTurn(TurnRequest{Message: "hi"})
+	if err != nil {
+		t.Fatalf("StartTurn after exclusive = %v", err)
+	}
+	collect(t, sub)
+}

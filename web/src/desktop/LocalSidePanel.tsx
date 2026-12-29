@@ -9,7 +9,7 @@ import PreviewPane from '@/code/PreviewPane'
 import { planProgress } from '@/code/planProgress'
 import SandboxTerminal from '@/components/SandboxTerminal'
 import { cn } from '@/lib/utils'
-import { localFiles, localGitSource, localPorts, openInEngine, OpenTarget, terminalWsUrl } from './localWorkbench'
+import { localFiles, localGitSource, localPorts, openInEngine, OpenTarget, revealLabel, terminalWsUrl } from './localWorkbench'
 
 /** Tabs of the local session side panel. */
 export const LocalPanelTab = { Plan: 'plan', Files: 'files', Git: 'git', Terminal: 'terminal', Preview: 'preview' } as const
@@ -113,7 +113,7 @@ export default function LocalSidePanel({
       case LocalPanelTab.Files:
         return (
           <FilesPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal}
-            list={files.list} read={files.read} download={files.download} openPath={filesOpen} />
+            list={files.list} read={files.read} download={files.download} downloadLabel={revealLabel()} openPath={filesOpen} />
         )
       case LocalPanelTab.Git:
         return <GitPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} source={git} onChanged={onGitChanged} />

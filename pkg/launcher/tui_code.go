@@ -487,6 +487,10 @@ type localAgentBackend struct {
 	// automatic (provisional and LLM-refined) titles then never replace it.
 	// Guarded by mu.
 	manualTitle bool
+	// titleMu serializes every title write (manual and automatic) with its
+	// check, so a rename can never be overwritten by an automatic title that
+	// checked the flag just before it.
+	titleMu sync.Mutex
 	// rawEventTap, when non-nil, receives every raw Studio-shaped (type, data)
 	// payload RunTurn emits, before translation into TUI events. Used by the
 	// desktop session child; always nil in the TUI. Guarded by mu.
@@ -1924,14 +1928,8 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 		// `/sessions`; the LLM-refined title replaces it asynchronously.
 		if isNew && b.fileStore != nil {
 			provisional := deriveSessionTitle(message)
-			b.mu.Lock()
-			manual := b.manualTitle
-			b.mu.Unlock()
-			if provisional != "" && !manual {
-				_ = b.fileStore.SetSessionTitle(ctx, sessionID, provisional)
-				b.mu.Lock()
-				b.title = provisional
-				b.mu.Unlock()
+			if provisional != "" {
+				b.writeAutoTitle(ctx, sessionID, generation, provisional)
 			}
 			// Best-effort LLM title refinement (non-blocking).
 			if b.result != nil && b.result.LLM != nil {
@@ -1940,7 +1938,9 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 					llm := b.result.LLM
 					go func() {
 						defer titleDone()
-						generateCodeSessionTitleGuarded(titleCtx, llm, b.fileStore, sessionID, message, provisional, func() bool { return b.autoTitleAllowed(sessionID, generation) }, func(title string) {
+						generateCodeSessionTitleGuarded(titleCtx, llm, b.fileStore, sessionID, message, provisional, func(wctx context.Context, title string) bool {
+							return b.writeAutoTitle(wctx, sessionID, generation, title)
+						}, func(title string) {
 							if !b.acceptCodeTitle(sessionID, generation, title) {
 								return
 							}
@@ -2072,18 +2072,32 @@ func agentAttachmentsFromBackend(atts []backend.Attachment) []agent.Attachment {
 // session (0 if it cannot be loaded). Used to derive the per-turn checkpoint
 // boundary.
 func (b *localAgentBackend) sessionEventCount(ctx context.Context, sessionID string) int {
-	if sessionID == "" {
+	n, err := b.sessionEventCountErr(ctx, sessionID)
+	if err != nil {
 		return 0
+	}
+	return n
+}
+
+// sessionEventCountErr is sessionEventCount that reports a failed read
+// instead of treating it as "no events". Callers that delete on zero must use
+// it.
+func (b *localAgentBackend) sessionEventCountErr(ctx context.Context, sessionID string) (int, error) {
+	if sessionID == "" {
+		return 0, errors.New("session id required")
 	}
 	resp, err := b.sessionSvc.Get(ctx, &session.GetRequest{
 		AppName:   codeAppName,
 		UserID:    b.effectiveUserID(),
 		SessionID: sessionID,
 	})
-	if err != nil || resp == nil || resp.Session == nil {
-		return 0
+	if err != nil {
+		return 0, err
 	}
-	return resp.Session.Events().Len()
+	if resp == nil || resp.Session == nil {
+		return 0, errors.New("session not found")
+	}
+	return resp.Session.Events().Len(), nil
 }
 
 // compactToChildResult is the outcome of compactToChild.
@@ -2329,6 +2343,24 @@ func (b *localAgentBackend) autoTitleAllowed(sessionID string, generation uint64
 	return !b.closed && b.sessionID == sessionID && b.sessionGeneration == generation && !b.manualTitle
 }
 
+// writeAutoTitle persists an automatic title unless the user renamed the
+// session, checking and writing under titleMu (the same lock SetManualTitle
+// holds). It reports whether the title was written.
+func (b *localAgentBackend) writeAutoTitle(ctx context.Context, sessionID string, generation uint64, title string) bool {
+	b.titleMu.Lock()
+	defer b.titleMu.Unlock()
+	if !b.autoTitleAllowed(sessionID, generation) || b.fileStore == nil {
+		return false
+	}
+	if err := b.fileStore.SetSessionTitle(ctx, sessionID, title); err != nil {
+		return false
+	}
+	b.mu.Lock()
+	b.title = title
+	b.mu.Unlock()
+	return true
+}
+
 // errInvalidTitle is returned by SetManualTitle for an empty or too-long title.
 var errInvalidTitle = errors.New("title must be 1-200 characters")
 
@@ -2361,12 +2393,22 @@ func (b *localAgentBackend) SetManualTitle(ctx context.Context, title string) er
 	if store == nil {
 		return errors.New("no session store")
 	}
+	// The flag is set before the write, under the title lock, so an
+	// automatic title can neither slip in between nor overwrite it later.
+	b.titleMu.Lock()
+	defer b.titleMu.Unlock()
+	b.mu.Lock()
+	prev := b.manualTitle
+	b.manualTitle = true
+	b.mu.Unlock()
 	if err := store.SetSessionTitle(ctx, id, t); err != nil {
+		b.mu.Lock()
+		b.manualTitle = prev
+		b.mu.Unlock()
 		return fmt.Errorf("set session title: %w", err)
 	}
 	b.mu.Lock()
 	b.title = t
-	b.manualTitle = true
 	b.mu.Unlock()
 	return nil
 }
@@ -2380,9 +2422,10 @@ func generateCodeSessionTitleContext(parent context.Context, llm adkmodel.LLM, s
 }
 
 // generateCodeSessionTitleGuarded is generateCodeSessionTitleContext with an
-// optional allow check run right before the refined title is persisted, so a
-// manual rename made while the LLM was thinking is never overwritten.
-func generateCodeSessionTitleGuarded(parent context.Context, llm adkmodel.LLM, store *persistentsession.FileStore, sessionID, userMessage, provisionalTitle string, allow func() bool, onTitle func(string)) {
+// optional write function that checks and persists the refined title
+// atomically (it returns false when the title must not be written, e.g. the
+// user renamed the session while the LLM was thinking). nil writes to store.
+func generateCodeSessionTitleGuarded(parent context.Context, llm adkmodel.LLM, store *persistentsession.FileStore, sessionID, userMessage, provisionalTitle string, write func(ctx context.Context, title string) bool, onTitle func(string)) {
 	if llm == nil || store == nil || userMessage == "" {
 		return
 	}
@@ -2432,12 +2475,13 @@ func generateCodeSessionTitleGuarded(parent context.Context, llm adkmodel.LLM, s
 	if ctx.Err() != nil {
 		return
 	}
-	if allow != nil && !allow() {
-		return
-	}
 	setCtx, setCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer setCancel()
-	if err := store.SetSessionTitle(setCtx, sessionID, title); err != nil {
+	if write != nil {
+		if !write(setCtx, title) {
+			return
+		}
+	} else if err := store.SetSessionTitle(setCtx, sessionID, title); err != nil {
 		slog.Debug("failed to set refined code session title", "session_id", sessionID, "error", err)
 		return
 	}

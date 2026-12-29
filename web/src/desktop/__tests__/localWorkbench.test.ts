@@ -52,13 +52,13 @@ describe('localWorkbench', () => {
     expect(err.status).toBe(415)
   })
 
-  it('download opens the file with its default application', async () => {
+  it('download reveals the file in Finder, never opening it', async () => {
     fetchMock.mockResolvedValueOnce(json(200, { opened: 'open' }))
     await localFiles('r1').download('s1', 'logo.png')
     const { url, init } = lastCall()
     expect(url).toBe(`${BASE}/open`)
     expect(init.method).toBe('POST')
-    expect(JSON.parse(String(init.body))).toEqual({ path: 'logo.png', target: OpenTarget.Default })
+    expect(JSON.parse(String(init.body))).toEqual({ path: 'logo.png', target: OpenTarget.Finder })
   })
 
   it('openInEngine posts the target', async () => {

@@ -1075,7 +1075,12 @@ func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	hadChild := false
 	if c := s.repoChild(repo, sid); c != nil {
 		st, err := c.status(r.Context())
-		if err == nil && st.Running {
+		if err != nil {
+			// Unknown state: never stop a child that may be running a turn.
+			writeError(w, http.StatusConflict, "busy")
+			return
+		}
+		if st.Running {
 			writeError(w, http.StatusConflict, "busy")
 			return
 		}

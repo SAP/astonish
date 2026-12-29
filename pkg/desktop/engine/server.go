@@ -1,0 +1,291 @@
+// Package engine implements `astonish desktop-engine`: the private,
+// loopback-only local process the Astonish desktop app (Tauri) supervises.
+//
+// Protocol: the parent writes a per-launch secret token as the first line of
+// stdin and keeps stdin open. The engine prints exactly one JSON ready line on
+// stdout, serves /local/v1/* on 127.0.0.1, and shuts down when stdin reaches
+// EOF (the parent exited or closed it). See docs/architecture/desktop-app.md.
+package engine
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/SAP/astonish/pkg/config"
+)
+
+// APIVersion is the route prefix version advertised in the ready line.
+const APIVersion = "local/v1"
+
+const (
+	pathHealth        = "/local/v1/health"
+	pathConfigSummary = "/local/v1/config/summary"
+	pathRepositories  = "/local/v1/repositories"
+	pathSpikeSSE      = "/local/v1/spike/sse"
+	pathSpikeWS       = "/local/v1/spike/ws"
+	pathCLIStatus     = "/local/v1/cli/status"
+	pathCLIInstall    = "/local/v1/cli/install"
+	minTokenLength    = 32
+)
+
+// Options configures Run.
+type Options struct {
+	Stdin      io.Reader
+	Stdout     io.Writer
+	DevOrigins []string
+	// ConfigBase isolates the config directory (tests); "" = the user's real
+	// Astonish config directory, shared with `astonish code`.
+	ConfigBase string
+	Version    string
+	// Listen defaults to 127.0.0.1:0. Non-loopback addresses are rejected.
+	Listen string
+}
+
+// ReadyEvent is the single line printed on stdout once the server listens.
+type ReadyEvent struct {
+	Event   string `json:"event"`
+	Port    int    `json:"port"`
+	Version string `json:"version"`
+	API     string `json:"api"`
+}
+
+// Run starts the engine and blocks until ctx is cancelled or stdin closes.
+func Run(ctx context.Context, opts Options) error {
+	if opts.Stdin == nil || opts.Stdout == nil {
+		return errors.New("desktop-engine: stdin and stdout are required")
+	}
+	reader := bufio.NewReader(opts.Stdin)
+	line, err := reader.ReadString('\n')
+	token := strings.TrimSpace(line)
+	if len(token) < minTokenLength {
+		return errors.New("desktop-engine: missing token on stdin")
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("desktop-engine: read token: %w", err)
+	}
+	stdinClosed := errors.Is(err, io.EOF)
+
+	listen := opts.Listen
+	if listen == "" {
+		listen = "127.0.0.1:0"
+	}
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil || !isLoopbackHost(host) {
+		return fmt.Errorf("desktop-engine: refusing non-loopback listen address %q", listen)
+	}
+	configDir, err := config.ConfigDirFromBase(opts.ConfigBase)
+	if err != nil {
+		return fmt.Errorf("desktop-engine: resolve config dir: %w", err)
+	}
+
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return fmt.Errorf("desktop-engine: listen: %w", err)
+	}
+	defer ln.Close()
+
+	srv := &server{
+		version:    opts.Version,
+		configBase: opts.ConfigBase,
+		configDir:  configDir,
+		repos:      NewRepositoryStore(configDir),
+		cliEnv:     defaultCLIEnv,
+	}
+	origins := append(append([]string{}, DefaultOrigins...), opts.DevOrigins...)
+	httpSrv := &http.Server{
+		Handler:           logRequests(requireLocalClient(token, origins, srv.routes())),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if stdinClosed {
+		cancel()
+	} else {
+		go func() {
+			_, _ = io.Copy(io.Discard, reader)
+			log.Printf("desktop-engine: stdin closed, shutting down")
+			cancel()
+		}()
+	}
+
+	port := ln.Addr().(*net.TCPAddr).Port
+	ready, _ := json.Marshal(ReadyEvent{Event: "ready", Port: port, Version: opts.Version, API: APIVersion})
+	if _, err := fmt.Fprintf(opts.Stdout, "%s\n", ready); err != nil {
+		return fmt.Errorf("desktop-engine: write ready line: %w", err)
+	}
+	log.Printf("desktop-engine: listening on 127.0.0.1:%d (config %s)", port, configDir)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- httpSrv.Serve(ln) }()
+	select {
+	case <-ctx.Done():
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("desktop-engine: serve: %w", err)
+		}
+		return nil
+	}
+	shutdownCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
+	defer done()
+	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+		_ = httpSrv.Close()
+	}
+	return nil
+}
+
+type server struct {
+	version    string
+	configBase string
+	configDir  string
+	repos      *RepositoryStore
+	// cliEnv resolves the CLI install environment; tests override it.
+	cliEnv func() (cliEnv, error)
+}
+
+func (s *server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+pathHealth, s.handleHealth)
+	mux.HandleFunc("GET "+pathConfigSummary, s.handleConfigSummary)
+	mux.HandleFunc("GET "+pathRepositories, s.handleListRepositories)
+	mux.HandleFunc("POST "+pathRepositories, s.handleAddRepository)
+	mux.HandleFunc("DELETE "+pathRepositories+"/{id}", s.handleRemoveRepository)
+	mux.HandleFunc("GET "+pathCLIStatus, s.handleCLIStatus)
+	mux.HandleFunc("POST "+pathCLIInstall, s.handleCLIInstall)
+	mux.HandleFunc("GET "+pathSpikeSSE, handleSpikeSSE)
+	mux.HandleFunc("GET "+pathSpikeWS, handleSpikeWS())
+	return mux
+}
+
+func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": s.version, "configDir": s.configDir})
+}
+
+func (s *server) handleConfigSummary(w http.ResponseWriter, _ *http.Request) {
+	summary, err := LoadConfigSummary(s.configBase)
+	if err != nil {
+		log.Printf("desktop-engine: config summary: %v", err)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
+}
+
+func (s *server) handleListRepositories(w http.ResponseWriter, r *http.Request) {
+	list, err := s.repos.List(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repositories": list})
+}
+
+func (s *server) handleAddRepository(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	repo, err := s.repos.Add(r.Context(), body.Path)
+	switch {
+	case errors.Is(err, ErrDuplicate):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "already added", "repository": repo})
+	case errors.Is(err, ErrInvalidPath):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	default:
+		writeJSON(w, http.StatusCreated, repo)
+	}
+}
+
+func (s *server) handleRemoveRepository(w http.ResponseWriter, r *http.Request) {
+	err := s.repos.Remove(r.PathValue("id"))
+	switch {
+	case errors.Is(err, ErrRepoNotFound):
+		writeError(w, http.StatusNotFound, err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *server) handleCLIStatus(w http.ResponseWriter, r *http.Request) {
+	env, err := s.cliEnv()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, env.status(r.Context()))
+}
+
+func (s *server) handleCLIInstall(w http.ResponseWriter, r *http.Request) {
+	var opts InstallOptions
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&opts); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+	env, err := s.cliEnv()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	st, err := env.install(r.Context(), opts)
+	switch {
+	case err == nil:
+		log.Printf("desktop-engine: astonish command linked at %s", st.TargetPath)
+		writeJSON(w, http.StatusOK, st)
+	case errors.Is(err, ErrTargetIsFile), errors.Is(err, ErrTargetIsForeignLink),
+		errors.Is(err, ErrTargetIsDirectory), errors.Is(err, ErrBundleNotInstalled):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": conflictCode(err), "status": st})
+	case errors.Is(err, ErrCancelled):
+		writeError(w, http.StatusBadRequest, ErrCancelled.Error())
+	case errors.Is(err, ErrUnsupportedOS):
+		writeError(w, http.StatusNotImplemented, ErrUnsupportedOS.Error())
+	default:
+		log.Printf("desktop-engine: cli install: %v", err)
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func conflictCode(err error) string {
+	for _, e := range []error{ErrTargetIsFile, ErrTargetIsForeignLink, ErrTargetIsDirectory, ErrBundleNotInstalled} {
+		if errors.Is(err, e) {
+			return e.Error()
+		}
+	}
+	return err.Error()
+}
+
+// logRequests records method, path and Origin (never headers or bodies, so the
+// token is never logged) to the engine log for diagnostics.
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("desktop-engine: %s %s origin=%q", r.Method, r.URL.Path, r.Header.Get("Origin"))
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}

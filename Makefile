@@ -65,6 +65,12 @@ help:
 	@echo "  make e2e-env-down    - Stop test environment"
 	@echo "  make e2e-env-rebuild - Rebuild and restart test environment"
 	@echo ""
+	@echo "Desktop app (Tauri):"
+	@echo "  make desktop-sidecar     - Build the astonish sidecar for the Tauri app"
+	@echo "  make desktop-dev         - Run the desktop app in dev mode (Vite on :1420)"
+	@echo "  make desktop-build-debug - Build an unsigned debug Astonish.app"
+	@echo "  make desktop-smoke       - Run the desktop engine + app smoke tests"
+	@echo ""
 	@echo "Kubernetes Platform Init:"
 	@echo "  make platform-init PLATFORM_HOST=<host> PLATFORM_USER=<user> PLATFORM_PASSWORD=<pass>"
 	@echo "                       - Run 'astonish platform init' inside the cluster"
@@ -133,6 +139,24 @@ build-ui:
 	cd $(WEB_DIR) && npm install && npm run build
 	@touch $(WEB_DIR)/embed.go
 	@echo "React UI built successfully: $(WEB_DIR)/dist"
+
+# Astonish desktop app (Tauri v2) — see docs/architecture/desktop-app.md
+.PHONY: desktop-sidecar desktop-dev desktop-build-debug desktop-smoke
+desktop-sidecar:
+	bash desktop/scripts/prepare-sidecar.sh
+
+desktop-dev: desktop-sidecar
+	cd $(WEB_DIR) && npm install
+	cd desktop && npm install && npm run dev
+
+desktop-build-debug: desktop-sidecar
+	cd $(WEB_DIR) && npm install
+	cd desktop && npm install && npm run build:debug
+	@echo "Debug app: desktop/src-tauri/target/debug/bundle/macos/Astonish.app"
+
+desktop-smoke:
+	bash tests/desktopsmoke/engine.sh
+	bash tests/desktopsmoke/app.sh
 
 # Build the Chrome MV3 side-panel extension
 build-extension:

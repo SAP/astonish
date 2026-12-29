@@ -1,0 +1,45 @@
+# Astonish Desktop (Tauri v2)
+
+Local-first desktop app for Astonish. It opens with no platform, no daemon and
+no login, and uses the same Astonish install and configuration as the
+`astonish code` terminal app. See `docs/architecture/desktop-app.md`.
+
+## Prerequisites (macOS, Phase 0)
+
+- Rust stable via [rustup](https://rustup.rs)
+- Xcode Command Line Tools (`xcode-select --install`)
+- Node.js 24+ and npm
+- Go (same version as the repository `go.mod`)
+
+## Commands (from the repository root)
+
+```bash
+make desktop-sidecar      # build desktop/src-tauri/binaries/astonish-<host triple>
+make desktop-dev          # run the app with the Vite dev server on :1420
+make desktop-build-debug  # unsigned debug bundle: desktop/src-tauri/target/debug/bundle/macos/Astonish.app
+make desktop-smoke        # tests/desktopsmoke/engine.sh + tests/desktopsmoke/app.sh
+```
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `desktop/src-tauri/src/main.rs` | Tauri builder, commands `engine_info`, `engine_logs`, `restart_engine` |
+| `desktop/src-tauri/src/engine.rs` | Spawns and supervises `astonish desktop-engine` (token on stdin, ready line) |
+| `desktop/src-tauri/tauri.conf.json` | Window, CSP, sidecar (`externalBin`) |
+| `desktop/src-tauri/capabilities/default.json` | Webview permissions (folder picker only) |
+| `desktop/scripts/prepare-sidecar.sh` | Builds the Go sidecar for the host triple |
+| `web/desktop.html`, `web/src/desktop/` | Local-first UI, built to `web/dist-desktop` |
+| `pkg/desktop/engine` | The Go local engine (`/local/v1/*`) |
+
+The app version in `tauri.conf.json`, `Cargo.toml` and `package.json` must be
+kept in sync with `web/package.json`.
+
+## Documentation and smoke tests
+
+- Architecture, protocol and security rules: [`docs/architecture/desktop-app.md`](../docs/architecture/desktop-app.md)
+- Engine smoke (real binary, temp config and CLI dir): `bash tests/desktopsmoke/engine.sh`
+- App smoke (macOS, launches the debug bundle): `bash tests/desktopsmoke/app.sh`
+- The app offers to install the `astonish` command (a link in `/usr/local/bin`
+  to the bundled binary) so `astonish code` in a terminal uses the same binary
+  and configuration.

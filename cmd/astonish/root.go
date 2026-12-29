@@ -44,7 +44,7 @@ func Execute() error {
 	// Check for updates — skip for non-interactive / structured-stdout
 	// subcommands where stdout is a protocol channel (e.g. "node" emits
 	// NDJSON) or already handles its own output ("version").
-	if os.Args[1] != "version" && os.Args[1] != "node" && os.Args[1] != "file-service" && os.Args[1] != "run-supervisor" {
+	if os.Args[1] != "version" && os.Args[1] != "node" && os.Args[1] != "file-service" && os.Args[1] != "run-supervisor" && os.Args[1] != "desktop-engine" {
 		checkForUpdates()
 	}
 
@@ -67,6 +67,10 @@ func Execute() error {
 		// against the host filesystem and never contacts a platform, so it
 		// works whether or not the user is logged in.
 		return handleCodeCommand(os.Args[2:])
+	case "desktop-engine":
+		// Local engine supervised by the Astonish desktop app. Ungated like
+		// code: local only, never contacts a platform.
+		return handleDesktopEngineCommand(os.Args[2:])
 	case "sessions":
 		return handleSessionsCommand(os.Args[2:])
 	case "flows", "agents": // "agents" is a hidden alias for backwards compatibility

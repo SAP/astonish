@@ -193,6 +193,22 @@ func codeGitHubSignInCachedClient(r *http.Request) *codeGitHubSignIn {
 	return si
 }
 
+// codeGitHubSignInFields sets the sign-in fields of a status or connection
+// listing: flag (configured / oauth) is true only when start would accept
+// the request (a plugin client and a trusted callback URL). With a client
+// but an untrusted callback, signInUnavailable says why, so Studio offers
+// the personal access token straight away instead of a button that fails.
+func codeGitHubSignInFields(r *http.Request, si *codeGitHubSignIn, out map[string]any, flag string) {
+	if si == nil {
+		return
+	}
+	if !pluginOAuthRedirectTrusted(r) {
+		out["signInUnavailable"] = codeGitHubSignInNoOrigin
+		return
+	}
+	out[flag], out["signInPlugin"] = true, si.PluginName
+}
+
 // codeGitHubHasScope reports whether scopes include want (repo is also
 // granted by nothing broader on GitHub, so an exact match is required).
 func codeGitHubHasScope(scopes []string, want string) bool {
@@ -353,6 +369,11 @@ func CodeGitHubSignInCompleteHandler(w http.ResponseWriter, r *http.Request) {
 	u, scopes, reported, err := cfg.WithToken(tok).UserScopes(ctx)
 	if err == nil {
 		login = u.Login
+	} else {
+		// The code is spent, so the token is kept rather than asking for a
+		// new sign-in; the scope check is skipped and the first GitHub call
+		// that needs repo reports it.
+		slog.Warn("code github: sign-in user lookup failed; storing the token without the scope check", "error", err)
 	}
 	// An OAuth App token reports its scopes; without repo Code Cloud
 	// cannot import, publish or open pull requests. (GitHub App user

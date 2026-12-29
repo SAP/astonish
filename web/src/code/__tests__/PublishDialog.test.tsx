@@ -70,6 +70,14 @@ describe('PublishDialog', () => {
     expect(screen.queryByLabelText('Repository name')).not.toBeInTheDocument()
   })
 
+  it('says why a configured sign-in cannot be used and offers the token form', async () => {
+    vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: false, connected: false, host: 'https://github.com', label: 'github.com', signInUnavailable: "GitHub sign-in needs this server's public address" })
+    renderDialog()
+    expect(await screen.findByRole('form', { name: 'Connect with a personal access token' })).toBeInTheDocument()
+    expect(screen.getByTestId('github-signin-unavailable')).toHaveTextContent("needs this server's public address")
+    expect(screen.queryByRole('button', { name: /Sign in with GitHub/ })).toBeNull()
+  })
+
   it('connects with a personal access token instead of GitHub sign-in', async () => {
     vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false, host: 'https://github.com', label: 'github.com' })
     vi.mocked(connectGitHubToken).mockResolvedValue({ host: 'https://github.com', label: 'github.com', apiUrl: 'https://api.github.com', kind: 'pat', login: 'octo', default: true })

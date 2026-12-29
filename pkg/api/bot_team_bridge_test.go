@@ -909,3 +909,54 @@ func TestCodeRequestConcurrentSameSession(t *testing.T) {
 	close(release)
 	botWaitInbox(t, f, src, "finished: Done: Change")
 }
+
+func TestCodeRequestStaleNormalItemReportedOnFollowUp(t *testing.T) {
+	botBridgeNoDrive(t)
+	f := newBotFixture(t)
+	newBotCodeFixture(t)
+	src := f.newBot(store.BotScopePersonal, "Scout", false, nil)
+	ctx := f.request(f.user).Context()
+	old, err := botTrackExternal(ctx, src, "Code Cloud · new session: x", process.ExternalRef{Type: process.ExternalCode, SessionID: "code-stale", Name: "new session", Mode: process.ExternalModeNormal, State: process.ExternalWorking})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Its follower is gone and its turn runs nowhere.
+	botCodeSetFollower(t, f, src, "code-stale", "replica-b", time.Now().Add(-time.Second))
+	next, sid, err := botCodeRequest(ctx, src, botCodeReq{Target: old.ID, Request: "Try again"})
+	if err != nil || sid != "code-stale" {
+		t.Fatalf("follow-up %v %s", err, sid)
+	}
+	botWaitInbox(t, f, src, old.ID+" was cut off by a server restart")
+	if it := f.run(src).Item(old.ID); it.Status != process.ItemCancelled {
+		t.Fatalf("stale item %+v", it)
+	}
+	botWaitInbox(t, f, src, "finished: Done.")
+	_ = next
+}
+
+func TestBotCodeRearmCandidate(t *testing.T) {
+	pack := softwarePack(t)
+	mk := func(until *time.Time, closed bool) *store.AgentRunRecord {
+		r := process.NewRun(pack, "r", "x", pack.Tracks[0].ID, nil, "bot", time.Now())
+		r.Owner = &process.RunOwner{UserID: "u1", OrgSlug: "acme"}
+		it, err := r.TrackExternal(botTrackKind(&r.Pack), "Code Cloud · x", process.ExternalRef{Type: process.ExternalCode, SessionID: "s1", Mode: process.ExternalModeFactory, Follower: "a", FollowUntil: until}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if closed {
+			r.CloseExternal(botCodeMatch(it.External.SessionID), "ok", "", time.Now())
+		}
+		raw, _ := json.Marshal(r)
+		return &store.AgentRunRecord{ID: "m", UserID: "u1", Run: raw}
+	}
+	past, future := time.Now().Add(-time.Second), time.Now().Add(time.Minute)
+	if o, ok := BotCodeRearmCandidate(mk(&past, false), "acme", "", time.Now()); !ok || o.UserID != "u1" {
+		t.Fatalf("expired follower not a candidate: %v %+v", ok, o)
+	}
+	if _, ok := BotCodeRearmCandidate(mk(&future, false), "acme", "", time.Now()); ok {
+		t.Fatal("live follower is a candidate")
+	}
+	if _, ok := BotCodeRearmCandidate(mk(&past, true), "acme", "", time.Now()); ok {
+		t.Fatal("closed item is a candidate")
+	}
+}

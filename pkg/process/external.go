@@ -170,6 +170,9 @@ func (r *Run) CancelExternal(match func(ExternalRef) bool, reason string, now ti
 	if r.Status.Open() && r.CancelItems(ids, reason, now) == nil {
 		return ids
 	}
+	// A paused or delivered run refuses CancelItems. External items have no
+	// handoff, role turn or clarification children (TrackExternal creates
+	// none), so closing them directly skips nothing CancelItems would do.
 	for _, id := range ids {
 		it := r.Item(id)
 		it.Status, it.Answer, it.UpdatedAt = ItemCancelled, "cancelled: "+reason, now

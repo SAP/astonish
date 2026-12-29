@@ -1176,10 +1176,19 @@ func Run(cfg RunConfig) error {
 	if daemonMode != config.DaemonModeWorker && entStore != nil {
 		if interval := codeCloudRecoverInterval(); interval > 0 {
 			logger.Printf("[bots] team recovery sweep every %s", interval)
-			go runBotTeamRecover(ctx, botTeamRecoverDeps{
+			deps := botTeamRecoverDeps{
 				backend: backend, baseServices: svc, tenantMW: entstore.TenantMiddleware(entStore),
-				recover: api.BotTeamRecover,
-			}, interval, log.Default())
+				recover: api.BotTeamRecover, rearm: api.BotCodeRearm,
+			}
+			go runBotTeamRecover(ctx, deps, interval, log.Default())
+			if api.CodeCloudEnabled() {
+				every := api.BotCodeRearmInterval()
+				if interval < every {
+					every = interval
+				}
+				logger.Printf("[bots] Code Cloud follower sweep every %s", every)
+				go runBotCodeRearm(ctx, deps, every, log.Default())
+			}
 		}
 	}
 

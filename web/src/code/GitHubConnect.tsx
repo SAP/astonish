@@ -29,7 +29,7 @@ type Phase =
   | { kind: 'connected'; login: string }
   | { kind: 'failed'; message: string }
 
-type Target = { host: string; label: string; oauth: boolean; plugin?: string }
+type Target = { host: string; label: string; oauth: boolean; plugin?: string; unavailable?: string }
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -59,7 +59,7 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
       fetchGitHubStatus(host)
         .then((s: CodeGitHubStatus) => {
           if (!alive.current) return
-          const t = { host: s.host || host || '', label: s.label || '', oauth: !!s.configured, plugin: s.signInPlugin }
+          const t = { host: s.host || host || '', label: s.label || '', oauth: !!s.configured, plugin: s.signInPlugin, unavailable: s.signInUnavailable }
           setTarget(t)
           if (!t.oauth) setUsePAT(true)
           if (s.connected) {
@@ -224,6 +224,11 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
             : `Connect ${label} with a personal access token.`}{' '}
           It needs the <code className="font-mono text-xs">repo</code> scope (classic token) or read and write access to contents and pull requests (fine-grained token). It stays on the Astonish server.
         </p>
+        {!newHost && target.unavailable && (
+          <p className="text-xs text-muted-foreground" data-testid="github-signin-unavailable">
+            {target.unavailable}
+          </p>
+        )}
         {newHost && (
           <div className="grid gap-1.5">
             <Label htmlFor="github-pat-url">GitHub server URL</Label>

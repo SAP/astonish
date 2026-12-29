@@ -219,6 +219,8 @@ export interface CodeGitHubStatus {
   configured: boolean
   /** Name of the plugin whose sign-in is used. */
   signInPlugin?: string
+  /** Why a configured plugin sign-in cannot be used here (e.g. no public origin). */
+  signInUnavailable?: string
   connected: boolean
   login?: string
   avatarUrl?: string
@@ -253,6 +255,8 @@ export interface CodeGitHubConnections {
   oauth: boolean
   /** Name of the plugin whose sign-in is used. */
   signInPlugin?: string
+  /** Why a configured plugin sign-in cannot be used here (e.g. no public origin). */
+  signInUnavailable?: string
   connections: CodeGitHubConnection[]
 }
 

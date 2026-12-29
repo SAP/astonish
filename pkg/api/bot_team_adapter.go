@@ -570,10 +570,15 @@ func botCodeCloudAvailable(ctx context.Context) bool {
 }
 
 // botCodeSandboxReady reports whether Code Cloud's sandbox is configured
-// (tests swap it).
-var botCodeSandboxReady = func(ctx context.Context) bool {
-	_, err := codeSandboxPoolCtx(ctx)
-	return err == nil
+// (tests swap it). It only reads the already initialized chat components
+// and never initializes them: a Bot turn has initialized them (botEnvFor)
+// before the Lead's prompt and tools are built.
+var botCodeSandboxReady = func(context.Context) bool {
+	cm := GetChatManager()
+	cm.mu.Lock()
+	c := cm.components
+	cm.mu.Unlock()
+	return c != nil && c.SandboxPool != nil && c.SandboxPool.GetBackend() != nil
 }
 
 // botOrchestratorSystemContext is the Lead's per-turn contract: its

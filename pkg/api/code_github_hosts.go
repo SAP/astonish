@@ -325,9 +325,7 @@ func CodeGitHubConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 		"oauth":        false,
 		"connections":  codeGitHubConnections(r.Context(), codeGitHubCredStore(r)),
 	}
-	if si := codeGitHubSignInCachedClient(r); si != nil {
-		out["oauth"], out["signInPlugin"] = true, si.PluginName
-	}
+	codeGitHubSignInFields(r, codeGitHubSignInCachedClient(r), out, "oauth")
 	respondJSON(w, http.StatusOK, out)
 }
 

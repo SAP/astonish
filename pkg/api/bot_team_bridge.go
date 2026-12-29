@@ -740,11 +740,24 @@ func botCodeRequest(ctx context.Context, t *botTeam, req botCodeReq) (*process.I
 	ext.Follower, ext.FollowUntil = codeProcessOwner, &until
 	// One request at a time per session, checked in the update that adds
 	// the item so concurrent requests cannot both pass.
+	stale := ""
 	item, err := botTrackExternalIf(ctx, t, "Code Cloud · "+where+": "+request, ext, func(run *process.Run) error {
-		return botCodeCheckFree(run, sid, time.Now())
+		id, err := botCodeCheckFree(run, sid, time.Now())
+		stale = id
+		return err
 	})
 	if err != nil {
 		return nil, "", err
+	}
+	if stale != "" {
+		// The earlier request in this session was cut off (its follower is
+		// gone); say so, as the re-arm would have.
+		msg := "**Code Cloud** failed: " + stale + " was cut off by a server restart before it finished; the new request " + item.ID + " continues in the same session · [Open in Code Cloud](" + botCodeLink(sid) + ")"
+		botCodeGo(func() {
+			if err := botInput(botRequestCtx(botCodeWorkCtx(ctx), "/internal/bots/code"), t, msg); err != nil {
+				slog.Warn("code request: report cut-off", "bot", t.bot.ID, "session", sid, "error", err)
+			}
+		})
 	}
 	if mode == process.ExternalModeNormal {
 		// The running turn is followed by botStartCodeNormal, not by a
@@ -789,7 +802,7 @@ func botCodePriorSession(run *process.Run, target string) (*process.ExternalRef,
 	}
 	// Early refusal before any side effect; botCodeRequest checks again in
 	// the update that adds the item.
-	if err := botCodeCheckFree(run, found.SessionID, time.Now()); err != nil {
+	if _, err := botCodeCheckFree(run, found.SessionID, time.Now()); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -800,20 +813,24 @@ func botCodePriorSession(run *process.Run, target string) (*process.ExternalRef,
 // out and its turn runs nowhere) was cut off: it is cancelled as failed in
 // this update and the session is free again. It runs inside the update
 // that adds the new item, so concurrent requests cannot both pass.
-func botCodeCheckFree(run *process.Run, sessionID string, now time.Time) error {
+//
+// It returns the id of the cut-off item it closed ("" when none), so the
+// caller can tell the Bot why that earlier request shows as failed.
+func botCodeCheckFree(run *process.Run, sessionID string, now time.Time) (string, error) {
 	open := run.ExternalItem(botCodeMatch(sessionID))
 	if open == nil {
-		return nil
+		return "", nil
 	}
 	e := open.External
 	_, local := botCodeWatchers.Load(sessionID)
 	if e.Mode == process.ExternalModeNormal && !local && !codeRunnerActive(sessionID) &&
 		(e.FollowUntil == nil || !e.FollowUntil.After(now)) {
+		id := open.ID
 		run.SetExternalState(botCodeMatch(sessionID), process.ExternalFailed, "cut off by a server restart", now)
 		run.CancelExternal(botCodeMatch(sessionID), "Code Cloud failed: the turn was cut off by a server restart", now)
-		return nil
+		return id, nil
 	}
-	return fmt.Errorf("Code Cloud is still working on %s in that session (%s); wait until it finishes, or approve it in Code Cloud", open.ID, botCodeLink(sessionID))
+	return "", fmt.Errorf("Code Cloud is still working on %s in that session (%s); wait until it finishes, or approve it in Code Cloud", open.ID, botCodeLink(sessionID))
 }
 
 // botCodeSessions lists the Code Cloud sessions this Bot opened, newest
@@ -1316,6 +1333,68 @@ func botRearmCodeWatchers(ctx context.Context, t *botTeam) {
 		botCodeGo(func() { botWatchCodeRun(ctx, t, sid) })
 	}
 }
+
+// BotCodeRearmCandidate reports whether a stored Bot run has an open Code
+// Cloud request that no live process follows (its follow lease ran out),
+// and whom the Bot runs as. The daemon's sweep (pkg/daemon) then calls
+// BotCodeRearm as that owner, so a Factory run whose watching replica died
+// is watched again (and a cut-off Normal turn reported) without waiting for
+// the Bot to be woken.
+func BotCodeRearmCandidate(rec *store.AgentRunRecord, org, team string, now time.Time) (BotRecoveryOwner, bool) {
+	run, err := botDecodeRun(rec)
+	if err != nil || run == nil {
+		return BotRecoveryOwner{}, false
+	}
+	orphan := false
+	for _, it := range run.Items {
+		e := it.External
+		if e == nil || e.Type != process.ExternalCode || e.SessionID == "" || it.Status.Closed() {
+			continue
+		}
+		if e.FollowUntil == nil || !e.FollowUntil.After(now) {
+			orphan = true
+			break
+		}
+	}
+	if !orphan {
+		return BotRecoveryOwner{}, false
+	}
+	o := BotRecoveryOwner{UserID: rec.UserID, OrgSlug: org, TeamSlug: team}
+	if run.Owner != nil && run.Owner.UserID != "" {
+		o.UserID = run.Owner.UserID
+		if run.Owner.OrgSlug != "" {
+			o.OrgSlug = run.Owner.OrgSlug
+		}
+		if run.Owner.TeamSlug != "" {
+			o.TeamSlug = run.Owner.TeamSlug
+		}
+	}
+	return o, o.UserID != ""
+}
+
+// BotCodeRearm re-arms the Code Cloud followers of the Bot whose main
+// session is mainID. r must carry the owner-scoped recovery context (tenant
+// middleware applied); the Bot is re-resolved in scope and must belong to
+// the caller.
+func BotCodeRearm(r *http.Request, scope store.BotScope, mainID string) CodeRecoverOutcome {
+	if codeShuttingDown() || !CodeCloudEnabled() {
+		return CodeRecoverSkipped
+	}
+	st := botStoresFor(r, scope)
+	if st == nil {
+		return CodeRecoverSkipped
+	}
+	b, err := st.Bots.GetBySession(r.Context(), mainID)
+	if err != nil || b == nil || b.OwnerID != effectiveUserID(r) || b.Status == store.BotStatusDeleted {
+		return CodeRecoverSkipped
+	}
+	botRearmCodeWatchers(context.WithoutCancel(r.Context()), &botTeam{bot: b, stores: st})
+	return CodeRecoverRecovered
+}
+
+// BotCodeRearmInterval is how often the daemon sweeps for Code Cloud
+// requests that no process follows.
+func BotCodeRearmInterval() time.Duration { return botCodeRearmEvery }
 
 // botCodeGo runs fn in the background, counted in botCodeWork.
 func botCodeGo(fn func()) {

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -387,6 +388,15 @@ func TestCodeGitHubSignInNeedsTrustedRedirect(t *testing.T) {
 	env.router.ServeHTTP(rr, req.WithContext(ctx))
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), url.QueryEscape("http://localhost:9393/api/plugins/oauth/callback")) {
 		t.Fatalf("loopback = %d %s", rr.Code, rr.Body.String())
+	}
+	// Status does not offer a sign-in that start would refuse, and says why.
+	m := decodeMap(t, env.do(t, org1User, http.MethodGet, "/api/code/github/status", nil))
+	if m["configured"] != false || !strings.Contains(fmt.Sprint(m["signInUnavailable"]), "public address") {
+		t.Fatalf("status without a trusted callback = %v", m)
+	}
+	c := decodeMap(t, env.do(t, org1User, http.MethodGet, "/api/code/github/connections", nil))
+	if c["oauth"] != false || c["signInUnavailable"] == nil {
+		t.Fatalf("connections without a trusted callback = %v", c)
 	}
 }
 

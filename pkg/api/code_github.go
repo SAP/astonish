@@ -111,12 +111,10 @@ func CodeGitHubStatusHandler(w http.ResponseWriter, r *http.Request) {
 		si = codeGitHubSignInCachedClient(r)
 	}
 	out := map[string]any{
-		"configured": si != nil, "connected": false,
+		"configured": false, "connected": false,
 		"host": host, "label": codeGitHostLabel(host), "default": isDefault,
 	}
-	if si != nil {
-		out["signInPlugin"] = si.PluginName
-	}
+	codeGitHubSignInFields(r, si, out, "configured")
 	tok, err := codeGitHubTokenFn(r, host)
 	if err != nil || tok == "" {
 		respondJSON(w, http.StatusOK, out)

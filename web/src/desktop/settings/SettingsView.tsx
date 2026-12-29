@@ -6,6 +6,12 @@ import { cn } from '@/lib/utils'
 import type { ConfigSummary, Repository } from '../localEngine'
 import AboutPane from './AboutPane'
 import AppearancePane from './AppearancePane'
+import CodeIntelPane from './CodeIntelPane'
+import McpServersPane from './McpServersPane'
+import PermissionsPane from './PermissionsPane'
+import SkillsPane from './SkillsPane'
+import TerminalThemeSetting from './TerminalThemeSetting'
+import WebSearchPane from './WebSearchPane'
 import ProvidersPane from './ProvidersPane'
 import { SETTINGS_SECTIONS, SettingsSection, type SettingsSectionId } from './settingsSections'
 
@@ -49,7 +55,12 @@ export const EXTRA_PANES: Partial<Record<SettingsSectionId, PaneRenderer>> = {}
 
 const PANES: Partial<Record<SettingsSectionId, PaneRenderer>> = {
   [SettingsSection.Models]: p => <ProvidersPane config={p.config} onConfigChanged={p.onConfigChanged} />,
-  [SettingsSection.Appearance]: () => <AppearancePane />,
+  [SettingsSection.WebSearch]: p => <WebSearchPane onConfigChanged={p.onConfigChanged} />,
+  [SettingsSection.Mcp]: p => <McpServersPane onConfigChanged={p.onConfigChanged} />,
+  [SettingsSection.Skills]: p => <SkillsPane onConfigChanged={p.onConfigChanged} />,
+  [SettingsSection.CodeIntel]: p => <CodeIntelPane repositories={p.repositories} onConfigChanged={p.onConfigChanged} />,
+  [SettingsSection.Permissions]: () => <PermissionsPane />,
+  [SettingsSection.Appearance]: () => <AppearancePane><TerminalThemeSetting /></AppearancePane>,
   [SettingsSection.About]: p => <AboutPane version={p.engineVersion} configDir={p.config?.configDir ?? ''} />,
 }
 

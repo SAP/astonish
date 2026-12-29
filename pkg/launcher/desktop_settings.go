@@ -29,6 +29,12 @@ type DesktopSettings struct {
 	// startDevice / waitDevice replace the real device-code flows (tests).
 	startDevice func(ctx context.Context, kind engine.DeviceAuthKind, clientID string) (engine.DevicePending, error)
 	waitDevice  func(ctx context.Context, kind engine.DeviceAuthKind, p engine.DevicePending) (map[string]string, error)
+
+	// codegraph tracks index builds started from Settings (extensions).
+	codegraph codegraphJobs
+	// codegraphInit / lookNpx replace the index build and npx lookup (tests).
+	codegraphInit func(ctx context.Context, dir string, env []string) (string, error)
+	lookNpx       func(env []string) bool
 }
 
 // NewDesktopSettings returns the desktop settings service for configBase

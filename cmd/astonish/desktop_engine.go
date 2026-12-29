@@ -78,6 +78,7 @@ func handleDesktopEngineCommand(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	settings := launcher.NewDesktopSettings(flags.ConfigBase, engine.LoginEnvFunc)
 	return engine.Run(ctx, engine.Options{
 		Stdin:      os.Stdin,
 		Stdout:     os.Stdout,
@@ -85,6 +86,7 @@ func handleDesktopEngineCommand(args []string) error {
 		ConfigBase: flags.ConfigBase,
 		Version:    version.GetVersion(),
 		Sessions:   launcher.NewDesktopSessionStore(),
-		Settings:   launcher.NewDesktopSettings(flags.ConfigBase, engine.LoginEnvFunc),
+		Settings:   settings,
+		Extensions: settings,
 	})
 }

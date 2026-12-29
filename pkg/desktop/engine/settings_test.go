@@ -153,6 +153,11 @@ func (g *atomicGen) get() uint64  { g.mu.Lock(); defer g.mu.Unlock(); return g.v
 
 func startSettingsEngine(t *testing.T, svc SettingsService) *settingsEngine {
 	t.Helper()
+	return startSettingsEngineWith(t, svc, nil)
+}
+
+func startSettingsEngineWith(t *testing.T, svc SettingsService, ext ExtensionsService) *settingsEngine {
+	t.Helper()
 	base := t.TempDir()
 	pr, pw := io.Pipe()
 	out := &lineWriter{first: make(chan string, 1)}
@@ -167,7 +172,7 @@ func startSettingsEngine(t *testing.T, svc SettingsService) *settingsEngine {
 	}
 	g := &atomicGen{}
 	go func() {
-		done <- Run(context.Background(), Options{Stdin: pr, Stdout: out, ConfigBase: base, Version: "test", Settings: svc, opener: op, configChanged: g.set})
+		done <- Run(context.Background(), Options{Stdin: pr, Stdout: out, ConfigBase: base, Version: "test", Settings: svc, Extensions: ext, opener: op, configChanged: g.set})
 	}()
 	if _, err := fmt.Fprintf(pw, "%s\n", testToken); err != nil {
 		t.Fatal(err)

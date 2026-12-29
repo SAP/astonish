@@ -139,3 +139,225 @@ export async function providerAuthStatus(flowId: string): Promise<ProviderAuthSt
 export async function cancelProviderAuth(flowId: string): Promise<void> {
   await engineFetch(`${API}/provider-auth/${enc(flowId)}`, { method: 'DELETE' })
 }
+
+// ---- Extensions: MCP servers, web search, skills, code intelligence, terminal theme ----
+
+export const McpTransport = {
+  Stdio: 'stdio',
+  SSE: 'sse',
+  HTTP: 'http',
+} as const
+export type McpTransportId = typeof McpTransport[keyof typeof McpTransport]
+
+export const McpTestStatus = {
+  Healthy: 'healthy',
+  Error: 'error',
+} as const
+export type McpTestStatusId = typeof McpTestStatus[keyof typeof McpTestStatus]
+
+export const CodegraphStatus = {
+  None: 'none',
+  Building: 'building',
+  Ready: 'ready',
+  Failed: 'failed',
+  Unavailable: 'unavailable',
+} as const
+export type CodegraphStatusId = typeof CodegraphStatus[keyof typeof CodegraphStatus]
+
+export const SkillSource = {
+  Builtin: 'builtin',
+  User: 'user',
+  Extra: 'extra',
+} as const
+export type SkillSourceId = typeof SkillSource[keyof typeof SkillSource]
+
+export const KnownFolder = {
+  Skills: 'skills',
+  Config: 'config',
+  Logs: 'logs',
+} as const
+export type KnownFolderId = typeof KnownFolder[keyof typeof KnownFolder]
+
+export interface McpServer {
+  name: string
+  displayName?: string
+  transport: McpTransportId
+  command?: string
+  args: string[]
+  url?: string
+  /** Names of the stored environment variables; values are never returned. */
+  envKeys: string[]
+  enabled: boolean
+  standard: boolean
+}
+
+/** One environment entry; keep=true retains the stored value of key. */
+export interface McpEnvInput {
+  key: string
+  value?: string
+  keep?: boolean
+}
+
+export interface McpServerInput {
+  transport: McpTransportId
+  command?: string
+  args?: string[]
+  url?: string
+  env?: McpEnvInput[]
+  enabled?: boolean
+}
+
+export interface McpTestResult {
+  status: McpTestStatusId
+  tools: string[]
+  error?: string
+}
+
+export interface WebSearchProvider {
+  id: string
+  displayName: string
+  description: string
+  kind: string
+  installed: boolean
+  active: boolean
+  requiresKey: boolean
+}
+
+export interface PerplexityOption {
+  provider: string
+  models: string[]
+}
+
+export interface WebSearchState {
+  providers: WebSearchProvider[]
+  active: string
+  perplexity: PerplexityOption[]
+}
+
+export interface SkillInfo {
+  name: string
+  description: string
+  source: SkillSourceId
+  eligible: boolean
+  missing: string[]
+}
+
+export interface SkillsState {
+  enabled: boolean
+  userDir: string
+  skills: SkillInfo[]
+}
+
+export interface CodeIntelState {
+  builtinTools: boolean
+  codegraph: boolean
+  npxAvailable: boolean
+}
+
+export interface CodegraphState {
+  status: CodegraphStatusId
+  error?: string
+  updatedAt?: string
+}
+
+export interface TerminalTheme {
+  id: string
+  label: string
+  default?: boolean
+}
+
+export interface ThemeState {
+  current: string
+  themes: TerminalTheme[]
+}
+
+const SETTINGS = `${API}/settings`
+
+export async function listMcpServers(): Promise<McpServer[]> {
+  return ((await (await engineFetch(`${SETTINGS}/mcp`)).json()).servers ?? []) as McpServer[]
+}
+
+export async function createMcpServer(name: string, input: McpServerInput): Promise<void> {
+  await engineFetch(`${SETTINGS}/mcp`, { method: 'POST', body: JSON.stringify({ name, ...input }) })
+}
+
+export async function updateMcpServer(name: string, input: McpServerInput): Promise<void> {
+  await engineFetch(`${SETTINGS}/mcp/${enc(name)}`, { method: 'PUT', body: JSON.stringify(input) })
+}
+
+export async function deleteMcpServer(name: string): Promise<void> {
+  await engineFetch(`${SETTINGS}/mcp/${enc(name)}`, { method: 'DELETE' })
+}
+
+export async function setMcpServerEnabled(name: string, enabled: boolean): Promise<void> {
+  await engineFetch(`${SETTINGS}/mcp/${enc(name)}/enabled`, { method: 'POST', body: JSON.stringify({ enabled }) })
+}
+
+export async function testMcpServer(name: string): Promise<McpTestResult> {
+  return (await engineFetch(`${SETTINGS}/mcp/${enc(name)}/test`, { method: 'POST' })).json()
+}
+
+export async function getWebSearch(): Promise<WebSearchState> {
+  return (await engineFetch(`${SETTINGS}/websearch`)).json()
+}
+
+/** Selects a key-based web search provider; an empty apiKey reuses the stored key. */
+export async function installWebSearch(id: string, apiKey: string): Promise<void> {
+  await engineFetch(`${SETTINGS}/websearch/install`, { method: 'POST', body: JSON.stringify({ id, apiKey }) })
+}
+
+export async function configurePerplexity(provider: string, model: string): Promise<void> {
+  await engineFetch(`${SETTINGS}/websearch/perplexity`, { method: 'POST', body: JSON.stringify({ provider, model }) })
+}
+
+export async function clearWebSearch(): Promise<void> {
+  await engineFetch(`${SETTINGS}/websearch`, { method: 'DELETE' })
+}
+
+export async function getSkills(): Promise<SkillsState> {
+  return (await engineFetch(`${SETTINGS}/skills`)).json()
+}
+
+export async function getSkillContent(name: string): Promise<string> {
+  return (await engineFetch(`${SETTINGS}/skills/${enc(name)}/content`)).text()
+}
+
+export async function createSkill(name: string, description: string): Promise<string> {
+  return ((await (await engineFetch(`${SETTINGS}/skills`, { method: 'POST', body: JSON.stringify({ name, description }) })).json()).path ?? '') as string
+}
+
+export async function deleteSkill(name: string): Promise<void> {
+  await engineFetch(`${SETTINGS}/skills/${enc(name)}`, { method: 'DELETE' })
+}
+
+export async function setSkillsEnabled(enabled: boolean): Promise<void> {
+  await engineFetch(`${SETTINGS}/skills/enabled`, { method: 'PUT', body: JSON.stringify({ enabled }) })
+}
+
+export async function getCodeIntel(): Promise<CodeIntelState> {
+  return (await engineFetch(`${SETTINGS}/codeintel`)).json()
+}
+
+export async function setCodeIntel(patch: Partial<Pick<CodeIntelState, 'builtinTools' | 'codegraph'>>): Promise<CodeIntelState> {
+  return (await engineFetch(`${SETTINGS}/codeintel`, { method: 'PUT', body: JSON.stringify(patch) })).json()
+}
+
+export async function getCodegraphStatus(repoId: string): Promise<CodegraphState> {
+  return (await engineFetch(`${API}/repositories/${enc(repoId)}/codegraph`)).json()
+}
+
+export async function buildCodegraph(repoId: string): Promise<void> {
+  await engineFetch(`${API}/repositories/${enc(repoId)}/codegraph/build`, { method: 'POST' })
+}
+
+export async function getTerminalTheme(): Promise<ThemeState> {
+  return (await engineFetch(`${SETTINGS}/terminal-theme`)).json()
+}
+
+export async function setTerminalTheme(id: string): Promise<ThemeState> {
+  return (await engineFetch(`${SETTINGS}/terminal-theme`, { method: 'PUT', body: JSON.stringify({ id }) })).json()
+}
+
+export async function openKnownFolder(target: KnownFolderId): Promise<void> {
+  await engineFetch(`${SETTINGS}/open`, { method: 'POST', body: JSON.stringify({ target }) })
+}

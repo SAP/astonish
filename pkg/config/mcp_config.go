@@ -353,3 +353,20 @@ func GetMCPServerNames() ([]string, error) {
 	}
 	return names, nil
 }
+
+// DeleteMCPServer removes serverName from mcp_config.json. It returns an
+// error wrapping os.ErrNotExist when the server is not in the file.
+func DeleteMCPServer(serverName string) error {
+	cfg, err := LoadMCPConfigRaw()
+	if err != nil {
+		return fmt.Errorf("failed to load MCP config: %w", err)
+	}
+	if _, ok := cfg.MCPServers[serverName]; !ok {
+		return fmt.Errorf("server '%s': %w", serverName, os.ErrNotExist)
+	}
+	delete(cfg.MCPServers, serverName)
+	if err := SaveMCPConfig(cfg); err != nil {
+		return fmt.Errorf("failed to save MCP config: %w", err)
+	}
+	return nil
+}

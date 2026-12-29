@@ -10,7 +10,7 @@
 set -euo pipefail
 
 # Modes `all` runs (later phases add theirs).
-IMPLEMENTED=(setup providers turn)
+IMPLEMENTED=(setup providers turn extensions)
 
 MODE="${1:-all}"
 case "$MODE" in
@@ -199,8 +199,67 @@ mode_setup() {
   api DELETE /providers/setup-fake >/dev/null; expect_code 204 "cleanup"
 }
 
+mode_extensions() {
+  echo "==> extensions"
+  local secret="mcp-smoke-$(date +%s)-value" out
+  # MCP: add, list (keys only), test error, disable, delete; built-in protected.
+  out="$(api POST /settings/mcp "$(jq -cn --arg v "$secret" '{name:"smoke-mcp",transport:"stdio",command:"/nonexistent/mcp",args:["--flag"],env:[{key:"SMOKE_TOKEN",value:$v}]}')")"
+  expect_code 201 "create MCP server"
+  jq -e '.mcpServers["smoke-mcp"].command == "/nonexistent/mcp"' "$CFG/mcp_config.json" >/dev/null || fail "mcp_config.json: $(cat "$CFG/mcp_config.json")"
+  out="$(api GET /settings/mcp)"; expect_code 200 "list MCP"
+  jq -e '.servers[] | select(.name=="smoke-mcp" and .envKeys==["SMOKE_TOKEN"] and .enabled==true)' <<<"$out" >/dev/null || fail "list: $out"
+  jq -e '.servers[] | select(.name=="codegraph" and .standard==true)' <<<"$out" >/dev/null || fail "built-in codegraph not listed: $out"
+  ! grep -q "$secret" "$TMP/body" || fail "MCP list exposed an env value"
+  pass "MCP server added to mcp_config.json; list shows only env keys"
+  out="$(api POST /settings/mcp/smoke-mcp/test)"; expect_code 200 "test MCP"
+  [[ "$(jq -r .status <<<"$out")" == "error" ]] && jq -r .error <<<"$out" | grep -q "/nonexistent/mcp" || fail "test result: $out"
+  pass "Test reports an error naming the missing command"
+  api PUT /settings/mcp/smoke-mcp '{"transport":"stdio","command":"/nonexistent/mcp","env":[{"key":"SMOKE_TOKEN","keep":true}]}' >/dev/null; expect_code 200 "edit MCP"
+  [[ "$(jq -r '.mcpServers["smoke-mcp"].env.SMOKE_TOKEN' "$CFG/mcp_config.json")" == "$secret" ]] || fail "keep lost the env value"
+  api POST /settings/mcp/smoke-mcp/enabled '{"enabled":false}' >/dev/null; expect_code 200 "disable MCP"
+  jq -e '.mcpServers["smoke-mcp"].enabled == false' "$CFG/mcp_config.json" >/dev/null || fail "not disabled: $(cat "$CFG/mcp_config.json")"
+  pass "edit kept the stored value; disable wrote enabled:false"
+  api DELETE /settings/mcp/smoke-mcp >/dev/null; expect_code 204 "delete MCP"
+  ! jq -e '.mcpServers["smoke-mcp"]' "$CFG/mcp_config.json" >/dev/null || fail "still present after delete"
+  api DELETE /settings/mcp/codegraph >/dev/null; expect_code 409 "delete built-in"
+  pass "MCP server deleted; built-in codegraph refused (409)"
+
+  # Skills
+  out="$(api POST /settings/skills '{"name":"demo","description":"Smoke demo"}')"; expect_code 201 "create skill"
+  [[ -f "$CFG/skills/demo/SKILL.md" ]] || fail "SKILL.md not created: $out"
+  out="$(api GET /settings/skills)"; jq -e '.skills[] | select(.name=="demo" and .source=="user")' <<<"$out" >/dev/null || fail "skills: $out"
+  api GET /settings/skills/demo/content >/dev/null; expect_code 200 "skill content"; grep -q "Smoke demo" "$TMP/body" || fail "content"
+  api DELETE /settings/skills/demo >/dev/null; expect_code 204 "delete skill"
+  [[ ! -e "$CFG/skills/demo" ]] || fail "skill folder still exists"
+  pass "skill demo created (user), read and deleted"
+
+  # CodeGraph status for a repository.
+  local repo rid
+  repo="$TMP/ext-repo"; mkdir -p "$repo"
+  rid="$(api POST /repositories "$(jq -cn --arg p "$repo" '{path:$p}')" | jq -r .id)"
+  [[ "$(code)" == 201 ]] || fail "add repository: $(cat "$TMP/body")"
+  out="$(api GET "/repositories/$rid/codegraph")"; expect_code 200 "codegraph status"
+  [[ "$(jq -r .status <<<"$out")" =~ ^(none|unavailable)$ ]] || fail "codegraph status: $out"
+  pass "repository codegraph status: $(jq -r .status <<<"$out") (Not indexed)"
+
+  # Terminal theme and code intelligence.
+  out="$(api PUT /settings/terminal-theme '{"id":"nord"}')"; expect_code 200 "terminal theme"
+  jq -e '.theme_id == "nord"' "$CFG/code-ui-preferences.json" >/dev/null || fail "prefs: $(cat "$CFG/code-ui-preferences.json")"
+  api PUT /settings/terminal-theme '{"id":"neon"}' >/dev/null; expect_code 400 "invalid theme"
+  pass "terminal theme nord saved to code-ui-preferences.json"
+  out="$(api PUT /settings/codeintel '{"builtinTools":false}')"; expect_code 200 "codeintel"
+  [[ "$(jq -r .builtinTools <<<"$out")" == "false" ]] || fail "codeintel: $out"
+  grep -A1 "^codeintel:" "$CFG/config.yaml" | grep -q "enabled: false" || fail "config.yaml codeintel: $(cat "$CFG/config.yaml")"
+  pass "codeintel builtinTools false saved to config.yaml"
+
+  # The open route accepts only the fixed folders.
+  api POST /settings/open '{"target":"/etc"}' >/dev/null; expect_code 400 "open arbitrary path"
+  pass "settings open refuses caller paths"
+}
+
 run_mode() {
   case "$1" in
+    extensions) mode_extensions ;;
     setup) mode_setup ;;
     providers) mode_providers ;;
     turn) mode_turn ;;

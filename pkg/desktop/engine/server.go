@@ -56,6 +56,9 @@ type Options struct {
 	// Settings manages providers and the default model; nil answers 501 on
 	// the settings routes.
 	Settings SettingsService
+	// Extensions manages MCP servers, web search, skills, code intelligence
+	// and the terminal theme; nil answers 501 on those routes.
+	Extensions ExtensionsService
 	// ChildCommand builds the `desktop-session` child command for args. The
 	// default re-executes this binary (with XDG_CONFIG_HOME=ConfigBase when set).
 	ChildCommand func(args []string) *exec.Cmd
@@ -131,6 +134,7 @@ func Run(ctx context.Context, opts Options) error {
 		opener:        opts.opener,
 		terminals:     newTerminalManager(),
 		settings:      opts.Settings,
+		extensions:    opts.Extensions,
 		authFlows:     newAuthFlows(),
 		configChanged: opts.configChanged,
 	}
@@ -207,6 +211,7 @@ type server struct {
 	port int
 	// settings manages the shared config (nil = settings routes answer 501).
 	settings      SettingsService
+	extensions    ExtensionsService
 	authFlows     *authFlows
 	configChanged func(gen uint64)
 }
@@ -233,6 +238,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET "+pathSpikeWS, handleSpikeWS())
 	s.registerSessionRoutes(mux)
 	s.registerSettingsRoutes(mux)
+	s.registerExtensionsRoutes(mux)
 	return mux
 }
 

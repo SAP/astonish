@@ -1,12 +1,10 @@
 import { ArrowRight, Lock } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
-import { flowOf, gateModeOf, type PackDraft } from './packDraft'
+import { conditionText, flowOf, gateModeOf, type PackDraft } from './packDraft'
 
 export interface PackFlowProps {
   draft: PackDraft
-  /** Flags treated as set (conditional work shows only when its flag is on). */
-  flags: Set<string>
 }
 
 function Arrow() {
@@ -18,8 +16,8 @@ function Endpoint({ children }: { children: string }) {
 }
 
 /** The flow of a pack, derived from its rules and gates: Request → kinds → delivery. */
-export default function PackFlow({ draft, flags }: PackFlowProps) {
-  const { columns, skipped } = flowOf(draft, flags)
+export default function PackFlow({ draft }: PackFlowProps) {
+  const { columns, conditional } = flowOf(draft)
   const roleName = (id?: string) => draft.roles.find(r => r.id === id)?.name ?? (id || 'any role')
   return (
     <div className="flex items-center gap-2 overflow-x-auto py-1" data-testid="pack-flow" aria-label="Process flow">
@@ -32,14 +30,15 @@ export default function PackFlow({ draft, flags }: PackFlowProps) {
               const kind = draft.kinds.find(k => k.id === id)
               const mode = gateModeOf(draft, id)
               const gated = mode !== 'auto'
-              const dim = skipped.has(id)
+              const only = conditional.get(id)
               return (
                 <div
                   key={id}
                   data-testid={`pack-flow-${id}`}
                   data-gated={gated ? 'true' : 'false'}
-                  title={dim ? 'Only when a flag that is off is set' : gated ? (mode === 'risk' ? 'Needs approval when the risk is high enough' : 'Needs approval') : undefined}
-                  className={cn('min-w-[8.5rem] rounded-lg border border-border bg-card px-2.5 py-1.5', dim && 'opacity-40')}
+                  data-conditional={only ? 'true' : 'false'}
+                  title={gated ? (mode === 'risk' ? 'Needs approval when the risk is high enough' : 'Needs approval') : undefined}
+                  className={cn('min-w-[8.5rem] rounded-lg border bg-card px-2.5 py-1.5', only ? 'border-dashed border-[color:var(--border-soft)]' : 'border-border')}
                 >
                   <div className="flex items-center gap-1.5 text-[12px] font-medium text-foreground">
                     <span className="truncate">{kind?.label ?? id}</span>
@@ -48,6 +47,11 @@ export default function PackFlow({ draft, flags }: PackFlowProps) {
                   <div className="truncate text-[11px] text-muted-foreground">
                     {roleName(kind?.owner)}{kind?.review ? ' · review' : kind?.work ? ' · work' : ''}
                   </div>
+                  {only && (
+                    <div className="mt-0.5 max-w-[12rem] truncate text-[10px] text-muted-foreground" data-testid={`pack-flow-only-${id}`} title={only.map(f => conditionText(draft, f)).join('; ')}>
+                      only when: {only.map(f => conditionText(draft, f)).join('; ')}
+                    </div>
+                  )}
                 </div>
               )
             })}

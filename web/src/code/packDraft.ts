@@ -35,24 +35,36 @@ export function cloneDraft(d: PackDraft): PackDraft {
   return JSON.parse(JSON.stringify(d)) as PackDraft
 }
 
+/** Replaces d's content with next in place, keeping d's id, version and library metadata. */
+export function replaceDraft(d: PackDraft, next: PackDraft): PackDraft {
+  const keep = { id: d.id, version: d.version, library: d.library }
+  const rec = d as unknown as Record<string, unknown>
+  for (const k of Object.keys(rec)) delete rec[k]
+  Object.assign(d, cloneDraft(next), keep)
+  if (!keep.library) delete d.library
+  return d
+}
+
 /** Kinds that appear in the flow (clarifications are answered in place). */
 export function flowKinds(d: PackDraft): CodePackKind[] {
   return d.kinds.filter(k => !k.clarification)
 }
 
-/** The flow of a pack: columns of kinds and the kinds the current flags skip. */
+/** The flow of a pack: columns of kinds, and the conditions some kinds run under. */
 export interface PackFlowLayout {
   columns: string[][]
-  skipped: Set<string>
+  /** Kinds needed only under conditions: kind → the condition ids. */
+  conditional: Map<string, string[]>
 }
 
 /**
  * Derives the flow from the pack: a kind comes after the kinds its
  * `requires` rules need and after the kinds whose gates block it; review
- * kinds come after work kinds. Kinds needed only under flags that are off
- * are reported as skipped. Cycles go in a last column.
+ * kinds come after work kinds. A kind that other work needs only under a
+ * condition (a rule's `whenFlag`) is reported as conditional. Cycles go in
+ * a last column.
  */
-export function flowOf(d: PackDraft, flags: Set<string>): PackFlowLayout {
+export function flowOf(d: PackDraft): PackFlowLayout {
   const kinds = flowKinds(d)
   const ids = new Set(kinds.map(k => k.id))
   const deps = new Map<string, Set<string>>(kinds.map(k => [k.id, new Set<string>()]))
@@ -60,13 +72,16 @@ export function flowOf(d: PackDraft, flags: Set<string>): PackFlowLayout {
     if (k !== need && ids.has(k) && ids.has(need)) deps.get(k)!.add(need)
   }
   const neededPlain = new Set<string>()
-  const neededFlag = new Set<string>()
+  const neededUnder = new Map<string, Set<string>>()
   for (const r of d.rules) {
     if (r.type !== 'requires' || !r.kind) continue
     for (const n of r.needs ?? []) {
       add(r.kind, n)
-      if (!r.whenFlag || flags.has(r.whenFlag)) neededPlain.add(n)
-      else neededFlag.add(n)
+      if (!r.whenFlag) neededPlain.add(n)
+      else {
+        if (!neededUnder.has(n)) neededUnder.set(n, new Set())
+        neededUnder.get(n)!.add(r.whenFlag)
+      }
     }
   }
   for (const g of d.gates ?? []) {
@@ -99,8 +114,21 @@ export function flowOf(d: PackDraft, flags: Set<string>): PackFlowLayout {
   }
   const compact = columns.filter(c => c.length > 0)
   if (cyclic.size > 0) compact.push(kinds.filter(k => cyclic.has(k.id)).map(k => k.id))
-  const skipped = new Set([...neededFlag].filter(k => !neededPlain.has(k)))
-  return { columns: compact, skipped }
+  const conditional = new Map<string, string[]>()
+  for (const [k, flags] of neededUnder) {
+    if (!neededPlain.has(k)) conditional.set(k, [...flags])
+  }
+  return { columns: compact, conditional }
+}
+
+/** The plain description of a condition (a flag), else its id. */
+export function conditionText(d: PackDraft, id: string): string {
+  return d.flags?.find(f => f.id === id)?.description || id
+}
+
+/** Rules that apply only under the condition (a condition in use cannot be removed). */
+export function rulesUsingCondition(d: PackDraft, id: string): number {
+  return d.rules.filter(r => r.whenFlag === id).length
 }
 
 export function gatesOf(d: PackDraft, kind: string): CodePackGate[] {
@@ -115,7 +143,7 @@ export function gateModeOf(d: PackDraft, kind: string): GateMode {
 
 /** The kinds a new gate on kind blocks by default: every kind that comes after it. */
 function defaultBlocks(d: PackDraft, kind: string): string[] {
-  const { columns } = flowOf(d, new Set((d.flags ?? []).map(f => f.id)))
+  const { columns } = flowOf(d)
   const at = columns.findIndex(c => c.includes(kind))
   if (at < 0) return []
   return columns.slice(at + 1).flat()
@@ -232,7 +260,7 @@ export function ruleSentence(r: CodePackRule, d: PackDraft): string {
   const names = (xs?: string[], sep = ' and ') => (xs ?? []).map(x => kindName(d, x)).join(sep)
   switch (r.type) {
     case 'requires':
-      return `${kindName(d, r.kind ?? '')} waits for ${names(r.needs)}${r.whenFlag ? ` when the request is ${r.whenFlag}` : ''}${r.satisfiedByPrior ? ' (an earlier delivery counts)' : ''}.`
+      return `${kindName(d, r.kind ?? '')} waits for ${names(r.needs)}${r.whenFlag ? ` only when: ${conditionText(d, r.whenFlag)}` : ''}${r.satisfiedByPrior ? ' (an earlier delivery counts)' : ''}.`
     case 'owner':
       return 'Work goes only to the role that owns its kind.'
     case 'blocked_parent':

@@ -13,11 +13,12 @@ vi.mock('@/api/code', async () => {
     validateCodeLibraryPack: vi.fn(),
     deleteCodeLibraryPack: vi.fn(),
     downloadCodeLibraryYaml: vi.fn(),
+    assistCodeLibraryPack: vi.fn(),
   }
 })
 
 import {
-  CodeApiError, createCodeLibraryPack, deleteCodeLibraryPack, getCodeLibraryPack, listCodeLibrary, updateCodeLibraryPack,
+  CodeApiError, assistCodeLibraryPack, createCodeLibraryPack, deleteCodeLibraryPack, getCodeLibraryPack, listCodeLibrary, updateCodeLibraryPack,
 } from '@/api/code'
 import ProcessStudio from '../ProcessStudio'
 import { detailOf, libraryView, softwareDev } from './packFixture'
@@ -157,5 +158,56 @@ describe('ProcessStudio', () => {
     const group = await screen.findByRole('radiogroup', { name: 'Approval for Requirements' })
     await userEvent.click(within(group).getByRole('radio', { name: 'Automatic' }))
     expect(screen.getByTestId('pack-flow-REQ')).toHaveAttribute('data-gated', 'false')
+  })
+
+  it('shows conditions in plain words, not as a preview toggle', async () => {
+    vi.mocked(listCodeLibrary).mockResolvedValue([builtin.view, libraryView(copy())])
+    render(<ProcessStudio packId="my-copy" onNavigate={vi.fn()} />)
+    await screen.findAllByLabelText('Role name')
+    expect(screen.queryByText('Preview with:')).toBeNull()
+    expect(screen.getByTestId('pack-flow-UX')).toHaveAttribute('data-conditional', 'true')
+    expect(screen.getByTestId('pack-flow-only-UX')).toHaveTextContent('only when: UI')
+    await userEvent.click(screen.getByRole('tab', { name: 'Rules' }))
+    const cond = await screen.findByLabelText('Condition touches_ui')
+    await userEvent.clear(cond)
+    await userEvent.type(cond, 'The request changes the UI')
+    expect(screen.getByTestId('pack-flow-only-UX')).toHaveTextContent('only when: The request changes the UI')
+    expect(screen.getByRole('button', { name: 'Remove condition touches_ui' })).toBeDisabled()
+  })
+
+  it('proposes a change with the model, shows it, and applies it to the draft only', async () => {
+    vi.mocked(listCodeLibrary).mockResolvedValue([builtin.view, libraryView(copy())])
+    const next = copy()
+    next.roles.push({ id: 'security', name: 'Security Reviewer', instructions: 'x' })
+    next.kinds.push({ id: 'SEC', label: 'Security review', prefix: 'SEC', owner: 'security', review: true })
+    next.rules.push({ type: 'requires', kind: 'SEC', needs: ['REV'] })
+    next.gates!.push({ id: 'sec', kind: 'SEC', riskAtLeast: 'high', blocks: ['BUG'] })
+    vi.mocked(assistCodeLibraryPack)
+      .mockResolvedValueOnce({ ok: false, error: 'changes[0]: unknown kind "NOPE"' })
+      .mockResolvedValueOnce({ ok: true, summary: 'Add a security review after QA.', changes: ['Add the role Security Reviewer (security).', 'Add the work Security review (SEC).'], pack: next })
+    render(<ProcessStudio packId="my-copy" onNavigate={vi.fn()} />)
+    await screen.findAllByLabelText('Role name')
+    await userEvent.click(screen.getByRole('button', { name: /Describe a change/ }))
+    await userEvent.type(screen.getByLabelText('Change to make'), 'Add a security review after QA')
+    await userEvent.click(screen.getByRole('button', { name: 'Propose' }))
+    expect(await screen.findByTestId('studio-assist-error')).toHaveTextContent('unknown kind')
+    await userEvent.click(screen.getByRole('button', { name: 'Propose' }))
+    const proposal = await screen.findByTestId('studio-proposal')
+    expect(proposal).toHaveTextContent('Add the work Security review (SEC).')
+    expect(within(screen.getByTestId('studio-proposal-flow')).getByTestId('pack-flow-SEC')).toHaveAttribute('data-gated', 'true')
+    // Not applied yet: the editor's flow has no SEC and nothing is unsaved.
+    expect(within(screen.getByLabelText('Process flow', { selector: ':not([data-testid="studio-proposal-flow"] *)' })).queryByTestId('pack-flow-SEC')).toBeNull()
+    expect(assistCodeLibraryPack).toHaveBeenLastCalledWith({ pack: expect.objectContaining({ id: 'my-copy' }), request: 'Add a security review after QA' })
+    await userEvent.click(screen.getByRole('button', { name: /Apply to draft/ }))
+    expect(screen.queryByTestId('studio-proposal')).toBeNull()
+    expect(screen.getAllByTestId('pack-flow-SEC')).toHaveLength(1)
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+    expect(updateCodeLibraryPack).not.toHaveBeenCalled()
+  })
+
+  it('offers no Describe a change on a read-only process', async () => {
+    render(<ProcessStudio packId="software-dev" onNavigate={vi.fn()} />)
+    await screen.findAllByLabelText('Role name')
+    expect(screen.queryByRole('button', { name: /Describe a change/ })).toBeNull()
   })
 })

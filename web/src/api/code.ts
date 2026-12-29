@@ -1621,6 +1621,23 @@ export async function validateCodeLibraryPack(body: { pack?: CodePackDoc; yaml?:
   return v.pack ? { ...v, pack: normalizePackDoc(v.pack) } : v
 }
 
+export interface CodeLibraryProposal {
+  ok: boolean
+  error?: string
+  summary?: string
+  /** One plain sentence per proposed change. */
+  changes?: string[]
+  /** The draft with the changes applied (validated, not saved). */
+  pack?: CodePackDoc
+  yaml?: string
+}
+
+/** Asks the model to change the draft as described; returns a validated proposal (nothing is saved). */
+export async function assistCodeLibraryPack(body: { pack: CodePackDoc; request: string }): Promise<CodeLibraryProposal> {
+  const v = await json<CodeLibraryProposal>(await teamFetch(`${LIBRARY_API}/_assist`, jsonInit('POST', body)))
+  return v.pack ? { ...v, pack: normalizePackDoc(v.pack) } : v
+}
+
 /** Deletes a team process; 409 while projects use it or when it changed. */
 export async function deleteCodeLibraryPack(id: string, digest: string): Promise<void> {
   const response = await teamFetch(`${libraryPath(id)}?digest=${encodeURIComponent(digest)}`, { method: 'DELETE' })

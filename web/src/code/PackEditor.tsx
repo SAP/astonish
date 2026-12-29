@@ -6,11 +6,12 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import PackAssist from './PackAssist'
 import PackFlow from './PackFlow'
 import PackRulesTab from './PackRulesTab'
 import PackTeamTab from './PackTeamTab'
 import PackWorkTab from './PackWorkTab'
-import { cloneDraft, type PackDraft } from './packDraft'
+import { cloneDraft, replaceDraft, type PackDraft } from './packDraft'
 
 export interface PackEditorProps {
   detail: CodeLibraryDetail
@@ -31,7 +32,6 @@ export default function PackEditor({ detail, onSaved, onReload, onDirtyChange }:
   const [draft, setDraft] = useState<PackDraft>(() => cloneDraft(detail.pack))
   const [dirty, setDirty] = useState(false)
   const [tab, setTab] = useState<Tab>('team')
-  const [flags, setFlags] = useState<Set<string>>(() => new Set((detail.pack.flags ?? []).map(f => f.id)))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<{ message: string; conflict?: boolean } | null>(null)
   const [saved, setSaved] = useState<string | null>(null)
@@ -99,7 +99,6 @@ export default function PackEditor({ detail, onSaved, onReload, onDirtyChange }:
     setError(null)
   }
 
-  const allFlags = draft.flags ?? []
   const available = useMemo(() => view.availableIn.map(p => p.name).join(', '), [view.availableIn])
 
   return (
@@ -116,18 +115,8 @@ export default function PackEditor({ detail, onSaved, onReload, onDirtyChange }:
         <p className="text-xs text-muted-foreground" data-testid="studio-available">
           {view.availableIn.length > 0 ? `Offered by: ${available}` : view.defaultIn.length > 0 ? `Default in ${view.defaultIn.map(p => p.name).join(', ')}` : 'Offered by every project that does not limit its processes.'}
         </p>
-        <PackFlow draft={draft} flags={flags} />
-        {allFlags.length > 0 && (
-          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-            <span>Preview with:</span>
-            {allFlags.map(f => (
-              <label key={f.id} className="inline-flex items-center gap-1.5" title={f.description}>
-                <input type="checkbox" checked={flags.has(f.id)} onChange={e => setFlags(prev => { const n = new Set(prev); if (e.target.checked) n.add(f.id); else n.delete(f.id); return n })} />
-                {f.id}
-              </label>
-            ))}
-          </div>
-        )}
+        <PackFlow draft={draft} />
+        {!readOnly && <PackAssist draft={draft} onApply={next => change(d => replaceDraft(d, next))} />}
       </div>
 
       <Tabs value={tab} onValueChange={switchTab} className="min-h-0 flex-1 overflow-y-auto px-6 py-4">

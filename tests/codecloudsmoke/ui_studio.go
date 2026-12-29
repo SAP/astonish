@@ -130,6 +130,29 @@ func uiStudioStage(h *harness) error {
 	}
 	h.pass(step)
 
+	step = "ui-studio-conditions"
+	// The UX design is shown as conditional, with the condition in words,
+	// and the condition is edited on the Rules tab.
+	if _, err := waitJS(page, 30*time.Second, `(()=>{const o=document.querySelector('[data-testid="pack-flow-only-UX"]');return o&&o.textContent.includes('only when:')&&!document.body.innerText.includes('Preview with:')?'ok':''})()`); err != nil {
+		return h.fail(step, err)
+	}
+	if _, err := waitJS(page, 30*time.Second, `(()=>{const t=[...document.querySelectorAll('[role="tab"]')].find(x=>x.textContent.trim()==='Rules');if(!t)return '';t.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));t.click();return document.querySelector('input[aria-label="Condition touches_ui"]')?'ok':''})()`); err != nil {
+		return h.fail(step, err)
+	}
+	if err := uiSet(page, `input[aria-label="Condition touches_ui"]`, "The request changes the UI"); err != nil {
+		return h.fail(step, err)
+	}
+	if _, err := waitJS(page, 30*time.Second, `(()=>{const o=document.querySelector('[data-testid="pack-flow-only-UX"]');return o&&o.textContent.includes('The request changes the UI')&&document.querySelector('button[aria-label="Describe a change"], button')&&[...document.querySelectorAll('button')].some(b=>b.textContent.includes('Describe a change'))?'ok':''})()`); err != nil {
+		return h.fail(step, err)
+	}
+	if err := uiClickText(page, "main", "Save"); err != nil {
+		return h.fail(step, err)
+	}
+	if _, err := waitJS(page, 60*time.Second, `(()=>{const s=document.querySelector('[data-testid="studio-saved"]');return s&&s.textContent.includes('1.0.2')?'ok':''})()`); err != nil {
+		return h.fail(step, err)
+	}
+	h.pass(step)
+
 	step = "ui-studio-project-default"
 	if _, err := page.Eval(`(id) => { location.hash = '#/code/p/' + encodeURIComponent(id); return 1 }`, projectID); err != nil {
 		return h.fail(step, err)

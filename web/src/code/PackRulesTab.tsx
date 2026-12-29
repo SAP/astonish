@@ -3,6 +3,7 @@ import { Plus, Trash2 } from 'lucide-react'
 import type { CodePackRule } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import PackConditions from './PackConditions'
 import { FIELD, RULE_TYPES, flowKinds, ruleSentence } from './packDraft'
 import type { PackTabProps } from './PackTeamTab'
 
@@ -45,6 +46,7 @@ export default function PackRulesTab({ draft, onChange, readOnly, onEditYaml }: 
 
   return (
     <div className="space-y-3">
+      <PackConditions draft={draft} onChange={onChange} readOnly={readOnly} />
       <label className={FIELD}>
         <span>Default review loop limit</span>
         <Input type="number" min={1} max={20} aria-label="Max loops" className="w-24" value={draft.maxLoops ?? ''} placeholder="3" disabled={readOnly}
@@ -67,9 +69,9 @@ export default function PackRulesTab({ draft, onChange, readOnly, onEditYaml }: 
                 <label className={FIELD}><span>Work</span>{kindSelect(i)}</label>
                 <label className={FIELD}>
                   <span>Only when</span>
-                  <select aria-label="Rule flag" className={SELECT} value={r.whenFlag ?? ''} disabled={readOnly} onChange={e => update(i, { whenFlag: e.target.value || undefined })}>
+                  <select aria-label="Rule condition" className={SELECT} value={r.whenFlag ?? ''} disabled={readOnly} onChange={e => update(i, { whenFlag: e.target.value || undefined })}>
                     <option value="">Always</option>
-                    {(draft.flags ?? []).map(f => <option key={f.id} value={f.id}>{f.id}</option>)}
+                    {(draft.flags ?? []).map(f => <option key={f.id} value={f.id}>{f.description || f.id}</option>)}
                   </select>
                 </label>
                 <label className="inline-flex items-center gap-1.5 pb-1.5 text-xs text-muted-foreground">

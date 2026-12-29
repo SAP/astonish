@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -102,6 +103,52 @@ func studioStage(h *harness) error {
 		return h.fail(step, fmt.Errorf("invalid pack: HTTP %d %s", code, body))
 	}
 	h.pass(step)
+
+	step = "studio-assist"
+	// "Describe a change" with a scripted proposal (test routes): the server
+	// applies and validates it without saving; an invalid one is refused.
+	_, cur2, _ := h.libraryDetail(http.MethodGet, "/api/code/processes/"+copyID, nil)
+	proposal := map[string]any{"summary": "Add a security review after QA.", "changes": []map[string]any{
+		{"op": "add_role", "role": map[string]any{"id": "security", "name": "Security Reviewer", "instructions": "Review for security."}},
+		{"op": "add_kind", "kind": map[string]any{"id": "SEC", "label": "Security review", "prefix": "SEC", "owner": "security", "review": true, "produces": "security.md"}},
+		{"op": "add_rule", "rule": map[string]any{"type": "requires", "kind": "SEC", "needs": []string{"REV"}}},
+		{"op": "set_gate", "gate": map[string]any{"kind": "SEC", "riskAtLeast": "high", "blocks": []string{"BUG"}}},
+	}}
+	code, body = h.request2(http.MethodPost, "/api/code/processes/_assist", map[string]any{"pack": cur2.Pack, "request": "Add a security review after QA", "scripted": proposal})
+	if code != http.StatusOK || !strings.Contains(body, `"ok":true`) || !strings.Contains(body, `"id":"SEC"`) || !strings.Contains(body, "Security review when the risk is at least high") {
+		return h.fail(step, fmt.Errorf("proposal: HTTP %d %s", code, body))
+	}
+	bad := map[string]any{"changes": []map[string]any{{"op": "add_rule", "rule": map[string]any{"type": "requires", "kind": "CODE", "needs": []string{"NOPE"}}}}}
+	if code, body := h.request2(http.MethodPost, "/api/code/processes/_assist", map[string]any{"pack": cur2.Pack, "request": "x", "scripted": bad}); code != http.StatusOK || !strings.Contains(body, `"ok":false`) || !strings.Contains(body, "unknown kind") {
+		return h.fail(step, fmt.Errorf("invalid proposal: HTTP %d %s", code, body))
+	}
+	if _, after, _ := h.libraryDetail(http.MethodGet, "/api/code/processes/"+copyID, nil); after.View.Digest != cur2.View.Digest {
+		return h.fail(step, fmt.Errorf("assist saved the process"))
+	}
+	h.pass(step)
+
+	step = "studio-assist-llm"
+	if os.Getenv("ASTONISH_CC_LLM") != "1" {
+		h.skip(step, "ASTONISH_CC_LLM not set")
+	} else {
+		code, body := h.request2(http.MethodPost, "/api/code/processes/_assist", map[string]any{"pack": cur2.Pack, "request": "Add a security review after the QA review. It needs approval when the reported risk is high, and it must happen in every run."})
+		var got struct {
+			OK      bool           `json:"ok"`
+			Error   string         `json:"error"`
+			Changes []string       `json:"changes"`
+			Pack    map[string]any `json:"pack"`
+		}
+		_ = json.Unmarshal([]byte(body), &got)
+		if code != http.StatusOK || !got.OK {
+			return h.fail(step, fmt.Errorf("HTTP %d %s", code, body))
+		}
+		raw, _ := json.Marshal(got.Pack)
+		if !strings.Contains(string(raw), `"review":true`) || !strings.Contains(string(raw), `"riskAtLeast":"high"`) {
+			return h.fail(step, fmt.Errorf("proposal lacks the review or the gate: %s", raw))
+		}
+		fmt.Printf("  model proposed: %s\n", strings.Join(got.Changes, " | "))
+		h.pass(step)
+	}
 
 	step = "studio-project"
 	var bodies []string

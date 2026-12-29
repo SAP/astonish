@@ -78,6 +78,7 @@ func registerCodeLibraryRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/processes", CodeLibraryListHandler).Methods("GET")
 	router.HandleFunc("/api/code/processes", CodeLibraryCreateHandler).Methods("POST")
 	router.HandleFunc("/api/code/processes/_validate", CodeLibraryValidateHandler).Methods("POST")
+	router.HandleFunc("/api/code/processes/_assist", CodeLibraryAssistHandler).Methods("POST")
 	router.HandleFunc("/api/code/processes/{pid}", CodeLibraryGetHandler).Methods("GET")
 	router.HandleFunc("/api/code/processes/{pid}", CodeLibraryUpdateHandler).Methods("PUT")
 	router.HandleFunc("/api/code/processes/{pid}", CodeLibraryDeleteHandler).Methods("DELETE")

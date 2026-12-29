@@ -46,3 +46,25 @@ describe('CodeTranscript approval card', () => {
     expect(list).toHaveTextContent('/tmp/a.txt')
   })
 })
+
+describe('CodeTranscript answered approval', () => {
+  it('replaces the buttons with a decision line once the choice is sent', () => {
+    const msgs = [
+      { type: 'approval', toolName: 'shell_command', options: ['Allow', 'Always Allow', 'Deny'], args: { command: 'ls -lah' } },
+      { type: 'user', content: 'Allow' },
+      { type: 'agent', content: 'listed' },
+    ] as ChatMsg[]
+    render(<CodeTranscript messages={msgs} isStreaming={false} loading={false} onApproval={() => {}} />)
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull()
+    const line = screen.getByLabelText('Tool approval decision')
+    expect(line).toHaveTextContent('Allow')
+    expect(line).toHaveTextContent('ls -lah')
+    expect(screen.getByText('listed')).toBeInTheDocument()
+  })
+
+  it('keeps the buttons while the approval waits', () => {
+    const msgs = [{ type: 'approval', toolName: 'shell_command', options: ['Allow', 'Deny'], args: { command: 'ls' } }] as ChatMsg[]
+    render(<CodeTranscript messages={msgs} isStreaming={false} loading={false} onApproval={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled()
+  })
+})

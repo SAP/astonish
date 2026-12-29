@@ -203,6 +203,25 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
   }
 
   const lastErrorIndex = messages.map(m => m.type).lastIndexOf('error')
+  // An approval is answered once a later user message exists (the choice is
+  // sent as the next turn); it then shows as a one-line record, not buttons.
+  const { approvalAnswers, answerIndices } = useMemo(() => {
+    const answers = new Map<number, string>()
+    const replies = new Set<number>()
+    let pending: number[] = []
+    messages.forEach((m, i) => {
+      if (m.type === 'approval') pending.push(i)
+      else if (m.type === 'user' && pending.length) {
+        const text = String((m as UserMessage).content ?? '').trim()
+        for (const a of pending) answers.set(a, text)
+        // The reply is the chosen option ("Allow"): shown on the decision line, not as a bubble.
+        const options = (messages[pending[pending.length - 1]] as ApprovalMessage).options
+        if (Array.isArray(options) && options.map(String).includes(text)) replies.add(i)
+        pending = []
+      }
+    })
+    return { approvalAnswers: answers, answerIndices: replies }
+  }, [messages])
 
   const renderMessage = (msg: ChatMsg, index: number) => {
     const activity = activityByStart.get(index)
@@ -219,7 +238,7 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
         />
       )
     }
-    if (skipIndices.has(index)) return null
+    if (skipIndices.has(index) || answerIndices.has(index)) return null
     switch (msg.type) {
       case 'user': {
         const images = ((msg as UserMessage).attachments ?? []).filter(a => a.data && a.mimeType.startsWith('image/'))
@@ -252,6 +271,20 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
         const options = Array.isArray(msg.options) ? (msg.options as unknown[]).map(String) : []
         const folder = msg.kind === 'folder'
         const paths = folder && Array.isArray(msg.paths) ? msg.paths : []
+        const answer = approvalAnswers.get(index)
+        if (answer !== undefined) {
+          const denied = /^(no|deny)/i.test(answer)
+          const args = (msg as ApprovalMessage).args
+          const what = folder ? paths.join(', ') : typeof args?.command === 'string' ? args.command : ''
+          return (
+            <p key={index} className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground" aria-label={folder ? 'Folder access decision' : 'Tool approval decision'}>
+              <ShieldQuestion className="size-3.5 shrink-0" aria-hidden />
+              <span className="shrink-0">{denied ? 'Denied' : options.includes(answer) ? answer : 'Answered'}</span>
+              <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono">{folder ? 'folder access' : String(msg.toolName)}</code>
+              {what && <span className="truncate font-mono" title={what}>{what}</span>}
+            </p>
+          )
+        }
         return (
           <div key={index} className="rounded-xl border border-[color:var(--border-soft)] bg-[color:var(--warning-soft,var(--item-hover))] p-3" role="group" aria-label={folder ? 'Folder access approval' : 'Tool approval'}>
             <p className="mb-2 flex items-center gap-2 text-sm font-medium text-foreground">

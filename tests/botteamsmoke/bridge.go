@@ -199,32 +199,43 @@ func fakeGitHubDo(method, path string, body any) (int, []byte, error) {
 	return resp.StatusCode, data, nil
 }
 
-// githubConnect runs the device flow against the fake GitHub.
+// githubConnect signs in through the GitHub plugin's OAuth app against the
+// fake GitHub: seed the plugin's sign-in client (test route), start, follow
+// the consent redirect, complete with the relayed code.
 func (h *harness) githubConnect() error {
 	code, data, err := h.request(http.MethodGet, "/api/code/github/status", nil)
 	if err == nil && code == http.StatusOK && strings.Contains(string(data), `"connected":true`) {
 		return nil
 	}
-	code, data, err = h.request(http.MethodPost, "/api/code/github/device/start", nil)
+	if code, data, err := h.request(http.MethodPost, "/api/code/github/_test/plugin", map[string]string{"clientId": "fake-client", "clientSecret": "fake-secret"}); err != nil || code != http.StatusOK {
+		return fmt.Errorf("seed plugin: HTTP %d %s %v", code, data, err)
+	}
+	code, data, err = h.request(http.MethodPost, "/api/code/github/oauth/start", nil)
 	if err != nil || code != http.StatusOK {
-		return fmt.Errorf("device/start: HTTP %d %s %v", code, data, err)
+		return fmt.Errorf("oauth/start: HTTP %d %s %v", code, data, err)
 	}
 	var start struct {
-		UserCode string `json:"userCode"`
+		AuthorizeURL string `json:"authorizeUrl"`
+		State        string `json:"state"`
 	}
-	if err := json.Unmarshal(data, &start); err != nil || start.UserCode == "" {
-		return fmt.Errorf("device/start: %s", data)
+	if err := json.Unmarshal(data, &start); err != nil || start.AuthorizeURL == "" {
+		return fmt.Errorf("oauth/start: %s", data)
 	}
-	if c, d, err := fakeGitHubDo(http.MethodPost, "/__fake/approve?user_code="+url.QueryEscape(start.UserCode), nil); err != nil || c != http.StatusNoContent {
-		return fmt.Errorf("approve: HTTP %d %s %v", c, d, err)
+	nc := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := nc.Get(start.AuthorizeURL)
+	if err != nil {
+		return fmt.Errorf("consent: %w", err)
 	}
-	return waitFor(30*time.Second, func() (bool, error) {
-		code, data, err := h.request(http.MethodPost, "/api/code/github/device/poll", nil)
-		if err != nil || code != http.StatusOK {
-			return false, fmt.Errorf("poll: HTTP %d %s %v", code, data, err)
-		}
-		return strings.Contains(string(data), `"connected"`), fmt.Errorf("poll: %s", data)
-	})
+	_ = resp.Body.Close()
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if resp.StatusCode != http.StatusFound || err != nil || loc.Query().Get("state") != start.State {
+		return fmt.Errorf("consent: HTTP %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	code, data, err = h.request(http.MethodPost, "/api/code/github/oauth/complete", map[string]string{"state": start.State, "code": loc.Query().Get("code")})
+	if err != nil || code != http.StatusOK || !strings.Contains(string(data), `"connected"`) {
+		return fmt.Errorf("oauth/complete: HTTP %d %s %v", code, data, err)
+	}
+	return nil
 }
 
 // codeBridgeStage proves a Bot's code_request opens a Code Cloud session on

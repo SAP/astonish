@@ -8,15 +8,15 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"time"
 )
 
 func init() { register("github", githubStage) }
 
 type ghStatus struct {
-	Configured bool   `json:"configured"`
-	Connected  bool   `json:"connected"`
-	Login      string `json:"login"`
+	Configured   bool   `json:"configured"`
+	SignInPlugin string `json:"signInPlugin"`
+	Connected    bool   `json:"connected"`
+	Login        string `json:"login"`
 }
 
 // fakeGitHubURL is the fake GitHub base URL exported by run.sh.
@@ -67,61 +67,68 @@ func (h *harness) githubStatus(bodies *[]string) (*ghStatus, error) {
 	return &st, nil
 }
 
-// githubConnect runs the device flow end to end against the fake GitHub.
-func (h *harness) githubConnect(bodies *[]string) error {
-	code, data, err := h.request(http.MethodPost, "/api/code/github/device/start", nil)
+// githubSeedPlugin adds a GitHub plugin whose admin sign-in client signs in
+// at the fake GitHub, as an administrator would (test route).
+func (h *harness) githubSeedPlugin(bodies *[]string) error {
+	code, data, err := h.request(http.MethodPost, "/api/code/github/_test/plugin", map[string]string{"clientId": "fake-client", "clientSecret": "fake-secret"})
 	if err != nil {
 		return err
 	}
 	*bodies = append(*bodies, string(data))
 	if code != http.StatusOK {
-		return fmt.Errorf("device/start: HTTP %d %s", code, data)
+		return fmt.Errorf("seed plugin: HTTP %d %s", code, data)
 	}
-	var start struct {
-		UserCode        string `json:"userCode"`
-		VerificationURI string `json:"verificationUri"`
-		Interval        int    `json:"interval"`
+	return nil
+}
+
+// githubConnect signs in through the GitHub plugin's OAuth app end to end
+// against the fake GitHub: start, consent (the fake redirects at once),
+// complete with the relayed code.
+func (h *harness) githubConnect(bodies *[]string) error {
+	if err := h.githubSeedPlugin(bodies); err != nil {
+		return err
 	}
-	if err := json.Unmarshal(data, &start); err != nil || start.UserCode == "" || start.VerificationURI == "" {
-		return fmt.Errorf("device/start: bad body %s", data)
-	}
-	if strings.Contains(string(data), "device_code") || strings.Contains(string(data), "deviceCode") {
-		return fmt.Errorf("device/start leaked the device code: %s", data)
-	}
-	// Pending before approval.
-	code, data, err = h.request(http.MethodPost, "/api/code/github/device/poll", nil)
+	code, data, err := h.request(http.MethodPost, "/api/code/github/oauth/start", nil)
 	if err != nil {
 		return err
 	}
 	*bodies = append(*bodies, string(data))
-	if code != http.StatusOK || !strings.Contains(string(data), `"pending"`) {
-		return fmt.Errorf("poll before approval: HTTP %d %s", code, data)
+	if code != http.StatusOK {
+		return fmt.Errorf("oauth/start: HTTP %d %s", code, data)
 	}
-	if c, d, err := fakeGitHubDo(http.MethodPost, "/__fake/approve?user_code="+url.QueryEscape(start.UserCode)); err != nil || c != http.StatusNoContent {
-		return fmt.Errorf("approve: HTTP %d %s %v", c, d, err)
+	var start struct {
+		AuthorizeURL string `json:"authorizeUrl"`
+		State        string `json:"state"`
 	}
-	return waitFor(30*time.Second, func() (bool, error) {
-		code, data, err := h.request(http.MethodPost, "/api/code/github/device/poll", nil)
-		if err != nil {
-			return false, err
-		}
-		*bodies = append(*bodies, string(data))
-		if code != http.StatusOK {
-			return false, fmt.Errorf("poll: HTTP %d %s", code, data)
-		}
-		var out struct {
-			Status string `json:"status"`
-			Login  string `json:"login"`
-		}
-		_ = json.Unmarshal(data, &out)
-		switch out.Status {
-		case "connected":
-			return true, nil
-		case "pending":
-			return false, fmt.Errorf("still pending")
-		}
-		return false, fmt.Errorf("poll: %s", data)
-	})
+	if err := json.Unmarshal(data, &start); err != nil || start.AuthorizeURL == "" || start.State == "" {
+		return fmt.Errorf("oauth/start: bad body %s", data)
+	}
+	if strings.Contains(string(data), "secret") || strings.Contains(string(data), "verifier") {
+		return fmt.Errorf("oauth/start leaked server-side material: %s", data)
+	}
+	au, err := url.Parse(start.AuthorizeURL)
+	if err != nil || au.Query().Get("client_id") != "fake-client" || !strings.HasSuffix(au.Query().Get("redirect_uri"), "/api/plugins/oauth/callback") {
+		return fmt.Errorf("oauth/start: authorize URL %s", start.AuthorizeURL)
+	}
+	nc := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := nc.Get(start.AuthorizeURL)
+	if err != nil {
+		return fmt.Errorf("consent: %w", err)
+	}
+	_ = resp.Body.Close()
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if resp.StatusCode != http.StatusFound || err != nil || loc.Query().Get("state") != start.State || loc.Query().Get("code") == "" {
+		return fmt.Errorf("consent: HTTP %d location %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	code, data, err = h.request(http.MethodPost, "/api/code/github/oauth/complete", map[string]string{"state": start.State, "code": loc.Query().Get("code")})
+	if err != nil {
+		return err
+	}
+	*bodies = append(*bodies, string(data))
+	if code != http.StatusOK || !strings.Contains(string(data), `"connected"`) {
+		return fmt.Errorf("oauth/complete: HTTP %d %s", code, data)
+	}
+	return nil
 }
 
 func githubStage(h *harness) error {
@@ -133,17 +140,41 @@ func githubStage(h *harness) error {
 
 	st, err := h.githubStatus(&bodies)
 	if err != nil {
+		return h.fail("status-without-plugin", err)
+	}
+	if st.Configured {
+		// An earlier stage of this run already seeded the plugin.
+		h.skip("status-without-plugin", "the GitHub plugin was seeded by an earlier stage")
+	} else {
+		if st.Connected {
+			return h.fail("status-without-plugin", fmt.Errorf("connected without sign-in: %+v", st))
+		}
+		if code, data, _ := h.request(http.MethodPost, "/api/code/github/oauth/start", nil); code != http.StatusPreconditionFailed {
+			return h.fail("status-without-plugin", fmt.Errorf("oauth/start without plugin: HTTP %d %s", code, data))
+		}
+		h.pass("status-without-plugin")
+	}
+	if code, _, _ := h.request(http.MethodPost, "/api/code/github/"+"device/start", nil); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+		return h.fail("device-routes-removed", fmt.Errorf("device/start: HTTP %d", code))
+	}
+	h.pass("device-routes-removed")
+
+	if err := h.githubSeedPlugin(&bodies); err != nil {
 		return h.fail("status-initial", err)
 	}
-	if !st.Configured || st.Connected {
+	st, err = h.githubStatus(&bodies)
+	if err != nil {
+		return h.fail("status-initial", err)
+	}
+	if !st.Configured || st.Connected || st.SignInPlugin != "GitHub" {
 		return h.fail("status-initial", fmt.Errorf("want configured && !connected, got %+v", st))
 	}
 	h.pass("status-initial")
 
 	if err := h.githubConnect(&bodies); err != nil {
-		return h.fail("device-flow", err)
+		return h.fail("plugin-sign-in", err)
 	}
-	h.pass("device-flow")
+	h.pass("plugin-sign-in")
 
 	st, err = h.githubStatus(&bodies)
 	if err != nil {
@@ -203,7 +234,7 @@ func githubStage(h *harness) error {
 		return h.fail("no-token-leak", err)
 	}
 	for _, b := range bodies {
-		if strings.Contains(b, tok) {
+		if strings.Contains(b, tok) || strings.Contains(b, "fake-secret") {
 			return h.fail("no-token-leak", fmt.Errorf("token found in response body %q", b))
 		}
 	}

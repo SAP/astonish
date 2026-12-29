@@ -215,8 +215,10 @@ export async function saveWorkspaceBlob(blob: Blob, path: string): Promise<void>
 const GITHUB_API = '/api/code/github'
 
 export interface CodeGitHubStatus {
-  /** The OAuth device flow is available (server's default host only). */
+  /** GitHub sign-in through the GitHub plugin's OAuth app is available (default host only). */
   configured: boolean
+  /** Name of the plugin whose sign-in is used. */
+  signInPlugin?: string
   connected: boolean
   login?: string
   avatarUrl?: string
@@ -247,8 +249,10 @@ export interface CodeGitHubConnection {
 export interface CodeGitHubConnections {
   defaultHost: string
   defaultLabel: string
-  /** The OAuth device flow is available for the default host. */
+  /** GitHub sign-in through the GitHub plugin's OAuth app is available (default host only). */
   oauth: boolean
+  /** Name of the plugin whose sign-in is used. */
+  signInPlugin?: string
   connections: CodeGitHubConnection[]
 }
 
@@ -256,20 +260,9 @@ function hostQuery(host?: string): string {
   return host ? `?${new URLSearchParams({ host }).toString()}` : ''
 }
 
-export interface CodeDeviceStart {
-  userCode: string
-  verificationUri: string
-  expiresIn: number
-  interval: number
-}
-
-export type CodeDevicePollStatus = 'pending' | 'connected' | 'expired' | 'denied' | 'failed'
-
-export interface CodeDevicePoll {
-  status: CodeDevicePollStatus
-  login?: string
-  /** GitHub's message when status is 'failed' (the flow cannot complete). */
-  error?: string
+export interface CodeGitHubSignInStart {
+  authorizeUrl: string
+  state: string
 }
 
 export interface CodeOwner {
@@ -295,12 +288,18 @@ export async function connectGitHubToken(token: string, url?: string): Promise<C
   }))
 }
 
-export async function startGitHubDevice(): Promise<CodeDeviceStart> {
-  return json<CodeDeviceStart>(await teamFetch(`${GITHUB_API}/device/start`, { method: 'POST' }))
+export async function startGitHubSignIn(): Promise<CodeGitHubSignInStart> {
+  return json<CodeGitHubSignInStart>(await teamFetch(`${GITHUB_API}/oauth/start`, { method: 'POST' }))
 }
 
-export async function pollGitHubDevice(): Promise<CodeDevicePoll> {
-  return json<CodeDevicePoll>(await teamFetch(`${GITHUB_API}/device/poll`, { method: 'POST' }))
+/** Completes the popup sign-in with the relayed code (or reports the provider's error). */
+export async function completeGitHubSignIn(
+  state: string, code: string, error?: string, errorDescription?: string,
+): Promise<{ status: 'connected'; login?: string }> {
+  return json<{ status: 'connected'; login?: string }>(await teamFetch(`${GITHUB_API}/oauth/complete`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ state, code, ...(error ? { error } : {}), ...(errorDescription ? { errorDescription } : {}) }),
+  }))
 }
 
 export async function disconnectGitHub(host?: string): Promise<void> {

@@ -32,10 +32,11 @@ type desktopSessionStore struct {
 	// redactorFn overrides the credential redactor source (tests).
 	redactorFn func() *credentials.Redactor
 
-	mu       sync.Mutex
-	store    *persistentsession.FileStore
-	redactor *credentials.Redactor
-	uids     map[string]desktopUID
+	mu         sync.Mutex
+	store      *persistentsession.FileStore
+	redactor   *credentials.Redactor
+	redactorAt time.Time
+	uids       map[string]desktopUID
 }
 
 type desktopUID struct {
@@ -47,6 +48,10 @@ type desktopUID struct {
 // desktopUIDTTL bounds how long a directory's resolved session owner is
 // reused (a folder can become a managed workspace while the app runs).
 const desktopUIDTTL = 30 * time.Second
+
+// desktopRedactorTTL bounds how long the history redactor is reused before
+// the credential store is read again.
+const desktopRedactorTTL = 30 * time.Second
 
 // NewDesktopSessionStore returns the engine.SessionStore backed by the same
 // session files `astonish code` uses.
@@ -79,25 +84,30 @@ func (s *desktopSessionStore) fileStore() (*persistentsession.FileStore, error) 
 }
 
 // historyRedactor is the credential redactor applied to store-served
-// history, the same one a session child uses (the credential store's). A
-// missing store yields an empty redactor, never nil.
+// history, the same one a session child uses (the credential store's). It is
+// rebuilt every desktopRedactorTTL so secrets added while the app runs are
+// redacted too. The store is only opened when its key already exists
+// (credentials.KeyAvailable), so listing history never creates credential
+// files. It is never nil.
 func (s *desktopSessionStore) historyRedactor() *credentials.Redactor {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.redactor != nil {
+	if s.redactor != nil && time.Since(s.redactorAt) < desktopRedactorTTL {
 		return s.redactor
 	}
+	var r *credentials.Redactor
 	if s.redactorFn != nil {
-		s.redactor = s.redactorFn()
-	} else if dir, err := config.GetConfigDir(); err == nil {
+		r = s.redactorFn()
+	} else if dir, err := config.GetConfigDir(); err == nil && credentials.KeyAvailable(dir) {
 		if cs, err := credentials.Open(dir); err == nil {
-			s.redactor = cs.Redactor()
+			r = cs.Redactor()
 		}
 	}
-	if s.redactor == nil {
-		s.redactor = credentials.NewRedactor()
+	if r == nil {
+		r = credentials.NewRedactor()
 	}
-	return s.redactor
+	s.redactor, s.redactorAt = r, time.Now()
+	return r
 }
 
 // userID caches desktopSessionUserID per directory for desktopUIDTTL.

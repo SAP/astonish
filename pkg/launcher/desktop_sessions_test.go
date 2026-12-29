@@ -207,3 +207,20 @@ func TestDesktopSessionResumeCompactedReportsRootID(t *testing.T) {
 		t.Fatal("root is not locked")
 	}
 }
+
+// The history redactor is reused, then rebuilt after desktopRedactorTTL so
+// secrets added while the app runs are redacted too.
+func TestDesktopSessionStoreRedactorRefreshes(t *testing.T) {
+	calls := 0
+	s := &desktopSessionStore{redactorFn: func() *credentials.Redactor { calls++; return credentials.NewRedactor() }}
+	first := s.historyRedactor()
+	if s.historyRedactor() != first || calls != 1 {
+		t.Fatalf("redactor not reused (calls=%d)", calls)
+	}
+	s.mu.Lock()
+	s.redactorAt = time.Now().Add(-2 * desktopRedactorTTL)
+	s.mu.Unlock()
+	if s.historyRedactor() == first || calls != 2 {
+		t.Fatalf("redactor not refreshed after TTL (calls=%d)", calls)
+	}
+}

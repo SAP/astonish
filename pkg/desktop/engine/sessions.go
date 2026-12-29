@@ -268,29 +268,46 @@ func newToken() (string, error) {
 // start spawns a child for repo (resuming sid when non-empty) and waits for
 // its ready line. An existing child for sid is returned as is, and concurrent
 // starts of the same sid share one child (single flight).
-func (m *sessionManager) start(repo Repository, sid string) (*child, error) {
+func (m *sessionManager) start(ctx context.Context, repo Repository, sid string) (*child, error) {
 	if sid == "" {
 		return m.spawn(repo, "")
 	}
 	m.mu.Lock()
 	if c := m.children[sid]; c != nil {
 		m.mu.Unlock()
-		return c, nil
+		return checkRepo(c, repo)
 	}
 	if call := m.starting[sid]; call != nil {
 		m.mu.Unlock()
-		<-call.done
-		return call.c, call.err
+		select {
+		case <-call.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if call.err != nil {
+			return nil, call.err
+		}
+		return checkRepo(call.c, repo)
 	}
 	call := &startCall{done: make(chan struct{})}
 	m.starting[sid] = call
 	m.mu.Unlock()
+	// The spawn itself is not tied to one request: a joined request may
+	// still want the child after the first client went away.
 	call.c, call.err = m.spawn(repo, sid)
 	m.mu.Lock()
 	delete(m.starting, sid)
 	m.mu.Unlock()
 	close(call.done)
 	return call.c, call.err
+}
+
+// checkRepo refuses a child that belongs to another repository.
+func checkRepo(c *child, repo Repository) (*child, error) {
+	if c.repoID != repo.ID {
+		return nil, ErrSessionNotFound
+	}
+	return c, nil
 }
 
 // spawn starts one child and registers it. A resumed child is filed under
@@ -644,7 +661,8 @@ func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 			list[i].Working = st[c].Running
 			continue
 		}
-		list[i].ReadOnly = s.store != nil && s.store.Locked(list[i].ID)
+		// A session our own resume is starting already holds its lock.
+		list[i].ReadOnly = s.store != nil && !s.sessions.startingNow(list[i].ID) && s.store.Locked(list[i].ID)
 	}
 	var fresh []SessionSummary
 	for id, c := range ours {
@@ -662,7 +680,7 @@ func (s *server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	c, err := s.sessions.start(repo, "")
+	c, err := s.sessions.start(r.Context(), repo, "")
 	if err != nil {
 		log.Printf("desktop-engine: start session in %s: %v", repo.Path, err)
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -723,8 +741,15 @@ func (s *server) handleSessionTurn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var err error
-		c, err = s.sessions.start(repo, sid)
+		c, err = s.sessions.start(r.Context(), repo, sid)
 		if err != nil {
+			if errors.Is(err, ErrSessionNotFound) {
+				writeError(w, http.StatusNotFound, err.Error())
+				return
+			}
+			if r.Context().Err() != nil {
+				return
+			}
 			if errors.Is(err, errSessionLocked) {
 				// A concurrent request may have started our own child.
 				if c = s.repoChild(repo, sid); c != nil {

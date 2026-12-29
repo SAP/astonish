@@ -263,7 +263,13 @@ root). Session routes resolve `{rid}` from `repositories.json` without running
 git, the session store caches its `FileStore`, the credential redactor and each
 folder's session owner (30 s), and child status calls run in parallel with a
 1 s timeout, so the 3 s sidebar poll stays cheap. History read from the store
-is redacted with the credential store's redactor, the same as a child's.
+is redacted with the credential store's redactor, the same as a child's; it is
+re-read every 30 s and the store is only opened when its key already exists
+(`credentials.KeyAvailable`), so listing never creates credential files. While
+the engine's own resume of a session is starting (its child already holds the
+lock), the list does not mark that session read-only. A request that joins an
+in-flight start gives up when its client disconnects and never receives a
+child of another repository.
 | GET | `/sessions/active` | `{working: n}` — sessions with a running turn, for the quit dialog. |
 
 `pkg/desktop/engine/sessions.go` reverse-proxies over the child's Unix socket

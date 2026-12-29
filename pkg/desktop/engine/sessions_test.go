@@ -635,3 +635,57 @@ func TestRingBufferKeepsTail(t *testing.T) {
 		t.Fatalf("buf = %q cap %d", got, cap(r.buf))
 	}
 }
+
+// While our own resume is starting, the child already holds the session lock;
+// the sidebar list must not show the session read-only in that window.
+func TestEngineListNotReadOnlyWhileOwnResumeStarts(t *testing.T) {
+	var e *sessionEngine
+	store := &lockingStore{fakeStore: fakeStore{list: []SessionSummary{{ID: "root", Title: "Work", UpdatedAt: "2020-01-01T00:00:00Z", MessageCount: 3}}}}
+	store.held = func(id string) bool { return e != nil && len(e.pids()) > 0 && id == "root" }
+	e = startSessionEngine(t, sessionEngineOpts{store: store, delay: 600 * time.Millisecond})
+	done := make(chan int, 1)
+	go func() {
+		resp := e.turn(t, "root", "hello")
+		_, _ = io.Copy(io.Discard, resp.Body)
+		done <- resp.StatusCode
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(e.pids()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("child not started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := e.list(t); len(got) != 1 || got[0].ReadOnly {
+		t.Fatalf("list during own resume = %+v, want not read-only", got)
+	}
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("turn = %d", code)
+	}
+}
+
+// A request joining an in-flight start gives up when its client goes away,
+// and never receives a child of another repository.
+func TestSessionManagerStartJoinHonorsContextAndRepo(t *testing.T) {
+	m := newSessionManager(nil, 0, 0)
+	call := &startCall{done: make(chan struct{})}
+	m.starting["s1"] = call
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := m.start(ctx, Repository{ID: "r1"}, "s1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("join with cancelled ctx = %v", err)
+	}
+	call.c = &child{id: "s1", repoID: "r2"}
+	close(call.done)
+	if _, err := m.start(context.Background(), Repository{ID: "r1"}, "s1"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("join from another repo = %v", err)
+	}
+	delete(m.starting, "s1")
+	m.children["s1"] = call.c
+	if _, err := m.start(context.Background(), Repository{ID: "r1"}, "s1"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("existing child of another repo = %v", err)
+	}
+	if c, err := m.start(context.Background(), Repository{ID: "r2"}, "s1"); err != nil || c != call.c {
+		t.Fatalf("existing child of its repo = %v %v", c, err)
+	}
+}

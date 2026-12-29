@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -619,7 +621,7 @@ func TestExtraPacksRequireTestRoutes(t *testing.T) {
 }
 
 func TestPackResolutionOrder(t *testing.T) {
-	ctx := context.Background()
+	ctx := httptest.NewRequest(http.MethodGet, "/", nil)
 	p, err := codeResolvePack(ctx, "", nil)
 	if err != nil || p.ID != process.DefaultPackID {
 		t.Fatalf("default %v %v", p, err)

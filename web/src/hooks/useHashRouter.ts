@@ -170,9 +170,14 @@ export function parseHash(hash: string): RouterPath {
 
   if (view === 'code') {
     // Routes: #/code (home) · #/code/s/:sessionId (session workspace) · #/code/p/:projectId (project)
-    //         · #/code/import (import a repository)
+    //         · #/code/import (import a repository) · #/code/processes[/:id] (Process Studio)
     if (parts[1] === 'import') {
       return { view: 'code', params: { sessionId: '', subView: 'import' } }
+    }
+    if (parts[1] === 'processes') {
+      try {
+        return { view: 'code', params: { sessionId: '', subView: 'processes', subKey: parts[2] ? decodeURIComponent(parts[2]) : '' } }
+      } catch { return { view: 'code', params: { sessionId: '', subView: 'processes', subKey: '' } } }
     }
     if (parts[1] === 's' && parts[2]) {
       try {
@@ -268,6 +273,9 @@ export function buildPath(view: string, params: BuildPathParams = {}): string {
       }
       if (params.subView === 'import') {
         return '/code/import'
+      }
+      if (params.subView === 'processes') {
+        return params.subKey ? `/code/processes/${encodeURIComponent(params.subKey)}` : '/code/processes'
       }
       return '/code'
     case 'bots':

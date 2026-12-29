@@ -611,18 +611,76 @@ func codeDecideGateRequest(ctx context.Context, ps store.CodeProjectStore, sessi
 	return run, http.StatusOK, ""
 }
 
+// codePackListInfo is a pack in the packs listing.
+type codePackListInfo struct {
+	process.PackInfo
+	Builtin bool `json:"builtin,omitempty"`
+}
+
 // CodeProcessPacksHandler handles GET /api/code/process/packs: the packs a
-// run can use (id, name, tracks) and the default id.
+// run can use (id, name, tracks) and the default id. With ?projectId= it
+// lists only the processes that project offers and its default.
 func CodeProcessPacksHandler(w http.ResponseWriter, r *http.Request) {
-	infos, err := codePackSource().List(r.Context())
+	infos, err := codePackSourceFor(r).List(r.Context())
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if infos == nil {
-		infos = []process.PackInfo{}
+	defaultID := process.DefaultPackID
+	var project *store.CodeProject
+	if pid := strings.TrimSpace(r.URL.Query().Get("projectId")); pid != "" {
+		ps := codeProjectStore(r)
+		if ps == nil {
+			respondError(w, http.StatusServiceUnavailable, codeProjectStoreMissing)
+			return
+		}
+		p, err := ps.GetProject(r.Context(), pid)
+		if errors.Is(err, store.ErrCodeProjectNotFound) || (err == nil && p == nil) {
+			respondError(w, http.StatusNotFound, "Project not found")
+			return
+		}
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		project = p
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"packs": infos, "defaultPackId": process.DefaultPackID})
+	builtin := map[string]bool{}
+	for _, id := range process.BuiltinIDs() {
+		builtin[id] = true
+	}
+	out := []codePackListInfo{}
+	for _, in := range infos {
+		if project != nil && !project.Process.Offers(in.ID) {
+			continue
+		}
+		out = append(out, codePackListInfo{PackInfo: in, Builtin: builtin[in.ID]})
+	}
+	if project != nil {
+		defaultID = codeProjectDefaultPackID(project, out)
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"packs": out, "defaultPackId": defaultID})
+}
+
+// codeProjectDefaultPackID is the project's default process among offered:
+// its configured default, else the built-in default when offered, else the
+// first offered process.
+func codeProjectDefaultPackID(p *store.CodeProject, offered []codePackListInfo) string {
+	has := func(id string) bool {
+		for _, o := range offered {
+			if o.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if id := strings.TrimSpace(p.Process.PackID); id != "" && has(id) {
+		return id
+	}
+	if has(process.DefaultPackID) || len(offered) == 0 {
+		return process.DefaultPackID
+	}
+	return offered[0].ID
 }
 
 // codeProcessCtx resolves the owned session, its store and sandbox state.
@@ -722,9 +780,12 @@ func codeCheckGatesOption(gates string, scripted bool) error {
 	return nil
 }
 
+// errCodePackNotOffered means the project does not offer the process.
+var errCodePackNotOffered = errors.New("not available in this project")
+
 // codeResolvePack picks the pack: the request's id, then the project's,
-// then the default.
-func codeResolvePack(ctx context.Context, reqID string, project *store.CodeProject) (*process.Pack, error) {
+// then the default. A project only runs the processes it offers.
+func codeResolvePack(r *http.Request, reqID string, project *store.CodeProject) (*process.Pack, error) {
 	id := strings.TrimSpace(reqID)
 	if id == "" && project != nil {
 		id = strings.TrimSpace(project.Process.PackID)
@@ -732,7 +793,15 @@ func codeResolvePack(ctx context.Context, reqID string, project *store.CodeProje
 	if id == "" {
 		id = process.DefaultPackID
 	}
-	return codePackSource().Pack(ctx, id)
+	if project != nil && !project.Process.Offers(id) {
+		return nil, fmt.Errorf("process %q is %w", id, errCodePackNotOffered)
+	}
+	p, err := codePackSourceFor(r).Pack(r.Context(), id)
+	if errors.Is(err, process.ErrUnknownPack) && project != nil && strings.TrimSpace(reqID) == "" {
+		// The project names a process that was deleted (or no longer loads).
+		return nil, fmt.Errorf("this project's default process %q no longer exists; choose another on the project page: %w", id, err)
+	}
+	return p, err
 }
 
 // CodeProcessStartHandler handles POST /api/code/sessions/{id}/process.
@@ -790,7 +859,7 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	project := codeBoundProject(r, id)
-	pack, err := codeResolvePack(r.Context(), req.PackID, project)
+	pack, err := codeResolvePack(r, req.PackID, project)
 	if err != nil {
 		respondError(w, http.StatusBadRequest, err.Error())
 		return
@@ -807,9 +876,7 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 	if scripted {
 		script = req.Script
 		if len(script) == 0 {
-			if s, ok := process.BuiltinScript(pack.ID); ok {
-				script = s
-			}
+			script = codeDefaultScript(pack)
 		}
 		if _, err := codeParseScript(script); err != nil {
 			respondError(w, http.StatusBadRequest, "script: "+err.Error())
@@ -1419,4 +1486,20 @@ func codeTakeStaleLease(ctx context.Context, ps store.CodeProjectStore, sessionI
 		return false
 	}
 	return ps.AcquireProcessLease(ctx, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)) == nil
+}
+
+// codeDefaultScript is the built-in scripted-run script of pack, or of the
+// built-in pack a library pack was forked from (scripted runs are test-only).
+func codeDefaultScript(pack *process.Pack) json.RawMessage {
+	if s, ok := process.BuiltinScript(pack.ID); ok {
+		return s
+	}
+	if pack.Library != nil {
+		if src, _, ok := strings.Cut(pack.Library.ForkedFrom, "@"); ok {
+			if s, ok := process.BuiltinScript(src); ok {
+				return s
+			}
+		}
+	}
+	return nil
 }

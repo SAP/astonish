@@ -130,6 +130,13 @@ func codeProcessConfigToMap(c store.CodeProcessConfig) map[string]any {
 	if strings.TrimSpace(c.PackID) != "" {
 		out["packId"] = c.PackID
 	}
+	if len(c.PackIDs) > 0 {
+		ids := make([]any, 0, len(c.PackIDs))
+		for _, id := range c.PackIDs {
+			ids = append(ids, id)
+		}
+		out["packIds"] = ids
+	}
 	return out
 }
 

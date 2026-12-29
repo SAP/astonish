@@ -30,11 +30,13 @@ type memCodeProjects struct {
 	failProvenPut int
 	// failListRoles makes ListRoleSessions fail (delete-abort tests).
 	failListRoles bool
-	mu            sync.Mutex
-	projects      map[string]*store.CodeProject
-	envs          map[string]*store.CodeEnvVersion
-	bindings      map[string]*store.CodeSessionBinding
-	procs         map[string]*memCodeProcess
+	// failListProjects makes ListProjects fail.
+	failListProjects bool
+	mu               sync.Mutex
+	projects         map[string]*store.CodeProject
+	envs             map[string]*store.CodeEnvVersion
+	bindings         map[string]*store.CodeSessionBinding
+	procs            map[string]*memCodeProcess
 }
 
 func newMemCodeProjects() *memCodeProjects {
@@ -75,6 +77,9 @@ func (m *memCodeProjects) GetProject(_ context.Context, id string) (*store.CodeP
 func (m *memCodeProjects) ListProjects(context.Context) ([]*store.CodeProject, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.failListProjects {
+		return nil, errors.New("injected list failure")
+	}
 	var out []*store.CodeProject
 	for _, p := range m.projects {
 		out = append(out, cloneJSON(p))

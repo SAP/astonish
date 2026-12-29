@@ -303,6 +303,7 @@ export default function ProjectView({ projectId, onNavigate, sessions = [], onCh
         <ProjectProcessSettings
           project={project}
           onSaved={updated => { if (alive.current) setLoad({ kind: 'ready', project: updated }) }}
+          onNavigate={onNavigate}
         />
 
         <ProjectSecrets projectId={project.id} onChange={onSecrets} />

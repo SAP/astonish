@@ -280,3 +280,80 @@ func TestAgentPackDigestCAS(t *testing.T) {
 		t.Fatalf("pack leaked to another scope key: %v", ids)
 	}
 }
+
+func TestTeamAgentPackDeletePack(t *testing.T) {
+	ctx, team, _, _ := newAgentTeamTestStores(t)
+	src, err := process.Builtin(process.DefaultPackID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPack, err := process.ForkPack(src, "copy", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.SavePack(ctx, team.Packs, "code:library", copyPack, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := process.SavePack(ctx, team.Packs, "bot:1", copyPack, ""); err != nil {
+		t.Fatal(err)
+	}
+	del, ok := team.Packs.(process.PackDeleter)
+	if !ok {
+		t.Fatal("team pack store does not implement PackDeleter")
+	}
+	data, _ := team.Packs.GetPack(ctx, "code:library", "copy")
+	digest := process.StoredDigest(data)
+	if err := del.DeletePack(ctx, "code:library", "copy", "stale"); !errors.Is(err, process.ErrPackConflict) {
+		t.Fatalf("stale: %v", err)
+	}
+	if err := del.DeletePack(ctx, "code:library", "copy", digest); err != nil {
+		t.Fatal(err)
+	}
+	if err := del.DeletePack(ctx, "code:library", "copy", digest); !errors.Is(err, process.ErrUnknownPack) {
+		t.Fatalf("second delete: %v", err)
+	}
+	if ids, _ := team.Packs.ListPacks(ctx, "bot:1"); len(ids) != 1 {
+		t.Fatalf("other scope touched: %v", ids)
+	}
+}
+
+func TestCodeLibraryPacksStayInTheirTeam(t *testing.T) {
+	ctx := context.Background()
+	s := newSQLitePlatformStoreForSessionIDs(t, ctx)
+	orgID := uuid.NewString()
+	if err := s.Organizations().Create(ctx, &store.Organization{ID: orgID, Name: "Lib", Slug: "lib", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ProvisionOrg(ctx, orgID, "lib"); err != nil {
+		t.Fatal(err)
+	}
+	orgStore, err := s.ForOrg("lib")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slug := range []string{"alpha", "beta"} {
+		if err := orgStore.Teams().CreateTeam(ctx, &store.Team{ID: uuid.NewString(), Name: slug, Slug: slug, SchemaName: teamSchemaName(slug)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := orgStore.ProvisionTeam(ctx, slug); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alpha := store.AgentTeamStoresFor(orgStore.ForTeam("alpha"), store.BotScopeTeam)
+	beta := store.AgentTeamStoresFor(orgStore.ForTeam("beta"), store.BotScopeTeam)
+	src, _ := process.Builtin(process.DefaultPackID)
+	p, _ := process.ForkPack(src, "alpha-copy", "", "")
+	if err := process.SavePack(ctx, alpha.Packs, "code:library", p, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := beta.Packs.ListPacks(ctx, "code:library"); len(ids) != 0 {
+		t.Fatalf("beta sees alpha's library: %v", ids)
+	}
+	if _, err := (process.StoreSource{Store: beta.Packs, ScopeKey: "code:library"}).Pack(ctx, "alpha-copy"); !errors.Is(err, process.ErrUnknownPack) {
+		t.Fatalf("beta resolves alpha's pack: %v", err)
+	}
+	data, _ := alpha.Packs.GetPack(ctx, "code:library", "alpha-copy")
+	if err := beta.Packs.(process.PackDeleter).DeletePack(ctx, "code:library", "alpha-copy", process.StoredDigest(data)); !errors.Is(err, process.ErrUnknownPack) {
+		t.Fatalf("beta deletes alpha's pack: %v", err)
+	}
+}

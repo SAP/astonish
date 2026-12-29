@@ -332,9 +332,26 @@ type CodeProcessConfig struct {
 	// ArtifactsBase is the workspace-relative folder process documents are
 	// written under (<base>/<feature>/<file>). Empty means "docs".
 	ArtifactsBase string `json:"artifactsBase,omitempty"`
-	// PackID names the process pack runs use. Empty means the built-in
-	// default; resolution happens in the API.
+	// PackID names the process pack runs use by default. Empty means the
+	// built-in default; resolution happens in the API. When PackIDs is set,
+	// PackID must be one of them.
 	PackID string `json:"packId,omitempty"`
+	// PackIDs are the processes available in the project (Process Studio).
+	// Empty means every process is available.
+	PackIDs []string `json:"packIds,omitempty"`
+}
+
+// Offers reports whether the project offers the process id.
+func (c CodeProcessConfig) Offers(id string) bool {
+	if len(c.PackIDs) == 0 {
+		return true
+	}
+	for _, p := range c.PackIDs {
+		if p == id {
+			return true
+		}
+	}
+	return false
 }
 
 // Base returns the cleaned artifact base, "docs" when empty or invalid.

@@ -77,8 +77,9 @@ var (
 	codeRunTurn func(codeTurnContext, codeTurnSpec) codeTurnResult
 	// codeClassifyRequest classifies a request against a pack (tests swap it).
 	codeClassifyRequest = classifyCodeRequest
-	// codePackSource resolves pack ids (tests swap it).
-	codePackSource = defaultCodePackSource
+	// codePackSourceOverride replaces every pack source in tests (nil in
+	// production: packs resolve per request through codePackSourceFor).
+	codePackSourceOverride process.PackSource
 )
 
 func init() {
@@ -160,14 +161,58 @@ func codeProcessScripted(requested bool) (bool, error) {
 // defaultCodePackSource is the built-in packs, preceded (test routes only)
 // by the packs in ASTONISH_CODE_PROCESS_EXTRA_PACKS.
 func defaultCodePackSource() process.PackSource {
+	return codeChainPackSource(nil)
+}
+
+// codeChainPackSource is the test-only extra packs, then library (when not
+// nil), then the built-in packs, limited to pull-request delivery.
+func codeChainPackSource(library process.PackSource) process.PackSource {
 	var src process.ChainSource
 	if codeTestRoutesEnabled() {
 		if dir := strings.TrimSpace(os.Getenv("ASTONISH_CODE_PROCESS_EXTRA_PACKS")); dir != "" {
 			src = append(src, codeDirPackSource{dir: dir})
 		}
 	}
+	if library != nil {
+		src = append(src, library)
+	}
 	// Code Cloud delivers by pull request only.
 	return process.DeliverySource{Inner: append(src, process.BuiltinSource{}), Allow: []process.Delivery{process.DeliveryPR}}
+}
+
+// codeLibraryScope is the agent-pack scope key of the team's Process
+// Studio library.
+const codeLibraryScope = "code:library"
+
+// codeLibraryStore returns the team's pack store for the Process Studio
+// library, or nil outside a team workspace (tests swap it).
+var codeLibraryStore = func(r *http.Request) process.PackStore {
+	svc := store.FromRequest(r)
+	if svc == nil || svc.AgentPacks == nil {
+		return nil
+	}
+	return svc.AgentPacks
+}
+
+// codeLibrarySource serves the team library packs. Library ids never equal
+// a built-in id (create refuses them), so a library pack never shadows a
+// built-in one.
+func codeLibrarySource(r *http.Request) process.PackSource {
+	st := codeLibraryStore(r)
+	if st == nil {
+		return nil
+	}
+	return process.StoreSource{Store: st, ScopeKey: codeLibraryScope}
+}
+
+// codePackSourceFor resolves pack ids for a request: the test-only extra
+// packs, the team library, then the built-ins (codePackSourceOverride
+// replaces all of it in tests).
+func codePackSourceFor(r *http.Request) process.PackSource {
+	if codePackSourceOverride != nil {
+		return codePackSourceOverride
+	}
+	return codeChainPackSource(codeLibrarySource(r))
 }
 
 var codePackIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)

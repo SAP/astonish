@@ -213,7 +213,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     setProcessStarting(true)
     setProcessStartError(null)
     try {
-      await startCodeProcess(pending.sessionId, { request: pending.request, ...(pending.track ? { track: pending.track } : {}) })
+      await startCodeProcess(pending.sessionId, { request: pending.request, ...(pending.track ? { track: pending.track } : {}), ...(pending.packId ? { packId: pending.packId } : {}) })
       onProcessStarted()
     } catch (err) {
       setProcessStartError({ pending, message: err instanceof Error ? err.message : String(err) })

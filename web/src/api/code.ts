@@ -570,10 +570,23 @@ export interface CodeProjectProcessSettings {
   effectiveBase: string
   /** Folder used when none is configured. */
   defaultBase: string
+  /** Processes the project offers (empty = all). */
+  packIds?: string[]
+  /** Configured default process ('' = the built-in default). */
+  packId?: string
+  /** Process runs use when none is chosen. */
+  effectivePackId?: string
 }
 
-/** Sets the folder Factory runs write their documents under. */
-export async function updateProjectProcess(id: string, settings: { artifactsBase: string }): Promise<CodeProject> {
+/** A change to a project's Factory settings; omitted fields stay unchanged. */
+export interface CodeProjectProcessUpdate {
+  artifactsBase?: string
+  packIds?: string[]
+  packId?: string
+}
+
+/** Sets the folder Factory runs write their documents under and the processes the project offers. */
+export async function updateProjectProcess(id: string, settings: CodeProjectProcessUpdate): Promise<CodeProject> {
   return json<CodeProject>(await teamFetch(projectPath(id, '/process'), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -1423,6 +1436,8 @@ export interface CodeProcessTrackInfo {
 export interface CodeProcessPackInfo {
   id: string
   name: string
+  /** Built into Astonish (read-only in Process Studio). */
+  builtin?: boolean
   version: string
   description?: string
   digest: string
@@ -1434,8 +1449,208 @@ export interface CodeProcessPacks {
   defaultPackId: string
 }
 
-/** The process packs a run can use (tracks come from the pack). */
-export async function listCodeProcessPacks(): Promise<CodeProcessPacks> {
-  const v = await json<CodeProcessPacks>(await teamFetch('/api/code/process/packs'))
+/** The process packs a run can use (tracks come from the pack); with a project, only those it offers. */
+export async function listCodeProcessPacks(projectId?: string): Promise<CodeProcessPacks> {
+  const q = projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''
+  const v = await json<CodeProcessPacks>(await teamFetch(`/api/code/process/packs${q}`))
   return { packs: (v?.packs ?? []).map(p => ({ ...p, tracks: p.tracks ?? [] })), defaultPackId: v?.defaultPackId ?? '' }
+}
+
+// ── Process Studio (team process library) ──────────────────────────
+
+const LIBRARY_API = '/api/code/processes'
+
+export type CodePackRuleType = 'requires' | 'owner' | 'blocked_parent' | 'exclusive' | 'loop_limit' | 'interrupt_limit' | 'deliver_requires'
+export type CodePackRisk = 'low' | 'medium' | 'high'
+
+export interface CodePackRole {
+  id: string
+  name: string
+  description?: string
+  instructions: string
+  model?: string
+  capabilities?: string[]
+  ownsDocs?: string[]
+  toolGroups?: string[]
+  memory?: 'session' | 'shared'
+}
+
+export interface CodePackKind {
+  id: string
+  label: string
+  prefix: string
+  owner?: string
+  clarification?: boolean
+  anyOwner?: boolean
+  produces?: string
+  work?: boolean
+  review?: boolean
+}
+
+export interface CodePackRule {
+  type: CodePackRuleType
+  kind?: string
+  needs?: string[]
+  whenFlag?: string
+  unlessKind?: string[]
+  satisfiedByPrior?: boolean
+  capability?: string
+  max?: number
+  allDone?: string[]
+  reviewAfterWork?: boolean
+  noBlocked?: boolean
+  atLeastOne?: string[]
+  reason?: string
+}
+
+export interface CodePackGate {
+  id: string
+  kind: string
+  documents?: string[]
+  riskAtLeast?: CodePackRisk
+  approver?: string
+  blocks?: string[]
+  reason?: string
+}
+
+/** A full process pack (Process Studio's editable document). */
+export interface CodePackDoc {
+  schema: number
+  id: string
+  name: string
+  version: string
+  description?: string
+  maxLoops?: number
+  roles: CodePackRole[]
+  kinds: CodePackKind[]
+  findingsKind?: string
+  blockedKind?: string
+  flags?: { id: string; description: string }[]
+  tracks: CodeProcessTrackInfo[]
+  rules: CodePackRule[]
+  gates?: CodePackGate[]
+  playbook: string
+  delivery?: string
+  artifactsDir?: string
+  library?: { forkedFrom?: string; createdBy?: string; updatedBy?: string }
+}
+
+export interface CodeLibraryProjectRef { id: string; name: string }
+
+/** A process in the Process Studio library. */
+export interface CodeLibraryPack {
+  id: string
+  name: string
+  version: string
+  description?: string
+  digest: string
+  builtin: boolean
+  editable: boolean
+  forkedFrom?: string
+  createdBy?: string
+  updatedBy?: string
+  tracks: CodeProcessTrackInfo[]
+  roles: number
+  kinds: number
+  gates: number
+  availableIn: CodeLibraryProjectRef[]
+  defaultIn: CodeLibraryProjectRef[]
+}
+
+export interface CodeLibraryDetail {
+  pack: CodePackDoc
+  yaml: string
+  view: CodeLibraryPack
+  /** The pack's rules as plain sentences. */
+  rules: string
+}
+
+function normalizeLibraryPack(p: CodeLibraryPack): CodeLibraryPack {
+  return { ...p, tracks: p.tracks ?? [], availableIn: p.availableIn ?? [], defaultIn: p.defaultIn ?? [] }
+}
+
+function normalizePackDoc(p: CodePackDoc): CodePackDoc {
+  return { ...p, roles: p.roles ?? [], kinds: p.kinds ?? [], rules: p.rules ?? [], gates: p.gates ?? [], flags: p.flags ?? [], tracks: p.tracks ?? [], playbook: p.playbook ?? '' }
+}
+
+function normalizeLibraryDetail(d: CodeLibraryDetail): CodeLibraryDetail {
+  return { ...d, pack: normalizePackDoc(d.pack), view: normalizeLibraryPack(d.view) }
+}
+
+function libraryPath(id: string, suffix = ''): string {
+  return `${LIBRARY_API}/${encodeURIComponent(id)}${suffix}`
+}
+
+const jsonInit = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+})
+
+/** Built-in processes first, then the team's. 503 outside a team workspace. */
+export async function listCodeLibrary(): Promise<CodeLibraryPack[]> {
+  const v = await json<{ packs: CodeLibraryPack[] | null }>(await teamFetch(LIBRARY_API))
+  return (v?.packs ?? []).map(normalizeLibraryPack)
+}
+
+export async function getCodeLibraryPack(id: string): Promise<CodeLibraryDetail> {
+  return normalizeLibraryDetail(await json<CodeLibraryDetail>(await teamFetch(libraryPath(id))))
+}
+
+/** Forks a process ({from}) or imports one ({yaml}) under a new id. */
+export async function createCodeLibraryPack(body: { from?: string; yaml?: string; id: string; name?: string; description?: string }): Promise<CodeLibraryDetail> {
+  return normalizeLibraryDetail(await json<CodeLibraryDetail>(await teamFetch(LIBRARY_API, jsonInit('POST', body))))
+}
+
+/** Saves a process; 409 when it changed since digest, 400 with the field path when invalid. */
+export async function updateCodeLibraryPack(id: string, body: { pack?: CodePackDoc; yaml?: string; digest: string }): Promise<CodeLibraryDetail> {
+  return normalizeLibraryDetail(await json<CodeLibraryDetail>(await teamFetch(libraryPath(id), jsonInit('PUT', body))))
+}
+
+export interface CodeLibraryValidation {
+  ok: boolean
+  error?: string
+  pack?: CodePackDoc
+  yaml?: string
+  rules?: string
+}
+
+/** Parses and validates a pack without saving it. */
+export async function validateCodeLibraryPack(body: { pack?: CodePackDoc; yaml?: string }): Promise<CodeLibraryValidation> {
+  const v = await json<CodeLibraryValidation>(await teamFetch(`${LIBRARY_API}/_validate`, jsonInit('POST', body)))
+  return v.pack ? { ...v, pack: normalizePackDoc(v.pack) } : v
+}
+
+export interface CodeLibraryProposal {
+  ok: boolean
+  error?: string
+  summary?: string
+  /** One plain sentence per proposed change. */
+  changes?: string[]
+  /** The draft with the changes applied (validated, not saved). */
+  pack?: CodePackDoc
+  yaml?: string
+}
+
+/** Asks the model to change the draft as described; returns a validated proposal (nothing is saved). */
+export async function assistCodeLibraryPack(body: { pack: CodePackDoc; request: string }): Promise<CodeLibraryProposal> {
+  const v = await json<CodeLibraryProposal>(await teamFetch(`${LIBRARY_API}/_assist`, jsonInit('POST', body)))
+  return v.pack ? { ...v, pack: normalizePackDoc(v.pack) } : v
+}
+
+/** Deletes a team process; 409 while projects use it or when it changed. */
+export async function deleteCodeLibraryPack(id: string, digest: string): Promise<void> {
+  const response = await teamFetch(`${libraryPath(id)}?digest=${encodeURIComponent(digest)}`, { method: 'DELETE' })
+  if (!response.ok) throw await errorFrom(response)
+}
+
+export function codeLibraryYamlUrl(id: string): string {
+  return libraryPath(id, '/yaml')
+}
+
+/** Downloads a process as <id>.yaml. */
+export async function downloadCodeLibraryYaml(id: string): Promise<void> {
+  const response = await teamFetch(codeLibraryYamlUrl(id))
+  if (!response.ok) throw await errorFrom(response)
+  await saveWorkspaceBlob(await response.blob(), `${id}.yaml`)
 }

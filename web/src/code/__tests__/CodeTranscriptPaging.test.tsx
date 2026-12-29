@@ -30,3 +30,19 @@ describe('CodeTranscript paging', () => {
     expect(screen.queryByRole('button', { name: /Show earlier messages/ })).toBeNull()
   })
 })
+
+describe('CodeTranscript approval card', () => {
+  it('shows the command a shell approval will run', () => {
+    const msgs = [{ type: 'approval', toolName: 'shell_command', options: ['Allow', 'Deny'], args: { command: 'ls -lah' } }] as ChatMsg[]
+    render(<CodeTranscript messages={msgs} isStreaming={false} loading={false} onApproval={() => {}} />)
+    expect(screen.getByLabelText('Command')).toHaveTextContent('ls -lah')
+  })
+
+  it('lists the arguments of other tools', () => {
+    const msgs = [{ type: 'approval', toolName: 'write_file', options: ['Allow'], args: { file_path: '/tmp/a.txt', content: 'hi' } }] as ChatMsg[]
+    render(<CodeTranscript messages={msgs} isStreaming={false} loading={false} />)
+    const list = screen.getByLabelText('Arguments')
+    expect(list).toHaveTextContent('file_path')
+    expect(list).toHaveTextContent('/tmp/a.txt')
+  })
+})

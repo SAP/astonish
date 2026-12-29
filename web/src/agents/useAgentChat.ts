@@ -64,6 +64,7 @@ export function applyAgentEvent(messages: ChatMsg[], type: string, data: Record<
         ...(typeof data.kind === 'string' ? { kind: data.kind } : {}),
         ...(Array.isArray(data.paths) ? { paths: (data.paths as unknown[]).map(String) } : {}),
         ...(data.sub_agent === true ? { subAgent: true } : {}),
+        ...(data.args && typeof data.args === 'object' && !Array.isArray(data.args) ? { args: data.args as Record<string, unknown> } : {}),
       }]
     case 'auto_approved':
       return [...base, { type: 'auto_approved', toolName: data.tool ?? data.name }]

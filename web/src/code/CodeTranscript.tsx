@@ -9,7 +9,7 @@ import ToolActivityBlock from '@/components/chat/ToolActivityBlock'
 import QuestionCard from '@/components/chat/questions/QuestionCard'
 import { isChatQuestionAnswered } from '@/components/chat/chatQuestions'
 import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
-import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage, UserMessage } from '@/components/chat/chatTypes'
+import type { AgentMessage, ApprovalMessage, ChatMsg, ChatQuestionMessage, PlanMessage, UserMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
 import { fileLinkComponents, type FileLinkOptions } from './fileLinks'
 import { planAwaitingApproval, planProgress } from './planProgress'
@@ -116,6 +116,36 @@ function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMess
       {planAwaitingApproval(plan) && onApprove && <Button size="sm" onClick={onApprove} disabled={disabled}>Approve plan</Button>}
       <Button size="sm" variant="outline" onClick={onShow}><PanelRight className="size-3.5" aria-hidden /> View plan</Button>
     </div>
+  )
+}
+
+/** Longest argument value shown in an approval card before it is cut. */
+const APPROVAL_ARG_LIMIT = 4000
+
+/** What a tool approval will run: the command for shell tools, else the arguments. */
+function ApprovalArgs({ toolName, args }: { toolName: string; args?: Record<string, unknown> }) {
+  if (!args || Object.keys(args).length === 0) return null
+  const text = (v: unknown) => {
+    const t = typeof v === 'string' ? v : JSON.stringify(v, null, 2)
+    return t.length > APPROVAL_ARG_LIMIT ? `${t.slice(0, APPROVAL_ARG_LIMIT)}…` : t
+  }
+  const command = typeof args.command === 'string' ? args.command : null
+  if (command && /shell|command|bash|exec/i.test(toolName)) {
+    return (
+      <pre aria-label="Command" className="mb-2 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-muted px-3 py-2 font-mono text-xs text-foreground">
+        {text(command)}
+      </pre>
+    )
+  }
+  return (
+    <dl aria-label="Arguments" className="mb-2 max-h-60 space-y-1 overflow-auto rounded-lg bg-muted px-3 py-2 text-xs">
+      {Object.entries(args).map(([k, v]) => (
+        <div key={k} className="flex gap-2">
+          <dt className="shrink-0 font-medium text-muted-foreground">{k}</dt>
+          <dd className="min-w-0 whitespace-pre-wrap break-all font-mono text-foreground">{text(v)}</dd>
+        </div>
+      ))}
+    </dl>
   )
 }
 
@@ -229,6 +259,7 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
               {folder ? 'Allow access outside the project' : <>Approve <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{String(msg.toolName)}</code></>}
               {msg.subAgent && <span className="font-normal text-muted-foreground"> (sub-agent)</span>}
             </p>
+            {!folder && <ApprovalArgs toolName={String(msg.toolName)} args={(msg as ApprovalMessage).args} />}
             {paths.length > 0 && (
               <ul className="mb-2 space-y-0.5" aria-label="Requested paths">
                 {paths.map(p => <li key={p} className="font-mono text-xs break-all text-foreground">{p}</li>)}

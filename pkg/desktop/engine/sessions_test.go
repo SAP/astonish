@@ -1020,7 +1020,9 @@ func TestEngineRestartsStaleIdleChildBeforeTurn(t *testing.T) {
 	// A running child is never restarted by a settings change.
 	resp := e.turn(t, id, "block")
 	first := make(chan struct{})
+	ended := make(chan struct{})
 	go func() {
+		defer close(ended)
 		once := sync.Once{}
 		sseEvents(resp.Body, func(string) { once.Do(func() { close(first) }) })
 	}()
@@ -1040,6 +1042,16 @@ func TestEngineRestartsStaleIdleChildBeforeTurn(t *testing.T) {
 		_ = json.NewDecoder(e.do(t, http.MethodGet, e.sessionsPath()+"/"+id+"/status", nil, auth()).Body).Decode(&st)
 		return st["running"] == false
 	})
+	// The stopped turn's proxied stream must be closed too: a child with an
+	// open stream is never restarted.
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stopped turn's stream did not end")
+	}
+	// The engine drops its stream count when the proxy handler returns, just
+	// after the client sees the end of the body.
+	time.Sleep(200 * time.Millisecond)
 	// Idle and stale: the next turn runs in a fresh child with the same id.
 	if evs := sseEvents(e.turn(t, id, "three").Body, nil); !endsWithDone(evs) {
 		t.Fatalf("turn after restart = %v", evs)

@@ -128,10 +128,27 @@ func TestServicesRunTaskAndServer(t *testing.T) {
 	if !strings.Contains(logs["log"], "built-ok") {
 		t.Fatalf("build log = %q", logs["log"])
 	}
-	waitFor("serve port", func() bool {
-		s := target("serve").Service
-		return s != nil && s.Status == ServiceRunning && s.Port == port
-	})
+	// The port comes from lsof (not installed in the CI test-runner image);
+	// without it only check that the server runs.
+	if _, err := exec.LookPath("lsof"); err == nil {
+		waitFor("serve port", func() bool {
+			s := target("serve").Service
+			return s != nil && s.Status == ServiceRunning && s.Port == port
+		})
+	} else {
+		waitFor("serve running", func() bool {
+			s := target("serve").Service
+			if s == nil || s.Status != ServiceRunning {
+				return false
+			}
+			c, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), 200*time.Millisecond)
+			if err != nil {
+				return false
+			}
+			c.Close()
+			return true
+		})
+	}
 
 	var svcs struct{ Services []serviceView }
 	decodeJSON(t, e.do(t, http.MethodGet, e.sessionURL("s1", "services"), nil, auth()), &svcs)

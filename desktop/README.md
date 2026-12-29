@@ -29,24 +29,33 @@ make desktop-smoke        # tests/desktopsmoke/engine.sh + tests/desktopsmoke/ap
    `target/universal-apple-darwin/release/bundle/dmg/` with `DESKTOP_UNIVERSAL=1`).
 2. Drag **Astonish** onto **Applications**.
 3. First launch: beta builds are ad-hoc signed, not signed with an Apple
-   Developer ID or notarized, so Gatekeeper blocks a plain double-click.
-   Control-click `Astonish.app` in Applications and choose **Open** (then
-   **Open** again), or remove the quarantine flag once:
+   Developer ID or notarized, so Gatekeeper blocks them. On macOS 15 and later
+   Control-click → **Open** no longer bypasses this: open `Astonish.app` once
+   (macOS refuses), then go to **System Settings → Privacy & Security** and
+   click **Open Anyway** next to the Astonish message, and confirm. Alternatively
+   remove the quarantine flag once (this skips the Gatekeeper check for that
+   copy, so only do it for a dmg downloaded from the SAP/astonish releases):
 
    ```bash
    xattr -dr com.apple.quarantine /Applications/Astonish.app
    ```
 
+   Ad-hoc signatures change with every build, so after an update macOS may ask
+   again for permissions it already granted (folder access, notifications).
+
 Only one Astonish window runs at a time: launching it again focuses the
 running app. The window size and position are remembered.
 
 The app menu has **About Astonish**, **Settings… (⌘,)**, **Check for Updates…**,
-**Show Logs** (opens `<config>/astonish/logs`) and **Quit**.
+**Show Logs** (opens the engine log folder `<config dir>/astonish/logs`, i.e.
+`~/Library/Application Support/astonish/logs` on macOS, or
+`$XDG_CONFIG_HOME/astonish/logs` when `XDG_CONFIG_HOME` is set) and **Quit**.
 
 ## Updates
 
 Updates use the Tauri updater with the feed
-`https://github.com/SAP/astonish/releases/latest/download/latest-desktop.json`.
+`https://github.com/SAP/astonish/releases/download/desktop-latest/latest-desktop.json`
+(a fixed release, not the repository's "latest" release).
 They are only active in builds made with `TAURI_UPDATER_PUBKEY` set:
 
 - `desktop/scripts/build-dmg.sh` then passes a temporary `--config` with the
@@ -59,10 +68,27 @@ They are only active in builds made with `TAURI_UPDATER_PUBKEY` set:
 - **Check for Updates…** reports "up to date" or offers **Install and
   restart**, which downloads the signed update, stops the engine and restarts.
 
-Releases: pushing a `desktop-v<version>` tag (or running the *Desktop Release*
-workflow manually) builds the universal dmg, `Astonish.app.tar.gz` + `.sig`
-and `latest-desktop.json`, and creates a **draft** GitHub release. Publish the
-draft to make the update available.
+## Releases
+
+- Pushing a `desktop-v<version>` tag (or running the *Desktop Release*
+  workflow manually from `main` or a `desktop-v*` tag) runs
+  `.github/workflows/desktop-release.yml`. The tag must equal
+  `desktop-v<version in tauri.conf.json>`.
+- The **build** job is read-only (`contents: read`, checkout with
+  `persist-credentials: false`, `npm ci`) and runs in the `desktop-release`
+  GitHub environment, which holds `TAURI_SIGNING_PRIVATE_KEY` and
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Protect that environment with
+  required reviewers and restrict its deployments to `main` and `desktop-v*`
+  tags. Only the dmg build step receives the signing key.
+- A separate **publish** job (`contents: write`, no secrets) creates a
+  **draft** prerelease with the universal dmg, `Astonish.app.tar.gz` + `.sig`
+  and `latest-desktop.json`, using `--prerelease --latest=false`.
+- Publishing the draft triggers `.github/workflows/desktop-feed.yml`, which
+  copies its `latest-desktop.json` to the fixed `desktop-latest` release
+  (created on first use; do not delete it). That is what installed apps read.
+- Desktop releases must **never** be marked as the repository's *latest*
+  release: `install.sh`, the CLI update check and the router-weights download
+  use `releases/latest` and expect the CLI release there.
 
 Packaging smoke: `make desktop-dmg && bash tests/desktopsmoke/dmg.sh` mounts
 the dmg, checks the ad-hoc signature, the main executable and sidecar and their

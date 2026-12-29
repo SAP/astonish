@@ -15,6 +15,12 @@ var DefaultOrigins = []string{
 	"https://tauri.localhost",
 }
 
+// corsMethods are the methods the webview may call cross-origin. Every
+// method used by a route in routes() must be listed, or the browser's
+// preflight blocks it in the packaged app (curl and tests without an Origin
+// would not notice).
+const corsMethods = "GET, POST, PUT, PATCH, DELETE"
+
 // requireLocalClient guards every engine route. A request must:
 //   - carry a loopback Host header (DNS-rebinding guard),
 //   - come from an allowed Origin when an Origin header is present,
@@ -49,7 +55,7 @@ func requireLocalClient(token string, allowedOrigins []string, next http.Handler
 			}
 			h := w.Header()
 			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-			h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE")
+			h.Set("Access-Control-Allow-Methods", corsMethods)
 			h.Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return

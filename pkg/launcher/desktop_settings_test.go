@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/config"
@@ -288,4 +291,171 @@ func TestDesktopSettingsDeviceAuthInjected(t *testing.T) {
 	if err := s.SaveProvider(context.Background(), "gh2", "copilot_oauth", nil, true); !errors.Is(err, engine.ErrInvalidProvider) {
 		t.Fatalf("no tokens = %v", err)
 	}
+}
+
+// storeOnly writes cfg and puts secrets only in the encrypted store.
+func storeOnly(t *testing.T, s *DesktopSettings, dir string, cfg *config.AppConfig, secrets map[string]string) *credentials.Store {
+	t.Helper()
+	if err := config.SaveAppConfigTo(s.base, cfg); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := credentials.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.SetSecretBatch(secrets); err != nil {
+		t.Fatal(err)
+	}
+	return cs
+}
+
+func TestDesktopSettingsEditStoreOnlyKeyStaysInStore(t *testing.T) {
+	s, dir := newDesktopSettingsForTest(t)
+	ctx := context.Background()
+	storeOnly(t, s, dir, &config.AppConfig{Providers: map[string]config.ProviderConfig{
+		"p": {"type": "openai_compat", "base_url": "http://a"},
+	}}, map[string]string{"provider.p.api_key": "sk-store"})
+	if err := s.SaveProvider(ctx, "p", "openai_compat", map[string]string{"base_url": "http://b", "api_key": ""}, false); err != nil {
+		t.Fatal(err)
+	}
+	y := readConfigYAML(t, dir)
+	if strings.Contains(y, "sk-store") || strings.Contains(y, "api_key") || !strings.Contains(y, "http://b") {
+		t.Fatalf("config.yaml:\n%s", y)
+	}
+	cs, err := credentials.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cs.GetSecret("provider.p.api_key"); got != "sk-store" {
+		t.Fatalf("stored key = %q", got)
+	}
+	list, _ := s.ListProviders(ctx)
+	if len(list) != 1 || !list[0].SecretsSet["api_key"] {
+		t.Fatalf("list = %+v", list)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "config.yaml")); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v %v", st, err)
+	}
+}
+
+func TestDesktopSettingsEditKeepsHiddenFields(t *testing.T) {
+	s, dir := newDesktopSettingsForTest(t)
+	ctx := context.Background()
+	storeOnly(t, s, dir, &config.AppConfig{Providers: map[string]config.ProviderConfig{
+		"sap": {"type": "sap_ai_core", "base_url": "https://api.example", "resource_group": "default"},
+		// A plaintext secret-looking field the UI never shows.
+		"oc": {"type": "openai_compat", "base_url": "http://a", "api_key": "sk-plain", "extra_token": "tok-plain"},
+	}}, map[string]string{
+		"provider.sap.client_id":     "cid-store",
+		"provider.sap.client_secret": "csec-store",
+		"provider.sap.auth_url":      "https://auth.example",
+	})
+	if err := s.SaveProvider(ctx, "sap", "sap_ai_core", map[string]string{"base_url": "https://api.example", "client_id": "", "client_secret": "", "auth_url": ""}, false); err != nil {
+		t.Fatalf("sap edit: %v", err)
+	}
+	if err := s.SaveProvider(ctx, "oc", "openai_compat", map[string]string{"base_url": "http://b"}, false); err != nil {
+		t.Fatalf("oc edit: %v", err)
+	}
+	y := readConfigYAML(t, dir)
+	for _, bad := range []string{"cid-store", "csec-store", "auth.example"} {
+		if strings.Contains(y, bad) {
+			t.Fatalf("config.yaml has %s:\n%s", bad, y)
+		}
+	}
+	if !strings.Contains(y, "tok-plain") || !strings.Contains(y, "sk-plain") {
+		t.Fatalf("plaintext hidden fields dropped:\n%s", y)
+	}
+	cs, err := credentials.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs.GetSecret("provider.sap.client_id") != "cid-store" || cs.GetSecret("provider.sap.client_secret") != "csec-store" {
+		t.Fatal("store lost the SAP credentials")
+	}
+}
+
+func TestDesktopSettingsDraftDoesNotReuseKeyForOtherHost(t *testing.T) {
+	s, dir := newDesktopSettingsForTest(t)
+	ctx := context.Background()
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.Path+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer "+desktopTestKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m","object":"model"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	storeOnly(t, s, dir, &config.AppConfig{Providers: map[string]config.ProviderConfig{
+		"p": {"type": "openai_compat", "base_url": srv.URL + "/v1"},
+	}}, map[string]string{"provider.p.api_key": desktopTestKey})
+
+	other, err := s.TestProvider(ctx, "p", &engine.ProviderDraft{Type: "openai_compat", Fields: map[string]string{"base_url": srv.URL + "/other/v1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	for _, h := range seen {
+		if strings.Contains(h, desktopTestKey) {
+			t.Fatalf("stored key sent to another base_url: %q", h)
+		}
+	}
+	mu.Unlock()
+	if other.OK || strings.Contains(other.Message, desktopTestKey) {
+		t.Fatalf("other = %+v", other)
+	}
+	same, err := s.TestProvider(ctx, "p", &engine.ProviderDraft{Type: "openai_compat", Fields: map[string]string{"base_url": srv.URL + "/v1/"}})
+	if err != nil || !same.OK {
+		t.Fatalf("same base_url = %+v %v (seen %v)", same, err, seen)
+	}
+}
+
+func TestConnectionMessageStripsURLAndSecrets(t *testing.T) {
+	err := fmt.Errorf("failed to fetch models: %w", &url.Error{
+		Op: "Get", URL: "https://example.test/v1/models?key=AIza-secret-123",
+		Err: errors.New("dial tcp: lookup example.test: no such host (AIza-secret-123)"),
+	})
+	msg := connectionMessage(err, "AIza-secret-123", "abc")
+	if strings.Contains(msg, "example.test/v1") || strings.Contains(msg, "AIza-secret-123") || strings.Contains(msg, "key=") {
+		t.Fatalf("message leaks: %q", msg)
+	}
+	if !strings.HasPrefix(msg, "Get request failed: ") || !strings.Contains(msg, "•••") {
+		t.Fatalf("message = %q", msg)
+	}
+	// Short values are not masked (they would garble ordinary words).
+	if got := connectionMessage(errors.New("bad abc"), "abc"); got != "bad abc" {
+		t.Fatalf("short = %q", got)
+	}
+	if got := connectionMessage(errors.New("401 sk-123456 rejected"), "sk-123456"); got != "401 ••• rejected" {
+		t.Fatalf("plain = %q", got)
+	}
+}
+
+// TestDesktopSettingsCreateSkillEscapesDescription: the description is
+// written as a double-quoted YAML scalar, so backslashes, quotes, ": " and
+// even "\r" (escaped, so the line scanner cannot strip it) read back as is.
+func TestDesktopSettingsCreateSkillEscapesDescription(t *testing.T) {
+	s, _ := newDesktopSettingsForTest(t)
+	ctx := context.Background()
+	desc := `Use C:\path\ for "quoted": things` + "\r\nand more"
+	if _, err := s.CreateSkill(ctx, "esc", desc); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Skills(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sk := range st.Skills {
+		if sk.Name == "esc" {
+			if sk.Description != desc {
+				t.Fatalf("description = %q, want %q", sk.Description, desc)
+			}
+			return
+		}
+	}
+	t.Fatalf("skill not listed: %+v", st.Skills)
 }

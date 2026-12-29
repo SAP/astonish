@@ -61,16 +61,27 @@ func (a *authFlows) sweep(now time.Time) {
 	}
 }
 
+// finish records the final status of f once. A completed save always wins:
+// when a cancel raced with SaveProvider, the provider exists, so the flow
+// reports done instead of cancelled.
 func (a *authFlows) finish(f *authFlow, st authFlowStatus, msg string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if f.status != authPending {
+	if f.status != authPending && (st != authDone || f.status != authCancelled) {
 		return
 	}
 	f.status, f.err, f.finished = st, msg, time.Now()
 	if a.names[f.name] == f.id {
 		delete(a.names, f.name)
 	}
+}
+
+// reserved reports whether a pending sign-in holds the provider name.
+func (a *authFlows) reserved(name string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok := a.names[name]
+	return ok
 }
 
 func newFlowID() string {

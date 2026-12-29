@@ -55,7 +55,7 @@ fi
 # Remove stale dmgs so the printed path is this build's.
 rm -f "$BUNDLE_DIR"/dmg/*.dmg 2>/dev/null || true
 
-(cd desktop && npm install --no-audit --no-fund && npx tauri "${TAURI_ARGS[@]}")
+(cd desktop && npm ci --no-audit --no-fund && npx tauri "${TAURI_ARGS[@]}")
 
 DMG="$(ls -t "$BUNDLE_DIR"/dmg/*.dmg 2>/dev/null | head -1 || true)"
 [[ -n "$DMG" ]] || { echo "no dmg produced under $BUNDLE_DIR/dmg"; exit 1; }

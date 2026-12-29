@@ -253,6 +253,11 @@ func (s *server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "provider type is required")
 		return
 	}
+	// A pending sign-in will create this provider.
+	if s.authFlows != nil && s.authFlows.reserved(body.Name) {
+		writeError(w, http.StatusConflict, ErrProviderExists.Error())
+		return
+	}
 	if err := s.settings.SaveProvider(r.Context(), body.Name, body.Type, body.Fields, true); err != nil {
 		writeSettingsError(w, err)
 		return

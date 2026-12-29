@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -135,6 +136,17 @@ func secretKeys(typeID string) map[string]bool {
 	return out
 }
 
+// providerStoreKeys returns the keys the credential store may hold for a
+// provider type: its secret fields plus, for SAP AI Core, the client
+// credentials the store migration moves there.
+func providerStoreKeys(typeID string) map[string]bool {
+	out := secretKeys(typeID)
+	if typeID == "sap_ai_core" {
+		out["client_id"], out["client_secret"], out["auth_url"] = true, true, true
+	}
+	return out
+}
+
 // looksSecret masks unknown keys that are probably credentials.
 func looksSecret(key string) bool {
 	k := strings.ToLower(key)
@@ -234,19 +246,31 @@ func (s *DesktopSettings) SaveProvider(ctx context.Context, name, typeID string,
 	for k, v := range fields {
 		in[k] = v
 	}
+	fromStore := map[string]string{}
 	if !create {
 		if t := config.GetProviderType(name, cur); t != "" {
 			typeID = t
 		}
-		// An empty secret keeps the stored value (credential store first,
-		// then a legacy plaintext value, which then moves to the store).
-		for k := range secretKeys(typeID) {
+		// Secret and hidden (secret-looking) values are not shown in the UI,
+		// so a blank one keeps what is saved. Plaintext values stay in
+		// config.yaml, as before.
+		secret := secretKeys(typeID)
+		for k, v := range cur {
+			if k == "type" || v == "" || strings.TrimSpace(in[k]) != "" {
+				continue
+			}
+			if secret[k] || looksSecret(k) {
+				in[k] = v
+			}
+		}
+		// Values kept only in the credential store are used for validation
+		// and moved back out of config.yaml after AddProvider.
+		for k := range providerStoreKeys(typeID) {
 			if strings.TrimSpace(in[k]) != "" {
 				continue
 			}
 			if v := a.secret("provider." + name + "." + k); v != "" {
-				in[k] = v
-			} else if v := cur[k]; v != "" {
+				fromStore[k] = v
 				in[k] = v
 			}
 		}
@@ -268,6 +292,23 @@ func (s *DesktopSettings) SaveProvider(ctx context.Context, name, typeID string,
 	}
 	if err := a.b.AddProvider(ctx, name, typeID, in); err != nil {
 		return invalid(err)
+	}
+	if a.store != nil && len(fromStore) > 0 {
+		// AddProvider wrote the store values into config.yaml. That write
+		// is owner-only (0600) and is now replaced atomically by one
+		// without them, so they stay only in the encrypted store.
+		inst := a.cfg.Providers[name]
+		batch := make(map[string]string, len(fromStore))
+		for k, v := range fromStore {
+			delete(inst, k)
+			batch["provider."+name+"."+k] = v
+		}
+		if err := a.b.saveAppConfig(); err != nil {
+			return fmt.Errorf("keep stored secrets: %w", err)
+		}
+		if err := a.store.SetSecretBatch(batch); err != nil {
+			return fmt.Errorf("keep stored secrets: %w", err)
+		}
 	}
 	return nil
 }
@@ -339,9 +380,11 @@ func (s *DesktopSettings) TestProvider(ctx context.Context, name string, draft *
 				inst[f.Key] = f.Default
 			}
 		}
-		// Testing an edit of a saved provider: blank secrets use the stored ones.
-		if cur, ok := cfg.Providers[name]; ok && name != "" {
-			for k := range secretKeys(draft.Type) {
+		// Testing an edit of a saved provider: blank secrets use the stored
+		// ones, but only for the same type and host, so a draft can never
+		// send a saved key somewhere else.
+		if cur, ok := cfg.Providers[name]; ok && name != "" && sameEndpoint(t, name, cur, inst) {
+			for k := range providerStoreKeys(draft.Type) {
 				if inst[k] == "" && cur[k] != "" {
 					inst[k] = cur[k]
 				}
@@ -354,7 +397,7 @@ func (s *DesktopSettings) TestProvider(ctx context.Context, name string, draft *
 	}
 	models, err := provider.ListModelsForProvider(ctx, target, cfg)
 	if err != nil {
-		return engine.ProviderTest{OK: false, Message: connectionMessage(err)}, nil
+		return engine.ProviderTest{OK: false, Message: connectionMessage(err, providerSecrets(target, cfg.Providers[target])...)}, nil
 	}
 	msg := "Connected"
 	if n := len(models); n > 0 {
@@ -363,11 +406,68 @@ func (s *DesktopSettings) TestProvider(ctx context.Context, name string, draft *
 	return engine.ProviderTest{OK: true, Message: msg}, nil
 }
 
-// connectionMessage shortens a provider error for the UI.
-func connectionMessage(err error) string {
-	msg := err.Error()
+// sameEndpoint reports whether a draft targets the same provider type and
+// base URL as the saved provider cur. An empty base_url is the type default.
+func sameEndpoint(t *backend.ProviderTypeInfo, name string, cur, draft config.ProviderConfig) bool {
+	if config.GetProviderType(name, cur) != t.ID {
+		return false
+	}
+	def := ""
+	for _, f := range t.Fields {
+		if f.Key == "base_url" {
+			def = f.Default
+		}
+	}
+	or := func(v string) string {
+		if strings.TrimSpace(v) == "" {
+			return def
+		}
+		return v
+	}
+	return normalizeURL(or(draft["base_url"])) == normalizeURL(or(cur["base_url"]))
+}
+
+// normalizeURL trims spaces and a trailing slash and lowercases the scheme
+// and host, so equivalent spellings of a base URL compare equal.
+func normalizeURL(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(raw), "/")
+	u, err := url.Parse(s)
+	if err != nil {
+		return s
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	return u.String()
+}
+
+// providerSecrets returns the secret values of a resolved provider, for
+// masking them in error messages.
+func providerSecrets(name string, inst config.ProviderConfig) []string {
+	keys := providerStoreKeys(config.GetProviderType(name, inst))
+	var out []string
+	for k, v := range inst {
+		if v != "" && (keys[k] || looksSecret(k)) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// connectionMessage shortens a provider error for the UI. URL errors drop
+// the URL (it may carry credentials) and secrets are masked.
+func connectionMessage(err error, secrets ...string) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "The provider did not answer in time."
+	}
+	msg := err.Error()
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		msg = ue.Op + " request failed: " + ue.Err.Error()
+	}
+	for _, sec := range secrets {
+		if len(sec) >= 6 {
+			msg = strings.ReplaceAll(msg, sec, "•••")
+		}
 	}
 	if len(msg) > 300 {
 		msg = msg[:300] + "…"
@@ -389,7 +489,7 @@ func (s *DesktopSettings) ListModels(ctx context.Context, name string) ([]engine
 	}
 	ids, err := provider.ListModelsForProvider(ctx, name, cfg)
 	if err != nil {
-		return nil, errors.New(connectionMessage(err))
+		return nil, errors.New(connectionMessage(err, providerSecrets(name, cfg.Providers[name])...))
 	}
 	sort.Strings(ids)
 	out := make([]engine.ModelInfo, 0, len(ids))

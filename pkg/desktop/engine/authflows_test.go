@@ -153,3 +153,67 @@ func TestAuthFlowRejectsBadInput(t *testing.T) {
 		t.Fatalf("taken = %d", code)
 	}
 }
+
+// blockingSaveSettings holds SaveProvider until release is closed.
+type blockingSaveSettings struct {
+	*fakeSettings
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingSaveSettings) SaveProvider(ctx context.Context, name, typeID string, fields map[string]string, create bool) error {
+	close(b.entered)
+	<-b.release
+	return b.fakeSettings.SaveProvider(ctx, name, typeID, fields, create)
+}
+
+// TestAuthFlowCancelAfterSaveReportsDone: a cancel that races with a save
+// in progress cannot hide that the provider was added.
+func TestAuthFlowCancelAfterSaveReportsDone(t *testing.T) {
+	f := newFakeSettings()
+	b := &blockingSaveSettings{fakeSettings: f, entered: make(chan struct{}), release: make(chan struct{})}
+	e := startSettingsEngine(t, b)
+	_, m := e.startAuth(t, `{"kind":"copilot","name":"gh"}`)
+	id := m["flowId"].(string)
+	select {
+	case <-b.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("save not started")
+	}
+	if code, _ := e.call(t, "DELETE", pathProviderAuth+"/"+id, ""); code != 204 {
+		t.Fatalf("cancel = %d", code)
+	}
+	close(b.release)
+	st := e.waitAuth(t, id, "done")
+	if st.Provider != "gh" {
+		t.Fatalf("status = %+v", st)
+	}
+	f.mu.Lock()
+	_, ok := f.providers["gh"]
+	f.mu.Unlock()
+	if !ok {
+		t.Fatal("provider not saved")
+	}
+}
+
+// TestCreateProviderWhileFlowReservesName: a pending sign-in reserves its
+// provider name, so creating a provider with that name is refused.
+func TestCreateProviderWhileFlowReservesName(t *testing.T) {
+	f := newFakeSettings()
+	f.wait = func(ctx context.Context) (map[string]string, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	e := startSettingsEngine(t, f)
+	_, m := e.startAuth(t, `{"kind":"copilot","name":"gh"}`)
+	id := m["flowId"].(string)
+	code, out := e.call(t, "POST", pathProviders, `{"name":"gh","type":"openai_compat","fields":{"base_url":"http://x","api_key":"k"}}`)
+	if code != 409 || !strings.Contains(out, ErrProviderExists.Error()) {
+		t.Fatalf("create = %d %s", code, out)
+	}
+	e.call(t, "DELETE", pathProviderAuth+"/"+id, "")
+	e.waitAuth(t, id, "cancelled")
+	if code, _ := e.call(t, "POST", pathProviders, `{"name":"gh","type":"openai_compat","fields":{"base_url":"http://x","api_key":"k"}}`); code != 201 && code != 200 {
+		t.Fatalf("create after cancel = %d", code)
+	}
+}

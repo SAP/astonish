@@ -193,6 +193,14 @@ run_services() {
   command -v python3 >/dev/null || fail "python3 is required for the services smoke"
   local port=8766 body i
   if curl -s -o /dev/null "http://127.0.0.1:$port/"; then fail "port $port is already in use"; fi
+  # Before any target ran here, listing must not evaluate the Makefile.
+  rm -f "$REPO/.evaluated"
+  printf 'X := $(shell touch %s/.evaluated)\nlint: ## Lint\n\t@true\n' "$REPO" >"$REPO/Makefile"
+  body="$(ereq GET "$S/make/targets")"
+  [[ "$(estatus)" == "200" ]] && jq -e '[.targets[].name] == ["lint"] and .targets[0].description == "Lint"' <<<"$body" >/dev/null \
+    || fail "untrusted targets: $(estatus) $body"
+  [[ ! -e "$REPO/.evaluated" ]] || fail "listing an untrusted folder ran the Makefile's \$(shell ...)"
+  pass "listing targets of an untrusted folder does not run its \$(shell ...)"
   printf 'hello: ## Say hello\n\t@echo hello-from-make\nserve: ## Serve the folder\n\tpython3 -m http.server %s --bind 127.0.0.1\n' "$port" >"$REPO/Makefile"
   body="$(ereq GET "$S/make/targets")"
   [[ "$(estatus)" == "200" ]] && jq -e '.hasMakefile and .makeAvailable and .file == "Makefile" and ([.targets[].name] == ["hello","serve"]) and .targets[0].description == "Say hello"' <<<"$body" >/dev/null \
@@ -209,8 +217,16 @@ run_services() {
   body="$(ereq GET "$S/services/mk-hello/logs?tail=20")"
   jq -e '.log | contains("hello-from-make")' <<<"$body" >/dev/null || fail "hello log: $body"
   pass "task target runs on this computer, exits 0 and its log is shown"
-  body="$(ereq POST "$S/make/targets/serve/run")"
-  [[ "$(estatus)" == "202" ]] || fail "run serve: $(estatus) $body"
+  # Two quick Runs of serve: one process, one mk-serve.
+  local c1 c2
+  curl -s --max-time 60 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" "$ENGINE_BASE$S/make/targets/serve/run" >"$TMP/run1" &
+  local r1=$!
+  curl -s --max-time 60 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" "$ENGINE_BASE$S/make/targets/serve/run" >"$TMP/run2" &
+  local r2=$!
+  wait "$r1" "$r2" || true
+  c1="$(cat "$TMP/run1")"; c2="$(cat "$TMP/run2")"
+  [[ "$c1" == "202" || "$c2" == "202" ]] || fail "double run serve: $c1 $c2"
+  [[ "$c1" =~ ^(202|409)$ && "$c2" =~ ^(202|409)$ ]] || fail "double run serve: $c1 $c2 (want 202 and 202/409)"
   for i in $(seq 1 100); do
     body="$(ereq GET "$S/make/targets")"
     jq -e --argjson p "$port" '.targets[] | select(.name=="serve") | .service.status == "running" and .service.port == $p' <<<"$body" >/dev/null && break
@@ -218,12 +234,31 @@ run_services() {
   done
   jq -e --argjson p "$port" '.targets[] | select(.name=="serve") | .service.port == $p' <<<"$body" >/dev/null || fail "serve port not shown: $body"
   curl -fs -o /dev/null "http://127.0.0.1:$port/" || fail "served page not reachable"
-  pass "service target keeps running and shows its port $port"
+  body="$(ereq GET "$S/services")"
+  jq -e '[.services[] | select(.name=="mk-serve")] | length == 1' <<<"$body" >/dev/null || fail "mk-serve listed more than once: $body"
+  local servers
+  servers="$(pgrep -f "http.server $port" | wc -l | tr -d ' ')"
+  [[ "$servers" == "1" ]] || fail "double run started $servers servers"
+  pass "double Run starts one mk-serve; the server answers on port $port"
   body="$(ereq POST "$S/services/mk-serve/stop")"
   [[ "$(estatus)" == "200" ]] && jq -e '.service.status == "stopped"' <<<"$body" >/dev/null || fail "stop: $(estatus) $body"
   if curl -s -o /dev/null "http://127.0.0.1:$port/"; then fail "server still answers after stop"; fi
   pass "Stop ends the whole process tree (make and the server)"
-  rm -f "$REPO/Makefile"
+  # A grandchild that leaves the process group and keeps the output pipe
+  # open must not make Stop hang.
+  printf 'stuck:\n\tpython3 -c '"'"'import os,time; os.setsid() if os.fork()==0 else None; time.sleep(60)'"'"'\n' >"$REPO/Makefile"
+  body="$(ereq POST "$S/make/targets/stuck/run")"
+  [[ "$(estatus)" == "202" ]] || fail "run stuck: $(estatus) $body"
+  sleep 0.5
+  local t0 t1
+  t0="$(date +%s)"
+  body="$(ereq POST "$S/services/mk-stuck/stop")"
+  t1="$(date +%s)"
+  pkill -f 'os.setsid() if os.fork()==0' 2>/dev/null || true
+  [[ "$(estatus)" == "200" ]] && jq -e '.service.status == "stopped"' <<<"$body" >/dev/null || fail "stop stuck: $(estatus) $body"
+  (( t1 - t0 < 8 )) || fail "Stop of stuck took $((t1 - t0))s"
+  pass "Stop of a target whose child keeps stdout open returns in $((t1 - t0))s"
+  rm -f "$REPO/Makefile" "$REPO/.evaluated"
 }
 
 run_terminal() {

@@ -2004,5 +2004,5 @@ func SaveAppConfigTo(base string, cfg *AppConfig) error {
 		return err
 	}
 
-	return os.WriteFile(path, data, 0644)
+	return WriteFileAtomic(path, data, 0600)
 }

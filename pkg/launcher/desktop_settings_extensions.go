@@ -19,6 +19,7 @@ import (
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/skills"
 	"github.com/SAP/astonish/pkg/tui"
+	"gopkg.in/yaml.v3"
 )
 
 var _ engine.ExtensionsService = (*DesktopSettings)(nil)
@@ -642,8 +643,17 @@ func (s *DesktopSettings) CreateSkill(_ context.Context, name, description strin
 	if description == "" {
 		description = "Describe when to use this skill."
 	}
-	description = strings.ReplaceAll(strings.ReplaceAll(description, "\n", " "), `"`, `'`)
-	body := fmt.Sprintf("---\nname: %s\ndescription: \"%s\"\n---\n\n# %s\n\nWrite the instructions for this skill here.\n", name, description, name)
+	// A YAML encoder quotes and escapes the description (quotes, backslashes,
+	// ": ", line breaks), so it reads back unchanged.
+	// The description is double-quoted, so even "\r" is written as an escape.
+	front, err := yaml.Marshal(&yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+		{Kind: yaml.ScalarNode, Value: "name"}, {Kind: yaml.ScalarNode, Value: name},
+		{Kind: yaml.ScalarNode, Value: "description"}, {Kind: yaml.ScalarNode, Style: yaml.DoubleQuotedStyle, Value: description},
+	}})
+	if err != nil {
+		return "", err
+	}
+	body := "---\n" + string(front) + "---\n\n# " + name + "\n\nWrite the instructions for this skill here.\n"
 	path := filepath.Join(dir, skillFileName)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- name validated, inside the skills folder
 	if err != nil {

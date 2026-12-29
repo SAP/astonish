@@ -79,6 +79,7 @@ func (s *server) handleGetSessionModel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.sessions.waitRestart(r.Context(), r.PathValue("sid"))
 	if c := s.repoChild(repo, r.PathValue("sid")); c != nil {
 		if m, err := c.childInfo(r); err == nil && m.Configured {
 			writeJSON(w, http.StatusOK, m)
@@ -110,6 +111,7 @@ func (s *server) handleSetSessionModel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "provider and model are required")
 		return
 	}
+	s.sessions.waitRestart(r.Context(), sid)
 	if s.repoChild(repo, sid) == nil && s.store != nil && !s.sessions.startingNow(sid) && s.store.Locked(sid) {
 		writeReadOnly(w)
 		return
@@ -171,6 +173,7 @@ func (s *server) handleSessionPermissions(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	s.sessions.waitRestart(r.Context(), r.PathValue("sid"))
 	c := s.ensureChild(w, r, repo, r.PathValue("sid"))
 	if c == nil {
 		return

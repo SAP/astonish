@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -30,8 +31,11 @@ const (
 	serviceStopGrace = 3 * time.Second
 	// makeListTimeout bounds `make -pRrq`.
 	makeListTimeout = 10 * time.Second
-	// maxServices bounds the managed processes of one engine.
+	// maxServices bounds the running managed processes of one engine.
 	maxServices = 64
+	// maxFinishedPerRoot bounds the finished services a folder keeps; the
+	// oldest are forgotten first.
+	maxFinishedPerRoot = 32
 )
 
 // Service statuses (Code Cloud CodeServiceStatus).
@@ -47,6 +51,9 @@ var (
 	errUnknownTarget   = errors.New("unknown Makefile target")
 	errUnknownService  = errors.New("unknown service")
 	errTooManyServices = errors.New("too many services are running")
+	// errServiceBusy: another request is starting or stopping the service.
+	errServiceBusy  = errors.New("busy")
+	errShuttingDown = errors.New("the engine is shutting down")
 )
 
 // serviceView mirrors the Code Cloud CodeService.
@@ -71,7 +78,9 @@ type makeTargetView struct {
 	Service     *serviceView `json:"service,omitempty"`
 }
 
-// ringLog keeps the last serviceLogMax bytes written to it.
+// ringLog keeps (at least) the last serviceLogMax bytes written to it. It
+// trims only once the buffer is twice that, so a chatty service does not
+// copy the whole buffer on every write.
 type ringLog struct {
 	mu  sync.Mutex
 	buf []byte
@@ -81,8 +90,8 @@ func (l *ringLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.buf = append(l.buf, p...)
-	if over := len(l.buf) - serviceLogMax; over > 0 {
-		l.buf = append([]byte(nil), l.buf[over:]...)
+	if len(l.buf) > 2*serviceLogMax {
+		l.buf = append([]byte(nil), l.buf[len(l.buf)-serviceLogMax:]...)
 	}
 	return len(p), nil
 }
@@ -106,11 +115,12 @@ func (l *ringLog) tail(n int) string {
 // localService is one managed process of a folder.
 type localService struct {
 	name, target, root string
-	args               []string // program and arguments
-	command            string   // display form
 	log                *ringLog
 
 	// guarded by serviceManager.mu
+	args     []string // program and arguments
+	command  string   // display form
+	busy     bool     // a run/start/stop/restart request owns the service
 	status   string
 	pid      int
 	started  time.Time
@@ -124,12 +134,34 @@ type localService struct {
 type serviceManager struct {
 	mu     sync.Mutex
 	byRoot map[string]map[string]*localService
-	closed bool
-	env    func(context.Context) []string
+	// trusted holds the folders where the user has run a target: only their
+	// Makefile is evaluated by make (`make -p` runs its $(shell …)).
+	trusted map[string]bool
+	closed  bool
+	env     func(context.Context) []string
+
+	cacheMu  sync.Mutex
+	listings map[string]cachedListing
+}
+
+// cachedListing is the last listing of a folder and what it was made from.
+type cachedListing struct {
+	key     listingKey
+	listing makeListing
+}
+
+type listingKey struct {
+	file, make string
+	modTime    time.Time
+	size       int64
+	trusted    bool
 }
 
 func newServiceManager() *serviceManager {
-	return &serviceManager{byRoot: map[string]map[string]*localService{}, env: LoginEnv}
+	return &serviceManager{
+		byRoot: map[string]map[string]*localService{}, trusted: map[string]bool{},
+		listings: map[string]cachedListing{}, env: LoginEnv,
+	}
 }
 
 func (m *serviceManager) view(svc *localService) serviceView {
@@ -170,41 +202,124 @@ func (m *serviceManager) get(root, name string) *localService {
 	return m.byRoot[root][name]
 }
 
+// count returns the number of running services (m.mu held).
 func (m *serviceManager) count() int {
 	n := 0
 	for _, svcs := range m.byRoot {
-		n += len(svcs)
+		for _, svc := range svcs {
+			if svc.status == ServiceRunning {
+				n++
+			}
+		}
 	}
 	return n
 }
 
-// start launches svc's command (svc must not be running).
-func (m *serviceManager) start(ctx context.Context, svc *localService) error {
-	cmd := exec.Command(svc.args[0], svc.args[1:]...) // #nosec G204 -- make with a listed target, no shell
-	cmd.Dir = svc.root
-	cmd.Env = m.env(ctx)
-	cmd.Stdout = svc.log
-	cmd.Stderr = svc.log
-	startInGroup(cmd)
+// acquire returns root's service name, creating it, and marks it busy for
+// the caller (release it with release). A service another request owns is
+// errServiceBusy, so two quick Runs never start two processes.
+func (m *serviceManager) acquire(root, name, target string, args []string, command string) (*localService, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		return errors.New("the engine is shutting down")
+		return nil, errShuttingDown
+	}
+	svc := m.byRoot[root][name]
+	if svc == nil {
+		m.pruneLocked(root)
+		svc = &localService{name: name, target: target, root: root, log: &ringLog{}, status: ServiceStopped}
+		if m.byRoot[root] == nil {
+			m.byRoot[root] = map[string]*localService{}
+		}
+		m.byRoot[root][name] = svc
+	}
+	if svc.busy {
+		return nil, errServiceBusy
+	}
+	svc.busy = true
+	svc.args, svc.command = args, command
+	return svc, nil
+}
+
+// acquireExisting marks a known service busy for the caller.
+func (m *serviceManager) acquireExisting(root, name string) (*localService, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	svc := m.byRoot[root][name]
+	if svc == nil {
+		return nil, errUnknownService
+	}
+	if svc.busy {
+		return nil, errServiceBusy
+	}
+	svc.busy = true
+	return svc, nil
+}
+
+func (m *serviceManager) release(svc *localService) {
+	m.mu.Lock()
+	svc.busy = false
+	m.mu.Unlock()
+}
+
+// forgetIfUnstarted drops a service that never ran (its first start failed).
+func (m *serviceManager) forgetIfUnstarted(svc *localService) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if svc.started.IsZero() && m.byRoot[svc.root][svc.name] == svc {
+		delete(m.byRoot[svc.root], svc.name)
+	}
+}
+
+// pruneLocked forgets the oldest finished services of root beyond
+// maxFinishedPerRoot (m.mu held).
+func (m *serviceManager) pruneLocked(root string) {
+	var idle []*localService
+	for _, svc := range m.byRoot[root] {
+		if svc.status != ServiceRunning && !svc.busy {
+			idle = append(idle, svc)
+		}
+	}
+	if len(idle) <= maxFinishedPerRoot {
+		return
+	}
+	sort.Slice(idle, func(i, j int) bool { return idle[i].finished.Before(idle[j].finished) })
+	for _, svc := range idle[:len(idle)-maxFinishedPerRoot] {
+		delete(m.byRoot[root], svc.name)
+	}
+}
+
+// start launches svc's command (svc must not be running).
+func (m *serviceManager) start(ctx context.Context, svc *localService) error {
+	env := m.env(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return errShuttingDown
 	}
 	if svc.status == ServiceRunning {
 		return nil
 	}
-	if m.byRoot[svc.root][svc.name] != svc && m.count() >= maxServices {
+	if m.count() >= maxServices {
 		return errTooManyServices
 	}
+	args := append([]string(nil), svc.args...)
+	if len(args) == 0 {
+		return errUnknownService
+	}
+	cmd := exec.Command(args[0], args[1:]...) // #nosec G204 -- make with a listed target, no shell
+	cmd.Dir = svc.root
+	cmd.Env = env
+	cmd.Stdout = svc.log
+	cmd.Stderr = svc.log
+	// A grandchild that keeps the output pipe open must not keep Wait (and
+	// so Stop) waiting after make exited.
+	cmd.WaitDelay = subprocessWaitDelay
+	startInGroup(cmd)
 	_, _ = svc.log.Write([]byte("$ " + svc.command + "\n"))
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	if m.byRoot[svc.root] == nil {
-		m.byRoot[svc.root] = map[string]*localService{}
-	}
-	m.byRoot[svc.root][svc.name] = svc
 	svc.status, svc.pid, svc.started, svc.finished, svc.exitCode, svc.stopping = ServiceRunning, cmd.Process.Pid, time.Now(), time.Time{}, nil, false
 	done := make(chan struct{})
 	svc.done = done
@@ -212,6 +327,13 @@ func (m *serviceManager) start(ctx context.Context, svc *localService) error {
 		err := cmd.Wait()
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		defer close(done)
+		if svc.done != done {
+			return // a bounded stop gave up on this run and a new one started
+		}
+		if svc.status != ServiceRunning {
+			return // a bounded stop already marked it stopped
+		}
 		svc.finished = time.Now()
 		if svc.stopping {
 			svc.status = ServiceStopped
@@ -226,7 +348,6 @@ func (m *serviceManager) start(ctx context.Context, svc *localService) error {
 			}
 			svc.exitCode = &code
 		}
-		close(done)
 	}()
 	return nil
 }
@@ -246,9 +367,51 @@ func (m *serviceManager) stop(svc *localService) {
 	case <-done:
 	case <-time.After(serviceStopGrace):
 		signalGroup(pid, true)
-		<-done
+		select {
+		case <-done:
+		case <-time.After(serviceStopGrace):
+			// Never hang Stop or engine shutdown on a process that ignores
+			// SIGKILL (or a Wait stuck on its pipes).
+			log.Printf("desktop-engine: service %s (pid %d) did not exit after SIGKILL; marking it stopped", svc.name, pid)
+			m.mu.Lock()
+			if svc.done == done && svc.status == ServiceRunning {
+				svc.status, svc.finished = ServiceStopped, time.Now()
+			}
+			m.mu.Unlock()
+		}
 	}
 	_, _ = svc.log.Write([]byte("[stopped]\n"))
+}
+
+// stopRoot stops every service of root (in parallel) and forgets the
+// folder: its session is gone.
+func (m *serviceManager) stopRoot(root string) {
+	m.mu.Lock()
+	var all []*localService
+	for _, svc := range m.byRoot[root] {
+		all = append(all, svc)
+	}
+	m.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, svc := range all {
+		wg.Add(1)
+		go func(svc *localService) { defer wg.Done(); m.stop(svc) }(svc)
+	}
+	wg.Wait()
+	m.mu.Lock()
+	for name, svc := range m.byRoot[root] {
+		if svc.status != ServiceRunning && !svc.busy {
+			delete(m.byRoot[root], name)
+		}
+	}
+	if len(m.byRoot[root]) == 0 {
+		delete(m.byRoot, root)
+		delete(m.trusted, root)
+	}
+	m.mu.Unlock()
+	m.cacheMu.Lock()
+	delete(m.listings, root)
+	m.cacheMu.Unlock()
 }
 
 // stopAll stops every service; the manager accepts no new ones.
@@ -277,7 +440,10 @@ type makeListing struct {
 }
 
 // listMakeTargets reads root's Makefile; file is "" when there is none and
-// make is "" when no make binary is on the login PATH.
+// make is "" when no make binary is on the login PATH. Until the user has
+// run a target in root, the Makefile is only parsed as text: `make -p`
+// would evaluate the repository's $(shell …) on every refresh of the tab.
+// Listings are cached by the file's modification time and size.
 func (m *serviceManager) listMakeTargets(ctx context.Context, root string) (makeListing, error) {
 	var l makeListing
 	// Match the real entry names: macOS folders are case-insensitive, so a
@@ -300,7 +466,7 @@ func (m *serviceManager) listMakeTargets(ctx context.Context, root string) (make
 	if l.file == "" {
 		return l, nil
 	}
-	text, err := readCapped(filepath.Join(root, l.file), 256<<10)
+	st, err := os.Stat(filepath.Join(root, l.file))
 	if err != nil {
 		return l, err
 	}
@@ -308,10 +474,33 @@ func (m *serviceManager) listMakeTargets(ctx context.Context, root string) (make
 	if p, ok := lookPathIn(env, "make"); ok {
 		l.make = p
 	}
-	if l.make == "" {
-		l.targets = maketargets.ParseText(text)
-		return l, nil
+	m.mu.Lock()
+	trusted := m.trusted[root]
+	m.mu.Unlock()
+	key := listingKey{file: l.file, make: l.make, modTime: st.ModTime(), size: st.Size(), trusted: trusted}
+	m.cacheMu.Lock()
+	c, ok := m.listings[root]
+	m.cacheMu.Unlock()
+	if ok && c.key == key {
+		return c.listing, nil
 	}
+	text, err := readCapped(filepath.Join(root, l.file), 256<<10)
+	if err != nil {
+		return l, err
+	}
+	if l.make == "" || !trusted {
+		l.targets = maketargets.ParseText(text)
+	} else {
+		l.targets = m.parseWithMake(ctx, root, env, l, text)
+	}
+	m.cacheMu.Lock()
+	m.listings[root] = cachedListing{key: key, listing: l}
+	m.cacheMu.Unlock()
+	return l, nil
+}
+
+// parseWithMake lists the targets from make's database (trusted folders).
+func (m *serviceManager) parseWithMake(ctx context.Context, root string, env []string, l makeListing, text string) []maketargets.Target {
 	cctx, cancel := context.WithTimeout(ctx, makeListTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, l.make, "-pRrq", "-f", l.file, ":") // #nosec G204 -- fixed program and file name
@@ -322,12 +511,12 @@ func (m *serviceManager) listMakeTargets(ctx context.Context, root string) (make
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	_ = cmd.Run() // -q exits 1 when targets are out of date
-	l.targets = maketargets.ParseDatabase(out.String(), text)
-	if len(l.targets) == 0 {
+	targets := maketargets.ParseDatabase(out.String(), text)
+	if len(targets) == 0 {
 		// An unreadable database (old or BSD make): fall back to the text.
-		l.targets = maketargets.ParseText(text)
+		targets = maketargets.ParseText(text)
 	}
-	return l, nil
+	return targets
 }
 
 func readCapped(path string, limit int64) (string, error) {
@@ -380,21 +569,26 @@ func (m *serviceManager) runTarget(ctx context.Context, root, target string) (se
 		return serviceView{}, errUnknownTarget
 	}
 	name := maketargets.ServiceName(target)
-	args := []string{l.make}
+	var opts []string
 	if l.file != "Makefile" {
-		args = append(args, "-f", l.file)
+		opts = append(opts, "-f", l.file)
 	}
-	args = append(args, target)
-	svc := m.get(root, name)
-	if svc != nil {
-		m.stop(svc)
-		svc.args, svc.command = args, "make "+strings.Join(args[1:], " ")
-	} else {
-		svc = &localService{name: name, target: target, root: root, args: args, command: "make " + strings.Join(args[1:], " "), log: &ringLog{}}
-	}
-	if err := m.start(ctx, svc); err != nil {
+	// "--" so a target can never be read as a make option.
+	args := append(append([]string{l.make}, opts...), "--", target)
+	command := "make " + strings.Join(append(opts, target), " ")
+	svc, err := m.acquire(root, name, target, args, command)
+	if err != nil {
 		return serviceView{}, err
 	}
+	defer m.release(svc)
+	m.stop(svc)
+	if err := m.start(ctx, svc); err != nil {
+		m.forgetIfUnstarted(svc)
+		return serviceView{}, err
+	}
+	m.mu.Lock()
+	m.trusted[root] = true
+	m.mu.Unlock()
 	return m.snapshot(svc), nil
 }
 
@@ -406,10 +600,16 @@ func (m *serviceManager) snapshot(svc *localService) serviceView {
 
 // control starts, stops or restarts a known service.
 func (m *serviceManager) control(ctx context.Context, root, name, action string) (serviceView, error) {
-	svc := m.get(root, name)
-	if svc == nil {
+	switch action {
+	case "stop", "start", "restart":
+	default:
 		return serviceView{}, errUnknownService
 	}
+	svc, err := m.acquireExisting(root, name)
+	if err != nil {
+		return serviceView{}, err
+	}
+	defer m.release(svc)
 	switch action {
 	case "stop":
 		m.stop(svc)
@@ -525,7 +725,7 @@ func (s *server) handleRunMakeTarget(w http.ResponseWriter, r *http.Request, roo
 	}
 	svc, err := s.services.runTarget(r.Context(), root, target)
 	switch {
-	case errors.Is(err, errNoMakefile), errors.Is(err, errNoMake), errors.Is(err, errTooManyServices):
+	case errors.Is(err, errNoMakefile), errors.Is(err, errNoMake), errors.Is(err, errTooManyServices), errors.Is(err, errServiceBusy):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, errUnknownTarget):
 		writeError(w, http.StatusNotFound, err.Error())
@@ -547,7 +747,7 @@ func (s *server) handleControlService(w http.ResponseWriter, r *http.Request, ro
 	switch {
 	case errors.Is(err, errUnknownService):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, errTooManyServices):
+	case errors.Is(err, errTooManyServices), errors.Is(err, errServiceBusy):
 		writeError(w, http.StatusConflict, err.Error())
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, err.Error())

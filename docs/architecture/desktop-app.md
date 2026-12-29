@@ -94,14 +94,22 @@ The UI's single source of truth for this contract is
   (constant-time compare). The WebSocket spike also accepts `?token=`.
 - **Origin allowlist.** If an `Origin` header is present it must be
   `tauri://localhost`, `http://tauri.localhost` or `https://tauri.localhost`;
-  CORS responses echo only allowed origins and never allow credentials.
+  CORS responses echo only allowed origins and never allow credentials. The
+  preflight's `Access-Control-Allow-Methods` comes from `corsMethods`
+  (`GET, POST, PUT, PATCH, DELETE`, in `auth.go`): every method a route uses
+  must be listed, or the webview's request is blocked before it reaches the
+  engine (`settings.sh cors` checks a `PUT` with `Origin: tauri://localhost`).
   `--dev-origin=http://localhost:1420` is added **only by debug builds**
   (`cfg!(debug_assertions)` in Rust).
 - **CSP** (`tauri.conf.json`): `default-src 'self'`; `connect-src` allows only
   `ipc:`, `http://ipc.localhost`, `http://127.0.0.1:*` and `ws://127.0.0.1:*`;
   no remote scripts.
 - **Capabilities** (`capabilities/default.json`): window `main`, bundled
-  origin only, `core:default` + `dialog:allow-open`. JavaScript cannot spawn
+  origin only, `core:default`, `core:window:allow-start-dragging` (the title
+  bar), `dialog:allow-open`, `dialog:allow-ask` and `notification:default`.
+  The updater, process-restart and window-state plugins are used from Rust
+  only, so the webview gets none of their permissions; it calls the app's
+  `check_for_update` / `install_update` commands. JavaScript cannot spawn
   processes; the sidecar is started from Rust.
 - Remote content (later phases) must never reach this engine (D6).
 - `connect-src http://127.0.0.1:*` is broad on purpose in Phase 0 (the engine
@@ -534,8 +542,13 @@ through `open` with `target: browser`, which only accepts `http(s)` URLs on
 The Services tab lists the session folder's Makefile targets and runs them on
 this computer, like Code Cloud's Services tab (same `ServicesPane`, a local
 `ServicesDataSource`). Targets are parsed by `pkg/maketargets`, shared with
-`pkg/api/code_make.go`: `make -pRrq -f <file> :` plus `## description` lines,
-or the file text when `make` is not on the login `PATH` (then nothing runs).
+`pkg/api/code_make.go`. `make -p` evaluates the Makefile (`$(shell …)`,
+`include` rebuilds), so a folder is listed from its file text only until the
+user has run a target there (it is then trusted for this engine run); trusted
+folders use `make -pRrq -f <file> :` plus `## description` lines. A listing is
+cached per folder by file name, `make` path, modification time, size and
+trust. Without `make` on the login `PATH` the text listing is shown and
+nothing runs.
 The Makefile is found by exact entry name (`GNUmakefile`, `makefile`,
 `Makefile`), because macOS folders are case-insensitive. Only a listed target
 can be run, as `make [-f file] <target>` with an argument vector (no shell),
@@ -544,9 +557,17 @@ service name `mk-<slug>`. A target that exits is a task (exit code, duration,
 log); one that keeps running is a service whose port comes from
 `lsof -g <pgid> -iTCP -sTCP:LISTEN`. Output (stdout and stderr) is kept in
 memory, the last 512 KiB per service. Stop sends SIGTERM to the process group
-and SIGKILL after 3 s, so `make` and the server it started both end. At most
-64 services run; all are stopped when the engine exits. Pinning targets is a
-Code Cloud project feature and is not shown.
+and SIGKILL after 3 s, so `make` and the server it started both end; the wait
+after SIGKILL is bounded too (and `WaitDelay` is set), so a child that left the
+group but kept the output pipe open cannot hang Stop or engine shutdown. A Run
+or control request claims the service under the manager lock: a second one
+while it is in progress gets 409 `busy`, so a double click starts one process.
+At most 64 services run (only running ones count; finished entries beyond 32
+per folder are forgotten, oldest first). All are stopped when the engine
+exits, and deleting a workspace session stops the services of its checkout
+(current-branch folders are shared by other sessions, so theirs keep running).
+On Windows only `make` itself is killed. Pinning targets is a Code Cloud
+project feature and is not shown.
 
 ### Open
 
@@ -673,8 +694,22 @@ folder as the session children.
 - Secrets are **write-only** from the UI. No engine response carries a secret
   value; providers report `secretsSet: {field: bool}`, MCP servers report only
   `envKeys`. There is no reveal route.
-- Editing with an empty secret keeps the current value (from `config.yaml`, or
-  from the store when `astonish setup` put it there).
+- Editing with an empty secret keeps the current value where it is: a
+  plaintext value stays in `config.yaml`; a value that lives only in the store
+  (put there by `astonish setup` or the store migration) is passed to
+  `AddProvider` for its required-field check, then removed from `config.yaml`
+  again and kept in the store. Hidden fields (secret-looking keys, and SAP AI
+  Core's `client_id`/`client_secret`/`auth_url` in the store) are kept.
+- A draft connection test reuses a saved provider's secrets only when the draft
+  has the same type and the same `base_url` (normalized; empty means the type's
+  default), so a key is never sent to another host.
+- Test and model-list errors drop the URL of a failed request and mask every
+  secret value of the provider; Gemini sends its key in the `x-goog-api-key`
+  header, not the query string.
+- `config.yaml` and `mcp_config.json` are written atomically (temp file, fsync,
+  rename, `config.WriteFileAtomic`) with mode 0600, so other processes never
+  read a half-written file. Locking across processes (TUI, daemon, desktop) is
+  a known follow-up.
 - MCP environment values stay in `mcp_config.json` (unchanged format). The UI
   shows them as "Stored"; an edit sends `{key, keep: true}` to retain a value.
 - The credential store format and master-key source are unchanged.
@@ -687,12 +722,14 @@ GitHub Copilot and xAI use the OAuth device-code flow, driven by the engine:
    (409 if a provider exists), calls `StartDeviceAuth` and requires an `https`
    verification URL. The browser is opened once (by the launcher helper, else
    by the engine); the response is
-   `{flowId, userCode, verificationUrl, expiresIn, opened}`.
+   `{flowId, userCode, verificationUrl, expiresIn, opened}`. While a flow is
+   pending its name is reserved: `POST providers` with that name gets 409.
 2. A goroutine, bounded by `expiresIn`, waits for approval and saves the
    provider (`copilot_oauth` / `xai_oauth`) with the tokens through
    `AddProvider`.
 3. The UI polls `GET /local/v1/provider-auth/{id}`: `pending`, `done`,
-   `failed` (message), `expired` or `cancelled`. `DELETE` cancels. Finished
+   `failed` (message), `expired` or `cancelled`. `DELETE` cancels; a cancel
+   that arrives while the provider is being saved still ends `done`. Finished
    flows are swept after 15 minutes.
 
 The sign-in prefix is `provider-auth` rather than `providers/auth/{id}`, which
@@ -704,7 +741,10 @@ Every successful settings write bumps a config generation (`bumpConfig`).
 Before a turn is proxied, a child spawned at an older generation that is idle,
 has no pending approval and no open stream is stopped and resumed (log line
 `restarting session <id> for new settings`); the session id is unchanged. A
-running turn or a waiting approval is never interrupted. The terminal theme and
+running turn or a waiting approval is never interrupted. A per-session restart
+lock (`beginRestart` / `waitRestart`) makes concurrent turns, streams, model,
+permission and delete requests for that session wait for the restart, so
+exactly one restart happens and every request reaches the new child. The terminal theme and
 an index build do not bump the generation.
 
 ### Model and permissions per session
@@ -768,16 +808,28 @@ gains `logDir`.
   `app.sh`.
 - The Tauri updater is active only in builds made with `TAURI_UPDATER_PUBKEY`
   (compile-time `ASTONISH_UPDATER_CONFIGURED`); other builds answer "Updates
-  are not configured in this build" without network access. The feed is
-  `latest-desktop.json` on the latest GitHub release, produced by
-  `.github/workflows/desktop-release.yml` on `desktop-v*` tags (draft release).
+  are not configured in this build" without network access.
+- The update feed is a fixed URL that does not depend on the repository's
+  "latest" release (which `install.sh`, the CLI update check and the router
+  weights download use): `releases/download/desktop-latest/latest-desktop.json`.
+  `.github/workflows/desktop-release.yml` (on `desktop-v*` tags, or a manual
+  run from `main` / a `desktop-v*` tag whose version matches `tauri.conf.json`)
+  builds in a read-only job that runs in the protected `desktop-release`
+  environment (signing secrets only on the build step, `persist-credentials:
+  false`, `npm ci`), and a separate `contents: write` job creates the draft
+  as `--prerelease --latest=false`. Publishing it runs
+  `.github/workflows/desktop-feed.yml`, which copies its `latest-desktop.json`
+  to the `desktop-latest` release (`--clobber`), so drafts never reach
+  installed apps and a desktop release is never "latest".
 - The app menu has About, Settings… (⌘,), Check for Updates…, Show Logs and
   Quit; Settings and updates reach the UI as `app://open-settings` and
   `app://check-updates`. The app is single-instance and restores its window
   size and position.
-- Apple Developer ID signing and notarization are not part of this phase: the
-  first launch of a downloaded build needs Control-click → Open (or removing
-  the quarantine attribute).
+- Apple Developer ID signing and notarization are not part of this phase: on
+  macOS 15+ the first launch of a downloaded build needs System Settings →
+  Privacy & Security → Open Anyway (or removing the quarantine attribute).
+  Ad-hoc signatures change with every build, so macOS may ask for privacy
+  permissions again after an update.
 
 ### What later phases add
 

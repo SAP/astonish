@@ -185,6 +185,8 @@ type fakeStore struct {
 	renamed   map[string]string
 	deleted   []string
 	deleteErr error
+	// roots maps a session id to its workspace folder (default: the repo).
+	roots map[string]string
 }
 
 func (f *fakeStore) known(id string) bool {
@@ -214,6 +216,9 @@ func (f *fakeStore) Root(_ context.Context, dir, id string) (string, error) {
 	defer f.mu.Unlock()
 	if !f.known(id) {
 		return "", ErrSessionNotFound
+	}
+	if r, ok := f.roots[id]; ok {
+		return r, nil
 	}
 	return dir, nil
 }
@@ -1116,5 +1121,103 @@ func TestEngineSessionModelAndPermissions(t *testing.T) {
 	}
 	if code, out := call("POST", path+"/permissions", `{"scope":"all_folders","allow":true}`); code != 200 || !strings.Contains(out, `"allFolders":true`) {
 		t.Fatalf("grant = %d %s", code, out)
+	}
+}
+
+// Deleting a workspace session stops the services running in its folder;
+// a current-branch session's services (the shared repository folder) stay.
+func TestEngineDeleteWorkspaceSessionStopsServices(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make not installed")
+	}
+	repoDir, wsDir := t.TempDir(), t.TempDir()
+	mk := []byte("run:\n\tsleep 30; echo done\n")
+	for _, d := range []string{repoDir, wsDir} {
+		if err := os.WriteFile(filepath.Join(d, "Makefile"), mk, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := &fakeStore{
+		list:  []SessionSummary{{ID: "ws1", MessageCount: 1}, {ID: "cur", MessageCount: 1}},
+		roots: map[string]string{"ws1": wsDir},
+	}
+	e := startSessionEngine(t, sessionEngineOpts{store: store, repoDir: repoDir})
+	run := func(sid string) int {
+		t.Helper()
+		var body struct{ Service serviceView }
+		resp := e.do(t, http.MethodPost, e.sessionsPath()+"/"+sid+"/make/targets/run/run", nil, auth())
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("run in %s = %d", sid, resp.StatusCode)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body.Service.PID == 0 {
+			t.Fatalf("run body %+v %v", body, err)
+		}
+		return body.Service.PID
+	}
+	wsPID, curPID := run("ws1"), run("cur")
+	defer func() { _ = syscall.Kill(-curPID, syscall.SIGKILL) }()
+	if code, body := e.remove(t, "ws1"); code != http.StatusNoContent {
+		t.Fatalf("delete ws1 = %d %s", code, body)
+	}
+	if err := syscall.Kill(wsPID, 0); err == nil {
+		t.Fatalf("service of the deleted workspace session still running (pid %d)", wsPID)
+	}
+	if code, body := e.remove(t, "cur"); code != http.StatusNoContent {
+		t.Fatalf("delete cur = %d %s", code, body)
+	}
+	if err := syscall.Kill(curPID, 0); err != nil {
+		t.Fatalf("service of the shared repository folder was stopped: %v", err)
+	}
+}
+
+// Two turns racing on an idle child with stale settings restart it once,
+// and both are answered by a child (never lost to the restart).
+func TestRefreshStaleChildSerializesConcurrentTurns(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}, settings: newFakeSettings(), delay: 300 * time.Millisecond})
+	id := e.create(t)
+	if evs := sseEvents(e.turn(t, id, "one").Body, nil); !endsWithDone(evs) {
+		t.Fatalf("first turn = %v", evs)
+	}
+	resp := e.do(t, http.MethodPost, pathProviders, strings.NewReader(`{"name":"pnew","type":"openai_compat","fields":{}}`), auth())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("settings write = %d", resp.StatusCode)
+	}
+	var wg sync.WaitGroup
+	type result struct {
+		code int
+		evs  []string
+	}
+	results := make(chan result, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := e.turn(t, id, "hello")
+			defer r.Body.Close()
+			res := result{code: r.StatusCode}
+			if r.StatusCode == http.StatusOK {
+				res.evs = sseEvents(r.Body, nil)
+			}
+			results <- res
+		}()
+	}
+	wg.Wait()
+	close(results)
+	ok := 0
+	for r := range results {
+		switch {
+		case r.code == http.StatusOK && endsWithDone(r.evs):
+			ok++
+		case r.code == http.StatusConflict:
+			// served by the new child while the other turn was running
+		default:
+			t.Fatalf("turn during restart = %d %v", r.code, r.evs)
+		}
+	}
+	if ok == 0 {
+		t.Fatal("no turn completed")
+	}
+	if n := len(e.pids()); n != 2 {
+		t.Fatalf("children = %d, want 2 (one restart)", n)
 	}
 }

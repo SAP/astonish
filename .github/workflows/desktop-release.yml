@@ -2,11 +2,25 @@ name: Desktop Release
 
 # Builds the universal (arm64 + x86_64) ad-hoc signed Astonish.dmg, the
 # updater tarball + signature and latest-desktop.json, and creates a DRAFT
-# GitHub release. The updater feed URL in tauri.conf.json points at
-# releases/latest/download/latest-desktop.json, so publishing the draft (as
-# the latest release) makes the update visible to installed apps.
+# GitHub prerelease named desktop-v<version>.
 #
-# Secrets: TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+# Update feed: installed apps read
+#   https://github.com/SAP/astonish/releases/download/desktop-latest/latest-desktop.json
+# (tauri.conf.json). desktop-latest is a fixed prerelease that only holds that
+# file; when a desktop-v* release is published, desktop-feed.yml copies its
+# latest-desktop.json there. Desktop releases are therefore created with
+# --prerelease --latest=false and must never be marked "latest": the
+# repository's latest release is the CLI release that install.sh, the CLI
+# update check and the router-weights download rely on.
+#
+# Security: the build job is read-only and runs in the `desktop-release`
+# environment, which must be protected (required reviewers, deployment
+# restricted to main and desktop-v* tags) because it holds the signing key.
+# Only the "Build universal dmg" step receives the signing secrets. The
+# separate publish job has contents: write and never sees them.
+#
+# Secrets (environment desktop-release): TAURI_SIGNING_PRIVATE_KEY,
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
 # Variable: TAURI_UPDATER_PUBKEY (without it the app is built with updates
 # disabled and no updater artifacts are produced).
 on:
@@ -15,17 +29,32 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    name: Build and draft the desktop release (macOS)
+  build:
+    name: Build the desktop release (macOS)
     runs-on: macos-latest
+    environment: desktop-release
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.assets.outputs.tag }}
+      version: ${{ steps.assets.outputs.version }}
     steps:
+      - name: Dispatch guard (main or a desktop-v* tag only)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/tags/desktop-v*) ;;
+            *) echo "::error::Desktop releases can only be dispatched from main or a desktop-v* tag (got $GITHUB_REF)"; exit 1 ;;
+          esac
+
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -50,6 +79,17 @@ jobs:
       - name: Check desktop versions match web/package.json
         run: bash desktop/scripts/check-version.sh
 
+      - name: Tag matches the app version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+          if [[ "$REF_NAME" == desktop-v* && "$REF_NAME" != "desktop-v$version" ]]; then
+            echo "::error::Tag $REF_NAME does not match tauri.conf.json version $version (expected desktop-v$version)"
+            exit 1
+          fi
+
       - name: Build universal dmg
         env:
           DESKTOP_UNIVERSAL: '1'
@@ -63,10 +103,12 @@ jobs:
 
       - name: Collect assets and latest-desktop.json
         id: assets
+        env:
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
-          tag="${GITHUB_REF_NAME}"
+          tag="$REF_NAME"
           [[ "$tag" == desktop-v* ]] || tag="desktop-v$version"
           bundle=desktop/src-tauri/target/universal-apple-darwin/release/bundle
           mkdir -p dist-desktop
@@ -93,12 +135,55 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Upload release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-release
+          path: dist-desktop
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Create the draft desktop prerelease
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v7
+        with:
+          name: desktop-release
+          path: dist-desktop
+
+      - name: Write release notes
+        run: |
+          cat > notes.md <<'EOF'
+          Ad-hoc signed macOS beta (universal: Apple silicon and Intel). It is not
+          signed with an Apple Developer ID or notarized.
+
+          First launch on macOS 15 and later: open Astonish.app once (macOS blocks
+          it), then go to System Settings → Privacy & Security and click
+          **Open Anyway**. Alternatively remove the quarantine flag:
+
+              xattr -dr com.apple.quarantine /Applications/Astonish.app
+
+          Ad-hoc signatures change with every build, so macOS may ask again for
+          permissions (folders, notifications) after an update.
+          EOF
+
       - name: Create draft release
         env:
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "${{ steps.assets.outputs.tag }}" dist-desktop/* \
+          set -euo pipefail
+          gh release create "$TAG" dist-desktop/* \
             --draft \
-            --target "${GITHUB_SHA}" \
-            --title "Astonish Desktop ${{ steps.assets.outputs.version }} (beta)" \
-            --notes "Ad-hoc signed macOS beta (universal). First launch: Control-click Astonish.app → Open, or run: xattr -dr com.apple.quarantine /Applications/Astonish.app"
+            --prerelease \
+            --latest=false \
+            --target "$GITHUB_SHA" \
+            --title "Astonish Desktop $VERSION (beta)" \
+            --notes-file notes.md

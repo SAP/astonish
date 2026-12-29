@@ -6,16 +6,16 @@
 # config base and a local fake OpenAI-compatible model server. Never touches
 # the user's config.
 #
-#   bash tests/desktopsmoke/settings.sh [providers|setup|auth|turn|extensions|all]
+#   bash tests/desktopsmoke/settings.sh [providers|setup|auth|turn|extensions|cors|all]
 set -euo pipefail
 
 # Modes `all` runs (later phases add theirs).
-IMPLEMENTED=(setup providers auth turn extensions)
+IMPLEMENTED=(setup providers auth turn extensions cors)
 
 MODE="${1:-all}"
 case "$MODE" in
-  providers|setup|auth|turn|extensions|all) ;;
-  *) echo "usage: $0 [providers|setup|auth|turn|extensions|all]"; exit 2 ;;
+  providers|setup|auth|turn|extensions|cors|all) ;;
+  *) echo "usage: $0 [providers|setup|auth|turn|extensions|cors|all]"; exit 2 ;;
 esac
 
 for cmd in go jq curl git; do
@@ -129,6 +129,17 @@ mode_providers() {
   out="$(api POST /providers/test '{"name":"fake"}')"
   [[ "$(jq -r .ok <<<"$out")" == "true" ]] || fail "test after blank edit: $out"
   pass "edit with an empty key keeps the stored key"
+
+  local mode
+  if [[ "$(uname)" == Darwin ]]; then mode="$(stat -f %Lp "$CFG/config.yaml")"; else mode="$(stat -c %a "$CFG/config.yaml")"; fi
+  [[ "$mode" == 600 ]] || fail "config.yaml mode $mode, want 600"
+  pass "config.yaml is owner-only (600)"
+
+  # A draft for the same type but another base_url never gets the saved key.
+  out="$(api POST /providers/test '{"name":"fake","type":"openai_compat","fields":{"base_url":"http://127.0.0.1:1"}}')"; expect_code 200 "draft other host"
+  [[ "$(jq -r .ok <<<"$out")" == "false" ]] || fail "draft other host: $out"
+  no_key "$TMP/body" "draft test for another host"
+  pass "draft test against another base_url fails without the stored key"
 
   api DELETE /providers/fake >/dev/null; expect_code 204 "delete"
   out="$(api GET /config/summary)"
@@ -273,8 +284,30 @@ mode_auth() {
   pass "device-code flows: done, failed, expired, cancelled, bad input"
 }
 
+# The webview calls the engine cross-origin (tauri://localhost), so every
+# method it sends must pass the CORS preflight; curl without an Origin would
+# not notice a missing method.
+mode_cors() {
+  echo "==> cors"
+  local origin='tauri://localhost' hdr
+  hdr="$(curl -s -D - -o /dev/null -X OPTIONS -H "Origin: $origin" -H 'Access-Control-Request-Method: PUT' "$BASE/config/default" | tr -d '\r')"
+  head -n1 <<<"$hdr" | grep -q ' 204' || fail "PUT preflight status: $hdr"
+  grep -i '^access-control-allow-methods:' <<<"$hdr" | grep -q 'PUT' || fail "PUT not allowed by the preflight: $hdr"
+  pass "preflight for PUT from $origin: 204, PUT allowed"
+  api POST /providers "{\"name\":\"corsfake\",\"type\":\"openai_compat\",\"fields\":{\"base_url\":\"$MODEL_URL\",\"api_key\":\"$KEY\"}}" >/dev/null
+  expect_code 201 "create provider"
+  hdr="$(curl -s -D - -o "$TMP/body" -X PUT "${AUTH[@]}" -H "Origin: $origin" -H 'Content-Type: application/json' \
+    -d '{"provider":"corsfake","model":"fake-a"}' "$BASE/config/default" | tr -d '\r')"
+  head -n1 <<<"$hdr" | grep -q ' 200' || fail "PUT /config/default with Origin: $hdr $(cat "$TMP/body")"
+  grep -qi "^access-control-allow-origin: $origin\$" <<<"$hdr" || fail "no Allow-Origin on the PUT: $hdr"
+  [[ "$(jq -r .defaultModel "$TMP/body")" == "fake-a" ]] || fail "default not set: $(cat "$TMP/body")"
+  pass "PUT /config/default with Origin $origin: 200, default fake-a"
+  api DELETE /providers/corsfake >/dev/null; expect_code 204 "delete provider"
+}
+
 run_mode() {
   case "$1" in
+    cors) mode_cors ;;
     auth) mode_auth ;;
     extensions) mode_extensions ;;
     setup) mode_setup ;;

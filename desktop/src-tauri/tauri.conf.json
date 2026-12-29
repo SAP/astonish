@@ -48,7 +48,7 @@
   },
   "plugins": {
     "updater": {
-      "endpoints": ["https://github.com/SAP/astonish/releases/latest/download/latest-desktop.json"],
+      "endpoints": ["https://github.com/SAP/astonish/releases/download/desktop-latest/latest-desktop.json"],
       "pubkey": ""
     }
   }

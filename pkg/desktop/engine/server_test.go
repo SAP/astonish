@@ -152,15 +152,36 @@ func TestEngineAuthGuards(t *testing.T) {
 	}
 }
 
-func TestEngineDevOriginAndPreflight(t *testing.T) {
-	e := startEngine(t, "http://localhost:1420")
-	resp := e.do(t, http.MethodGet, pathHealth, nil, auth("Origin", "http://localhost:1420"))
+func TestEnginePreflightAllowsEveryRouteMethod(t *testing.T) {
+	const origin = "http://localhost:1420"
+	e := startEngine(t, origin)
+	resp := e.do(t, http.MethodGet, pathHealth, nil, auth("Origin", origin))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("dev origin status = %d", resp.StatusCode)
 	}
-	pre := e.do(t, http.MethodOptions, pathRepositories, nil, map[string]string{"Origin": "http://localhost:1420", "Access-Control-Request-Method": "POST"})
-	if pre.StatusCode != http.StatusNoContent || !strings.Contains(pre.Header.Get("Access-Control-Allow-Headers"), "Authorization") {
-		t.Fatalf("preflight = %d %v", pre.StatusCode, pre.Header)
+	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		t.Run(m, func(t *testing.T) {
+			pre := e.do(t, http.MethodOptions, pathConfigSummary, nil, map[string]string{"Origin": origin, "Access-Control-Request-Method": m})
+			h := pre.Header
+			if pre.StatusCode != http.StatusNoContent ||
+				!strings.Contains(h.Get("Access-Control-Allow-Methods"), m) ||
+				!strings.Contains(h.Get("Access-Control-Allow-Headers"), "Authorization") ||
+				h.Get("Access-Control-Allow-Origin") != origin {
+				t.Fatalf("preflight %s = %d %v", m, pre.StatusCode, h)
+			}
+		})
+	}
+}
+
+func TestEngineMethodsCoveredByCORS(t *testing.T) {
+	allowed := map[string]bool{}
+	for _, m := range strings.Split(corsMethods, ",") {
+		allowed[strings.TrimSpace(m)] = true
+	}
+	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if !allowed[m] {
+			t.Errorf("corsMethods %q lacks %s, which routes use", corsMethods, m)
+		}
 	}
 }
 

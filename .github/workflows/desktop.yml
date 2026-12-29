@@ -17,6 +17,8 @@ on:
       - 'web/vite.config.desktop.js'
       - 'web/package.json'
       - '.github/workflows/desktop.yml'
+      - '.github/workflows/desktop-release.yml'
+      - '.github/workflows/desktop-feed.yml'
   pull_request:
     branches: [main]
     paths:
@@ -31,6 +33,8 @@ on:
       - 'web/vite.config.desktop.js'
       - 'web/package.json'
       - '.github/workflows/desktop.yml'
+      - '.github/workflows/desktop-release.yml'
+      - '.github/workflows/desktop-feed.yml'
 
 permissions:
   contents: read
@@ -100,6 +104,19 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+
+      - name: Release config guard
+        # Desktop updates must come from the fixed desktop-latest feed, desktop
+        # releases must never become the repository's latest release, and the
+        # webview must not get the updater/process/window-state plugin
+        # permissions (they are used from Rust only).
+        run: |
+          grep -q 'releases/download/desktop-latest/latest-desktop.json' desktop/src-tauri/tauri.conf.json
+          grep -q -- '--latest=false' .github/workflows/desktop-release.yml
+          if grep -nE 'updater:default|process:allow-restart|window-state:default' desktop/src-tauri/capabilities/default.json; then
+            echo "::error::capabilities/default.json grants a removed plugin permission"
+            exit 1
+          fi
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

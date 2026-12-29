@@ -3,7 +3,7 @@ package api
 import "github.com/SAP/astonish/pkg/config"
 
 // codeCloudEnabledFn resolves the Code Cloud feature flag (config.yaml
-// feature_flags.code_cloud or ASTONISH_CODE_CLOUD; off by default).
+// feature_flags.code_cloud or ASTONISH_CODE_CLOUD; on by default).
 // Replaceable in tests.
 var codeCloudEnabledFn = func() bool {
 	cfg, err := config.LoadAppConfig()

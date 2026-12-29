@@ -107,6 +107,10 @@ export function parseHash(hash: string): RouterPath {
       return { view: 'settings', params: { section: 'platform', subsection: parts[2] || 'orgs' } }
     }
 
+    if (section === 'plugins') {
+      return { view: 'settings', params: { section: 'plugins', subsection: parts[2] ? decodeURIComponent(parts[2]) : '' } }
+    }
+
     return { view: 'settings', params: { section } }
   }
 
@@ -146,6 +150,16 @@ export function parseHash(hash: string): RouterPath {
     return { view: 'apps', params: { appName: parts[1] ? decodeURIComponent(parts[1]) : '' } }
   }
 
+  if (view === 'plugins') {
+    // Legacy top-bar routes (#/plugins, #/plugins/skills, #/plugins/manage, #/plugins/p/:key);
+    // still parsed so App can redirect them to #/settings/plugins[/<key>].
+    if (parts[1] === 'p' && parts[2]) {
+      return { view: 'plugins', params: { tab: 'plugins', key: decodeURIComponent(parts[2]) } }
+    }
+    const tab = parts[1] === 'skills' || parts[1] === 'manage' ? parts[1] : 'plugins'
+    return { view: 'plugins', params: { tab } }
+  }
+
   if (view === 'slides') {
     // Reserved first segment 'templates' routes to the dedicated Templates area.
     if (parts[1] === 'templates') {
@@ -156,9 +170,14 @@ export function parseHash(hash: string): RouterPath {
 
   if (view === 'code') {
     // Routes: #/code (home) · #/code/s/:sessionId (session workspace) · #/code/p/:projectId (project)
-    //         · #/code/import (import a repository)
+    //         · #/code/import (import a repository) · #/code/processes[/:id] (Process Studio)
     if (parts[1] === 'import') {
       return { view: 'code', params: { sessionId: '', subView: 'import' } }
+    }
+    if (parts[1] === 'processes') {
+      try {
+        return { view: 'code', params: { sessionId: '', subView: 'processes', subKey: parts[2] ? decodeURIComponent(parts[2]) : '' } }
+      } catch { return { view: 'code', params: { sessionId: '', subView: 'processes', subKey: '' } } }
     }
     if (parts[1] === 's' && parts[2]) {
       try {
@@ -255,6 +274,9 @@ export function buildPath(view: string, params: BuildPathParams = {}): string {
       if (params.subView === 'import') {
         return '/code/import'
       }
+      if (params.subView === 'processes') {
+        return params.subKey ? `/code/processes/${encodeURIComponent(params.subKey)}` : '/code/processes'
+      }
       return '/code'
     case 'bots':
       if (params.botScope && params.botId) {
@@ -279,6 +301,14 @@ export function buildPath(view: string, params: BuildPathParams = {}): string {
         return `/apps/${encodeURIComponent(params.subKey)}`
       }
       return '/apps'
+    case 'plugins':
+      if (params.subKey) {
+        return `/plugins/p/${encodeURIComponent(params.subKey)}`
+      }
+      if (params.tab === 'skills' || params.tab === 'manage') {
+        return `/plugins/${params.tab}`
+      }
+      return '/plugins'
     case 'slides':
       if (params.subView === 'templates') {
         return '/slides/templates'

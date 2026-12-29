@@ -438,3 +438,9 @@ func (s *personalAgentPackStore) ListPacks(ctx context.Context, scopeKey string)
 	sort.Strings(ids)
 	return ids, nil
 }
+
+// DeletePacks removes every pack of scopeKey (a deleted Bot's team pack).
+func (s *personalAgentPackStore) DeletePacks(ctx context.Context, scopeKey string) error {
+	_, err := s.client.AgentPack.Delete().Where(personalagentpack.ScopeKeyEQ(scopeKey)).Exec(ctx)
+	return err
+}

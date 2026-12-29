@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +30,9 @@ import (
 
 // Code Cloud live previews. Every listening user port inside a cloud
 // session container is registered on the SubdomainRouter as a token-gated
-// host "<container>-<port>.<previewDomain>". The Studio UI receives a
+// host "<container>-<port>-preview.<previewDomain>" (one label under the base
+// domain, so a single *.<domain> wildcard certificate and DNS record cover
+// every preview). The Studio UI receives a
 // short-lived signed URL; opening it on the preview host exchanges the token
 // for a host-only HttpOnly cookie, and every later request (including
 // WebSocket/HMR upgrades) must carry that cookie. Legacy (non-Code) subdomain
@@ -38,7 +41,7 @@ import (
 const (
 	previewCookieName = "astonish_preview"
 	// previewEmbedCookieName is the iframe variant: the Preview tab embeds a
-	// different site (*.localhost / *.preview.<host>), where browsers neither
+	// different site (*.localhost) or host, where browsers neither
 	// set nor send SameSite=Lax cookies. A SameSite=None; Secure; Partitioned
 	// (CHIPS) cookie is allowed there and stays keyed to the Studio top-level
 	// site. *.localhost counts as a secure context, so Secure works on http.
@@ -110,8 +113,13 @@ type previewClaims struct {
 	// preview host (see ResolveCodePreviewTarget).
 	Org  string `json:"o,omitempty"`
 	Team string `json:"t,omitempty"`
-	Gen  uint64 `json:"g"`
-	Exp  int64  `json:"exp"`
+	// Container and Port name the preview target. The host label is a
+	// bounded hash (see codePreviewHostname), so a replica that did not
+	// register the host rebuilds the route from these signed fields.
+	Container string `json:"c,omitempty"`
+	Port      int    `json:"p,omitempty"`
+	Gen       uint64 `json:"g"`
+	Exp       int64  `json:"exp"`
 }
 
 // previewGenerations holds a per-session revocation counter. Pause and
@@ -290,7 +298,8 @@ func stripHostPort(host string) string {
 
 // previewDomain derives the preview base domain from the Studio request:
 // loopback hosts use *.localhost (resolved to loopback by browsers, no DNS
-// needed); any other host uses preview.<host>.
+// needed); any other host uses the Studio host itself, so previews are
+// "<label>-preview.<host>" and a *.<host> wildcard certificate covers them.
 func previewDomain(r *http.Request) string {
 	if d := configuredPreviewDomain(); d != "" {
 		return d
@@ -302,13 +311,13 @@ func previewDomain(r *http.Request) string {
 	}
 	sharedPreviewDomainWarning.Do(func() {
 		slog.Warn("Code Cloud previews share a site with Studio; set "+codePreviewEnvDomain+" to a dedicated domain",
-			"component", "code-preview", "studio_host", host, "preview_domain", "preview."+host)
+			"component", "code-preview", "studio_host", host, "preview_hosts", "*-preview."+host)
 	})
-	return "preview." + host
+	return host
 }
 
 // sharedPreviewDomainWarning logs once when a non-loopback Studio serves
-// previews on preview.<studio-host> (same site as Studio).
+// previews under its own host (same site as Studio).
 var sharedPreviewDomainWarning sync.Once
 
 func previewScheme(r *http.Request) string {
@@ -337,14 +346,30 @@ func configuredPreviewDomain() string {
 	return strings.Trim(strings.ToLower(strings.TrimSpace(os.Getenv(codePreviewEnvDomain))), ".")
 }
 
-// codePreviewLabelRE matches the "<container>-<port>" first label minted for
-// Code Cloud previews (container names differ per backend).
-var codePreviewLabelRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-[0-9]{1,5}$`)
+// codePreviewLabelSuffix ends every preview host's first label.
+const codePreviewLabelSuffix = "-preview"
+
+// codePreviewLabelRE matches the "<container>-<port>-preview" first label
+// minted for Code Cloud previews (container names differ per backend).
+var codePreviewLabelRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-[0-9]{1,5}-preview$`)
+
+// codePreviewLabelHashLen is the number of hex digits of the container hash
+// in a preview label. Container names differ per backend and can be long
+// (Docker: 50 characters), so the label carries a hash instead of the
+// name: "p<16 hex>-<port>-preview" is at most 31 characters, well inside a
+// DNS label's 63, for every backend and port.
+const codePreviewLabelHashLen = 16
+
+// codePreviewHostname is the preview host of a container port under domain.
+func codePreviewHostname(container string, port int, domain string) string {
+	sum := sha256.Sum256([]byte(container))
+	return fmt.Sprintf("p%s-%d%s.%s", hex.EncodeToString(sum[:])[:codePreviewLabelHashLen], port, codePreviewLabelSuffix, domain)
+}
 
 // IsCodePreviewHost reports whether host has the shape of a Code Cloud
 // preview host (whether or not it is currently registered): a
-// "<container>-<port>" label under the configured preview domain,
-// *.localhost or *.preview.<host>.
+// "<container>-<port>-preview" label under the configured preview domain,
+// localhost, or a Studio host this process issued previews under.
 func IsCodePreviewHost(host string) bool {
 	h := stripHostPort(host)
 	label, rest, ok := strings.Cut(h, ".")
@@ -357,9 +382,9 @@ func IsCodePreviewHost(host string) bool {
 	if rest == "localhost" {
 		return true
 	}
-	// preview.<studio-host> is only a preview domain once this process has
-	// issued previews under it; a Studio whose own hostname happens to look
-	// like "<name>-<n>.preview.<corp>" must stay reachable.
+	// A Studio host is only a preview domain once this process has issued
+	// previews under it; a Studio whose own hostname happens to look like
+	// "<name>-<n>-preview.<corp>" must stay reachable.
 	_, issued := issuedPreviewDomains.Load(rest)
 	return issued
 }
@@ -404,7 +429,8 @@ func ServeCodePreview(w http.ResponseWriter, r *http.Request, t SubdomainTarget)
 				"Open this preview from Astonish Code.")
 			return
 		}
-		value := issueScopedPreviewToken(previewClaims{Session: claims.Session, Host: host, User: claims.User, Org: claims.Org, Team: claims.Team}, previewCookieTTL)
+		value := issueScopedPreviewToken(previewClaims{Session: claims.Session, Host: host, User: claims.User, Org: claims.Org, Team: claims.Team,
+			Container: claims.Container, Port: claims.Port}, previewCookieTTL)
 		http.SetCookie(w, &http.Cookie{
 			Name:     previewCookieName,
 			Value:    value,
@@ -787,7 +813,7 @@ type CodePreviewPort struct {
 func registerCodePreview(r *http.Request, container, sessionID string, port int) CodePreviewPort {
 	domain := previewDomain(r)
 	issuedPreviewDomains.Store(domain, struct{}{})
-	hostname := SubdomainHostname(container, port, domain)
+	hostname := codePreviewHostname(container, port, domain)
 	router := GetSubdomainRouter()
 	// Registry writes only when the route is new: polling must stay
 	// side-effect free once a port is known.
@@ -796,20 +822,38 @@ func registerCodePreview(r *http.Request, container, sessionID string, port int)
 			if _, err := reg.ExposePort(container, port); err != nil {
 				slog.Warn("code preview expose port", "container", container, "port", port, "error", err)
 			}
-			if err := reg.SetBaseDomain(container, domain); err != nil {
-				slog.Warn("code preview base domain", "container", container, "error", err)
-			}
+			// Code previews are token-gated: retire any untokened alias an
+			// older version left for this container (see
+			// retireLegacyCodePreviewRoutes).
+			retireLegacyCodePreviewRoutes(reg, container)
 		}
 		router.RegisterTokenHost(hostname, container, sessionID, port)
 	}
 	codePreviewStudioOrigins.Store(hostname, codePreviewStudioOriginsFor(r))
 	base := previewBaseURL(r, hostname)
-	claims := previewClaims{Session: sessionID, Host: hostname, User: effectiveUserID(r)}
+	claims := previewClaims{Session: sessionID, Host: hostname, User: effectiveUserID(r), Container: container, Port: port}
 	if tc := store.TenantContextFrom(r.Context()); tc != nil {
 		claims.Org, claims.Team = tc.OrgSlug, tc.TeamSlug
 	}
 	tok := issueScopedPreviewToken(claims, previewURLTokenTTL)
 	return CodePreviewPort{Port: port, URL: base, PreviewURL: base + strings.TrimPrefix(previewExchangePath, "/") + "?t=" + tok}
+}
+
+// retireLegacyCodePreviewRoutes removes what older versions left for a Code
+// session's container: they registered previews as untokened
+// "<container>-<port>.<base>" hosts and persisted the base domain, which the
+// legacy sandbox listing re-registers (without the preview token check)
+// after a restart. Code previews are token-gated only, so both go: the
+// stored base domain and every untokened route of the container.
+func retireLegacyCodePreviewRoutes(reg *sandbox.SessionRegistry, container string) {
+	if reg != nil && reg.GetBaseDomain(container) != "" {
+		if err := reg.SetBaseDomain(container, ""); err != nil {
+			slog.Warn("code preview: clear legacy base domain", "container", container, "error", err)
+		}
+	}
+	if n := GetSubdomainRouter().UnregisterUntokenedForContainer(container); n > 0 {
+		slog.Info("code preview: retired legacy untokened routes", "container", container, "routes", n)
+	}
 }
 
 // pruneCodePreviews unregisters preview hosts of the container whose port is
@@ -867,13 +911,13 @@ func ResolveCodePreviewTarget(r *http.Request) (SubdomainTarget, bool) {
 	if !ok {
 		return SubdomainTarget{}, false
 	}
-	label, _, _ := strings.Cut(host, ".")
-	i := strings.LastIndex(label, "-")
-	port, err := strconv.Atoi(label[i+1:])
-	if i <= 0 || err != nil || port < 1 || port > 65535 {
+	// The token is bound to this exact host; the target it names must be the
+	// one the host was minted for.
+	container, port := claims.Container, claims.Port
+	_, domain, _ := strings.Cut(host, ".")
+	if container == "" || port < 1 || port > 65535 || codePreviewHostname(container, port, domain) != host {
 		return SubdomainTarget{}, false
 	}
-	container := label[:i]
 	if claims.Org != "" || claims.Team != "" {
 		if pool, err := codeSandboxPoolCtx(r.Context()); err == nil {
 			pool.SetSessionScope(claims.Session, claims.Org, claims.Team)

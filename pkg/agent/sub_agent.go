@@ -57,15 +57,27 @@ func asEventArchiver(svc adksession.Service) eventArchiver {
 type SubAgentConfig struct {
 	// CodeMode enables code-intelligence defaults for public preferred delegates only.
 	// It is supplied by the launcher, not inferred from project context or prompts.
-	CodeMode          bool          `yaml:"-" json:"-"`
-	MaxDepth          int           `yaml:"max_depth,omitempty" json:"max_depth,omitempty"`                   // Max delegation nesting (default: 2)
-	MaxConcurrent     int           `yaml:"max_concurrent,omitempty" json:"max_concurrent,omitempty"`         // Max parallel sub-agents (default: 5)
-	TaskTimeout       time.Duration `yaml:"task_timeout,omitempty" json:"task_timeout,omitempty"`             // Per-task absolute timeout (default: 10m)
-	InactivityTimeout time.Duration `yaml:"inactivity_timeout,omitempty" json:"inactivity_timeout,omitempty"` // No meaningful activity timeout (default: 2m)
-	HeartbeatInterval time.Duration `yaml:"heartbeat_interval,omitempty" json:"heartbeat_interval,omitempty"` // Liveness update interval (default: 5s)
-	MaxRetries        int           `yaml:"max_retries,omitempty" json:"max_retries,omitempty"`               // Inner LLM retry attempts per task (default: 3)
-	MaxToolCalls      int           `yaml:"max_tool_calls,omitempty" json:"max_tool_calls,omitempty"`         // Unused. Previous per-task tool-call cap is removed.
-	DelegationTimeout time.Duration `yaml:"delegation_timeout,omitempty" json:"delegation_timeout,omitempty"` // Absolute deadline for a fan-out call (default: 25m)
+	CodeMode      bool `yaml:"-" json:"-"`
+	MaxDepth      int  `yaml:"max_depth,omitempty" json:"max_depth,omitempty"`           // Max delegation nesting (default: 2)
+	MaxConcurrent int  `yaml:"max_concurrent,omitempty" json:"max_concurrent,omitempty"` // Max parallel sub-agents (default: 5)
+	// There is no absolute per-task or per-batch deadline: a task runs as
+	// long as it shows activity. InactivityTimeout stops a task with no
+	// activity of any kind (a running tool call counts as activity), and the
+	// periodic progress check stops a task that keeps repeating the same tool
+	// call. Parent cancellation always stops it immediately.
+	InactivityTimeout     time.Duration `yaml:"inactivity_timeout,omitempty" json:"inactivity_timeout,omitempty"`           // No activity of any kind (default: 2m)
+	HeartbeatInterval     time.Duration `yaml:"heartbeat_interval,omitempty" json:"heartbeat_interval,omitempty"`           // Liveness update interval (default: 5s)
+	ProgressCheckInterval time.Duration `yaml:"progress_check_interval,omitempty" json:"progress_check_interval,omitempty"` // Periodic progress/loop check (default: 10m)
+	LoopRepeatThreshold   int           `yaml:"loop_repeat_threshold,omitempty" json:"loop_repeat_threshold,omitempty"`     // Identical tool calls in one check window that mean a loop (default: 15)
+	// MaxTaskDuration is the generous absolute cap per task attempt, a
+	// backstop for children that keep varying their calls without finishing
+	// (default: 90m). A task that reaches it is not retried.
+	MaxTaskDuration time.Duration `yaml:"max_task_duration,omitempty" json:"max_task_duration,omitempty"`
+	// ToolTimeout bounds one tool call: a call running longer stops the task
+	// (a hung tool otherwise counts as activity forever). Default: 30m.
+	ToolTimeout  time.Duration `yaml:"tool_timeout,omitempty" json:"tool_timeout,omitempty"`
+	MaxRetries   int           `yaml:"max_retries,omitempty" json:"max_retries,omitempty"`       // Inner LLM retry attempts per task (default: 3)
+	MaxToolCalls int           `yaml:"max_tool_calls,omitempty" json:"max_tool_calls,omitempty"` // Unused. Previous per-task tool-call cap is removed.
 }
 
 // SubTaskProgressEvent represents a structured lifecycle event for sub-task
@@ -248,9 +260,9 @@ type SubAgentTask struct {
 	// that build their own complete prompt (via fleet.BuildAgentPrompt).
 	CustomPrompt bool
 
-	// TimeoutOverride, when > 0, overrides the SubAgentManager's Config.TaskTimeout
-	// for this specific task. Used by the fleet orchestrator which needs more time
-	// than individual worker sub-agents.
+	// TimeoutOverride, when > 0, is an explicit absolute deadline for this
+	// task (fleet agents with a configured execution timeout). Delegated
+	// tasks have none by default; see SubAgentConfig.
 	TimeoutOverride time.Duration
 
 	// SessionState holds additional key-value pairs to inject into the child session's
@@ -504,15 +516,22 @@ func (m *SubAgentManager) GetTaskLLM() model.LLM {
 }
 
 // NewSubAgentManager creates a new SubAgentManager with the given configuration.
+// Defaults for the delegated-task backstops.
+const (
+	DefaultSubAgentMaxTaskDuration = 90 * time.Minute
+	DefaultSubAgentToolTimeout     = 30 * time.Minute
+)
+
+// maxTaskDurationReason marks a task stopped by the absolute cap; such tasks
+// are not retried (a retry would double the budget).
+const maxTaskDurationReason = "reached the maximum task duration"
+
 func NewSubAgentManager(cfg SubAgentConfig) *SubAgentManager {
 	if cfg.MaxDepth <= 0 {
 		cfg.MaxDepth = 2
 	}
 	if cfg.MaxConcurrent <= 0 {
 		cfg.MaxConcurrent = 5
-	}
-	if cfg.TaskTimeout <= 0 {
-		cfg.TaskTimeout = 10 * time.Minute
 	}
 	if cfg.InactivityTimeout <= 0 {
 		cfg.InactivityTimeout = 2 * time.Minute
@@ -526,8 +545,21 @@ func NewSubAgentManager(cfg SubAgentConfig) *SubAgentManager {
 	if cfg.MaxRetries <= 0 {
 		cfg.MaxRetries = 3
 	}
-	if cfg.DelegationTimeout <= 0 {
-		cfg.DelegationTimeout = 25 * time.Minute
+	if cfg.ProgressCheckInterval <= 0 {
+		cfg.ProgressCheckInterval = 10 * time.Minute
+	}
+	if cfg.LoopRepeatThreshold <= 0 {
+		cfg.LoopRepeatThreshold = 15
+	}
+	if cfg.MaxTaskDuration <= 0 {
+		cfg.MaxTaskDuration = DefaultSubAgentMaxTaskDuration
+	}
+	if cfg.ToolTimeout <= 0 {
+		cfg.ToolTimeout = DefaultSubAgentToolTimeout
+	}
+	if cfg.ToolTimeout > cfg.MaxTaskDuration {
+		// A tool limit above the task cap could never fire.
+		cfg.ToolTimeout = cfg.MaxTaskDuration
 	}
 
 	sem := make(chan struct{}, cfg.MaxConcurrent)
@@ -571,13 +603,12 @@ func (m *SubAgentManager) RunTasks(ctx context.Context, tasks []SubAgentTask) []
 		)
 	}
 	slog.Info("RunTasks starting",
-		"delegation_timeout", m.Config.DelegationTimeout,
-		"task_timeout", m.Config.TaskTimeout,
+		"progress_check_interval", m.Config.ProgressCheckInterval,
+		"max_task_duration", m.Config.MaxTaskDuration,
+		"tool_timeout", m.Config.ToolTimeout,
+		"inactivity_timeout", m.Config.InactivityTimeout,
 		"task_count", len(tasks),
 	)
-	delegationCtx, cancel := context.WithTimeout(ctx, m.Config.DelegationTimeout)
-	defer cancel()
-	ctx = delegationCtx
 
 	sequence := &DelegationSequence{}
 	batchID := uuid.NewString()
@@ -747,7 +778,8 @@ func (m *SubAgentManager) RunTasks(ctx context.Context, tasks []SubAgentTask) []
 // failure that is worth retrying (timeout, API errors, rate limits).
 func isRetryableFailure(r TaskResult) bool {
 	if strings.Contains(strings.ToLower(r.Error), "tool-call limit") ||
-		strings.Contains(strings.ToLower(r.Error), "parent context") {
+		strings.Contains(strings.ToLower(r.Error), "parent context") ||
+		strings.Contains(r.Error, maxTaskDurationReason) {
 		return false
 	}
 	if r.Status == "timeout" {
@@ -1065,12 +1097,22 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		})
 	}()
 
-	// Apply task timeout (use override if set)
-	timeout := m.Config.TaskTimeout
+	// The watchdog below stops idle, looping or hung-tool tasks. The only
+	// absolute deadline is the explicit override (fleet agents) or the
+	// generous MaxTaskDuration backstop.
+	deadline := m.Config.MaxTaskDuration
 	if task.TimeoutOverride > 0 {
-		timeout = task.TimeoutOverride
+		deadline = task.TimeoutOverride
 	}
-	taskCtx, cancel := context.WithTimeout(ctx, timeout)
+	var (
+		taskCtx context.Context
+		cancel  context.CancelFunc
+	)
+	if deadline > 0 {
+		taskCtx, cancel = context.WithTimeout(ctx, deadline)
+	} else {
+		taskCtx, cancel = context.WithCancel(ctx)
+	}
 	defer cancel()
 
 	var lastActivity atomic.Int64
@@ -1080,6 +1122,7 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 	var inactivityTriggered atomic.Bool
 	watchdogDone := make(chan struct{})
 	defer close(watchdogDone)
+	progress := newChildProgressMonitor(m.Config.LoopRepeatThreshold)
 
 	markMeaningfulActivity := func(state DelegationStatus) {
 		lastActivity.Store(time.Now().UnixNano())
@@ -1091,19 +1134,64 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 	go func(watchCtx context.Context) {
 		ticker := time.NewTicker(m.Config.HeartbeatInterval)
 		defer ticker.Stop()
+		check := time.NewTicker(m.Config.ProgressCheckInterval)
+		defer check.Stop()
 		for {
 			select {
 			case <-watchdogDone:
 				return
 			case <-watchCtx.Done():
 				return
+			case <-check.C:
+				// Periodic progress check: a task keeps running while it shows
+				// activity; one repeating the same tool call is stuck.
+				verdict := progress.check()
+				slog.Info("sub-task progress check", "task", task.Name, "attempt", attempt,
+					"elapsed", time.Since(start).Truncate(time.Second), "running_tools", verdict.running,
+					"tool_calls", verdict.calls, "distinct", verdict.distinct, "loop", verdict.loop != "")
+				if verdict.loop != "" && inactivityTriggered.CompareAndSwap(false, true) {
+					progress.setStopReason(verdict.loop)
+					emitProgress(SubTaskProgressEvent{
+						Type:     "task_state",
+						TaskName: task.Name,
+						PlanStep: task.PlanStep,
+						Status:   "failed",
+						Duration: time.Since(start).Truncate(time.Second).String(),
+						Attempt:  attempt,
+						Reason:   verdict.loop,
+					})
+					cancel()
+					return
+				}
 			case now := <-ticker.C:
+				// A tool call that is still running (tests, builds) is
+				// activity: only time outside tool execution counts as idle,
+				// up to the per-tool time limit (a hung tool is stopped).
+				if name, ran := progress.oldestRunning(); name != "" {
+					if m.Config.ToolTimeout > 0 && ran >= m.Config.ToolTimeout && inactivityTriggered.CompareAndSwap(false, true) {
+						reason := fmt.Sprintf("tool %s has been running for %s, over the %s tool time limit", name, ran.Truncate(time.Second), m.Config.ToolTimeout)
+						progress.setStopReason(reason)
+						emitProgress(SubTaskProgressEvent{
+							Type:     "task_state",
+							TaskName: task.Name,
+							PlanStep: task.PlanStep,
+							Status:   "failed",
+							Duration: time.Since(start).Truncate(time.Second).String(),
+							Attempt:  attempt,
+							Reason:   reason,
+						})
+						cancel()
+						return
+					}
+					lastActivity.Store(now.UnixNano())
+				}
 				idle := now.Sub(time.Unix(0, lastActivity.Load()))
 				state, _ := liveState.Load().(DelegationStatus)
 				emitProgress(SubTaskProgressEvent{
 					Type:         "task_state",
 					TaskName:     task.Name,
 					PlanStep:     task.PlanStep,
+					ToolName:     progress.runningTool(),
 					Status:       string(state),
 					Duration:     time.Since(start).Truncate(time.Second).String(),
 					LastActivity: idle.Truncate(time.Second).String(),
@@ -1338,6 +1426,8 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 	// Must run BEFORE compaction so the compactor sees reasonable-sized content.
 	beforeModelCallbacks = append(beforeModelCallbacks, TruncateToolResponsesCallback())
 
+	childImageRing := &modelImageRing{}
+
 	if m.Compactor != nil {
 		// Per-task clone: isolate summary cache / counters from other sub-agents
 		// and from the parent (whose OnCompaction hook must not fire here).
@@ -1360,6 +1450,10 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		}
 		beforeModelCallbacks = append(beforeModelCallbacks, taskCompactor.BeforeModelCallback())
 	}
+	// Tool-result images (view_image, screenshots) reach the child model on
+	// its next call, attached after compaction so they are never persisted;
+	// the child's stored events keep only a placeholder.
+	beforeModelCallbacks = append(beforeModelCallbacks, attachToolImagesCallback(childImageRing))
 
 	trace := NewExecutionTrace(task.Description)
 	var progressMu sync.Mutex
@@ -1373,7 +1467,9 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 	// into the session transcript. resolve_credential now returns placeholders,
 	// so no exemption is needed. Also restores credential placeholders in the
 	// args map after tool execution.
-	var afterToolCallbacks []llmagent.AfterToolCallback
+	afterToolCallbacks := []llmagent.AfterToolCallback{func(ctx tool.Context, _ tool.Tool, _, output map[string]any, err error) (map[string]any, error) {
+		return stripModelImages(ctx.FunctionCallID(), childImageRing, output), err
+	}}
 	if m.Redactor != nil {
 		redactor := m.Redactor
 		afterToolCallbacks = append(afterToolCallbacks, func(ctx tool.Context, t tool.Tool, input, output map[string]any, err error) (map[string]any, error) {
@@ -1614,8 +1710,20 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 			return callback(ctx, logical, input)
 		}
 	}
+	// Track running tool calls for the watchdog: a long tool (tests, builds)
+	// is activity, and the progress check counts call signatures for loops.
+	beforeToolCallbacks = append([]llmagent.BeforeToolCallback{func(ctx tool.Context, called tool.Tool, args map[string]any) (map[string]any, error) {
+		name := called.Name()
+		if logical, input, err := childEffectiveToolCall(ctx, scope, called, args); err == nil && logical != nil {
+			name, args = logical.Name(), input
+		}
+		progress.start(ctx.FunctionCallID(), name, args)
+		markMeaningfulActivity("")
+		return nil, nil
+	}}, beforeToolCallbacks...)
 	afterCallbacks := afterToolCallbacks
 	afterToolCallbacks = []llmagent.AfterToolCallback{func(ctx tool.Context, called tool.Tool, input, output map[string]any, callErr error) (map[string]any, error) {
+		progress.finish(ctx.FunctionCallID())
 		logical, args, err := childEffectiveToolCall(ctx, scope, called, input)
 		if err != nil {
 			return output, callErr
@@ -1767,11 +1875,16 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 				if taskCtx.Err() != nil {
 					status = "timeout"
 					if inactivityTriggered.Load() {
-						idle := time.Since(time.Unix(0, lastActivity.Load())).Truncate(time.Second)
-						inactivityReason = fmt.Sprintf("no meaningful activity for %s", idle)
+						inactivityReason = progress.stopReason()
+						if inactivityReason == "" {
+							idle := time.Since(time.Unix(0, lastActivity.Load())).Truncate(time.Second)
+							inactivityReason = fmt.Sprintf("no meaningful activity for %s", idle)
+						}
 						errMsg = "task cancelled by inactivity watchdog: " + inactivityReason
 					} else if ctx.Err() != nil {
 						errMsg = "task cancelled by parent context"
+					} else if task.TimeoutOverride <= 0 && m.Config.MaxTaskDuration > 0 {
+						errMsg = fmt.Sprintf("task stopped: %s of %s", maxTaskDurationReason, m.Config.MaxTaskDuration)
 					} else {
 						errMsg = "task timed out"
 					}
@@ -1866,11 +1979,16 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 	if taskCtx.Err() != nil {
 		status = "timeout"
 		if inactivityTriggered.Load() {
-			idle := time.Since(time.Unix(0, lastActivity.Load())).Truncate(time.Second)
-			inactivityReason = fmt.Sprintf("no meaningful activity for %s", idle)
+			inactivityReason = progress.stopReason()
+			if inactivityReason == "" {
+				idle := time.Since(time.Unix(0, lastActivity.Load())).Truncate(time.Second)
+				inactivityReason = fmt.Sprintf("no meaningful activity for %s", idle)
+			}
 			errMsg = "task cancelled by inactivity watchdog: " + inactivityReason
 		} else if ctx.Err() != nil {
 			errMsg = "task cancelled by parent context"
+		} else if task.TimeoutOverride <= 0 && m.Config.MaxTaskDuration > 0 {
+			errMsg = fmt.Sprintf("task stopped: %s of %s", maxTaskDurationReason, m.Config.MaxTaskDuration)
 		} else {
 			errMsg = "task timed out"
 		}

@@ -27,9 +27,9 @@ type BotTeamState struct {
 }
 
 // BotTeamStatusLine renders the one-line team state shown for a Bot in the
-// terminal, e.g. "Employee · Researcher working 3m · 2 open · 1 waiting for you".
+// terminal, e.g. "Lead · Researcher working 3m · 2 open · 1 waiting for you".
 func BotTeamStatusLine(s BotTeamState) string {
-	parts := []string{"Employee"}
+	parts := []string{"Lead"}
 	working := 0
 	for _, r := range s.Roles {
 		if !r.Working {

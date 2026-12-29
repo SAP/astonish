@@ -1,0 +1,1 @@
+{"mcpServers": {"tool": {"command": "${CLAUDE_PLUGIN_ROOT}/bin/tool", "args": ["${CLAUDE_PLUGIN_ROOT}/cfg"]}}}

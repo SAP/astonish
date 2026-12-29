@@ -202,7 +202,6 @@ func AIChatHandler(w http.ResponseWriter, r *http.Request) {
 		const maxToolCalls = 5 // Limit tool calls to prevent infinite loops
 		toolCallCount := 0
 
-		foundStoreResults := false
 	toolLoop:
 		for {
 			var responseText strings.Builder
@@ -280,11 +279,8 @@ func AIChatHandler(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 
-				// Guard: If we found store results, prevent internet search
-				shouldSkip := fc.Name == "search_mcp_internet" && foundStoreResults
-
 				// Stream tool start
-				if streaming && !shouldSkip {
+				if streaming {
 					sendSSE(w, flusher, "tool_start", map[string]interface{}{"name": fc.Name, "args": args})
 				}
 
@@ -292,46 +288,33 @@ func AIChatHandler(w http.ResponseWriter, r *http.Request) {
 				var data interface{}
 				var execErr error
 
-				if shouldSkip {
-					result = "Skipped: Store results already found. Please stop searching and present the store results to the user."
-					toolLogs.WriteString("> Skipped internet search (Store results found).\n\n")
+				// Log the action for user visibility (log buffer still used for history/legacy)
+				if fc.Name == "search_mcp_internet" {
+					q, _ := args["query"].(string)
+					toolLogs.WriteString(fmt.Sprintf("> **Searching Internet** for: `%s`...\n", q))
+				}
+
+				// Execute the tool
+				result, data, execErr = executeFlowCreationTool(ctx, fc.Name, args, appCfg)
+				if execErr != nil {
+					result = "Error executing tool: " + execErr.Error()
+					toolLogs.WriteString(fmt.Sprintf("> Error: %s\n\n", execErr.Error()))
 				} else {
-					// Log the action for user visibility (log buffer still used for history/legacy)
-					if fc.Name == "search_mcp_store" {
-						q, _ := args["query"].(string)
-						toolLogs.WriteString(fmt.Sprintf("> **Searching Store** for: `%s`...\n", q))
-					} else if fc.Name == "search_mcp_internet" {
-						q, _ := args["query"].(string)
-						toolLogs.WriteString(fmt.Sprintf("> **Searching Internet** for: `%s`...\n", q))
-					}
-
-					// Execute the tool
-					result, data, execErr = executeFlowCreationTool(ctx, fc.Name, args, appCfg)
-					if execErr != nil {
-						result = "Error executing tool: " + execErr.Error()
-						toolLogs.WriteString(fmt.Sprintf("> Error: %s\n\n", execErr.Error()))
+					// Summarize result in logs
+					if strings.Contains(result, "No MCP servers found") {
+						toolLogs.WriteString("> found 0 results.\n\n")
 					} else {
-						// Track if store results found
-						if fc.Name == "search_mcp_store" && data != nil {
-							foundStoreResults = true
-						}
-
-						// Summarize result in logs
-						if strings.Contains(result, "No MCP servers found") {
-							toolLogs.WriteString("> found 0 results.\n\n")
+						lines := strings.Split(result, "\n")
+						if len(lines) > 0 {
+							toolLogs.WriteString(fmt.Sprintf("> %s\n\n", lines[0]))
 						} else {
-							lines := strings.Split(result, "\n")
-							if len(lines) > 0 {
-								toolLogs.WriteString(fmt.Sprintf("> %s\n\n", lines[0]))
-							} else {
-								toolLogs.WriteString("> Found results.\n\n")
-							}
+							toolLogs.WriteString("> Found results.\n\n")
 						}
 					}
 				}
 
 				// Stream tool end
-				if streaming && !shouldSkip {
+				if streaming {
 					sendSSE(w, flusher, "tool_end", map[string]interface{}{"name": fc.Name, "result": result, "result_data": data})
 				}
 

@@ -93,6 +93,66 @@ func (f OrgNetworkPolicyFunc) Mutate(ctx context.Context, m org.Mutation) (org.V
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *org.OrgNetworkPolicyMutation", m)
 }
 
+// The OrgPluginFunc type is an adapter to allow the use of ordinary
+// function as OrgPlugin mutator.
+type OrgPluginFunc func(context.Context, *org.OrgPluginMutation) (org.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f OrgPluginFunc) Mutate(ctx context.Context, m org.Mutation) (org.Value, error) {
+	if mv, ok := m.(*org.OrgPluginMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *org.OrgPluginMutation", m)
+}
+
+// The OrgPluginMarketplaceFunc type is an adapter to allow the use of ordinary
+// function as OrgPluginMarketplace mutator.
+type OrgPluginMarketplaceFunc func(context.Context, *org.OrgPluginMarketplaceMutation) (org.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f OrgPluginMarketplaceFunc) Mutate(ctx context.Context, m org.Mutation) (org.Value, error) {
+	if mv, ok := m.(*org.OrgPluginMarketplaceMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *org.OrgPluginMarketplaceMutation", m)
+}
+
+// The OrgPluginOAuthClientFunc type is an adapter to allow the use of ordinary
+// function as OrgPluginOAuthClient mutator.
+type OrgPluginOAuthClientFunc func(context.Context, *org.OrgPluginOAuthClientMutation) (org.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f OrgPluginOAuthClientFunc) Mutate(ctx context.Context, m org.Mutation) (org.Value, error) {
+	if mv, ok := m.(*org.OrgPluginOAuthClientMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *org.OrgPluginOAuthClientMutation", m)
+}
+
+// The OrgPluginOverrideFunc type is an adapter to allow the use of ordinary
+// function as OrgPluginOverride mutator.
+type OrgPluginOverrideFunc func(context.Context, *org.OrgPluginOverrideMutation) (org.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f OrgPluginOverrideFunc) Mutate(ctx context.Context, m org.Mutation) (org.Value, error) {
+	if mv, ok := m.(*org.OrgPluginOverrideMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *org.OrgPluginOverrideMutation", m)
+}
+
+// The OrgPluginPackageFunc type is an adapter to allow the use of ordinary
+// function as OrgPluginPackage mutator.
+type OrgPluginPackageFunc func(context.Context, *org.OrgPluginPackageMutation) (org.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f OrgPluginPackageFunc) Mutate(ctx context.Context, m org.Mutation) (org.Value, error) {
+	if mv, ok := m.(*org.OrgPluginPackageMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *org.OrgPluginPackageMutation", m)
+}
+
 // The OrgSkillFunc type is an adapter to allow the use of ordinary
 // function as OrgSkill mutator.
 type OrgSkillFunc func(context.Context, *org.OrgSkillMutation) (org.Value, error)

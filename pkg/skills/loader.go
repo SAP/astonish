@@ -86,11 +86,15 @@ func (s *Skill) MissingRequirements() []string {
 	return missing
 }
 
+// MaxSkillFileBytes bounds a SKILL.md (and, in skill_lookup, every skill
+// file). Large real skills are supported; the bound stops accidental dumps.
+const MaxSkillFileBytes = 512 * 1024
+
 // ParseSkillFile parses a SKILL.md file into a Skill struct.
 // The file must have YAML frontmatter delimited by --- lines.
 func ParseSkillFile(path string, content []byte) (*Skill, error) {
-	if len(content) > 256*1024 {
-		return nil, fmt.Errorf("skill file exceeds 256KB: %s", path)
+	if len(content) > MaxSkillFileBytes {
+		return nil, fmt.Errorf("skill file exceeds %dKB: %s", MaxSkillFileBytes/1024, path)
 	}
 
 	frontmatter, body, err := splitFrontmatter(content)

@@ -54,12 +54,19 @@ var discoveryInFlight sync.Map
 // carrying only runtime values needed by discovery, such as Network Policy
 // stores and the OpenShell gateway config.
 func asyncDiscoverAndCacheTools(runtimeCtx context.Context, mcpStore store.MCPServerStore, serverName string, serverCfg config.MCPServerConfig, sessRegistry *sandbox.SessionRegistry) {
-	if _, loaded := discoveryInFlight.LoadOrStore(serverName, struct{}{}); loaded {
+	asyncDiscoverAndCacheToolsKeyed(runtimeCtx, mcpStore, serverName, serverName, serverCfg, sessRegistry)
+}
+
+// asyncDiscoverAndCacheToolsKeyed is asyncDiscoverAndCacheTools with an
+// explicit de-duplication key (per-user discoveries of the same server must
+// not suppress each other).
+func asyncDiscoverAndCacheToolsKeyed(runtimeCtx context.Context, mcpStore store.MCPServerStore, serverName, flightKey string, serverCfg config.MCPServerConfig, sessRegistry *sandbox.SessionRegistry) {
+	if _, loaded := discoveryInFlight.LoadOrStore(flightKey, struct{}{}); loaded {
 		slog.Info("MCP discovery already in progress, skipping duplicate", "server", serverName)
 		return
 	}
 	go func() {
-		defer discoveryInFlight.Delete(serverName)
+		defer discoveryInFlight.Delete(flightKey)
 
 		if runtimeCtx == nil {
 			runtimeCtx = context.Background()
@@ -359,9 +366,27 @@ func discoverMCPToolsForPlatform(ctx context.Context, serverName string, servers
 		return nil
 	}
 
-	// SSE/streamable-http servers: connect over the network (no sandbox)
-	transport := strings.ToLower(serverCfg.Transport)
-	if transport == "sse" || transport == "streamable-http" {
+	// Remote servers. Servers in the node's canonical "streamableHTTP" form
+	// (plugin servers) and servers whose headers carry credential
+	// placeholders are discovered through the sandbox node when a sandbox is
+	// available — the same path tool calls use — so placeholders such as a
+	// plugin's Authorization header are expanded only inside the sandbox and
+	// sent only to the server's origin. Other remote servers keep the
+	// direct daemon connection, which never carries credential placeholders.
+	if isRemoteMCPTransport(serverCfg.Transport) {
+		needsCreds := mcp.EnvNeedsCredentialResolution(serverCfg.Env)
+		if (needsCreds || serverCfg.Transport == mcpTransportStreamableHTTP) && remoteMCPDiscoverySandboxed() {
+			data, err := discoverRemoteMCPTools(ctx, serverName, serverCfg, sessRegistry)
+			if err != nil {
+				slog.Warn("MCP remote discovery via sandbox failed", mcp.FailureLogAttrs(serverName, serverCfg, err, nil)...)
+				return nil
+			}
+			return data
+		}
+		if needsCreds {
+			slog.Warn("MCP remote discovery: credentialed remote servers need the sandbox", "component", "mcp", "server", serverName)
+			return nil
+		}
 		return discoverMCPToolsOnHost(ctx, serverName, servers)
 	}
 

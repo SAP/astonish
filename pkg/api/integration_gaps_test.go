@@ -504,7 +504,10 @@ func TestIntegration_ApprovalEvent_EmittedByStateDelta(t *testing.T) {
 		runner.Unsubscribe("test")
 		runner.Stop()
 		// Drain
-		go func() { for range ch {} }()
+		go func() {
+			for range ch {
+			}
+		}()
 	}()
 
 	// Simulate the approval request (what ProtectedTool.Run() sets in state)
@@ -555,7 +558,10 @@ func TestIntegration_ApprovalFlow_DenyStateDelta(t *testing.T) {
 	defer func() {
 		runner.Unsubscribe("test")
 		runner.Stop()
-		go func() { for range ch {} }()
+		go func() {
+			for range ch {
+			}
+		}()
 	}()
 
 	// Emit approval request

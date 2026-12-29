@@ -1,4 +1,4 @@
-import { AlertCircle, Code2, FolderGit2, GitBranch, Loader2, Pause, Plus, RotateCcw } from 'lucide-react'
+import { AlertCircle, Code2, FolderGit2, GitBranch, Loader2, Pause, Plus, RotateCcw, Workflow } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/badge'
@@ -18,6 +18,8 @@ export interface CodeSidebarProps {
   projects?: CodeProject[]
   projectsLoading?: boolean
   activeProjectId?: string
+  /** The Code page shown when it is not a session or project. */
+  activeView?: 'processes'
   onNewProjectSession?: (projectId: string) => void
 }
 
@@ -72,7 +74,7 @@ const ROW_ACTIVE = 'border-[color:var(--border-soft)] bg-[color:var(--item-activ
 const ROW_IDLE = 'border-transparent text-foreground/90 hover:bg-[color:var(--item-hover)]'
 
 /** Optimistic rows shown while the create request is in flight. */
-export function isPendingSession(s: CodeSession): boolean {
+function isPendingSession(s: CodeSession): boolean {
   return s.id.startsWith('pending-')
 }
 
@@ -128,7 +130,7 @@ function SkeletonRows({ testId }: { testId: string }) {
 
 export default function CodeSidebar({
   sessions, loading, error, activeId, onNavigate, onRetry,
-  projects = [], projectsLoading, activeProjectId, onNewProjectSession,
+  projects = [], projectsLoading, activeProjectId, activeView, onNewProjectSession,
 }: CodeSidebarProps) {
   const projectIds = new Set(projects.map(p => p.id))
   const standalone = sessions.filter(s => !s.projectId || !projectIds.has(s.projectId))
@@ -150,6 +152,17 @@ export default function CodeSidebar({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+        <button
+          type="button"
+          aria-label="Process Studio"
+          aria-current={activeView === 'processes' ? 'page' : undefined}
+          title="Your team's Factory processes: roles, work, approvals and rules"
+          onClick={() => onNavigate(buildPath('code', { subView: 'processes' }))}
+          className={cn('mb-1 flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left text-[13px] leading-5 outline-none focus-visible:ring-2 focus-visible:ring-ring/50', activeView === 'processes' ? ROW_ACTIVE : ROW_IDLE)}
+        >
+          <Workflow className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="min-w-0 flex-1 truncate">Process Studio</span>
+        </button>
         <SectionHeader
           label="Projects"
           count={projects.length}

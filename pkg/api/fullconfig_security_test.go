@@ -271,3 +271,17 @@ func TestFullConfigEmbeddingMaskedUpdates(t *testing.T) {
 		})
 	}
 }
+
+func TestFullConfigRejectsToolTimeoutAboveTaskCap(t *testing.T) {
+	fullConfigSecuritySetup(t, "", "")
+	path, _ := config.GetConfigPath()
+	before, _ := os.ReadFile(path)
+	w := httptest.NewRecorder()
+	UpdateFullConfigHandler(w, httptest.NewRequest(http.MethodPut, "/api/settings/full", strings.NewReader(`{"sub_agents":{"enabled":true,"tool_timeout_sec":7200,"max_task_duration_sec":3600}}`)))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "tool_timeout_sec") {
+		t.Fatalf("tool limit above task cap accepted: %d %s", w.Code, w.Body.String())
+	}
+	if after, _ := os.ReadFile(path); string(before) != string(after) {
+		t.Fatal("rejected update persisted")
+	}
+}

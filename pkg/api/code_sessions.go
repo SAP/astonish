@@ -1,16 +1,23 @@
 package api
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"os"
+	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
@@ -720,7 +727,7 @@ func registerCodeRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/ports", CodeSessionPortsHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/browser", CodeSessionBrowserStartHandler).Methods("POST")
 	router.HandleFunc("/api/code/sessions/{id}/files", CodeSessionFilesHandler).Methods("GET")
-	router.HandleFunc("/api/code/sessions/{id}/files/{action:content}", CodeSessionFilesHandler).Methods("GET")
+	router.HandleFunc("/api/code/sessions/{id}/files/{action:content|download}", CodeSessionFilesHandler).Methods("GET")
 	if codeTestRoutesEnabled() {
 		router.HandleFunc("/api/code/sessions/{id}/_tool", CodeSessionTestToolHandler).Methods("POST")
 		router.HandleFunc("/api/code/sessions/{id}/_checklist", CodeSessionTestChecklistHandler).Methods("POST")
@@ -785,6 +792,9 @@ type CodeFileEntry struct {
 
 const codeFilePreviewMax = 256 << 10
 
+// codeFileTruncatedHeader marks a file preview cut at codeFilePreviewMax.
+const codeFileTruncatedHeader = "X-Astonish-Truncated"
+
 // codeWorkspacePath validates a workspace-relative path. It rejects absolute
 // paths and any traversal outside the workspace.
 func codeWorkspacePath(raw string) (string, bool) {
@@ -826,19 +836,49 @@ func parseCodeFileListing(raw, base string) []CodeFileEntry {
 }
 
 // CodeSessionFilesHandler handles GET /api/code/sessions/{id}/files?path=
-// (directory listing) and GET .../files/content?path= (read-only text
-// preview, capped). Both read the live container workspace.
+// (directory listing), GET .../files/content?path= (read-only text preview,
+// capped; 415 for binary files) and GET .../files/download?path= (the file
+// as an attachment). All read the live container workspace.
 func CodeSessionFilesHandler(w http.ResponseWriter, r *http.Request) {
 	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
 	if !ok {
 		return
 	}
-	serveSessionWorkspaceFiles(w, r, m.ID, mux.Vars(r)["action"] == "content")
+	serveSessionWorkspaceFiles(w, r, m.ID, mux.Vars(r)["action"])
 }
 
-// serveSessionWorkspaceFiles lists a directory of (or previews a file in)
-// the workspace of an already authorized session's container.
-func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionID string, content bool) {
+// Workspace file actions of serveSessionWorkspaceFiles.
+const (
+	codeFilesList     = ""
+	codeFilesContent  = "content"
+	codeFilesDownload = "download"
+)
+
+// codeFileDownloadTimeout bounds reading one download from the container.
+var codeFileDownloadTimeout = 3 * time.Minute
+
+// codeTextPreview reports whether a capped preview is text: valid UTF-8 (a
+// rune cut by the cap at the end is allowed) without NUL bytes.
+func codeTextPreview(b []byte) bool {
+	if bytes.IndexByte(b, 0) >= 0 {
+		return false
+	}
+	for i := 0; i < utf8.UTFMax && len(b) > 0; i++ {
+		if utf8.Valid(b) {
+			return true
+		}
+		if len(b) < codeFilePreviewMax {
+			return false // not cut by the cap: invalid for real
+		}
+		b = b[:len(b)-1]
+	}
+	return utf8.Valid(b)
+}
+
+// serveSessionWorkspaceFiles lists a directory of, previews a text file in
+// (415 for binary files) or downloads a file from the workspace of an
+// already authorized session's container.
+func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionID, action string) {
 	m := &codeSessionMeta{ID: sessionID}
 	rel, valid := codeWorkspacePath(r.URL.Query().Get("path"))
 	if !valid {
@@ -859,17 +899,46 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 	if rel != "" {
 		target += "/" + rel
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), codeExecTimeout)
+	timeout := codeExecTimeout
+	if action == codeFilesDownload {
+		timeout = codeFileDownloadTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	if content {
-		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", codeConfinedPathScript(codeWorkspace(pool), target, fmt.Sprintf(`test -f "$P" && head -c %d "$P"`, codeFilePreviewMax))}})
+	switch action {
+	case codeFilesContent:
+		res, err := backend.Exec(ctx, m.ID, sandbox.ExecSpec{Command: []string{"sh", "-c", codeConfinedPathScript(codeWorkspace(pool), target, fmt.Sprintf(`test -f "$P" && head -c %d "$P"`, codeFilePreviewMax+1))}})
 		if err != nil || res == nil || res.ExitCode != 0 {
 			respondError(w, http.StatusNotFound, "file not found")
 			return
 		}
+		body := res.Stdout
+		truncated := len(body) > codeFilePreviewMax
+		if truncated {
+			// The viewer says it shows only the start of the file.
+			body = body[:codeFilePreviewMax]
+		}
+		if !codeTextPreview(body) {
+			respondError(w, http.StatusUnsupportedMediaType, "This file cannot be shown here; download it instead")
+			return
+		}
+		if truncated {
+			w.Header().Set(codeFileTruncatedHeader, "1")
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = w.Write(res.Stdout)
+		_, _ = w.Write(body)
+		return
+	case codeFilesDownload:
+		if rel == "" {
+			respondError(w, http.StatusBadRequest, "invalid path")
+			return
+		}
+		codeStreamWorkspaceFile(ctx, w, backend, m.ID, codeWorkspace(pool), rel)
+		return
+	case codeFilesList:
+	default:
+		respondError(w, http.StatusNotFound, "unknown files action")
 		return
 	}
 	cmd := codeConfinedPathScript(codeWorkspace(pool), target, `cd "$P" 2>/dev/null && find . -mindepth 1 -maxdepth 1 -not -name .codegraph -printf '%y\t%s\t%P\n' 2>/dev/null | head -n 500`)
@@ -879,6 +948,235 @@ func serveSessionWorkspaceFiles(w http.ResponseWriter, r *http.Request, sessionI
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"path": rel, "entries": parseCodeFileListing(string(res.Stdout), rel)})
+}
+
+// codeDownloadPy opens a workspace file with confinement enforced by the
+// kernel during resolution: openat2(2) relative to the workspace directory
+// with RESOLVE_BENEATH (no step may leave it, also when a directory on the
+// path is moved meanwhile), RESOLVE_NO_SYMLINKS and RESOLVE_NO_MAGICLINKS,
+// and O_NONBLOCK so a FIFO or device never blocks the open. There is no
+// weaker fallback: where openat2 is unavailable (kernel before 5.6, or a
+// policy that rejects it) the download is refused (exit 7) rather than
+// resolved by a walk that a concurrent move could escape. fstat on the
+// opened descriptor then requires a regular file. It prints the size on the
+// first line and sends exactly that many bytes from that descriptor (a file
+// that grows is cut at the size; one replaced after the open is not mixed
+// in). Exit 3 = outside the workspace or a symlink in the way, 4 = missing
+// or not a regular file, 7 = no kernel-confined open.
+const codeDownloadPy = `import ctypes, errno, os, stat, sys
+ws, rel = sys.argv[1], sys.argv[2]
+parts = [p for p in rel.split("/") if p not in ("", ".")]
+if not parts or ".." in parts:
+    sys.exit(3)
+if not sys.platform.startswith("linux"):
+    sys.exit(7)
+CLO = getattr(os, "O_CLOEXEC", 0)
+try:
+    # The workspace root is server configuration (it may itself be a
+    # symlink); everything below it is resolved by the kernel, beneath it.
+    d = os.open(ws, os.O_RDONLY | os.O_DIRECTORY | CLO)
+except OSError:
+    sys.exit(3)
+class OpenHow(ctypes.Structure):
+    _fields_ = [("flags", ctypes.c_uint64), ("mode", ctypes.c_uint64), ("resolve", ctypes.c_uint64)]
+RESOLVE = 0x08 | 0x04 | 0x02  # BENEATH | NO_SYMLINKS | NO_MAGICLINKS
+try:
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    how = OpenHow(os.O_RDONLY | os.O_NONBLOCK | CLO, 0, RESOLVE)
+    # openat2 is syscall 437 on every Linux architecture.
+    fd = libc.syscall(ctypes.c_long(437), d, "/".join(parts).encode(), ctypes.byref(how), ctypes.c_size_t(ctypes.sizeof(how)))
+    err = ctypes.get_errno() if fd < 0 else 0
+except OSError:
+    fd, err = -1, errno.ENOSYS
+if fd < 0:
+    if err in (errno.ENOSYS, errno.EPERM, errno.E2BIG, errno.EINVAL):
+        sys.stderr.write("astonish-download: openat2 unavailable (errno %d); refusing an unconfined open\n" % err)
+        sys.exit(7)
+    if err == errno.ENOENT:
+        sys.exit(4)
+    sys.exit(3)  # EXDEV (escape), ELOOP (symlink), ENOTDIR, EACCES...
+st = os.fstat(fd)
+if not stat.S_ISREG(st.st_mode):
+    sys.exit(4)
+os.set_blocking(fd, True)
+out = sys.stdout.buffer
+out.write(b"%d\n" % st.st_size)
+left = st.st_size
+while left > 0:
+    b = os.read(fd, min(left, 1 << 16))
+    if not b:
+        break
+    out.write(b)
+    left -= len(b)
+out.flush()
+`
+
+// codeDownloadCommand is the exec command of a workspace download. argv[0]
+// is absolute (/bin/sh): managed Docker/Kubernetes exec hands the command to
+// the run supervisor, which only launches an absolute executable. The shell
+// finds python3 on PATH (every Astonish sandbox image has it) and runs the
+// confined opener; the program and the path are positional arguments, never
+// interpolated. An image without python3 exits 6 (a 502 with a clear log).
+func codeDownloadCommand(workspace, rel string) []string {
+	return []string{"/bin/sh", "-c", codeDownloadShim, "astonish-download", codeDownloadPy, workspace, rel}
+}
+
+// codeDownloadShim runs the opener with python3 from PATH ($1 program,
+// $2 workspace, $3 relative path).
+const codeDownloadShim = `command -v python3 >/dev/null 2>&1 || { echo "python3 is required to download workspace files" >&2; exit 6; }; exec python3 -c "$1" "$2" "$3"`
+
+// codeDownloadHeaderMax bounds the size line read before the body.
+const codeDownloadHeaderMax = 32
+
+// codeStreamWorkspaceFile sends a workspace file as an attachment without
+// holding it in memory, in one confined exec (codeDownloadPy): the
+// size line sets Content-Length, then the body is copied from the
+// container to the response with the exec's own backpressure. A missing
+// file or a path outside the workspace is a 404. When the copy fails (the
+// client went away, or the read ended short) the exec is closed at once so
+// the producer is never left blocked, and the connection is aborted so a
+// client never keeps a truncated file as complete.
+func codeStreamWorkspaceFile(ctx context.Context, w http.ResponseWriter, backend sandbox.Backend, sessionID, workspace, rel string) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var stderr bytes.Buffer
+	stream, err := backend.ExecStreaming(ctx, sessionID, sandbox.ExecStreamSpec{
+		Command:        codeDownloadCommand(workspace, rel),
+		SeparateStderr: &limitedWriter{w: &stderr, n: 4 << 10},
+	})
+	if err != nil {
+		slog.Warn("workspace file download", "session", sessionID, "error", err)
+		respondError(w, http.StatusBadGateway, "Could not read the file; try again")
+		return
+	}
+	defer codeCloseWithin(stream, codeDownloadExitWait)
+	br := bufio.NewReaderSize(io.LimitReader(stream, 1<<40), 64<<10)
+	size, framing := codeReadDownloadSize(br)
+	switch framing {
+	case codeDownloadEmpty:
+		// The command wrote nothing and ended: a missing or refused file
+		// (exit 3/4). Its status may still be in flight (OpenShell), so it
+		// is collected before anything is cancelled, bounded by a deadline.
+		code, waitErr := codeWaitWithin(stream, codeDownloadExitWait)
+		cancelAndClose(cancel, stream)
+		if waitErr == nil && (code == 3 || code == 4) {
+			respondError(w, http.StatusNotFound, "file not found")
+			return
+		}
+		slog.Warn("workspace file download", "session", sessionID, "exit", code, "error", waitErr, "stderr", strings.TrimSpace(stderr.String()))
+		respondError(w, http.StatusBadGateway, "Could not read the file; try again")
+		return
+	case codeDownloadMalformed:
+		cancelAndClose(cancel, stream)
+		slog.Warn("workspace file download: malformed size line", "session", sessionID, "stderr", strings.TrimSpace(stderr.String()))
+		respondError(w, http.StatusBadGateway, "Could not read the file; try again")
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(rel)}))
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.WriteHeader(http.StatusOK)
+	n, copyErr := io.Copy(w, io.LimitReader(br, size))
+	if copyErr != nil || n != size {
+		// Stop the producer before anything waits on it.
+		cancelAndClose(cancel, stream)
+		slog.Warn("workspace file download interrupted", "session", sessionID, "sent", n, "size", size, "error", copyErr, "stderr", strings.TrimSpace(stderr.String()))
+		panic(http.ErrAbortHandler)
+	}
+	if code, waitErr := codeWaitWithin(stream, codeDownloadExitWait); waitErr != nil || code != 0 {
+		// Every byte was sent; the exit is only logged.
+		slog.Warn("workspace file download exit", "session", sessionID, "exit", code, "error", waitErr)
+	}
+}
+
+// codeDownloadFraming is how the size line of a download ended.
+type codeDownloadFraming int
+
+const (
+	codeDownloadOK        codeDownloadFraming = iota
+	codeDownloadEmpty                         // clean EOF before any byte
+	codeDownloadMalformed                     // bytes that are not a size line
+)
+
+// codeDownloadExitWait bounds collecting the exit status of a download
+// that wrote nothing.
+var codeDownloadExitWait = 10 * time.Second
+
+// codeReadDownloadSize reads the size line written by codeDownloadScript.
+func codeReadDownloadSize(br *bufio.Reader) (int64, codeDownloadFraming) {
+	var line []byte
+	for len(line) <= codeDownloadHeaderMax {
+		c, err := br.ReadByte()
+		if err != nil {
+			if len(line) == 0 && errors.Is(err, io.EOF) {
+				return 0, codeDownloadEmpty
+			}
+			return 0, codeDownloadMalformed
+		}
+		if c == '\n' {
+			size, err := strconv.ParseInt(strings.TrimSpace(string(line)), 10, 64)
+			if err != nil || size < 0 {
+				return 0, codeDownloadMalformed
+			}
+			return size, codeDownloadOK
+		}
+		line = append(line, c)
+	}
+	return 0, codeDownloadMalformed
+}
+
+// codeWaitWithin waits for the stream's exit status for at most d.
+func codeWaitWithin(stream sandbox.ExecStream, d time.Duration) (int, error) {
+	type res struct {
+		code int
+		err  error
+	}
+	ch := make(chan res, 1)
+	go func() { c, err := stream.Wait(); ch <- res{c, err} }()
+	select {
+	case r := <-ch:
+		return r.code, r.err
+	case <-time.After(d):
+		return -1, fmt.Errorf("exit status not received within %s", d)
+	}
+}
+
+// cancelAndClose ends an exec stream now: the context first (unblocks a
+// backend waiting on the request), then the stream itself, bounded so a
+// backend whose Close blocks on cleanup cannot hold the handler.
+func cancelAndClose(cancel context.CancelFunc, stream sandbox.ExecStream) {
+	cancel()
+	codeCloseWithin(stream, codeDownloadExitWait)
+}
+
+// codeCloseWithin closes stream, waiting at most d for the backend's
+// cleanup (Close is idempotent; a slow one finishes in the background).
+func codeCloseWithin(stream sandbox.ExecStream, d time.Duration) {
+	done := make(chan struct{})
+	go func() { _ = stream.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(d):
+		slog.Warn("workspace file download: exec close still running", "after", d)
+	}
+}
+
+// limitedWriter keeps at most n bytes and discards the rest.
+type limitedWriter struct {
+	w io.Writer
+	n int
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if l.n > 0 {
+		k := min(len(p), l.n)
+		_, _ = l.w.Write(p[:k])
+		l.n -= k
+	}
+	return len(p), nil
 }
 
 // codeConfinedPathScript resolves target with symlinks (realpath) and runs
@@ -898,13 +1196,20 @@ func CodeSessionBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	startSessionComputeBrowser(w, r, m.ID)
+}
+
+// startSessionComputeBrowser starts (or reuses) the container browser of an
+// already authorized agent-workspace session (Code Cloud or Bot) and writes
+// its status: the one implementation behind both products' Computer view.
+func startSessionComputeBrowser(w http.ResponseWriter, r *http.Request, sessionID string) {
 	pool, err := codeSandboxPool(r)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	backend := pool.GetBackend()
-	if state, _ := backend.SessionState(r.Context(), m.ID); state != sandbox.SessionStateRunning {
+	if state, _ := backend.SessionState(r.Context(), sessionID); state != sandbox.SessionStateRunning {
 		respondError(w, http.StatusConflict, "Resume the session to use its browser")
 		return
 	}
@@ -915,7 +1220,7 @@ func CodeSessionBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
 	} else {
 		sandbox.SetSessionDialBackend(backend)
 	}
-	sb := sandbox.GetSessionBrowser(backend, m.ID, sandbox.Viewport{W: 1920, H: 1080}, 0)
+	sb := sandbox.GetSessionBrowser(backend, sessionID, sandbox.Viewport{W: 1920, H: 1080}, 0)
 	if sb == nil {
 		respondError(w, http.StatusNotImplemented, "this sandbox backend has no container browser")
 		return
@@ -930,6 +1235,6 @@ func CodeSessionBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, SessionBrowserStatusResponse{
 		State: string(st.State), ViewAvailable: st.ViewAvailable,
 		IdleTimeoutSeconds: int(st.IdleTimeout / time.Second),
-		ProxyURL:           "/api/browser/vnc/" + m.ID + "/",
+		ProxyURL:           "/api/browser/vnc/" + sessionID + "/",
 	})
 }

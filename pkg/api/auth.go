@@ -260,8 +260,10 @@ func AuthMiddleware(am *AuthManager, next http.Handler) http.Handler {
 			return
 		}
 
-		// Auth endpoints are always accessible
-		if strings.HasPrefix(path, "/api/auth/") {
+		// Auth endpoints are always accessible. The plugin sign-in callback
+		// is a static relay page (no cookies, no state) the provider
+		// redirects to, like /api/auth/sso/callback.
+		if strings.HasPrefix(path, "/api/auth/") || path == PluginOAuthCallbackPath {
 			next.ServeHTTP(w, r)
 			return
 		}

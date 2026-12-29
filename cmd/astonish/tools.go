@@ -14,11 +14,8 @@ import (
 	"github.com/SAP/astonish/pkg/cache"
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/config"
-	"github.com/SAP/astonish/pkg/flowstore"
 	"github.com/SAP/astonish/pkg/mcp"
-	"github.com/SAP/astonish/pkg/mcpstore"
 	"github.com/SAP/astonish/pkg/tools"
-	"github.com/charmbracelet/huh"
 	"google.golang.org/adk/session"
 	"google.golang.org/adk/tool"
 	"google.golang.org/genai"
@@ -51,8 +48,6 @@ func handleToolsCommand(args []string) error {
 		return handleToolsSearchCommand(args[1:])
 	case "edit":
 		return handleToolsEditCommand()
-	case "store":
-		return handleToolsStoreCommand(args[1:])
 	case "servers":
 		return handleToolsServersCommand(args[1:])
 	case "enable":
@@ -62,20 +57,19 @@ func handleToolsCommand(args []string) error {
 	case "refresh":
 		return handleToolsRefreshCommand(args[1:])
 	default:
-		return fmt.Errorf("unknown tools command: %s", args[0])
+		return fmt.Errorf("unknown tools subcommand %q", args[0])
 	}
 }
 
 func printToolsUsage() {
-	fmt.Println("usage: astonish tools [-h] {list,search,edit,store,servers,enable,disable,refresh} ...")
+	fmt.Println("usage: astonish tools [-h] {list,search,edit,servers,enable,disable,refresh} ...")
 	fmt.Println("")
 	fmt.Println("positional arguments:")
-	fmt.Println("  {list,search,edit,store,servers,enable,disable,refresh}")
+	fmt.Println("  {list,search,edit,servers,enable,disable,refresh}")
 	fmt.Println("                        Tools management commands")
 	fmt.Println("    list                List available tools (internal + MCP)")
 	fmt.Println("    search <query>      Semantic search across the tool index (use '*' to list all)")
 	fmt.Println("    edit                Edit MCP configuration")
-	fmt.Println("    store               Browse and install MCP servers from the store")
 	fmt.Println("    servers             List MCP servers with their enabled/disabled status")
 	fmt.Println("    enable <name>       Enable an MCP server")
 	fmt.Println("    disable <name>      Disable an MCP server")
@@ -156,7 +150,7 @@ func handleToolsServersCommand(args []string) error {
 
 	if len(servers) == 0 {
 		fmt.Println("  No MCP servers configured.")
-		fmt.Println("  Run 'astonish tools store' to browse and install servers.")
+		fmt.Println("  Add servers in Studio Settings ▸ MCP Servers, or run 'astonish tools edit'.")
 		return nil
 	}
 
@@ -449,302 +443,6 @@ func handleToolsEditCommand() error {
 
 	fmt.Printf("Opening MCP configuration at: %s\n", mcpConfigPath)
 	return openInEditor(mcpConfigPath)
-}
-
-func handleToolsStoreCommand(args []string) error {
-	// If no args or "install", run interactive installer
-	if len(args) == 0 || args[0] == "install" {
-		return handleToolsStoreInstall()
-	}
-
-	switch args[0] {
-	case "list":
-		return handleToolsStoreList()
-	default:
-		fmt.Println("usage: astonish tools store [list|install]")
-		fmt.Println("")
-		fmt.Println("commands:")
-		fmt.Println("  list      List all available MCP servers (official + tapped)")
-		fmt.Println("  install   Interactive MCP server installer (default)")
-		return nil
-	}
-}
-
-func handleToolsStoreList() error {
-	// Load servers from taps
-	store, err := flowstore.NewStore()
-	if err != nil {
-		return fmt.Errorf("failed to load flow store: %w", err)
-	}
-	if err := store.UpdateAllManifests(); err != nil {
-		slog.Warn("failed to update manifests", "error", err)
-	}
-	tappedMCPs := store.ListAllMCPs()
-
-	// Convert to mcpstore inputs
-	var inputs []mcpstore.TappedMCPInput
-	for _, mcp := range tappedMCPs {
-		// Skip MCPs that have neither command nor URL (not installable)
-		if mcp.Command == "" && mcp.URL == "" {
-			continue
-		}
-		inputs = append(inputs, mcpstore.TappedMCPInput{
-			ID:             mcp.ID,
-			Name:           mcp.Name,
-			Description:    mcp.Description,
-			Author:         mcp.Author,
-			GithubUrl:      mcp.GithubUrl,
-			GithubStars:    mcp.GithubStars,
-			RequiresApiKey: mcp.RequiresApiKey,
-			Command:        mcp.Command,
-			Args:           mcp.Args,
-			Env:            mcp.Env,
-			Tags:           mcp.Tags,
-			Transport:      mcp.Transport,
-			URL:            mcp.URL,
-			TapName:        mcp.TapName,
-		})
-	}
-
-	servers := mcpstore.ListServers(inputs)
-
-	// Styles
-	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("5"))
-	nameStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
-	descStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	sourceStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
-	starsStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
-
-	// Group servers by source
-	sourceGroups := make(map[string][]mcpstore.Server)
-	for _, srv := range servers {
-		// Skip servers without config or without command/URL (not installable)
-		if srv.Config == nil || (srv.Config.Command == "" && srv.Config.URL == "") {
-			continue
-		}
-		sourceGroups[srv.Source] = append(sourceGroups[srv.Source], srv)
-	}
-
-	for source, srvs := range sourceGroups {
-		fmt.Println(headerStyle.Render(fmt.Sprintf("\n%s", strings.ToUpper(source))))
-		fmt.Println(strings.Repeat("─", 60))
-
-		for _, srv := range srvs {
-			starsStr := ""
-			if srv.GithubStars > 0 {
-				if srv.GithubStars >= 1000 {
-					starsStr = fmt.Sprintf(" ★%.1fk", float64(srv.GithubStars)/1000)
-				} else {
-					starsStr = fmt.Sprintf(" ★%d", srv.GithubStars)
-				}
-			}
-
-			desc := srv.Description
-			if len(desc) > 50 {
-				desc = desc[:47] + "..."
-			}
-
-			fmt.Printf("  %s%s %s\n", nameStyle.Render(srv.Name), starsStyle.Render(starsStr), sourceStyle.Render("["+srv.Source+"]"))
-			fmt.Printf("    %s\n", descStyle.Render(desc))
-		}
-	}
-
-	fmt.Println("")
-	fmt.Println("Tip: Run 'astonish tools store install' to install a server")
-	fmt.Println("     Run 'astonish tap add <repo>' to add more repositories")
-
-	return nil
-}
-
-func handleToolsStoreInstall() error {
-	// Load servers from taps
-	store, err := flowstore.NewStore()
-	if err != nil {
-		return fmt.Errorf("failed to load flow store: %w", err)
-	}
-	if err := store.UpdateAllManifests(); err != nil {
-		slog.Warn("failed to update manifests", "error", err)
-	}
-	tappedMCPs := store.ListAllMCPs()
-
-	// Convert to mcpstore inputs
-	var inputs []mcpstore.TappedMCPInput
-	for _, mcp := range tappedMCPs {
-		// Skip MCPs that have neither command nor URL (not installable)
-		if mcp.Command == "" && mcp.URL == "" {
-			continue
-		}
-		inputs = append(inputs, mcpstore.TappedMCPInput{
-			ID:             mcp.ID,
-			Name:           mcp.Name,
-			Description:    mcp.Description,
-			Author:         mcp.Author,
-			GithubUrl:      mcp.GithubUrl,
-			GithubStars:    mcp.GithubStars,
-			RequiresApiKey: mcp.RequiresApiKey,
-			Command:        mcp.Command,
-			Args:           mcp.Args,
-			Env:            mcp.Env,
-			Tags:           mcp.Tags,
-			Transport:      mcp.Transport,
-			URL:            mcp.URL,
-			TapName:        mcp.TapName,
-		})
-	}
-
-	servers := mcpstore.ListServers(inputs)
-
-	if len(servers) == 0 {
-		fmt.Println("No MCP servers available in store.")
-		return nil
-	}
-
-	// Create options for selection
-	options := make([]huh.Option[string], 0, len(servers))
-	for _, srv := range servers {
-		// Skip servers without config or without command/URL (not installable)
-		if srv.Config == nil || (srv.Config.Command == "" && srv.Config.URL == "") {
-			continue
-		}
-
-		// Format: Name (★ stars) - description (truncated)
-		desc := srv.Description
-		if len(desc) > 60 {
-			desc = desc[:57] + "..."
-		}
-
-		starsStr := ""
-		if srv.GithubStars > 0 {
-			if srv.GithubStars >= 1000 {
-				starsStr = fmt.Sprintf("★%.1fk", float64(srv.GithubStars)/1000)
-			} else {
-				starsStr = fmt.Sprintf("★%d", srv.GithubStars)
-			}
-		}
-
-		// Add source indicator for tapped MCPs
-		sourceIndicator := ""
-		if srv.Source != "" && srv.Source != "official" {
-			sourceIndicator = fmt.Sprintf(" [%s]", srv.Source)
-		}
-
-		label := fmt.Sprintf("%s%s (%s) - %s", srv.Name, sourceIndicator, starsStr, desc)
-		options = append(options, huh.NewOption(label, srv.McpId))
-	}
-
-	if len(options) == 0 {
-		fmt.Println("No installable MCP servers available.")
-		return nil
-	}
-
-	// Server selection
-	var selectedMcpId string
-	err = huh.NewForm(
-		huh.NewGroup(
-			huh.NewSelect[string]().
-				Title("Select an MCP server to install").
-				Description("Type to filter the list").
-				Options(options...).
-				Value(&selectedMcpId),
-		),
-	).Run()
-
-	if err != nil {
-		return fmt.Errorf("selection cancelled: %w", err)
-	}
-
-	// Find the selected server
-	var selectedServer *mcpstore.Server
-	for i := range servers {
-		if servers[i].McpId == selectedMcpId {
-			selectedServer = &servers[i]
-			break
-		}
-	}
-	if selectedServer == nil {
-		return fmt.Errorf("failed to find selected server")
-	}
-
-	// Verify server has config
-	if selectedServer.Config == nil {
-		return fmt.Errorf("server '%s' has no configuration available", selectedServer.Name)
-	}
-
-	// Prepare env variables
-	envVars := make(map[string]string)
-	if selectedServer.Config != nil && len(selectedServer.Config.Env) > 0 {
-		// Collect env var keys and create string pointers for each
-		type envVarPair struct {
-			Key   string
-			Value string
-		}
-		var envPairs []envVarPair
-		for key, defaultVal := range selectedServer.Config.Env {
-			envPairs = append(envPairs, envVarPair{Key: key, Value: defaultVal})
-		}
-
-		// Create input form for each env variable
-		var fields []huh.Field
-		for i := range envPairs {
-			fields = append(fields, huh.NewInput().
-				Title(envPairs[i].Key).
-				Description(fmt.Sprintf("Environment variable for %s", selectedServer.Name)).
-				Value(&envPairs[i].Value))
-		}
-
-		if len(fields) > 0 {
-			err = huh.NewForm(
-				huh.NewGroup(fields...).
-					Title(fmt.Sprintf("Configure %s", selectedServer.Name)),
-			).Run()
-
-			if err != nil {
-				return fmt.Errorf("configuration cancelled: %w", err)
-			}
-
-			// Copy values back to map
-			for _, pair := range envPairs {
-				envVars[pair.Key] = pair.Value
-			}
-		}
-	}
-
-	// Load existing MCP config
-	mcpConfig, err := config.LoadMCPConfig()
-	if err != nil {
-		// Create new config if it doesn't exist
-		mcpConfig = &config.MCPConfig{
-			MCPServers: make(map[string]config.MCPServerConfig),
-		}
-	}
-
-	// Build server config
-	serverConfig := config.MCPServerConfig{
-		Command: selectedServer.Config.Command,
-		Args:    selectedServer.Config.Args,
-	}
-	if len(envVars) > 0 {
-		serverConfig.Env = envVars
-	}
-
-	// Use server name as key (sanitized)
-	serverKey := selectedServer.Name
-	mcpConfig.MCPServers[serverKey] = serverConfig
-
-	// Save config
-	if err := config.SaveMCPConfig(mcpConfig); err != nil {
-		return fmt.Errorf("failed to save MCP config: %w", err)
-	}
-
-	// Success message
-	successStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("42")). // Green
-		Bold(true)
-
-	fmt.Println(successStyle.Render(fmt.Sprintf("✓ %s installed successfully!", selectedServer.Name)))
-	fmt.Printf("  Run 'astonish tools list' to see available tools.\n")
-
-	return nil
 }
 
 // handleToolsRefreshCommand connects to all MCP servers and refreshes the tools cache.

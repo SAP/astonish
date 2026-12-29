@@ -198,11 +198,15 @@ type Pack struct {
 	// Gates are the approval gates: results the user approves before the
 	// work that depends on them starts.
 	Gates    []GateSpec `yaml:"gates,omitempty" json:"gates,omitempty"`
-	Playbook     string      `yaml:"playbook" json:"playbook"`
+	Playbook string     `yaml:"playbook" json:"playbook"`
 	// Delivery is pr (default), message or none.
 	Delivery Delivery `yaml:"delivery,omitempty" json:"delivery,omitempty"`
 	// ArtifactsDir is the relative folder for role artifacts (default docs).
 	ArtifactsDirPath string `yaml:"artifacts_dir,omitempty" json:"artifactsDir,omitempty"`
+	// Library records where a team library pack came from and who created
+	// and last changed it (Process Studio; set by the server, never from a
+	// client).
+	Library *LibraryInfo `yaml:"library,omitempty" json:"library,omitempty"`
 }
 
 // DeliveryMode is the pack's delivery mode (DeliveryPR when unset).
@@ -382,6 +386,9 @@ func (p *Pack) Validate() error {
 	}
 	if p.Name == "" {
 		return packErr(p.ID, "name", "is required")
+	}
+	if p.Library != nil && len(p.Library.ForkedFrom) > 120 {
+		return packErr(p.ID, "library.forked_from", "is longer than 120 characters")
 	}
 	if p.Version == "" {
 		return packErr(p.ID, "version", "is required")

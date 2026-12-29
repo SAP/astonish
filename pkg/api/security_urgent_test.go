@@ -463,9 +463,9 @@ func TestSecurityUrgentInspectorOmittedScopeResolvesTeam(t *testing.T) {
 	}
 
 	cases := []struct {
-		name      string
-		scope     string
-		wantCmd   string
+		name    string
+		scope   string
+		wantCmd string
 	}{
 		{"omitted resolves team", "", "team-cmd"},
 		{"explicit team", "team", "team-cmd"},

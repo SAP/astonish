@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/gomlx/go-huggingface/tokenizers/api"
 	"github.com/gomlx/gomlx/backends"
 	"github.com/gomlx/gomlx/backends/simplego"
 
@@ -139,6 +140,7 @@ func NewHugotEmbedder(modelsDir string, debugMode bool) (*HugotEmbedder, error) 
 		inflight: make(map[string]*embeddingCall),
 	}
 	h.run = func(ctx context.Context, text string) ([]float32, error) {
+		text = h.fitToModel(text)
 		output, err := h.pipeline.RunPipeline(ctx, []string{text})
 		if err != nil {
 			return nil, fmt.Errorf("embedding failed: %w", err)
@@ -151,16 +153,58 @@ func NewHugotEmbedder(modelsDir string, debugMode bool) (*HugotEmbedder, error) 
 	return h, nil
 }
 
-// embeddingMaxChars is the maximum input text length (in characters) passed to
-// the embedding model. The all-MiniLM-L6-v2 model has a 512-token positional
-// embedding limit. With dense technical text (numbers, URLs, special chars),
-// the token-to-character ratio can be as low as ~3 chars/token. 1400 chars
-// yields ~467 tokens in the worst case, staying safely under 512.
-//
-// This is a defensive fallback — the primary defense is the chunk size limit
-// (ChunkMaxChars = 1200). This constant only fires for unusually dense text
-// or search queries that bypass the chunker.
+// embeddingMaxChars is a cheap first cut of the input text before tokenizing.
+// The exact limit is the model's position count, enforced by fitToModel:
+// dense technical text (paths, hashes, numbers, JSON) can tokenize at under
+// 2 characters per token, so a character cap alone does not keep the input
+// under the model's 512 positions.
 const embeddingMaxChars = 1400
+
+// fitToModel cuts text so its tokenization, including special tokens, fits
+// the model's position embeddings. Longer input makes the model graph fail
+// with a shape mismatch ("[1 525 384] and [1 512 384]").
+func (h *HugotEmbedder) fitToModel(text string) string {
+	if h.pipeline == nil || h.pipeline.Model == nil || h.pipeline.Model.Tokenizer == nil || h.pipeline.Model.Tokenizer.GoTokenizer == nil {
+		return text
+	}
+	limit := h.pipeline.Model.MaxPositionEmbeddings
+	if limit <= 0 {
+		return text
+	}
+	return fitTokens(h.pipeline.Model.Tokenizer.GoTokenizer.Tokenizer, text, limit)
+}
+
+// fitTokens returns the longest prefix of text, cut at a token boundary, that
+// encodes to at most limit tokens.
+func fitTokens(tk api.Tokenizer, text string, limit int) string {
+	for range 4 {
+		enc := tk.EncodeWithAnnotations(text)
+		if len(enc.IDs) <= limit {
+			return text
+		}
+		special := 0
+		var ends []int
+		for i := range enc.IDs {
+			if i < len(enc.SpecialTokensMask) && enc.SpecialTokensMask[i] == 1 {
+				special++
+				continue
+			}
+			if i < len(enc.Spans) {
+				ends = append(ends, enc.Spans[i].End)
+			}
+		}
+		keep := limit - special
+		if keep <= 0 || len(ends) == 0 {
+			return ""
+		}
+		cut := len(text) * keep / len(enc.IDs)
+		if keep < len(ends) && ends[keep-1] > 0 && ends[keep-1] <= len(text) {
+			cut = ends[keep-1]
+		}
+		text = text[:cut]
+	}
+	return text
+}
 
 // EmbeddingFunc returns an EmbeddingFunc that uses the local Hugot pipeline.
 // The returned function signature is: func(ctx, text) ([]float32, error).

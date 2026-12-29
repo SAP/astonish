@@ -80,18 +80,25 @@ func (e codeBusyErr) Unwrap() error        { return e.error }
 // codeTeam adapts one codeProcessEnv to the engine.
 type codeTeam struct{ e *codeProcessEnv }
 
-func (c codeTeam) EnsureRoleSession(_ context.Context, _ string, role *process.RoleSpec, existing string) (string, error) {
-	return c.e.roleSession(role, existing)
+func (c codeTeam) EnsureRoleSession(_ context.Context, _ string, role *process.RoleSpec, work, existing string) (string, error) {
+	return c.e.roleSession(role, work, existing)
 }
 
-func (c codeTeam) RunTurn(_ context.Context, spec agentteam.TurnSpec) agentteam.TurnResult {
+func (c codeTeam) RunTurn(ctx context.Context, spec agentteam.TurnSpec) agentteam.TurnResult {
 	c.e.touch()
-	res := c.e.turn(codeTurnSpec{
+	cs := codeTurnSpec{
 		SessionID: spec.SessionID, MainSessionID: spec.MainSessionID, Role: spec.Role,
 		Handoff: spec.Handoff, Attempt: spec.Attempt, Message: spec.Message,
 		Kind: codeTurnNormal, SystemContext: spec.SystemContext, Model: spec.Model,
-		ToolGroups: spec.ToolGroups,
-	})
+		ToolGroups: spec.ToolGroups, Admit: spec.Admit,
+	}
+	// Every server-started turn is bound to the context the engine runs it
+	// with: a role's attempt context, or the driver pass's context for an
+	// Orchestrator turn. Cancelling it (a stop, the lease lost or about to
+	// expire) stops the runner, also one that registers afterwards, so no
+	// turn keeps executing after this process stopped owning the run.
+	cs.Stop = ctx
+	res := c.e.turn(cs)
 	err := res.Err
 	if errors.Is(err, errCodeTurnBusy) {
 		err = codeBusyErr{err}
@@ -130,6 +137,17 @@ func (c codeTeam) Progress(ctx context.Context, run *process.Run, h *process.Han
 
 func (c codeTeam) Deliver(ctx context.Context, run *process.Run) (string, error) {
 	return c.e.deliver(ctx, run)
+}
+
+// Delivered posts the Dossier's chat summary into the main session (a model
+// message with a link to the full Dossier in the Process tab), so it stays
+// in the transcript where the delivery happened.
+func (c codeTeam) Delivered(ctx context.Context, run *process.Run) error {
+	if c.e.persist == nil || run.Dossier == nil {
+		return nil
+	}
+	c.e.persist(ctx, c.e.sessionID, "model", process.DossierChatSummary(run.Dossier, c.e.project == nil))
+	return nil
 }
 
 func (c codeTeam) ScriptedOrchestrator(ctx context.Context, msg string) agentteam.TurnResult {
@@ -188,6 +206,7 @@ func (e *codeProcessEnv) team() *agentteam.Team {
 		t.Log = e.log
 	}
 	t.Config.OrchWhileWorking = e.orchWhileWorking
+	t.Config.SessionPerWork = e.sessionPerWork
 	if e.progress != nil {
 		t.Workspace = c
 	}

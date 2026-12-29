@@ -91,7 +91,7 @@ describe('CodeSessionView', () => {
     expect(screen.getByText(/Session paused\. The container is stopped/)).toBeInTheDocument()
   })
 
-  it('opens the Compute tab when the agent calls a browser tool, not for history', () => {
+  it('opens the Computer tab when the agent calls a browser tool, not for history', () => {
     chat.messages = [{ type: 'tool_call', toolName: 'browser_navigate', toolArgs: {} }] as ChatMsg[]
     const { rerender } = render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
     expect(screen.getByTestId('sandbox').dataset.browser).toBe('0')
@@ -127,6 +127,32 @@ describe('CodeSessionView', () => {
     expect(screen.getByText('No GitHub remote yet. How should I push?')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('radio', { name: /Use Publish to GitHub/ }))
     expect(chat.answerQuestion).toHaveBeenCalledWith('q-1', 'Use Publish to GitHub', expect.anything(), true)
+  })
+
+  it('renders a folder approval with its paths and answers with the chosen option', async () => {
+    chat.respondApproval.mockReset()
+    chat.messages = [
+      { type: 'approval', toolName: 'read_file', options: ['Allow this folder', 'Deny'], kind: 'folder', paths: ['/Users/me/other-repo/src', '/tmp/x'], subAgent: true },
+    ] as ChatMsg[]
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const card = screen.getByRole('group', { name: 'Folder access approval' })
+    expect(within(card).getByText('Allow access outside the project')).toBeInTheDocument()
+    expect(within(card).getByText('(sub-agent)')).toBeInTheDocument()
+    const paths = within(card).getAllByRole('listitem').map(li => li.textContent)
+    expect(paths).toEqual(['/Users/me/other-repo/src', '/tmp/x'])
+    expect(within(card).getByText('/tmp/x')).toHaveClass('font-mono', 'break-all')
+    expect(within(card).queryByText('read_file')).toBeNull()
+    await userEvent.click(within(card).getByRole('button', { name: 'Allow this folder' }))
+    expect(chat.respondApproval).toHaveBeenCalledWith('Allow this folder', expect.anything())
+  })
+
+  it('renders a tool approval as before', () => {
+    chat.messages = [{ type: 'approval', toolName: 'shell_command', options: ['Yes', 'No'] }] as ChatMsg[]
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const card = screen.getByRole('group', { name: 'Tool approval' })
+    expect(card.querySelector('p')?.textContent).toBe('Approve shell_command')
+    expect(within(card).queryByRole('list')).toBeNull()
+    expect(within(card).getAllByRole('button').map(b => b.textContent)).toEqual(['Yes', 'No'])
   })
 
   it('shows an answered question as plain text, not a picker', () => {
@@ -405,6 +431,67 @@ describe('CodeSessionView', () => {
     chat.messages = []
     roleChat.messages = []
     sessionStorage.clear()
+    getCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+  })
+
+  it('offers Take it from here (Factory) for a conversation without an open run', async () => {
+    startCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+    getCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+    chat.messages = [] as ChatMsg[]
+    const { unmount } = render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    await waitFor(() => expect(getCodeProcess).toHaveBeenCalled())
+    expect(screen.queryByTestId('escalate-open')).toBeNull()
+    unmount()
+    chat.messages = [{ type: 'user', content: 'Add dark mode' }, { type: 'agent', content: 'Done.' }] as ChatMsg[]
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    await userEvent.click(await screen.findByTestId('escalate-open'))
+    await userEvent.click(screen.getByTestId('escalate-start'))
+    await waitFor(() => expect(startCodeProcess).toHaveBeenCalledWith('s1', { fromConversation: true }))
+    await waitFor(() => expect(screen.getByTestId('sandbox').dataset.focus).toBe('process'))
+    chat.messages = []
+  })
+
+  it('hides Take it from here while a run is open', async () => {
+    const usage = { inputTokens: 0, outputTokens: 0, seconds: 0 }
+    getCodeProcess.mockReset().mockResolvedValue({
+      run: {
+        id: 'r', version: 2, status: 'running', waitingUser: false, request: 'x', track: 'feature', flags: [], feature: 'x', featureDir: 'docs/x',
+        pack: { id: 'p', name: 'P', version: '1', digest: 'd', rules: '', kinds: [], roles: [] },
+        roles: {}, items: [], handoffs: [], refusals: [], inbox: 0, orchTurns: 1, usage, delivered: false, standalone: true, startedAt: '', updatedAt: '',
+      },
+      history: [],
+    })
+    chat.messages = [{ type: 'user', content: 'Add dark mode' }] as ChatMsg[]
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    await screen.findByTestId('factory-run-pill')
+    expect(screen.queryByTestId('escalate-open')).toBeNull()
+    chat.messages = []
+    getCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+  })
+
+  it('keeps the Dossier out of the chat; the summary message links to it in the Process tab', async () => {
+    const usage = { inputTokens: 100, outputTokens: 20, seconds: 0 }
+    getCodeProcess.mockReset().mockResolvedValue({
+      run: {
+        id: 'r', version: 2, status: 'delivered', waitingUser: false, request: 'x', track: 'feature', flags: [], feature: 'x', featureDir: 'docs/x',
+        pack: { id: 'p', name: 'P', version: '1', digest: 'd', rules: '', kinds: [], roles: [] },
+        roles: {}, items: [], handoffs: [], refusals: [], inbox: 0, orchTurns: 1, usage, delivered: true, standalone: true, startedAt: '', updatedAt: '',
+        dossier: { delivery: 1, request: 'x', track: 'feature', pack: 'P', packVersion: '1', packDigest: 'd', outcome: 'in_place', startedAt: '', deliveredAt: '', leadSeconds: 120, usage, orchestrator: { turns: 1, usage } },
+      },
+      history: [],
+    })
+    chat.messages = [
+      { type: 'user', content: 'Add dark mode' },
+      { type: 'agent', content: '**Delivery Dossier** · Delivered in the sandbox\n\n| Lead time | Items done |\n|---|---|\n| 2 min | 3 |\n\n[Open the full Delivery Dossier](#dossier)' },
+    ] as ChatMsg[]
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const link = await screen.findByRole('link', { name: 'Open the full Delivery Dossier' })
+    expect(screen.queryByTestId('dossier-card')).toBeNull()
+    expect(screen.getByRole('table')).toHaveTextContent('2 min')
+    expect(screen.queryByTestId('escalate-open')).toBeNull()
+    await userEvent.click(link)
+    expect(screen.getByTestId('sandbox').dataset.focus).toBe('process')
+    chat.messages = []
     getCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
   })
 

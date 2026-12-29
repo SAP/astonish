@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -24,6 +25,7 @@ import (
 	"github.com/SAP/astonish/pkg/client"
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/desktop/engine"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/gitutil"
 	"github.com/SAP/astonish/pkg/memory"
@@ -475,7 +477,24 @@ type localAgentBackend struct {
 	closeErr          error
 	ownedWork         map[chan struct{}]context.CancelFunc
 	sessionGeneration uint64
-	title             string
+	// sessionLock is the advisory cross-process lock on the active root
+	// session (shared with Astonish Desktop); sessionLockID is its key.
+	// Both are guarded by mu. Nil when fileStore is nil.
+	sessionLock   *persistentsession.CodeSessionLock
+	sessionLockID string
+	title         string
+	// manualTitle is set when the user renamed the active session; the
+	// automatic (provisional and LLM-refined) titles then never replace it.
+	// Guarded by mu.
+	manualTitle bool
+	// titleMu serializes every title write (manual and automatic) with its
+	// check, so a rename can never be overwritten by an automatic title that
+	// checked the flag just before it.
+	titleMu sync.Mutex
+	// rawEventTap, when non-nil, receives every raw Studio-shaped (type, data)
+	// payload RunTurn emits, before translation into TUI events. Used by the
+	// desktop session child; always nil in the TUI. Guarded by mu.
+	rawEventTap func(string, map[string]any)
 	// needsRebuild is set when web search configuration changes. The next
 	// NewSession() call will rebuild the agent so new tools are loaded.
 	needsRebuild bool
@@ -920,7 +939,88 @@ func (b *localAgentBackend) Close() error {
 		_ = b.workspace.manager.SetState(context.Background(), b.workspace.project, b.workspace.record.ID, gitutil.WorkspaceRetained, "")
 	}
 	b.workspace.close()
+	b.releaseSessionLock()
 	return finish(nil)
+}
+
+// acquireSessionLock takes the cross-process lock for root session id without
+// installing it. It returns (nil, nil) when locking is disabled (no fileStore)
+// or id is already the held key.
+func (b *localAgentBackend) acquireSessionLock(id string) (*persistentsession.CodeSessionLock, error) {
+	if b.fileStore == nil || id == "" {
+		return nil, nil
+	}
+	b.mu.Lock()
+	same := b.sessionLock != nil && b.sessionLockID == id
+	b.mu.Unlock()
+	if same {
+		return nil, nil
+	}
+	l, err := persistentsession.LockCodeSession(b.fileStore.BaseDir(), id)
+	// The desktop engine probes locks by taking them for a moment
+	// (CodeSessionLocked); retry briefly so a probe is not mistaken for a
+	// holder.
+	for i := 0; i < sessionLockRetries && errors.Is(err, persistentsession.ErrCodeSessionLocked); i++ {
+		time.Sleep(sessionLockRetryDelay)
+		l, err = persistentsession.LockCodeSession(b.fileStore.BaseDir(), id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w — close it there first", err)
+	}
+	return l, nil
+}
+
+const (
+	sessionLockRetries    = 3
+	sessionLockRetryDelay = 50 * time.Millisecond
+)
+
+// commitSessionLock installs a lock from acquireSessionLock and releases the
+// previously held one. A nil lock (unchanged id / locking disabled) is a no-op.
+func (b *localAgentBackend) commitSessionLock(id string, l *persistentsession.CodeSessionLock) {
+	if l == nil {
+		return
+	}
+	b.mu.Lock()
+	old := b.sessionLock
+	b.sessionLock, b.sessionLockID = l, id
+	b.mu.Unlock()
+	_ = old.Close()
+}
+
+// bindSessionLock makes root session id the held session lock: it acquires the
+// new lock, then releases the old one. No-op when fileStore is nil or id is
+// unchanged. The error wraps persistentsession.ErrCodeSessionLocked.
+func (b *localAgentBackend) bindSessionLock(id string) error {
+	l, err := b.acquireSessionLock(id)
+	if err != nil {
+		return err
+	}
+	b.commitSessionLock(id, l)
+	return nil
+}
+
+// releaseSessionLock drops the held session lock, if any.
+func (b *localAgentBackend) releaseSessionLock() {
+	b.mu.Lock()
+	l := b.sessionLock
+	b.sessionLock, b.sessionLockID = nil, ""
+	b.mu.Unlock()
+	_ = l.Close()
+}
+
+// releaseDeletedSessionLock drops the held lock and removes its file when the
+// locked session id was just deleted.
+func (b *localAgentBackend) releaseDeletedSessionLock(id string) {
+	b.mu.Lock()
+	l := b.sessionLock
+	if l == nil || b.sessionLockID != id {
+		b.mu.Unlock()
+		return
+	}
+	b.sessionLock, b.sessionLockID = nil, ""
+	b.mu.Unlock()
+	_ = l.CloseAndRemove()
 }
 
 // ensureClassifier lazily initialises the MLP classifier (Hugot embedder +
@@ -1209,6 +1309,26 @@ func isGrantChoice(choice string) bool {
 	return norm != "deny"
 }
 
+// SetRawEventTap installs (or clears, with nil) a hook that receives every raw
+// Studio-shaped (type, data) payload RunTurn emits, before it is translated
+// into TUI events. The desktop session child uses it to forward the exact
+// Studio event JSON; the TUI never sets it.
+func (b *localAgentBackend) SetRawEventTap(tap func(string, map[string]any)) {
+	b.mu.Lock()
+	b.rawEventTap = tap
+	b.mu.Unlock()
+}
+
+// callRawEventTap reads the tap under mu and calls it outside the lock.
+func (b *localAgentBackend) callRawEventTap(eventType string, data map[string]any) {
+	b.mu.Lock()
+	tap := b.rawEventTap
+	b.mu.Unlock()
+	if tap != nil {
+		tap(eventType, data)
+	}
+}
+
 // effectiveUserID returns the per-directory session user ID, falling back to
 // the base codeUserID when unset (e.g. tests that construct the backend
 // directly). All session service calls route through this.
@@ -1331,6 +1451,10 @@ func (b *localAgentBackend) ensureSession(ctx context.Context) (string, bool, er
 		return "", false, fmt.Errorf("failed to create session: %w", err)
 	}
 	newID := resp.Session.ID()
+	if err := b.bindSessionLock(newID); err != nil {
+		_ = b.sessionSvc.Delete(ctx, &session.DeleteRequest{AppName: codeAppName, UserID: b.effectiveUserID(), SessionID: newID})
+		return "", false, err
+	}
 	if err := b.bindCodeWorkspaceSession(ctx, newID); err != nil {
 		return "", false, err
 	}
@@ -1430,6 +1554,7 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 		if outClosed.Load() {
 			return
 		}
+		b.callRawEventTap(eventType, data)
 		raw, mErr := json.Marshal(data)
 		if mErr != nil {
 			return
@@ -1804,10 +1929,7 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 		if isNew && b.fileStore != nil {
 			provisional := deriveSessionTitle(message)
 			if provisional != "" {
-				_ = b.fileStore.SetSessionTitle(ctx, sessionID, provisional)
-				b.mu.Lock()
-				b.title = provisional
-				b.mu.Unlock()
+				b.writeAutoTitle(ctx, sessionID, generation, provisional)
 			}
 			// Best-effort LLM title refinement (non-blocking).
 			if b.result != nil && b.result.LLM != nil {
@@ -1816,7 +1938,9 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 					llm := b.result.LLM
 					go func() {
 						defer titleDone()
-						generateCodeSessionTitleContext(titleCtx, llm, b.fileStore, sessionID, message, provisional, func(title string) {
+						generateCodeSessionTitleGuarded(titleCtx, llm, b.fileStore, sessionID, message, provisional, func(wctx context.Context, title string) bool {
+							return b.writeAutoTitle(wctx, sessionID, generation, title)
+						}, func(title string) {
 							if !b.acceptCodeTitle(sessionID, generation, title) {
 								return
 							}
@@ -1948,18 +2072,32 @@ func agentAttachmentsFromBackend(atts []backend.Attachment) []agent.Attachment {
 // session (0 if it cannot be loaded). Used to derive the per-turn checkpoint
 // boundary.
 func (b *localAgentBackend) sessionEventCount(ctx context.Context, sessionID string) int {
-	if sessionID == "" {
+	n, err := b.sessionEventCountErr(ctx, sessionID)
+	if err != nil {
 		return 0
+	}
+	return n
+}
+
+// sessionEventCountErr is sessionEventCount that reports a failed read
+// instead of treating it as "no events". Callers that delete on zero must use
+// it.
+func (b *localAgentBackend) sessionEventCountErr(ctx context.Context, sessionID string) (int, error) {
+	if sessionID == "" {
+		return 0, errors.New("session id required")
 	}
 	resp, err := b.sessionSvc.Get(ctx, &session.GetRequest{
 		AppName:   codeAppName,
 		UserID:    b.effectiveUserID(),
 		SessionID: sessionID,
 	})
-	if err != nil || resp == nil || resp.Session == nil {
-		return 0
+	if err != nil {
+		return 0, err
 	}
-	return resp.Session.Events().Len()
+	if resp == nil || resp.Session == nil {
+		return 0, errors.New("session not found")
+	}
+	return resp.Session.Events().Len(), nil
 }
 
 // compactToChildResult is the outcome of compactToChild.
@@ -1986,7 +2124,7 @@ func contentsToSessionEvents(contents []*genai.Content) []*session.Event {
 			ID:          fmt.Sprintf("compact-%d", i),
 			Author:      author,
 			Timestamp:   time.Now(),
-			LLMResponse: adkmodel.LLMResponse{Content: c},
+			LLMResponse: adkmodel.LLMResponse{Content: persistentsession.WithoutInlineMedia(c)},
 		}
 		if agent.IsTurnContextContent(c) {
 			agent.MarkTurnContextEvent(event)
@@ -2190,11 +2328,81 @@ func deriveSessionTitle(message string) string {
 func (b *localAgentBackend) acceptCodeTitle(sessionID string, generation uint64, title string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed || b.sessionID != sessionID || b.sessionGeneration != generation {
+	if b.closed || b.sessionID != sessionID || b.sessionGeneration != generation || b.manualTitle {
 		return false
 	}
 	b.title = title
 	return true
+}
+
+// autoTitleAllowed reports whether an automatic title may still be persisted
+// for sessionID: the session is still active and the user has not renamed it.
+func (b *localAgentBackend) autoTitleAllowed(sessionID string, generation uint64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.closed && b.sessionID == sessionID && b.sessionGeneration == generation && !b.manualTitle
+}
+
+// writeAutoTitle persists an automatic title unless the user renamed the
+// session, checking and writing under titleMu (the same lock SetManualTitle
+// holds). It reports whether the title was written.
+func (b *localAgentBackend) writeAutoTitle(ctx context.Context, sessionID string, generation uint64, title string) bool {
+	b.titleMu.Lock()
+	defer b.titleMu.Unlock()
+	if !b.autoTitleAllowed(sessionID, generation) || b.fileStore == nil {
+		return false
+	}
+	if err := b.fileStore.SetSessionTitle(ctx, sessionID, title); err != nil {
+		return false
+	}
+	b.mu.Lock()
+	b.title = title
+	b.mu.Unlock()
+	return true
+}
+
+// errInvalidTitle is returned by SetManualTitle for an empty or too-long title.
+var errInvalidTitle = errors.New("title must be 1-200 characters")
+
+// validManualTitle trims title and reports whether it is acceptable; it is
+// the desktop engine's validator, so both sides agree on the rule.
+func validManualTitle(title string) (string, bool) { return engine.ValidTitle(title) }
+
+// SetManualTitle renames the active session. The automatic title never
+// replaces a manual one afterwards.
+func (b *localAgentBackend) SetManualTitle(ctx context.Context, title string) error {
+	t, ok := validManualTitle(title)
+	if !ok {
+		return errInvalidTitle
+	}
+	b.mu.Lock()
+	id := b.publicSessionID()
+	store := b.fileStore
+	b.mu.Unlock()
+	if id == "" {
+		return errors.New("no session")
+	}
+	if store == nil {
+		return errors.New("no session store")
+	}
+	// The flag is set before the write, under the title lock, so an
+	// automatic title can neither slip in between nor overwrite it later.
+	b.titleMu.Lock()
+	defer b.titleMu.Unlock()
+	b.mu.Lock()
+	prev := b.manualTitle
+	b.manualTitle = true
+	b.mu.Unlock()
+	if err := store.SetSessionTitle(ctx, id, t); err != nil {
+		b.mu.Lock()
+		b.manualTitle = prev
+		b.mu.Unlock()
+		return fmt.Errorf("set session title: %w", err)
+	}
+	b.mu.Lock()
+	b.title = t
+	b.mu.Unlock()
+	return nil
 }
 
 func generateCodeSessionTitle(llm adkmodel.LLM, store *persistentsession.FileStore, sessionID, userMessage, provisionalTitle string, onTitle func(string)) {
@@ -2202,6 +2410,14 @@ func generateCodeSessionTitle(llm adkmodel.LLM, store *persistentsession.FileSto
 }
 
 func generateCodeSessionTitleContext(parent context.Context, llm adkmodel.LLM, store *persistentsession.FileStore, sessionID, userMessage, provisionalTitle string, onTitle func(string)) {
+	generateCodeSessionTitleGuarded(parent, llm, store, sessionID, userMessage, provisionalTitle, nil, onTitle)
+}
+
+// generateCodeSessionTitleGuarded is generateCodeSessionTitleContext with an
+// optional write function that checks and persists the refined title
+// atomically (it returns false when the title must not be written, e.g. the
+// user renamed the session while the LLM was thinking). nil writes to store.
+func generateCodeSessionTitleGuarded(parent context.Context, llm adkmodel.LLM, store *persistentsession.FileStore, sessionID, userMessage, provisionalTitle string, write func(ctx context.Context, title string) bool, onTitle func(string)) {
 	if llm == nil || store == nil || userMessage == "" {
 		return
 	}
@@ -2253,7 +2469,11 @@ func generateCodeSessionTitleContext(parent context.Context, llm adkmodel.LLM, s
 	}
 	setCtx, setCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer setCancel()
-	if err := store.SetSessionTitle(setCtx, sessionID, title); err != nil {
+	if write != nil {
+		if !write(setCtx, title) {
+			return
+		}
+	} else if err := store.SetSessionTitle(setCtx, sessionID, title); err != nil {
 		slog.Debug("failed to set refined code session title", "session_id", sessionID, "error", err)
 		return
 	}
@@ -3309,6 +3529,17 @@ func (b *localAgentBackend) ResumeSession(ctx context.Context, sessionID string)
 			}
 		}
 	}
+	// The lock key is the root id the user asked for, never the compaction tip.
+	newLock, err := b.acquireSessionLock(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	lockCommitted := false
+	defer func() {
+		if !lockCommitted {
+			_ = newLock.Close()
+		}
+	}()
 	if err := b.hydrateCodeFolders(ctx, activeID); err != nil {
 		return nil, err
 	}
@@ -3319,6 +3550,8 @@ func (b *localAgentBackend) ResumeSession(ctx context.Context, sessionID string)
 	if err := b.bindCodeWorkspaceSession(ctx, activeID); err != nil {
 		return nil, fmt.Errorf("record resumed workspace session: %w", err)
 	}
+	b.commitSessionLock(sessionID, newLock)
+	lockCommitted = true
 	// Estimate the resumed session's context occupancy so the header shows real
 	// utilization immediately, instead of "Context 0" until the next turn.
 	// Use the active (tip) session — that is the model-facing context size.
@@ -3339,6 +3572,7 @@ func (b *localAgentBackend) ResumeSession(ctx context.Context, sessionID string)
 	b.resumed = true
 	b.contextTokens = ctxTokens
 	b.title = title
+	b.manualTitle = false
 	b.mu.Unlock()
 	return hist, nil
 }
@@ -3922,11 +4156,13 @@ func (b *localAgentBackend) NewSession() {
 	b.sessionGeneration++
 	b.sessionID = ""
 	b.title = ""
+	b.manualTitle = false
 	b.usage = nil
 	b.resumed = false
 	rebuild := b.needsRebuild
 	b.needsRebuild = false
 	b.mu.Unlock()
+	b.releaseSessionLock()
 
 	// Reset session notes for a fresh session.
 	b.sessionNotes = persistentsession.NewSessionNotes()

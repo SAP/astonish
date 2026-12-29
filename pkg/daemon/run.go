@@ -253,6 +253,9 @@ func Run(cfg RunConfig) error {
 		return fmt.Errorf("failed to migrate storage schemas: %w", err)
 	}
 	logStartupPhase("migrations", "complete", migrationStarted)
+	if err := seedPluginBuiltins(context.Background(), entStore); err != nil {
+		logger.Printf("Warning: failed to seed built-in plugin marketplaces: %v", err)
+	}
 
 	// Storage starts in every mode, independently of worker/model/compute admission.
 	filesConfigDir, _ := config.GetConfigDir()
@@ -1173,10 +1176,19 @@ func Run(cfg RunConfig) error {
 	if daemonMode != config.DaemonModeWorker && entStore != nil {
 		if interval := codeCloudRecoverInterval(); interval > 0 {
 			logger.Printf("[bots] team recovery sweep every %s", interval)
-			go runBotTeamRecover(ctx, botTeamRecoverDeps{
+			deps := botTeamRecoverDeps{
 				backend: backend, baseServices: svc, tenantMW: entstore.TenantMiddleware(entStore),
-				recover: api.BotTeamRecover,
-			}, interval, log.Default())
+				recover: api.BotTeamRecover, rearm: api.BotCodeRearm,
+			}
+			go runBotTeamRecover(ctx, deps, interval, log.Default())
+			if api.CodeCloudEnabled() {
+				every := api.BotCodeRearmInterval()
+				if interval < every {
+					every = interval
+				}
+				logger.Printf("[bots] Code Cloud follower sweep every %s", every)
+				go runBotCodeRearm(ctx, deps, every, log.Default())
+			}
 		}
 	}
 
@@ -1753,6 +1765,12 @@ func Run(cfg RunConfig) error {
 	var studioOpts []launcher.StudioOption
 	studioOpts = append(studioOpts, launcher.WithStudioExecutionResources(sharedExecution))
 	studioOpts = append(studioOpts, launcher.WithServices(svc))
+	// Plugin sign-in redirect URIs come from the configured public URL, not
+	// the caller-controlled Host header.
+	api.SetPluginOAuthPublicOrigin(appCfg.Storage.Auth.OAuthServer.Issuer)
+	if platformAuth != nil && strings.TrimSpace(appCfg.Storage.Auth.OAuthServer.Issuer) == "" {
+		slog.Warn("storage.auth.oauth_server.issuer is not set: plugin sign-in redirect URIs fall back to the request host, and dynamic OAuth client registrations are cached only for loopback hosts (every sign-in on another host registers a new client). Set it to this instance's public URL in production.")
+	}
 	if platformAuth != nil && backend != nil {
 		studioOpts = append(studioOpts, launcher.WithPlatformAuth(platformAuth, entStore))
 		studioOpts = append(studioOpts, launcher.WithBackend(entStore))
@@ -1827,6 +1845,11 @@ func Run(cfg RunConfig) error {
 
 	if mtSched != nil {
 		mtSched.Start(ctx)
+	}
+	// Daily Agent Plugins marketplace sync runs on the same runner pods as
+	// the scheduler (never on API-only pods).
+	if mtSched != nil {
+		startPluginBackgroundSync(ctx, backend, logger)
 	}
 
 	// API pods do not initialize external channel adapters, but inbound A2A is an

@@ -843,6 +843,7 @@ func registerCodeProjectRoutes(router *mux.Router) {
 	registerCodeServiceRoutes(router)
 	registerCodeResourceRoutes(router)
 	registerCodeProcessSettingsRoutes(router)
+	registerCodeLibraryRoutes(router)
 	registerCodeSecretRoutes(router)
 	registerCodeGitRoutes(router)
 }

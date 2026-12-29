@@ -64,7 +64,9 @@ describe('ToolActivityBlock', () => {
     fireEvent.click(screen.getByText('http_request'))
     expect(screen.getByText('Waiting for result…')).toBeVisible()
     rerender(<ToolActivityBlock {...props} entries={[tool(0, { status: 'error', result: { error: 'timeout' } })]} />)
-    expect(screen.getByRole('button', { name: /http_request failed/ })).toBeVisible()
+    // The group header stays neutral; the failed step keeps its own error mark.
+    expect(screen.queryByRole('button', { name: /failed/ })).toBeNull()
+    expect(screen.getByTestId('tool-activity-block').querySelector('[style*="--danger"]')).not.toBeNull()
     expect(screen.getByText('Result')).toBeVisible()
   })
 

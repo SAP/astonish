@@ -18,6 +18,20 @@ export interface SandboxTerminalProps {
   className?: string
 }
 
+function xtermTheme(theme: 'dark' | 'light') {
+  return theme === 'dark' ? {
+    background: '#1a1a2e',
+    foreground: '#e4e4e7',
+    cursor: 'var(--brand)',
+    selectionBackground: 'color-mix(in oklab, var(--brand) 30%, transparent)',
+  } : {
+    background: '#ffffff',
+    foreground: '#1f2937',
+    cursor: 'var(--brand-strong)',
+    selectionBackground: 'color-mix(in oklab, var(--brand-strong) 20%, transparent)',
+  }
+}
+
 /**
  * xterm.js terminal bridged to a sandbox PTY over WebSocket.
  *
@@ -33,29 +47,18 @@ export default function SandboxTerminal({ wsUrl, theme, banner, onDisconnect, re
   // Keep callbacks in refs so parent re-renders do not tear down the session.
   const onDisconnectRef = useRef(onDisconnect)
   useEffect(() => { onDisconnectRef.current = onDisconnect }, [onDisconnect])
-  const cleaningUpRef = useRef(false)
+  const themeRef = useRef(theme)
   const [disconnected, setDisconnected] = useState(false)
   const [attempt, setAttempt] = useState(0)
 
   const connect = useCallback(() => {
     if (!containerRef.current) return
-    cleaningUpRef.current = false
 
     const terminal = new Terminal({
       cursorBlink: true,
       fontSize: 13,
       fontFamily: 'JetBrains Mono, Menlo, Monaco, Consolas, monospace',
-      theme: theme === 'dark' ? {
-        background: '#1a1a2e',
-        foreground: '#e4e4e7',
-        cursor: 'var(--brand)',
-        selectionBackground: 'color-mix(in oklab, var(--brand) 30%, transparent)',
-      } : {
-        background: '#ffffff',
-        foreground: '#1f2937',
-        cursor: 'var(--brand-strong)',
-        selectionBackground: 'color-mix(in oklab, var(--brand-strong) 20%, transparent)',
-      },
+      theme: xtermTheme(themeRef.current),
       allowProposedApi: true,
     })
 
@@ -81,13 +84,16 @@ export default function SandboxTerminal({ wsUrl, theme, banner, onDisconnect, re
       else if (typeof event.data === 'string') terminal.write(event.data)
     }
     ws.onclose = () => {
+      // Only the current socket may report a drop: a socket closed by
+      // cleanup (re-render, StrictMode, Reconnect) reports its close later,
+      // after a new socket is already live.
+      if (wsRef.current !== ws) return
       terminal.writeln('\r\n\x1b[90m--- Disconnected ---\x1b[0m')
-      if (!cleaningUpRef.current) {
-        setDisconnected(true)
-        onDisconnectRef.current?.()
-      }
+      setDisconnected(true)
+      onDisconnectRef.current?.()
     }
     ws.onerror = () => {
+      if (wsRef.current !== ws) return
       terminal.writeln('\r\n\x1b[31m--- Connection error ---\x1b[0m')
     }
     terminal.onData((data) => {
@@ -96,7 +102,14 @@ export default function SandboxTerminal({ wsUrl, theme, banner, onDisconnect, re
     terminal.onResize(({ cols, rows }) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols, rows }))
     })
-  }, [wsUrl, theme, banner])
+  }, [wsUrl, banner])
+
+  // A theme change recolours the live terminal; it never reconnects (which
+  // would start a new shell).
+  useEffect(() => {
+    themeRef.current = theme
+    if (terminalRef.current) terminalRef.current.options.theme = xtermTheme(theme)
+  }, [theme])
 
   useEffect(() => {
     if (!containerRef.current) return
@@ -111,9 +124,10 @@ export default function SandboxTerminal({ wsUrl, theme, banner, onDisconnect, re
     setDisconnected(false)
     connect()
     return () => {
-      cleaningUpRef.current = true
-      wsRef.current?.close()
+      const ws = wsRef.current
+      // Detach first so its (asynchronous) close is never seen as a drop.
       wsRef.current = null
+      ws?.close()
       terminalRef.current?.dispose()
       terminalRef.current = null
     }

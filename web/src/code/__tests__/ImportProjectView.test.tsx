@@ -42,7 +42,7 @@ describe('ImportProjectView', () => {
   it('shows the connect card when GitHub is not connected', async () => {
     vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false })
     render(<ImportProjectView onNavigate={vi.fn()} />)
-    expect(await screen.findByRole('button', { name: /Connect GitHub/ })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /Sign in with GitHub/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Import$/ })).toBeNull()
     expect(listGitHubRepos).not.toHaveBeenCalled()
   })

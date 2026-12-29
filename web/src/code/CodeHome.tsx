@@ -14,6 +14,8 @@ export interface StartRequest {
   projectId?: string
   /** Factory: the track to run (absent = Auto, classified on the server). */
   track?: CodeProcessTrack
+  /** Factory: the process to run (absent = the project's default). */
+  packId?: string
 }
 
 export interface CodeHomeProps {
@@ -37,6 +39,18 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
   const target = projects.some(p => p.id === projectId && p.currentEnv > 0) ? projectId : ''
   const [mode, setModeState] = useState<CodeModeId>(() => loadCodeMode({ allowFactory: true }))
   const [track, setTrack] = useState<CodeProcessTrack | ''>('')
+  const [pack, setPackState] = useState('')
+  // The process choice belongs to a target: reset it when the target changes.
+  const [packTarget, setPackTarget] = useState(target)
+  if (packTarget !== target) {
+    setPackTarget(target)
+    setPackState('')
+    setTrack('')
+  }
+  const setPack = (next: string) => {
+    setPackState(next)
+    setTrack('')
+  }
   const [autoApprove, setAutoApprove] = useState(true)
 
   const setMode = (next: CodeModeId) => {
@@ -50,6 +64,7 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
     const req: StartRequest = { text: value, mode, autoApprove }
     if (target) req.projectId = target
     if (mode === CodeMode.Factory && track) req.track = track
+    if (mode === CodeMode.Factory && pack) req.packId = pack
     onStart(req)
     setText('')
   }
@@ -89,6 +104,8 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
             allowFactory
             track={track}
             onTrackChange={setTrack}
+            pack={pack}
+            onPackChange={setPack}
           />
         </div>
 

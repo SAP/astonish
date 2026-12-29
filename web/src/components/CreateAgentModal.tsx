@@ -93,24 +93,25 @@ export default function CreateAgentModal({ isOpen, onClose, onCreate }: CreateAg
         <div 
           className="px-6 py-5"
           style={{ 
-            background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 50%, var(--accent3) 100%)'
+            background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 50%, var(--accent3) 100%)',
+            color: 'var(--brand-foreground)'
           }}
         >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center">
-                <Sparkles size={20} className="text-white" />
+              <div className="w-10 h-10 rounded-xl bg-current/20 flex items-center justify-center">
+                <Sparkles size={20} className="text-current" />
               </div>
               <div>
-                <h2 className="text-lg font-semibold text-white">Create New Agent</h2>
-                <p className="text-sm text-white/70">Design your AI workflow</p>
+                <h2 className="text-lg font-semibold">Create New Agent</h2>
+                <p className="text-sm opacity-70">Design your AI workflow</p>
               </div>
             </div>
             <button
               onClick={onClose}
-              className="p-2 rounded-lg hover:bg-white/10 transition-colors"
+              className="p-2 rounded-lg hover:bg-current/10 transition-colors"
             >
-              <X size={20} className="text-white" />
+              <X size={20} className="text-current" />
             </button>
           </div>
         </div>
@@ -190,9 +191,9 @@ export default function CreateAgentModal({ isOpen, onClose, onCreate }: CreateAg
             </button>
             <button
               type="submit"
-              className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium text-white transition-colors"
+              className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium transition-colors"
               style={{ 
-                background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)'
+                background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)', color: 'var(--brand-foreground)'
               }}
             >
               <Plus size={18} />

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 
@@ -22,6 +23,13 @@ type PackStore interface {
 	PutPack(ctx context.Context, scopeKey, id string, yaml []byte, expectDigest string) error
 	// ListPacks lists the stored pack ids of a scope.
 	ListPacks(ctx context.Context, scopeKey string) ([]string, error)
+}
+
+// PackDeleter is implemented by pack stores that can remove one pack.
+type PackDeleter interface {
+	// DeletePack removes the pack when its stored digest is expectDigest:
+	// ErrUnknownPack when it does not exist, ErrPackConflict when it changed.
+	DeletePack(ctx context.Context, scopeKey, id, expectDigest string) error
 }
 
 // ErrPackConflict is returned when a pack changed since it was read.
@@ -66,7 +74,10 @@ func (s StoreSource) List(ctx context.Context) ([]PackInfo, error) {
 	for _, id := range ids {
 		p, err := s.Pack(ctx, id)
 		if err != nil {
-			return nil, err
+			// One stored pack that no longer parses (a stricter validator,
+			// a hand-edited row) must not hide every other pack.
+			slog.Warn("process: skipping a stored pack that does not load", "scope", s.ScopeKey, "id", id, "error", err)
+			continue
 		}
 		out = append(out, InfoOf(p))
 	}
@@ -161,4 +172,19 @@ func (m *MemPackStore) ListPacks(_ context.Context, scopeKey string) ([]string, 
 	}
 	sort.Strings(ids)
 	return ids, nil
+}
+
+// DeletePack implements PackDeleter.
+func (m *MemPackStore) DeletePack(_ context.Context, scopeKey, id, expectDigest string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.packs[scopeKey][id]
+	if !ok {
+		return fmt.Errorf("%w %q", ErrUnknownPack, id)
+	}
+	if StoredDigest(cur) != expectDigest {
+		return fmt.Errorf("%w: pack %q digest is %s", ErrPackConflict, id, StoredDigest(cur))
+	}
+	delete(m.packs[scopeKey], id)
+	return nil
 }

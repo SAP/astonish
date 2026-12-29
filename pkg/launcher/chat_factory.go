@@ -17,12 +17,14 @@ import (
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/browser"
 	"github.com/SAP/astonish/pkg/cache"
+	"github.com/SAP/astonish/pkg/chatruntime"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	emailpkg "github.com/SAP/astonish/pkg/email"
 	"github.com/SAP/astonish/pkg/flowstore"
 	"github.com/SAP/astonish/pkg/mcp"
 	"github.com/SAP/astonish/pkg/memory"
+	pluginsvc "github.com/SAP/astonish/pkg/plugins/service"
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/sandbox/openshell"
@@ -90,6 +92,10 @@ type ChatFactoryConfig struct {
 	// in the session's own retained container (app astonish_bot), whose
 	// browser is bound to this runtime like a Code Cloud session's.
 	RetainedSession bool
+
+	// OwnerSessionID is the session that owns the sandbox container for an
+	// agent-team role turn running in its own session; empty otherwise.
+	OwnerSessionID string
 
 	// ToolGroups restricts a team role turn's tools to these groups
 	// (process.ToolGroup names); nil means no restriction.
@@ -424,6 +430,35 @@ func providerToolsForMode(codeMode bool, toolIndex *agent.ToolIndex, preferred [
 	return append(directCodeTools(preferred, nil), bridge...), nil
 }
 
+// builtinToolGroups keeps the catalog groups that are not MCP servers, A2A
+// agents or request groups: a bounded, known set of built-in tools.
+func builtinToolGroups(groups []*agent.ToolGroup) []*agent.ToolGroup {
+	var out []*agent.ToolGroup
+	for _, g := range groups {
+		if g != nil && (agentTeamBuiltinGroups[g.Name] || g.Name == "skill") {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// botProviderTools is the provider tool contract of a Bot turn (Lead and
+// specialists): the built-in groups' tools are bound directly, as in Code
+// Cloud, so agents call web_fetch, the browser or the configured search
+// without discovery; MCP servers and A2A agents stay behind the fixed
+// search_tools / describe_tools / execute_tool bridge, because org and team
+// catalogs can be large.
+func botProviderTools(toolIndex *agent.ToolIndex, preferred []tool.Tool, groups []*agent.ToolGroup) ([]tool.Tool, error) {
+	if toolIndex == nil {
+		return nil, fmt.Errorf("initialize fixed tool bridge: tool index is nil")
+	}
+	bridge, err := fixedProviderTools(toolIndex)
+	if err != nil {
+		return nil, err
+	}
+	return append(directCodeTools(preferred, builtinToolGroups(groups)), bridge...), nil
+}
+
 func directCodeTools(preferred []tool.Tool, groups []*agent.ToolGroup) []tool.Tool {
 	seen := make(map[string]bool)
 	direct := make([]tool.Tool, 0, len(preferred))
@@ -454,6 +489,9 @@ func mainThreadToolAllowlist(codeMode bool) map[string]bool {
 		"write_file":     true,
 		"edit_file":      true,
 		"load_file":      true,
+		// The prompts tell agents to look at images with view_image, so it
+		// must be callable directly, not only through execute_tool.
+		"view_image": true,
 	}
 	if !codeMode {
 		return allow
@@ -1959,7 +1997,34 @@ func loadMCPConfig(ctx context.Context, platformMode bool, appCfg *config.AppCon
 	// Pass the effective app config so team-level WebSearchTool is honored.
 	config.MergeStandardServersWithConfig(cfg, api.EffectiveAppConfigFromContext(ctx, true))
 
+	// 5. The requesting user's enabled Agent Plugins (never override names).
+	pluginsvc.MergeMCP(cfg, launchPluginContributions(ctx, appCfg))
+
 	return cfg, nil
+}
+
+// launchPluginContributions returns the plugin contributions on ctx, or builds
+// them from the Services on ctx. Failures are logged and yield nil.
+func launchPluginContributions(ctx context.Context, appCfg *config.AppConfig) *pluginsvc.Contributions {
+	if c := pluginsvc.ContributionsFromContext(ctx); c != nil {
+		return c
+	}
+	svc := store.FromContext(ctx)
+	if svc == nil || svc.PluginEnablements == nil {
+		return nil
+	}
+	sandboxEnabled := false
+	if appCfg != nil {
+		sandboxEnabled = sandbox.IsSandboxEnabled(&appCfg.Sandbox)
+	}
+	c, err := pluginsvc.BuildContributions(ctx, svc, pluginsvc.RuntimeOptions{SandboxEnabled: sandboxEnabled})
+	if err != nil {
+		slog.Warn("plugins: building contributions failed", "error", err)
+	}
+	if c.Empty() {
+		return nil
+	}
+	return c
 }
 
 // namedToolset is the minimal surface selectedWeb* needs from lazy MCP toolsets.
@@ -2117,6 +2182,16 @@ func discoverAndCacheHostMCPTools(ctx context.Context, serverName string, server
 // the first tier that has cached_tools for the given server name (matches the
 // override semantics of loadMCPConfig: team beats org beats platform).
 func getPlatformCachedTools(ctx context.Context, serverName string) []cache.ToolEntry {
+	if pluginsvc.IsPluginServerName(serverName) {
+		// Plugin servers are never stored in the MCP tables; their discovered
+		// tools live on the plugin catalog entry.
+		if pluginsvc.ContributionsFromContext(ctx) == nil {
+			if c := launchPluginContributions(ctx, nil); c != nil {
+				ctx = pluginsvc.WithContributions(ctx, c)
+			}
+		}
+		return chatruntime.PluginCachedTools(ctx, serverName)
+	}
 	mcpStores := store.MCPServerStoresFromContext(ctx)
 
 	// If not set via dedicated key, try Services from context

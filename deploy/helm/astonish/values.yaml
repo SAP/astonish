@@ -58,7 +58,7 @@ worker:
 # below and spliced in automatically (single source of truth).
 config:
   # Installation-wide feature flags (feature_flags in config.yaml). null keeps
-  # the release default; Code Cloud is off by default.
+  # the release default; Code Cloud is on by default.
   featureFlags:
     codeCloud: null
   storage:

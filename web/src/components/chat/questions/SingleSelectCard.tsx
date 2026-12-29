@@ -3,6 +3,7 @@ import * as React from 'react'
 import { cn } from '@/lib/utils'
 
 import ThumbnailFrame from './ThumbnailFrame'
+import { selectCardLayout } from './selectCardLayout'
 
 interface SingleSelectOption {
   id: string
@@ -16,14 +17,6 @@ interface SingleSelectCardProps {
   options: SingleSelectOption[]
   disabled?: boolean
   onSelect: (optionId: string, label: string) => void
-}
-
-/** Tiles keep the thumbnail grid. Text-only options use a stacked row list. */
-export function selectCardLayout(
-  options: Array<{ thumbnail?: unknown; description?: string }>,
-): 'tiles' | 'rows' {
-  if (options.some((option) => option.thumbnail)) return 'tiles'
-  return 'rows'
 }
 
 function SingleSelectCard({

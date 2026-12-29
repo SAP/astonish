@@ -1,0 +1,28 @@
+{
+  "name": "linear",
+  "version": "0.4.0",
+  "description": "Linear issues",
+  "author": {"name": "OpenAI", "url": "https://openai.com"},
+  "homepage": "https://linear.app",
+  "repository": "https://github.com/openai/plugins",
+  "license": "Apache-2.0",
+  "keywords": ["issues"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "apps": "./.app.json",
+  "interface": {
+    "displayName": "Linear",
+    "shortDescription": "Manage Linear issues",
+    "longDescription": "Create and triage Linear issues from chat.",
+    "developerName": "Linear",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "brandColor": "#5E6AD2",
+    "logo": "./assets/logo.svg",
+    "composerIcon": "./assets/icon.png",
+    "defaultPrompt": ["Show my open issues"],
+    "websiteURL": "https://linear.app",
+    "privacyPolicyURL": "https://linear.app/privacy",
+    "termsOfServiceURL": "https://linear.app/terms"
+  }
+}

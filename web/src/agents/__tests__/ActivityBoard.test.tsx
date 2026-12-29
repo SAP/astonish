@@ -43,7 +43,7 @@ describe('ActivityBoard', () => {
   afterEach(() => { vi.useRealTimers() })
 
   it('renders each group, with Cancelled collapsed', async () => {
-    render(<ActivityBoard run={run()} leadLabel="Employee" emptyState={empty} />)
+    render(<ActivityBoard run={run()} leadLabel="Lead" emptyState={empty} />)
     const groups = within(screen.getByTestId('process-board')).getAllByRole('region').map(r => r.getAttribute('aria-label'))
     expect(groups).toEqual(['In progress', 'Waiting on you', 'Blocked', 'Open', 'Done', 'Cancelled'])
     expect(screen.getByText('Waiting on you · 1')).toBeInTheDocument()
@@ -74,11 +74,11 @@ describe('ActivityBoard', () => {
           { id: 'H-2', role: 'researcher', items: ['T-2'], status: 'pending', attempt: 1, redirect: 'Use trains' },
         ],
       })}
-      leadLabel="Employee"
+      leadLabel="Lead"
       emptyState={empty}
     />)
     expect(within(screen.getByTestId('process-item-T-1')).getByTestId('process-item-restarted')).toHaveTextContent('restarted (attempt 2)')
-    expect(within(screen.getByTestId('process-item-T-2')).getByTestId('process-item-redirected')).toHaveTextContent('redirected by the Employee')
+    expect(within(screen.getByTestId('process-item-T-2')).getByTestId('process-item-redirected')).toHaveTextContent('redirected by the Lead')
   })
 
   it('shows Interrupted: reason with the action slot', () => {
@@ -100,5 +100,15 @@ describe('ActivityBoard', () => {
     expect(screen.getByTestId('process-recovered')).toBeInTheDocument()
     act(() => { vi.advanceTimersByTime(2 * 60_000) })
     expect(screen.queryByTestId('process-recovered')).toBeNull()
+  })
+})
+
+describe('Code Cloud external card', () => {
+  it('shows the project, Normal mode and the Code Cloud link', () => {
+    render(<ActivityBoard run={run({ items: [item('T-9', 'active', { owner: '', external: { type: 'code', sessionId: 'cs1', projectId: 'p1', name: 'shop', mode: 'normal', state: 'working' } })] })} emptyState={empty} />)
+    expect(screen.getByTestId('process-item-external-target-T-9')).toHaveTextContent('shop')
+    expect(screen.getByTestId('process-item-external-mode-T-9')).toHaveTextContent('Normal')
+    expect(screen.getByTestId('process-item-external-state-T-9')).toHaveAttribute('data-state', 'working')
+    expect(screen.getByRole('link', { name: /Open in Code Cloud/ })).toHaveAttribute('href', '#/code/s/cs1')
   })
 })

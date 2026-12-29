@@ -96,7 +96,7 @@ func newCodeImportTestEnv(t *testing.T, files map[string]string) *codeImportTest
 	codeGitHubConfig = func() githubclient.Config {
 		// The web host matches the fixture's html_url / clone_url host
 		// (clone URLs must be on the connection's host).
-		return githubclient.Config{WebURL: "https://gh.example", APIURL: srv.URL, ClientID: "x", HTTP: srv.Client()}
+		return githubclient.Config{WebURL: "https://gh.example", APIURL: srv.URL, HTTP: srv.Client()}
 	}
 	return env
 }

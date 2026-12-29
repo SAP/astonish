@@ -87,16 +87,6 @@ export async function sendChatMessageStream(message: string, context: string, cu
   }
 }
 
-// API function to search for tools in the store using AI semantic search
-export async function searchToolsInStore(requirement: string) {
-  const response = await teamFetch('/api/ai/tool-search', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ requirement }),
-  })
-  return response.json()
-}
-
 // API function to search for MCP servers on the internet (uses AI knowledge)
 export async function searchToolsOnInternet(requirement: string) {
   const response = await teamFetch('/api/ai/tool-search-internet', {
@@ -126,16 +116,6 @@ export async function extractMCPServerFromURL(url: string) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url }),
-  })
-  return response.json()
-}
-
-// API function to install a tool from the store
-export async function installToolFromStore(toolId: string, serverName: string, env: Record<string, string> = {}) {
-  const response = await teamFetch(`/api/mcp-store/${encodeURIComponent(toolId)}/install`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ serverName, env }),
   })
   return response.json()
 }

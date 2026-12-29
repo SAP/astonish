@@ -17,6 +17,7 @@ import (
 	"github.com/SAP/astonish/ent/personal/flow"
 	"github.com/SAP/astonish/ent/personal/memory"
 	"github.com/SAP/astonish/ent/personal/personalsettings"
+	"github.com/SAP/astonish/ent/personal/pluginenablement"
 	"github.com/SAP/astonish/ent/personal/scheduledjob"
 	"github.com/SAP/astonish/ent/personal/schema"
 	"github.com/SAP/astonish/ent/personal/session"
@@ -379,6 +380,38 @@ func init() {
 	personalsettings.DefaultUpdatedAt = personalsettingsDescUpdatedAt.Default.(func() time.Time)
 	// personalsettings.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	personalsettings.UpdateDefaultUpdatedAt = personalsettingsDescUpdatedAt.UpdateDefault.(func() time.Time)
+	pluginenablementFields := schema.PluginEnablement{}.Fields()
+	_ = pluginenablementFields
+	// pluginenablementDescUserID is the schema descriptor for user_id field.
+	pluginenablementDescUserID := pluginenablementFields[1].Descriptor()
+	// pluginenablement.DefaultUserID holds the default value on creation for the user_id field.
+	pluginenablement.DefaultUserID = pluginenablementDescUserID.Default.(func() uuid.UUID)
+	// pluginenablementDescPluginKey is the schema descriptor for plugin_key field.
+	pluginenablementDescPluginKey := pluginenablementFields[2].Descriptor()
+	// pluginenablement.PluginKeyValidator is a validator for the "plugin_key" field. It is called by the builders before save.
+	pluginenablement.PluginKeyValidator = pluginenablementDescPluginKey.Validators[0].(func(string) error)
+	// pluginenablementDescScope is the schema descriptor for scope field.
+	pluginenablementDescScope := pluginenablementFields[3].Descriptor()
+	// pluginenablement.ScopeValidator is a validator for the "scope" field. It is called by the builders before save.
+	pluginenablement.ScopeValidator = pluginenablementDescScope.Validators[0].(func(string) error)
+	// pluginenablementDescEnabled is the schema descriptor for enabled field.
+	pluginenablementDescEnabled := pluginenablementFields[4].Descriptor()
+	// pluginenablement.DefaultEnabled holds the default value on creation for the enabled field.
+	pluginenablement.DefaultEnabled = pluginenablementDescEnabled.Default.(bool)
+	// pluginenablementDescCreatedAt is the schema descriptor for created_at field.
+	pluginenablementDescCreatedAt := pluginenablementFields[7].Descriptor()
+	// pluginenablement.DefaultCreatedAt holds the default value on creation for the created_at field.
+	pluginenablement.DefaultCreatedAt = pluginenablementDescCreatedAt.Default.(func() time.Time)
+	// pluginenablementDescUpdatedAt is the schema descriptor for updated_at field.
+	pluginenablementDescUpdatedAt := pluginenablementFields[8].Descriptor()
+	// pluginenablement.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	pluginenablement.DefaultUpdatedAt = pluginenablementDescUpdatedAt.Default.(func() time.Time)
+	// pluginenablement.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	pluginenablement.UpdateDefaultUpdatedAt = pluginenablementDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// pluginenablementDescID is the schema descriptor for id field.
+	pluginenablementDescID := pluginenablementFields[0].Descriptor()
+	// pluginenablement.DefaultID holds the default value on creation for the id field.
+	pluginenablement.DefaultID = pluginenablementDescID.Default.(func() uuid.UUID)
 	scheduledjobFields := schema.ScheduledJob{}.Fields()
 	_ = scheduledjobFields
 	// scheduledjobDescName is the schema descriptor for name field.

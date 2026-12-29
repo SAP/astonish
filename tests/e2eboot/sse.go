@@ -315,4 +315,3 @@ func ClassifyToolOutcome(events []SSEEvent, toolName string) ToolOutcome {
 	// which itself indicates a backend problem).
 	return ToolInfraFailure
 }
-

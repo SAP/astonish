@@ -15,7 +15,8 @@ import {
   type SlidesExportFormat,
 } from '@/api/slides'
 import type { SelectionMetadata } from '@/components/docs/slides/runtime/EditController'
-import ShapeToolbar, { SHAPE_DEFAULTS } from '@/components/slides/ShapeToolbar'
+import ShapeToolbar from '@/components/slides/ShapeToolbar'
+import { SHAPE_DEFAULTS } from '@/components/slides/shapeTools'
 import ElementPropertiesPanel from '@/components/slides/ElementPropertiesPanel'
 import TextFormatBar from '@/components/slides/TextFormatBar'
 import { cn } from '@/lib/utils'
@@ -561,8 +562,8 @@ export default function SlidesDeckView({ deckSlug, scope = 'personal', fillHeigh
               onClick={() => { void applyEdits() }}
               disabled={applying}
               data-testid="slides-edit-apply"
-              className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-              style={{ background: 'var(--brand)' }}
+              className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}
             >
               {applying ? <Loader2 size={13} className="animate-spin" /> : null}
               Apply
@@ -588,8 +589,8 @@ export default function SlidesDeckView({ deckSlug, scope = 'personal', fillHeigh
               onClick={() => { setSaveName(deck?.deck.title || ''); setSaveDialogOpen(true) }}
               disabled={saving}
               data-testid="slides-save"
-              className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-              style={{ background: 'var(--brand)' }}
+              className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}
             >
               <Save size={13} />
               Save
@@ -637,8 +638,8 @@ export default function SlidesDeckView({ deckSlug, scope = 'personal', fillHeigh
               <button
                 onClick={() => { if (saveName.trim()) { setSaveDialogOpen(false); handleSave(saveName.trim()) } }}
                 disabled={!saveName.trim()}
-                className="cursor-pointer rounded px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                style={{ background: 'var(--brand)' }}
+                className="cursor-pointer rounded px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}
                 data-testid="slides-save-confirm"
               >
                 Save

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 )
 
@@ -59,10 +60,54 @@ const (
 
 // RoleState is one role's persistent session and its cost.
 type RoleState struct {
-	SessionID string     `json:"sessionId,omitempty"`
-	Status    RoleStatus `json:"status"`
-	Usage     Usage      `json:"usage"`
-	Turns     int        `json:"turns"`
+	// SessionID is the role's session for items without a work (legacy runs,
+	// Code Cloud: the only session).
+	SessionID string `json:"sessionId,omitempty"`
+	// Sessions maps a work to the role's session for it (Bots).
+	Sessions map[string]string `json:"sessions,omitempty"`
+	// Work is the work of the role's last started turn.
+	Work   string     `json:"work,omitempty"`
+	Status RoleStatus `json:"status"`
+	Usage  Usage      `json:"usage"`
+	Turns  int        `json:"turns"`
+}
+
+// SessionFor returns the role's session for work ("" = SessionID).
+func (s *RoleState) SessionFor(work string) string {
+	if work == "" {
+		return s.SessionID
+	}
+	return s.Sessions[work]
+}
+
+// SetSession records the role's session for work.
+func (s *RoleState) SetSession(work, id string) {
+	if work == "" {
+		s.SessionID = id
+		return
+	}
+	if s.Sessions == nil {
+		s.Sessions = map[string]string{}
+	}
+	s.Sessions[work] = id
+}
+
+// AllSessions lists every session of the role, deduplicated and sorted.
+func (s *RoleState) AllSessions() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	add(s.SessionID)
+	for _, id := range s.Sessions {
+		add(id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // RunOwner is the user a run acts for, and the tenant it belongs to.
@@ -129,14 +174,31 @@ type Run struct {
 	Prior map[KindID]bool `json:"prior,omitempty"`
 	// DoneSeq orders item completions (for review-after-work checks).
 	DoneSeq int `json:"doneSeq"`
+	// DeliveredSeq is the DoneSeq covered by the last delivery: items done
+	// at or before it were already delivered.
+	DeliveredSeq int `json:"deliveredSeq,omitempty"`
 
-	Delivered        bool        `json:"delivered,omitempty"`
-	DeliverRequested bool        `json:"deliverRequested,omitempty"`
-	DeliverSummary   string      `json:"deliverSummary,omitempty"`
-	PRURL            string      `json:"prUrl,omitempty"`
-	LastRefusal      *RuleError  `json:"lastRefusal,omitempty"`
-	Refusals         []RuleError `json:"refusals,omitempty"`
-	Inbox            []string    `json:"inbox,omitempty"`
+	Delivered        bool   `json:"delivered,omitempty"`
+	DeliverRequested bool   `json:"deliverRequested,omitempty"`
+	DeliverSummary   string `json:"deliverSummary,omitempty"`
+	PRURL            string `json:"prUrl,omitempty"`
+	// Deliveries counts completed deliveries; Dossier summarizes the last
+	// one (built by MarkDelivered, kept when the run reopens).
+	Deliveries int      `json:"deliveries,omitempty"`
+	Dossier    *Dossier `json:"dossier,omitempty"`
+	// Conversation is the session's chat transcript a run took over
+	// ("Take it from here"); only the Orchestrator's first message reads it.
+	Conversation string `json:"conversation,omitempty"`
+	// FromConversation marks a run started from the conversation; it stays
+	// set after Conversation is dropped (when the first Orchestrator turn
+	// ends, its only reader).
+	FromConversation bool `json:"fromConversation,omitempty"`
+	// DossierPosted is the delivery whose chat summary was posted; a lost
+	// post is repeated by the next driver pass.
+	DossierPosted int         `json:"dossierPosted,omitempty"`
+	LastRefusal   *RuleError  `json:"lastRefusal,omitempty"`
+	Refusals      []RuleError `json:"refusals,omitempty"`
+	Inbox         []string    `json:"inbox,omitempty"`
 	// RoleProposals are roles the Orchestrator proposed for the team and
 	// the user's decision on each (Bots).
 	RoleProposals []RoleProposal `json:"roleProposals,omitempty"`
@@ -168,6 +230,15 @@ type Run struct {
 	StartedAt  time.Time  `json:"startedAt"`
 	UpdatedAt  time.Time  `json:"updatedAt"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	// Works are the run's works (Bots): a slug id and a title per work;
+	// their status comes from the items (WorkSummaries).
+	Works []Work `json:"works,omitempty"`
+	// WorksRequired: every task created by the Orchestrator needs a work
+	// (Bots). Code Cloud runs never set it.
+	WorksRequired bool `json:"worksRequired,omitempty"`
+	// WorkCleanups are deleted works whose files are still to be removed;
+	// their ids stay reserved until then.
+	WorkCleanups []WorkCleanup `json:"workCleanups,omitempty"`
 }
 
 // ErrInvalidTransition is returned for a lifecycle call from a wrong status.
@@ -260,6 +331,11 @@ func (r *Run) normalize() {
 	if r.Approvals == nil {
 		r.Approvals = map[string]*Approval{}
 	}
+	// Runs delivered before deliveries were counted had one delivery.
+	if r.Delivered && r.Deliveries == 0 {
+		r.Deliveries = 1
+	}
+	r.backfillWorks()
 }
 
 // Role returns the state of role id (nil when the pack has no such role).
@@ -319,6 +395,9 @@ func (r *Run) EndOrchTurn() {
 		return
 	}
 	r.MarkSeen(r.OrchSeenPending)
+	// The conversation a run took over is read only by the first
+	// Orchestrator turn; once a turn ended it is not needed again.
+	r.Conversation = ""
 	r.Inbox = append([]string(nil), r.Inbox[min(r.OrchInboxN, len(r.Inbox)):]...)
 	r.Notices = append([]string(nil), r.Notices[min(r.OrchNoticesN, len(r.Notices)):]...)
 	r.dropOrchTurn()
@@ -465,7 +544,9 @@ func (r *Run) Resume() error {
 
 // WaitUser parks a running run until the user replies to the Orchestrator.
 func (r *Run) WaitUser() error {
-	if r.Status != RunRunning {
+	if r.Status != RunRunning || len(r.RunningHandoffs()) > 0 {
+		// A run with a Running handoff never parks: a waiting run is not
+		// recovered, so that attempt would be stranded.
 		return ErrInvalidTransition
 	}
 	r.Status = RunWaitingUser
@@ -514,6 +595,12 @@ func (r *Run) RevertReopen(epoch int, now time.Time) error {
 // board is closed goes back to delivered, anything else waits for the user.
 func (r *Run) Rest(now time.Time) {
 	if !r.Status.Open() {
+		return
+	}
+	if r.Status == RunRunning && len(r.RunningHandoffs()) > 0 {
+		// Never rests while a handoff is Running (its completion write may
+		// have failed): the run stays Running so its driver, or the recovery
+		// sweep, resolves the attempt. A waiting run is not recovered.
 		return
 	}
 	if r.Delivered && r.OpenItems() == 0 && len(r.PendingHandoffs()) == 0 && !r.DeliverRequested {
@@ -571,10 +658,13 @@ func (r *Run) MarkDelivered(prURL string, now time.Time) error {
 	}
 	r.Delivered = true
 	r.DeliverRequested = false
+	r.DeliveredSeq = r.DoneSeq
+	r.Deliveries++
 	r.Status = RunDelivered
 	t := now
 	r.FinishedAt = &t
 	r.UpdatedAt = now
+	r.Dossier = BuildDossier(r, now)
 	return nil
 }
 

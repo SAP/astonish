@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -982,4 +983,124 @@ func TestPlatformRegistryFailsClosedWithoutGlobalFallback(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(sqlDir, "sandbox_sessions.json")); err == nil {
 		t.Fatal("unexpected sandbox_sessions.json created in SQLite dataDir")
 	}
+}
+
+// A Code Cloud session never gets an untokened public subdomain alias,
+// with or without a project binding: the generic expose route refuses one,
+// and a base domain an older version stored is not turned back into a route
+// by the container listing. Ordinary sandboxes keep theirs; a sandbox that
+// cannot be classified gets none (fail closed).
+func TestCodeSessionRefusesLegacyPublicPreviewAlias(t *testing.T) {
+	const container = "astonish-session-owner"
+	legacy := SubdomainHostname(container, 3000, "studio.example.com")
+	saved := codeProjectStoreOverride
+	t.Cleanup(func() { codeProjectStoreOverride = saved; GetSubdomainRouter().UnregisterAllForContainer(container) })
+	expose := func(req *http.Request) int {
+		rec := httptest.NewRecorder()
+		SandboxExposePortHandler(rec, portRouteRequest(req, http.MethodPost, "/api/sandbox/containers/"+container+"/expose",
+			`{"port":3000,"base_domain":"studio.example.com"}`, map[string]string{"id": container}))
+		return rec.Code
+	}
+	withApp := func(app string, lookupErr error) (*http.Request, *sandbox.SessionRegistry) {
+		fix := newOwnershipFixture(t)
+		lookup := func(_ context.Context, id string) (*store.SessionMeta, error) {
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			if id != "chat-owner" {
+				return nil, nil
+			}
+			return &store.SessionMeta{ID: id, UserID: "user-owner", AppName: app}, nil
+		}
+		req := fix.ownerReq.WithContext(context.WithValue(fix.ownerReq.Context(), sandboxAccessMetaKey{}, lookup))
+		return withSandboxRegistry(req, fix.registry), fix.registry
+	}
+
+	for _, tc := range []struct {
+		name    string
+		app     string
+		binding bool
+		want    int
+	}{
+		{"project or standalone binding", "astonish_cloud", true, http.StatusConflict},
+		{"standalone Code session without a binding", CodeCloudAppName, false, http.StatusConflict},
+	} {
+		ps := newMemCodeProjects()
+		if tc.binding {
+			_ = ps.EnsureStandaloneBinding(context.Background(), "chat-owner", "user-owner")
+		}
+		codeProjectStoreOverride = ps
+		req, reg := withApp(tc.app, nil)
+		if got := expose(req); got != tc.want {
+			t.Fatalf("%s: expose %d, want %d", tc.name, got, tc.want)
+		}
+		if _, ok := GetSubdomainRouter().LookupTarget(legacy); ok {
+			t.Fatalf("%s: legacy alias registered", tc.name)
+		}
+		// A base domain stored by an older version is not restored, and the
+		// alias it left in memory is retired.
+		GetSubdomainRouter().RegisterHost(legacy, container, "chat-owner", 3000)
+		if restorableSubdomainRoute(req, reg, "chat-owner", container) {
+			t.Fatalf("%s: listing would restore the alias", tc.name)
+		}
+		if _, ok := GetSubdomainRouter().LookupTarget(legacy); ok {
+			t.Fatalf("%s: legacy alias not retired", tc.name)
+		}
+	}
+
+	// Classification unavailable for an authorized caller (the ownership
+	// check passes; the Code binding lookup fails): no alias is created, and
+	// an alias already in memory is suspended while the stored base domain
+	// is kept for a later restore.
+	req, reg := withApp("astonish", nil)
+	codeProjectStoreOverride = failingBindingStore{newMemCodeProjects()}
+	rec := httptest.NewRecorder()
+	SandboxExposePortHandler(rec, portRouteRequest(req, http.MethodPost, "/api/sandbox/containers/"+container+"/expose",
+		`{"port":3000,"base_domain":"studio.example.com"}`, map[string]string{"id": container}))
+	if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "store down") || !strings.Contains(rec.Body.String(), "try again later") {
+		t.Fatalf("unclassified expose %d %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := GetSubdomainRouter().LookupTarget(legacy); ok {
+		t.Fatal("unclassified sandbox got an alias")
+	}
+	if err := reg.SetBaseDomain(container, "studio.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	GetSubdomainRouter().RegisterHost(legacy, container, "chat-owner", 3000)
+	if restorableSubdomainRoute(req, reg, "chat-owner", container) {
+		t.Fatal("unclassified sandbox would get its alias back")
+	}
+	if _, ok := GetSubdomainRouter().LookupTarget(legacy); ok {
+		t.Fatal("existing alias of an unclassified sandbox still served")
+	}
+	if reg.GetBaseDomain(container) != "studio.example.com" {
+		t.Fatal("stored base domain dropped for an unclassified sandbox")
+	}
+	// A sandbox without a registry row is never restored.
+	if restorableSubdomainRoute(req, reg, "no-such-session", "astonish-session-none") {
+		t.Fatal("unknown sandbox restorable")
+	}
+	codeProjectStoreOverride = newMemCodeProjects()
+
+	// Once it can be classified, an ordinary sandbox keeps its public route.
+	if !restorableSubdomainRoute(req, reg, "chat-owner", container) {
+		t.Fatal("ordinary sandbox not restorable after classification recovered")
+	}
+	req, reg = withApp("astonish", nil)
+	if got := expose(req); got != http.StatusOK {
+		t.Fatalf("plain sandbox alias: %d", got)
+	}
+	if _, ok := GetSubdomainRouter().LookupTarget(legacy); !ok {
+		t.Fatal("plain sandbox alias not registered")
+	}
+	if !restorableSubdomainRoute(req, reg, "chat-owner", container) {
+		t.Fatal("plain sandbox alias would not be restored")
+	}
+}
+
+// failingBindingStore fails Code binding lookups (classification unavailable).
+type failingBindingStore struct{ *memCodeProjects }
+
+func (failingBindingStore) GetBinding(context.Context, string) (*store.CodeSessionBinding, error) {
+	return nil, errors.New("store down")
 }

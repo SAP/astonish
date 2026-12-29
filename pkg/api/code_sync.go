@@ -494,7 +494,7 @@ func codeSyncRespond(w http.ResponseWriter, r *http.Request, t codeSyncTarget, o
 	if err := op(ctx); err != nil {
 		if codeGitAuthFailed(err) {
 			// The stored token was revoked or expired: drop it so the UI
-			// offers the device flow again instead of failing repeatedly.
+			// offers sign-in again instead of failing repeatedly.
 			host := codeProjectGitHost(t.project)
 			codeGitHubClearHost(r.Context(), codeGitHubCredStore(r), host)
 			respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(host).Error())

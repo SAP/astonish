@@ -41,11 +41,15 @@ vi.mock('../../hooks/useTheme', () => ({
     refreshBrandTheme: vi.fn().mockResolvedValue(undefined),
   }),
 }))
+const router = vi.hoisted(() => ({
+  path: { view: 'chat', params: {} as Record<string, string> },
+  replaceHash: vi.fn(),
+}))
 vi.mock('../../hooks/useHashRouter', () => ({
   useHashRouter: () => ({
-    path: { view: 'chat', params: {} },
+    path: router.path,
     navigate: vi.fn(),
-    replaceHash: vi.fn(),
+    replaceHash: router.replaceHash,
   }),
   buildPath: (view: string) => `/${view}`,
 }))
@@ -63,8 +67,6 @@ vi.mock('../../api/agents', () => ({
   deleteAgent: vi.fn().mockResolvedValue({}),
   fetchTools: vi.fn().mockResolvedValue({ tools: [] }),
   checkMcpDependencies: vi.fn().mockResolvedValue(null),
-  installMcpServer: vi.fn().mockResolvedValue({}),
-  getMcpStoreServer: vi.fn().mockResolvedValue(null),
   installInlineMcpServer: vi.fn().mockResolvedValue({}),
 }))
 
@@ -128,6 +130,8 @@ beforeEach(() => {
 
   // Set hash to chat view
   window.location.hash = '#/chat'
+  router.path = { view: 'chat', params: {} }
+  router.replaceHash.mockClear()
 })
 
 describe('App', () => {
@@ -222,5 +226,19 @@ describe('App', () => {
     render(<App />)
     const topBar = await screen.findByTestId('top-bar')
     expect(topBar).toBeInTheDocument()
+  })
+
+  it('redirects the legacy #/plugins/p/<key> page to Settings ▸ Personal ▸ Plugins', async () => {
+    // useHashRouter parses #/plugins/p/figma%40x as the legacy plugins view with key figma@x.
+    router.path = { view: 'plugins', params: { tab: 'plugins', key: 'figma@x' } }
+    render(<App />)
+    await waitFor(() => expect(router.replaceHash).toHaveBeenCalledWith('/settings/plugins/figma%40x'))
+    expect(await screen.findByTestId('settings-page')).toBeInTheDocument()
+  })
+
+  it('redirects the legacy #/plugins page to Settings ▸ Personal ▸ Plugins', async () => {
+    router.path = { view: 'plugins', params: { tab: 'manage' } }
+    render(<App />)
+    await waitFor(() => expect(router.replaceHash).toHaveBeenCalledWith('/settings/plugins'))
   })
 })

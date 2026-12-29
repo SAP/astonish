@@ -1,0 +1,11 @@
+{
+  "name": "claude-market",
+  "owner": {"name": "Anthropic"},
+  "plugins": [
+    {"name": "local-one", "source": "./plugins/local-one", "description": "Local", "version": "0.1.0", "category": "dev"},
+    {"name": "gh-one", "source": {"source": "github", "repo": "acme/tools", "ref": "main"}},
+    {"name": "url-one", "source": {"source": "url", "url": "https://github.com/acme/url-one.git"}},
+    {"name": "sub-one", "source": {"source": "git-subdir", "url": "https://github.com/acme/mono.git", "path": "plugins/sub", "ref": "v1"}},
+    {"name": "npm-one", "source": {"source": "npm", "package": "x"}}
+  ]
+}

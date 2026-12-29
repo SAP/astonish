@@ -786,6 +786,15 @@ func TestCodeProjectProcessConfigRoundTrip(t *testing.T) {
 	if got.Process.ArtifactsBase != "design/specs/" || got.Process.Base() != "design/specs" {
 		t.Fatalf("custom base %+v %q", got.Process, got.Process.Base())
 	}
+	got.Process.PackIDs = []string{"copy", "software-dev"}
+	got.Process.PackID = "copy"
+	if err := cp.UpdateProject(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = cp.GetProject(ctx, p.ID)
+	if got.Process.PackID != "copy" || len(got.Process.PackIDs) != 2 || got.Process.PackIDs[1] != "software-dev" || got.Process.ArtifactsBase != "design/specs/" {
+		t.Fatalf("processes not persisted %+v", got.Process)
+	}
 	for _, bad := range []string{"../x", "/abs", "a/../../b", ".."} {
 		if b := (store.CodeProcessConfig{ArtifactsBase: bad}).Base(); b != "docs" {
 			t.Fatalf("Base(%q) = %q", bad, b)

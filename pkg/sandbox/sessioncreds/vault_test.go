@@ -37,8 +37,8 @@ func (m *memStore) Count(_ context.Context) int { return len(m.creds) }
 func (m *memStore) Resolve(_ context.Context, name string) (string, string, error) {
 	return store.ResolveCredentialHeader(name, m.Get(context.Background(), name), nil)
 }
-func (m *memStore) InvalidateToken(context.Context, string)              {}
-func (m *memStore) SetSecret(context.Context, string, string) error      { return nil }
+func (m *memStore) InvalidateToken(context.Context, string)         {}
+func (m *memStore) SetSecret(context.Context, string, string) error { return nil }
 func (m *memStore) SetSecretBatch(context.Context, map[string]string) error {
 	return nil
 }
@@ -51,7 +51,7 @@ func (m *memStore) Reload(context.Context) error               { return nil }
 
 func TestSerializeRoundTrip_Bearer(t *testing.T) {
 	cs := &memStore{creds: map[string]*store.Credential{
-		"api": {Type: store.CredBearer, Token: "tok-123"},
+		"api":       {Type: store.CredBearer, Token: "tok-123"},
 		"_secret:x": {Type: "_secret", Value: "should-skip"},
 	}}
 	data, err := Serialize(context.Background(), cs)
@@ -155,5 +155,36 @@ func TestSerializeOmitsInternalCredentials(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "tok-123") {
 		t.Fatalf("ordinary credential missing: %s", data)
+	}
+}
+
+// TestSerializeStripsPluginSignInRefreshMaterial: plugin sign-ins are
+// refreshed on the daemon, so the sandbox vault (readable by third-party
+// stdio plugin code) carries only their access token.
+func TestSerializeStripsPluginSignInRefreshMaterial(t *testing.T) {
+	cs := &memStore{creds: map[string]*store.Credential{
+		"plugin-x-oauth-api": {Type: store.CredOAuthAuthCode, AccessToken: "at-live", RefreshToken: "rt-secret", ClientID: "cid", TokenURL: "https://idp/token",
+			ClientSecretRef: store.PluginOAuthClientRecordName("plugin-x-oauth-api"), PluginServerURL: "https://mcp.example/mcp"},
+		"my-google": {Type: store.CredOAuthAuthCode, AccessToken: "at-user", RefreshToken: "rt-user", ClientID: "g", TokenURL: "https://g/token"},
+	}}
+	data, err := Serialize(context.Background(), cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leaked := range []string{"rt-secret", "https://idp/token", "plugin-oauth-client", "mcp.example"} {
+		if strings.Contains(string(data), leaked) {
+			t.Fatalf("plugin refresh material %q in vault: %s", leaked, data)
+		}
+	}
+	vault, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, v, err := vault.Resolve(context.Background(), "plugin-x-oauth-api"); err != nil || v != "Bearer at-live" {
+		t.Fatalf("plugin access token not usable in sandbox: %q %v", v, err)
+	}
+	// User-managed OAuth credentials keep their fields (unchanged behaviour).
+	if c := vault.Get(context.Background(), "my-google"); c == nil || c.RefreshToken != "rt-user" {
+		t.Fatalf("user credential changed: %+v", c)
 	}
 }

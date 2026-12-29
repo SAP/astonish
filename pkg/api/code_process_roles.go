@@ -39,6 +39,20 @@ type codeTurnRole struct {
 
 type codeTurnRoleKey struct{}
 
+// codeServerTurnKey marks a turn started by the server (runCodeTurn) rather
+// than by a user request. It is never set from client input.
+type codeServerTurnKey struct{}
+
+func withCodeServerTurn(ctx context.Context) context.Context {
+	return context.WithValue(ctx, codeServerTurnKey{}, true)
+}
+
+// codeServerTurnFrom reports whether ctx belongs to a server-started turn.
+func codeServerTurnFrom(ctx context.Context) bool {
+	v, _ := ctx.Value(codeServerTurnKey{}).(bool)
+	return v
+}
+
 func withCodeTurnRole(ctx context.Context, tr codeTurnRole) context.Context {
 	return context.WithValue(ctx, codeTurnRoleKey{}, tr)
 }
@@ -216,4 +230,14 @@ func codeDeleteRoleSessions(r *http.Request, mainID string) error {
 		}
 	}
 	return nil
+}
+
+// codeTurnOwnerSessionID returns the session that owns the sandbox container
+// for a role turn running in its own session, or "" for any other turn.
+func codeTurnOwnerSessionID(ctx context.Context, sessionID string) string {
+	tr, ok := codeTurnRoleFrom(ctx)
+	if !ok || tr.Role == "" || tr.Main == "" || tr.Main == sessionID {
+		return ""
+	}
+	return tr.Main
 }

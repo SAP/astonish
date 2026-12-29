@@ -34,24 +34,9 @@ func ActivitySummary(steps []ToolStep, streaming bool) string {
 			}
 		}
 	}
-	body := categorizedBody(steps)
-	failed := 0
-	for _, s := range steps {
-		if s.Status == "error" {
-			failed++
-		}
-	}
-	if failed == 1 {
-		for _, s := range steps {
-			if s.Status == "error" {
-				return body + " · " + s.Name + " failed"
-			}
-		}
-	}
-	if failed > 1 {
-		return fmt.Sprintf("%s · %d failed", body, failed)
-	}
-	return body
+	// A failed step inside the group is usually a bad argument the agent then
+	// corrects; the summary stays neutral (the step keeps its own mark).
+	return categorizedBody(steps)
 }
 
 // StatsFromSteps computes +added/−removed for edit tools, else a badge count.
@@ -222,7 +207,7 @@ func categorize(name string) toolCat {
 	switch key {
 	case "write_file", "edit_file", "search_replace":
 		return catEdit
-	case "read_file", "file_tree", "find_files", "repo_map", "read_pdf", "list_dir":
+	case "read_file", "file_tree", "find_files", "repo_map", "read_pdf", "view_image", "list_dir":
 		return catExplore
 	case "grep_search", "grep", "search_tools", "web_search", "web_fetch":
 		return catSearch

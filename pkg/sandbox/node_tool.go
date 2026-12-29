@@ -420,6 +420,7 @@ var containerTools = map[string]bool{
 	"http_request":              true,
 	"web_fetch":                 true,
 	"read_pdf":                  true,
+	"view_image":                true,
 	"filter_json":               true,
 	"git_diff_add_line_numbers": true,
 }

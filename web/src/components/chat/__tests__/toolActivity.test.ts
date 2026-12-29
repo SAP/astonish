@@ -51,6 +51,18 @@ describe('delegation identity', () => {
     const tool: ChatMsg = { type: 'tool_call', toolName: 'read_file', toolArgs: {} }
     expect(normalizeDelegationHistory([panel, tool, panel])).toEqual([panel, tool])
   })
+  it('shows the tool call in flight from the liveness heartbeat until the attempt ends', () => {
+    const running = deriveDelegationTasks({ type: 'subtask_execution', batch_id: 'b', status: 'running', tasks: [{ task_id: 't', name: 'tests', description: '' }], events: [
+      { type: 'task_start', task_id: 't', attempt: 1 },
+      { type: 'task_state', task_id: 't', attempt: 1, status: 'waiting_on_model', tool_name: 'shell_command (running 3m10s)' },
+    ] })[0]
+    expect(running.runningTool).toBe('shell_command (running 3m10s)')
+    const done = deriveDelegationTasks({ type: 'subtask_execution', batch_id: 'b', status: 'complete', tasks: [{ task_id: 't', name: 'tests', description: '' }], events: [
+      { type: 'task_state', task_id: 't', attempt: 1, tool_name: 'shell_command (running 3m10s)' },
+      { type: 'task_complete', task_id: 't', attempt: 1, duration: '4m' },
+    ] })[0]
+    expect(done.runningTool).toBeUndefined()
+  })
   it('retains failed attempt status independently of successful cumulative state', () => {
     const [task] = deriveDelegationTasks({ type: 'subtask_execution', batch_id: 'b', status: 'complete', tasks: [{ task_id: 't', name: 'same', description: '' }], events: [
       { type: 'task_failed', task_id: 't', attempt: 1, error: 'first failed', duration: '1s' },
@@ -511,14 +523,14 @@ describe('activitySummary', () => {
     expect(s.text).toContain('ls -la')
   })
 
-  it('appends error suffix', () => {
+  it('keeps the group header neutral when a step failed', () => {
     const steps = [
       { toolName: 'http_request', status: 'error' as const, callIndex: 0 },
       { toolName: 'read_file', status: 'complete' as const, callIndex: 1 },
     ]
     const s = activitySummary(steps)
-    expect(s.variant).toBe('error')
-    expect(s.text).toMatch(/http_request failed/)
+    expect(s.variant).toBe('complete')
+    expect(s.text).not.toMatch(/failed/)
   })
 })
 
@@ -540,6 +552,16 @@ describe('liveActivityHint', () => {
         args: { path: '/tmp/x' },
       }),
     ).toContain('/tmp/x')
+  })
+
+  it('labels view_image by image count', () => {
+    expect(categorizeTool('view_image')).toBe('explore')
+    expect(
+      liveActivityHint({ toolName: 'view_image', status: 'running', callIndex: 0, args: { paths: ['a.png', 'b.jpg'] } }),
+    ).toBe('Viewing 2 images with view_image')
+    expect(
+      liveActivityHint({ toolName: 'view_image', status: 'running', callIndex: 0, args: { paths: ['frames/a.png'] } }),
+    ).toBe('Viewing image frames/a.png with view_image')
   })
 })
 

@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, Check, Copy, ExternalLink, FolderGit2, KeyRound, Loader2, RotateCcw } from 'lucide-react'
+import { AlertCircle, FolderGit2, KeyRound, Loader2, RotateCcw } from 'lucide-react'
 
 import {
-  connectGitHubToken, disconnectGitHub, fetchGitHubStatus, pollGitHubDevice, startGitHubDevice,
-  type CodeDeviceStart, type CodeGitHubStatus,
+  completeGitHubSignIn, connectGitHubToken, disconnectGitHub, fetchGitHubStatus, startGitHubSignIn,
+  type CodeGitHubStatus,
 } from '@/api/code'
+import { closeQuietly, isSafeAuthorizeURL, openSignInPopup, waitForOAuthRelay } from '@/components/plugins/usePluginConnect'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
-import { safeHttpUrl } from './safeUrl'
 
 export interface GitHubConnectProps {
   /** Called once the host is connected (also on mount when it already is). */
@@ -25,20 +25,20 @@ export interface GitHubConnectProps {
 type Phase =
   | { kind: 'loading' }
   | { kind: 'idle'; error?: string }
-  | { kind: 'starting' }
-  | { kind: 'awaiting'; device: CodeDeviceStart }
+  | { kind: 'signing' }
   | { kind: 'connected'; login: string }
   | { kind: 'failed'; message: string }
 
-type Target = { host: string; label: string; oauth: boolean }
+type Target = { host: string; label: string; oauth: boolean; plugin?: string; unavailable?: string }
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
 /**
- * Connect card for one GitHub host: the OAuth device flow (server's default
- * host only) or a personal access token. The token never leaves the server.
+ * Connect card for one GitHub host: sign-in with GitHub in a popup, through the
+ * OAuth app an administrator set up for the GitHub plugin (server's default host
+ * only), or a personal access token. The token never leaves the server.
  */
 export default function GitHubConnect({ onConnected, onDisconnected, host, newHost = false }: GitHubConnectProps) {
   const [phase, setPhase] = useState<Phase>(newHost ? { kind: 'idle' } : { kind: 'loading' })
@@ -48,16 +48,10 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
   const [token, setToken] = useState('')
   const [saving, setSaving] = useState(false)
   const [patError, setPatError] = useState<string | null>(null)
-  const [copied, setCopied] = useState(false)
-  const timer = useRef<number | null>(null)
   const alive = useRef(true)
+  const signInAbort = useRef<AbortController | null>(null)
   const onConnectedRef = useRef(onConnected)
   useEffect(() => { onConnectedRef.current = onConnected }, [onConnected])
-
-  const clearTimer = () => {
-    if (timer.current !== null) window.clearTimeout(timer.current)
-    timer.current = null
-  }
 
   useEffect(() => {
     alive.current = true
@@ -65,7 +59,7 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
       fetchGitHubStatus(host)
         .then((s: CodeGitHubStatus) => {
           if (!alive.current) return
-          const t = { host: s.host || host || '', label: s.label || '', oauth: !!s.configured }
+          const t = { host: s.host || host || '', label: s.label || '', oauth: !!s.configured, plugin: s.signInPlugin, unavailable: s.signInUnavailable }
           setTarget(t)
           if (!t.oauth) setUsePAT(true)
           if (s.connected) {
@@ -77,48 +71,74 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
         })
         .catch(err => { if (alive.current) { setUsePAT(true); setPhase({ kind: 'idle', error: errorText(err) }) } })
     }
-    return () => { alive.current = false; clearTimer() }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per host
+    return () => {
+      alive.current = false
+      signInAbort.current?.abort()
+      signInAbort.current = null
+    }
   }, [host, newHost])
 
-  /** Polls every `interval` seconds until the request resolves or the card unmounts. */
-  const schedulePoll = (device: CodeDeviceStart) => {
-    const tick = async () => {
+  /** Runs the popup sign-in. Must be called synchronously from the click handler. */
+  const signIn = async () => {
+    // Opened synchronously so the browser attributes it to the click.
+    const popup = openSignInPopup()
+    if (!popup) {
+      setPhase({ kind: 'failed', message: 'Allow pop-ups to sign in with GitHub.' })
+      return
+    }
+    signInAbort.current?.abort()
+    const abort = new AbortController()
+    signInAbort.current = abort
+    setPhase({ kind: 'signing' })
+    try {
+      let start
       try {
-        const res = await pollGitHubDevice()
+        start = await startGitHubSignIn()
+      } catch (err) {
+        if (alive.current && !abort.signal.aborted) setPhase({ kind: 'failed', message: errorText(err) })
+        return
+      }
+      if (!alive.current || abort.signal.aborted) return
+      if (!isSafeAuthorizeURL(start.authorizeUrl)) {
+        setPhase({ kind: 'failed', message: 'The GitHub sign-in address is not secure.' })
+        return
+      }
+      popup.location.href = start.authorizeUrl
+      const r = await waitForOAuthRelay(popup, start.state, abort.signal)
+      closeQuietly(popup)
+      if (!alive.current) return
+      if (r.kind === 'closed' || r.kind === 'aborted') {
+        setPhase({ kind: 'idle' })
+        return
+      }
+      if (r.kind === 'timeout') {
+        setPhase({ kind: 'failed', message: 'Sign-in timed out. Try again.' })
+        return
+      }
+      const msg = r.data
+      if (msg.error) {
+        await completeGitHubSignIn(msg.state, '', msg.error, msg.error_description || undefined).catch(() => undefined)
+        if (alive.current) setPhase({ kind: 'failed', message: msg.error_description || `GitHub sign-in was not completed: ${msg.error}` })
+        return
+      }
+      try {
+        const res = await completeGitHubSignIn(msg.state, msg.code)
         if (!alive.current) return
-        if (res.status === 'connected') {
-          setPhase({ kind: 'connected', login: res.login || '' })
-          onConnectedRef.current(res.login || '', target.host)
-        } else if (res.status === 'expired') {
-          setPhase({ kind: 'failed', message: 'The code expired before it was approved.' })
-        } else if (res.status === 'denied') {
-          setPhase({ kind: 'failed', message: 'The request was denied on GitHub.' })
-        } else if (res.status === 'failed') {
-          setPhase({ kind: 'failed', message: res.error || 'GitHub sign-in failed' })
-        } else {
-          timer.current = window.setTimeout(() => { void tick() }, delay)
-        }
+        setPhase({ kind: 'connected', login: res.login || '' })
+        onConnectedRef.current(res.login || '', target.host)
       } catch (err) {
         if (alive.current) setPhase({ kind: 'failed', message: errorText(err) })
       }
+    } finally {
+      closeQuietly(popup)
+      if (signInAbort.current === abort) signInAbort.current = null
     }
-    const delay = Math.max(1, device.interval || 5) * 1000
-    clearTimer()
-    timer.current = window.setTimeout(() => { void tick() }, delay)
   }
 
-  const start = async () => {
-    setPhase({ kind: 'starting' })
-    try {
-      const device = await startGitHubDevice()
-      if (!alive.current) return
-      setPhase({ kind: 'awaiting', device })
-      schedulePoll(device)
-    } catch (err) {
-      if (!alive.current) return
-      setPhase({ kind: 'failed', message: errorText(err) })
-    }
+  const cancelSignIn = () => {
+    signInAbort.current?.abort()
+    signInAbort.current = null
+    setPhase({ kind: 'idle' })
   }
 
   const saveToken = async () => {
@@ -151,14 +171,6 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
     }
   }
 
-  const copy = async (code: string) => {
-    try {
-      await navigator.clipboard.writeText(code)
-      setCopied(true)
-      window.setTimeout(() => { if (alive.current) setCopied(false) }, 2000)
-    } catch { /* clipboard unavailable */ }
-  }
-
   const label = target.label || 'GitHub'
 
   if (phase.kind === 'loading') {
@@ -183,35 +195,16 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
     )
   }
 
-  if (phase.kind === 'awaiting') {
-    const { device } = phase
-    const verificationHref = safeHttpUrl(device.verificationUri)
+  if (phase.kind === 'signing') {
     return (
       <div className="space-y-3 rounded-lg border border-border px-4 py-4">
-        <p className="text-sm text-muted-foreground">Enter this code on GitHub to connect Astonish:</p>
-        <div className="flex items-center gap-2">
-          <code className="flex-1 rounded-md bg-muted px-3 py-2 text-center font-mono text-2xl tracking-widest text-foreground" data-testid="github-user-code">
-            {device.userCode}
-          </code>
-          <Button variant="outline" size="sm" onClick={() => { void copy(device.userCode) }} aria-label="Copy code">
-            {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-            {copied ? 'Copied' : 'Copy'}
-          </Button>
-        </div>
-        {verificationHref ? (
-          <Button asChild className="w-full">
-            <a href={verificationHref} target="_blank" rel="noopener noreferrer">
-              <ExternalLink aria-hidden />
-              Open {verificationHref.replace(/^https?:\/\//, '')}
-            </a>
-          </Button>
-        ) : (
-          <p className="text-center text-sm text-muted-foreground" data-testid="github-verification-uri">{device.verificationUri}</p>
-        )}
-        <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
-          <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden />
-          Waiting for approval…
+        <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+          <Loader2 className="size-4 animate-spin text-primary" aria-hidden />
+          Finish signing in in the GitHub window…
         </p>
+        <Button type="button" variant="ghost" className="w-full" onClick={cancelSignIn}>
+          Cancel
+        </Button>
       </div>
     )
   }
@@ -231,6 +224,11 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
             : `Connect ${label} with a personal access token.`}{' '}
           It needs the <code className="font-mono text-xs">repo</code> scope (classic token) or read and write access to contents and pull requests (fine-grained token). It stays on the Astonish server.
         </p>
+        {!newHost && target.unavailable && (
+          <p className="text-xs text-muted-foreground" data-testid="github-signin-unavailable">
+            {target.unavailable}
+          </p>
+        )}
         {newHost && (
           <div className="grid gap-1.5">
             <Label htmlFor="github-pat-url">GitHub server URL</Label>
@@ -279,7 +277,7 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
   return (
     <div className="space-y-3 rounded-lg border border-border px-4 py-4">
       <p className="text-sm text-muted-foreground">
-        Astonish signs in with GitHub's device flow. Your token stays on the Astonish server.
+        Uses the sign-in your administrator set up for the {target.plugin || 'GitHub'} plugin. Your token stays on the Astonish server.
       </p>
       {error && (
         <p className="flex items-start gap-2 text-sm text-destructive" role="alert">
@@ -287,9 +285,9 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
           {error}
         </p>
       )}
-      <Button onClick={() => { void start() }} disabled={phase.kind === 'starting'} className="w-full">
-        {phase.kind === 'starting' ? <Loader2 className="animate-spin" aria-hidden /> : phase.kind === 'failed' ? <RotateCcw aria-hidden /> : <FolderGit2 aria-hidden />}
-        {phase.kind === 'failed' ? 'Try again' : 'Connect GitHub'}
+      <Button onClick={() => { void signIn() }} className="w-full">
+        {phase.kind === 'failed' ? <RotateCcw aria-hidden /> : <FolderGit2 aria-hidden />}
+        {phase.kind === 'failed' ? 'Try again' : 'Sign in with GitHub'}
       </Button>
       <button type="button" onClick={() => setUsePAT(true)} className="w-full text-center text-xs text-muted-foreground hover:text-foreground hover:underline">
         Use a personal access token instead

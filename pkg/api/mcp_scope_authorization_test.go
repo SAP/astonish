@@ -88,7 +88,7 @@ func TestMCPWriteScopeBoundary(t *testing.T) {
 }
 
 func TestMCPInstallRejectsBeforeBodyOrDiscovery(t *testing.T) {
-	for name, handler := range map[string]http.HandlerFunc{"internet": InternetMCPInstallHandler, "catalog": InstallMCPStoreServerHandler, "standard": InstallStandardServerHandler, "uninstall": UninstallStandardServerHandler, "create": CreateMCPPlatformServerHandler, "update": UpdateMCPPlatformServerHandler, "delete": DeleteMCPPlatformServerHandler, "patch": ToggleMCPPlatformServerHandler, "refresh": RefreshMCPPlatformServerHandler} {
+	for name, handler := range map[string]http.HandlerFunc{"internet": InternetMCPInstallHandler, "standard": InstallStandardServerHandler, "uninstall": UninstallStandardServerHandler, "create": CreateMCPPlatformServerHandler, "update": UpdateMCPPlatformServerHandler, "delete": DeleteMCPPlatformServerHandler, "patch": ToggleMCPPlatformServerHandler, "refresh": RefreshMCPPlatformServerHandler} {
 		t.Run(name, func(t *testing.T) {
 			svc := &store.Services{Mode: store.ModePlatform, PlatformMCPServers: newMockMCPStore()}
 			r := httptest.NewRequest("POST", "/?scope=platform", strings.NewReader("invalid"))

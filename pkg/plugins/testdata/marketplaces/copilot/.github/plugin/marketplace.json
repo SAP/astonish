@@ -1,0 +1,11 @@
+{
+  "name": "awesome-copilot",
+  "metadata": {"description": "Community Copilot plugins"},
+  "owner": {"name": "GitHub"},
+  "plugins": [
+    {"name": "agent-radar", "source": "plugins/agent-radar", "description": "Radar for agents", "version": "1.0.2"},
+    {"name": "ext", "source": {"source": "github", "repo": "Org/repo", "path": "sub", "ref": "v7", "sha": "44594ff1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "description": "External", "version": "7.1.0", "keywords": ["a"]},
+    {"name": "abs", "source": "/etc/passwd"},
+    {"name": "dots", "source": "plugins/../../x"}
+  ]
+}

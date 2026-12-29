@@ -34,7 +34,7 @@ go build -o "$BIN" .
 # Stages that run new node tools inside sessions need the sandbox image's
 # astonish binary to match this checkout.
 case ",${STAGES}," in
-  *,all,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
+  *,all,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*|*,studio,*|*,ui-studio,*)
     if [ "${ASTONISH_CC_SKIP_IMAGE:-}" != "1" ]; then
       echo "rebuilding sandbox image (make docker-sandbox-base)..."
       if ! make docker-sandbox-base >/tmp/astonish-cc-sbx.log 2>&1; then
@@ -59,7 +59,7 @@ export ASTONISH_CODE_TEST_ROUTES=1
 # Test-only: process runs started from the UI use scripted stage turns (no
 # model). Honoured only together with ASTONISH_CODE_TEST_ROUTES=1.
 case ",${STAGES}," in
-  *,all,*|*,ui-process,*)
+  *,all,*|*,ui-process,*|*,ui-dossier,*)
     export ASTONISH_CODE_PROCESS_SCRIPTED=1
     # Scripted role turns stream through a runner (UI live-attach check).
     export ASTONISH_CODE_PROCESS_SCRIPTED_STREAM=1
@@ -70,11 +70,11 @@ esac
 # the team is built in). Honoured only together with test routes.
 export ASTONISH_CODE_PROCESS_EXTRA_PACKS="$ROOT/pkg/process/testdata"
 
-# Fake GitHub (device flow + REST + file:// bare remotes) for the github and
+# Fake GitHub (web OAuth flow + REST + file:// bare remotes) for the github and
 # publish stages. The daemon and harness both inherit the exported endpoints.
 FAKEGH_PID=""
 case ",${STAGES}," in
-  *,all,*|*,github,*|*,publish,*|*,import,*|*,pr,*|*,process,*|*,code-bridge,*|*,ui-process,*|*,ui-pr,*|*,idle,*|*,startup,*|*,ui-startup,*|*,makefile,*|*,ui-makefile,*|*,ghe,*|*,setup,*|*,refresh,*|*,docker-session,*|*,session-data,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*)
+  *,all,*|*,github,*|*,publish,*|*,import,*|*,pr,*|*,process,*|*,code-bridge,*|*,ui-process,*|*,ui-pr,*|*,idle,*|*,startup,*|*,ui-startup,*|*,makefile,*|*,ui-makefile,*|*,ghe,*|*,setup,*|*,refresh,*|*,docker-session,*|*,session-data,*|*,docker-env,*|*,procs,*|*,services,*|*,resources,*|*,checklist,*|*,secrets,*|*,studio,*|*,ui-studio,*)
     command -v git >/dev/null || { echo "git is required on the host for the fake GitHub" >&2; exit 2; }
     FAKEGH_BIN="${TMPDIR:-/tmp}/astonish-cc-fakegithub"
     FAKEGH_REPOS="/tmp/astonish-cc-fakegh"
@@ -97,7 +97,6 @@ case ",${STAGES}," in
     FAKEGH_ADDR="$(cat "$FAKEGH_ADDR_FILE")"
     export ASTONISH_GITHUB_URL="http://${FAKEGH_ADDR}"
     export ASTONISH_GITHUB_API_URL="http://${FAKEGH_ADDR}"
-    export ASTONISH_GITHUB_CLIENT_ID="fake-client"
     export ASTONISH_CC_FAKE_GITHUB="http://${FAKEGH_ADDR}"
     # A second fake GitHub serving its REST API under /api/v3, used as a
     # GitHub Enterprise server connected with a personal access token.

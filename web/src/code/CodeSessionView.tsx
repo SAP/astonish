@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Camera, Check, FolderGit2, Layers, Loader2, PanelRight, Pause, Play, Trash2, Workflow, X } from 'lucide-react'
 
-import { deleteCodeSession, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, startCodeProcess, getCodeProcess, pendingGates, processActive, type CodeProcessView, type CodeSession, type CodeSessionStatus } from '@/api/code'
+import { deleteCodeSession, downloadCodeFile, getCodeSession, pauseCodeSession, resumeCodeSession, retryCodeSessionStartup, startCodeProcess, getCodeProcess, pendingGates, processActive, type CodeProcessView, type CodeSession, type CodeSessionStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { buildPath } from '@/hooks/useHashRouter'
 import { cn } from '@/lib/utils'
 import CodeComposer from './CodeComposer'
 import CodeTranscript from './CodeTranscript'
 import PinnedTargets from './PinnedTargets'
+import EscalateFactory from './EscalateFactory'
 import ProcessGateCard from './ProcessGateCard'
 import RoleSelector, { ORCHESTRATOR_TAB } from './RoleSelector'
 import PublishDialog from './PublishDialog'
@@ -17,9 +18,11 @@ import type { PlanMessage } from '@/components/chat/chatTypes'
 import { planKey } from './planProgress'
 import SandboxPanel from './SandboxPanel'
 import { SandboxTab, isBrowserTool, type SandboxTabId } from './sandboxTabs'
-import SessionStartupOverlay, { startupVisible } from './SessionStartupOverlay'
+import SessionStartupOverlay from './SessionStartupOverlay'
+import { startupVisible } from './sessionStartup'
 import { CodeMode, loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 import useCodeChat from './useCodeChat'
+import useResizablePanel from './useResizablePanel'
 import useSetupStep from './useSetupStep'
 import { takePendingProcess, type PendingProcess } from './pendingTurn'
 
@@ -31,17 +34,6 @@ export interface CodeSessionViewProps {
 }
 
 const PANEL_KEY = 'astonish-code-panel-width'
-const PANEL_DEFAULT = 420
-const PANEL_MIN = 320
-
-function loadPanelWidth(): number {
-  try {
-    const n = Number(window.localStorage.getItem(PANEL_KEY))
-    return Number.isFinite(n) && n >= PANEL_MIN ? n : PANEL_DEFAULT
-  } catch {
-    return PANEL_DEFAULT
-  }
-}
 
 const STATUS_PILL: Record<CodeSessionStatus, { label: string; className: string }> = {
   starting: { label: 'Starting', className: 'bg-primary/15 text-primary animate-pulse' },
@@ -111,7 +103,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   const run = processView?.run ?? null
   const runActive = !!run && processActive(run.status)
   const v2 = !!run && run.version >= 2
-  const chat = useCodeChat(session.id, useCallback(() => setRefreshSignal(n => n + 1), []), { ready: session.status === 'running', watch: runActive })
+  const chat = useCodeChat(session.id, useCallback(() => setRefreshSignal(n => n + 1), []), { ready: session.status === 'running', watch: runActive, reloadKey: run?.dossier ? `${run.id}:${run.dossier.delivery}` : undefined })
   // The role whose session the transcript shows ('' = the Orchestrator).
   const [role, setRoleState] = useState<string>(() => loadRole(initial.id))
   useEffect(() => { setRoleState(loadRole(session.id)) }, [session.id])
@@ -135,8 +127,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   const [publishOpen, setPublishOpen] = useState(false)
   const [saveEnvOpen, setSaveEnvOpen] = useState(false)
   const [panelOpen, setPanelOpen] = useState(true)
-  const [panelWidth, setPanelWidth] = useState(loadPanelWidth)
-  const bodyRef = useRef<HTMLDivElement>(null)
+  const { width: panelWidth, bodyRef, startResize, toggleWide } = useResizablePanel(PANEL_KEY)
   // The latest plan (or setup checklist) lives in the panel's Plan tab, with
   // its own scroll, instead of scrolling away in the transcript.
   const plan = useMemo(() => {
@@ -145,10 +136,23 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     }
     return null
   }, [chat.messages])
-  const [panelFocus, setPanelFocus] = useState<{ tab: SandboxTabId; seq: number } | undefined>(() => (plan ? { tab: SandboxTab.Plan, seq: 0 } : undefined))
+  const [panelFocus, setPanelFocus] = useState<{ tab: SandboxTabId; seq: number; path?: string } | undefined>(() => (plan ? { tab: SandboxTab.Plan, seq: 0 } : undefined))
+  const downloadFile = useCallback((path: string) => downloadCodeFile(session.id, path), [session.id])
   const showPlan = useCallback(() => {
     setPanelOpen(true)
     setPanelFocus(f => ({ tab: SandboxTab.Plan, seq: (f?.seq ?? 0) + 1 }))
+  }, [])
+  // Opens the Process tab at the full Delivery Dossier (the chat summary's link).
+  const [dossierSignal, setDossierSignal] = useState(0)
+  const showDossier = useCallback(() => {
+    setPanelOpen(true)
+    setPanelFocus(f => ({ tab: SandboxTab.Process, seq: (f?.seq ?? 0) + 1 }))
+    setDossierSignal(n => n + 1)
+  }, [])
+  // Opens a workspace file (chat links, approval cards) in the Files tab.
+  const openFile = useCallback((path: string) => {
+    setPanelOpen(true)
+    setPanelFocus(f => ({ tab: SandboxTab.Files, seq: (f?.seq ?? 0) + 1, path }))
   }, [])
   // A newly proposed plan opens the Plan tab once (not on every progress update).
   const shownPlan = useRef<string | null>(null)
@@ -163,7 +167,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   }, [currentKey, chat.loading, showPlan])
 
   // The agent's browser tools drive the container browser: a new browser
-  // tool call opens the Compute tab and shows that browser live.
+  // tool call opens the Computer tab and shows that browser live.
   const browserCalls = useMemo(() => chat.messages.filter(m => m.type === 'tool_call' && isBrowserTool(m.toolName)).length, [chat.messages])
   const seenBrowserCalls = useRef<number | null>(null)
   const [browserSignal, setBrowserSignal] = useState(0)
@@ -186,22 +190,26 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   // A Factory run handed off by the home starts once the session runs.
   const [processStartError, setProcessStartError] = useState<{ pending: PendingProcess; message: string } | null>(null)
   const [processStarting, setProcessStarting] = useState(false)
+  // After a run starts: show it in the Process tab and reload the views.
+  const onProcessStarted = useCallback(() => {
+    setPanelOpen(true)
+    setPanelFocus(f => ({ tab: SandboxTab.Process, seq: (f?.seq ?? 0) + 1 }))
+    setRefreshSignal(n => n + 1)
+    setProcessSignal(n => n + 1)
+    onChangedRef.current()
+  }, [])
   const startProcess = useCallback(async (pending: PendingProcess) => {
     setProcessStarting(true)
     setProcessStartError(null)
     try {
-      await startCodeProcess(pending.sessionId, { request: pending.request, ...(pending.track ? { track: pending.track } : {}) })
-      setPanelOpen(true)
-      setPanelFocus(f => ({ tab: SandboxTab.Process, seq: (f?.seq ?? 0) + 1 }))
-      setRefreshSignal(n => n + 1)
-      setProcessSignal(n => n + 1)
-      onChangedRef.current()
+      await startCodeProcess(pending.sessionId, { request: pending.request, ...(pending.track ? { track: pending.track } : {}), ...(pending.packId ? { packId: pending.packId } : {}) })
+      onProcessStarted()
     } catch (err) {
       setProcessStartError({ pending, message: err instanceof Error ? err.message : String(err) })
     } finally {
       setProcessStarting(false)
     }
-  }, [])
+  }, [onProcessStarted])
   // The pane reports every view it loads; the session view loads on
   // refresh and polls while a run is active.
   useEffect(() => {
@@ -216,6 +224,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     }, SESSION_PROCESS_POLL_MS)
     return () => window.clearInterval(timer)
   }, [runActive, session.id])
+  const hasConversation = useMemo(() => chat.messages.some(m => m.type === 'user'), [chat.messages])
   const openItems = run ? run.items.filter(it => it.status !== 'done' && it.status !== 'cancelled').length : 0
   const sessionRunning = session.status === 'running'
   useEffect(() => {
@@ -223,9 +232,6 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     const pending = takePendingProcess(session.id)
     if (pending) void startProcess(pending)
   }, [session.id, sessionRunning, startProcess])
-  useEffect(() => {
-    try { window.localStorage.setItem(PANEL_KEY, String(Math.round(panelWidth))) } catch { /* storage unavailable */ }
-  }, [panelWidth])
 
   const paused = session.status === 'paused' || session.status === 'gone'
   const starting = startupVisible(session)
@@ -266,27 +272,6 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     // gets a Normal turn, whatever mode was last picked.
     chat.send(input, runActive ? { mode: CodeMode.Normal, autoApprove: true } : { mode, autoApprove })
     setInput('')
-  }
-
-  const startResize = (e: React.PointerEvent) => {
-    e.preventDefault()
-    const body = bodyRef.current
-    if (!body) return
-    const move = (ev: PointerEvent) => {
-      const rect = body.getBoundingClientRect()
-      const width = Math.min(rect.width * 0.7, Math.max(PANEL_MIN, rect.right - ev.clientX))
-      setPanelWidth(width)
-    }
-    const up = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-  }
-  const toggleWide = () => {
-    const width = bodyRef.current?.getBoundingClientRect().width ?? 1200
-    setPanelWidth(w => (w > width * 0.5 ? PANEL_DEFAULT : width * 0.55))
   }
 
   return (
@@ -429,6 +414,9 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               loading={roleChat.loading}
               container={session.container}
               source={containerSource}
+              onDownloadFile={downloadFile}
+              workspace={session.workspace}
+              onOpenFile={session.status === 'running' ? openFile : undefined}
             />
           ) : (
             <CodeTranscript
@@ -438,11 +426,15 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               starting={session.status === 'starting'}
               container={session.container}
               source={containerSource}
+              onDownloadFile={downloadFile}
+              workspace={session.workspace}
               onApprovePlan={() => chat.approvePlan(autoApprove)}
               onShowPlan={showPlan}
               onApproval={opt => chat.respondApproval(opt, autoApprove)}
               onAnswerQuestion={(id, answer) => chat.answerQuestion(id, answer, mode, autoApprove)}
               onRetry={chat.lastUserText ? () => chat.send(chat.lastUserText!, { mode, autoApprove }) : undefined}
+              onOpenFile={session.status === 'running' ? openFile : undefined}
+              onOpenDossier={run?.dossier ? showDossier : undefined}
             />
           )}
           {!viewingRole && runActive && pendingGates(run).length > 0 && (
@@ -454,12 +446,18 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
                   sessionId={session.id}
                   gate={g}
                   onDecided={v => { setProcessView(v); setProcessSignal(n => n + 1) }}
-                  onOpenFile={session.status === 'running' ? () => {
-                    setPanelOpen(true)
-                    setPanelFocus(f => ({ tab: SandboxTab.Files, seq: (f?.seq ?? 0) + 1 }))
-                  } : undefined}
+                  onOpenFile={session.status === 'running' ? openFile : undefined}
                 />
               ))}
+            </div>
+          )}
+          {!viewingRole && !runActive && hasConversation && !processStarting && run?.status !== 'delivered' && (
+            <div className="mx-auto w-full max-w-3xl px-6 pb-2">
+              <EscalateFactory
+                sessionId={session.id}
+                disabledReason={!running ? 'Resume the session first' : chat.isStreaming ? 'Wait for the agent to finish' : undefined}
+                onStarted={onProcessStarted}
+              />
             </div>
           )}
           <div className="mx-auto w-full max-w-3xl px-6 pb-5">
@@ -519,6 +517,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
                 process={processView}
                 processSignal={processSignal + refreshSignal}
                 onProcessView={setProcessView}
+                dossierSignal={dossierSignal}
                 onOpenRole={setRole}
               />
             </div>

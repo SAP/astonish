@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import CodePlanPane from './CodePlanPane'
 import { planProgress } from './planProgress'
 import BrowserPane from './BrowserPane'
+import { processBadge } from './processBadge'
 import FilesPane from './FilesPane'
 import GitPane from './GitPane'
 import PreviewPane from './PreviewPane'
@@ -25,7 +26,7 @@ const TABS: { id: SandboxTabId; label: string; Icon: LucideIcon }[] = [
   { id: SandboxTab.Terminal, label: 'Terminal', Icon: SquareTerminal },
   { id: SandboxTab.Files, label: 'Files', Icon: FolderTree },
   { id: SandboxTab.Git, label: 'Git', Icon: GitBranch },
-  { id: SandboxTab.Compute, label: 'Compute', Icon: Cpu },
+  { id: SandboxTab.Compute, label: 'Computer', Icon: Cpu },
 ]
 
 export interface SandboxPanelProps {
@@ -47,9 +48,10 @@ export interface SandboxPanelProps {
   onApprovePlan?: () => void
   /** The agent is working (disables plan approval). */
   streaming?: boolean
-  /** Selects a tab from outside; `seq` changes on every request. */
-  focus?: { tab: SandboxTabId; seq: number }
-  /** Bumped when the agent uses a browser tool (Compute tab shows the browser). */
+  /** Selects a tab from outside; `seq` changes on every request. `path`
+   *  (Files tab) opens that workspace file directly. */
+  focus?: { tab: SandboxTabId; seq: number; path?: string }
+  /** Bumped when the agent uses a browser tool (Computer tab shows the browser). */
   browserSignal?: number
   /** The container is still starting (tabs wait for it). */
   starting?: boolean
@@ -63,6 +65,8 @@ export interface SandboxPanelProps {
   processSignal?: number
   /** Called with every view the Process tab loads. */
   onProcessView?: (view: CodeProcessView) => void
+  /** Bumped to scroll the Process tab to the Delivery Dossier. */
+  dossierSignal?: number
   /** Opens a role's session in the transcript (Process tab). */
   onOpenRole?: (roleId: string) => void
 }
@@ -70,30 +74,29 @@ export interface SandboxPanelProps {
 /** Tabs that render while the container is stopped (they read stored state). */
 const STOPPED_TABS: readonly SandboxTabId[] = [SandboxTab.Plan, SandboxTab.Process]
 
-/** Process tab badge: done/total items while active, ✓ delivered, ! failed. */
-export function processBadge(view: CodeProcessView | null | undefined): { text: string; tone: 'active' | 'done' | 'failed' | 'idle' } | null {
-  const run = view?.run
-  if (!run) return null
-  if (run.status === 'delivered') return { text: '✓', tone: 'done' }
-  if (run.status === 'failed') return { text: '!', tone: 'failed' }
-  if (run.status === 'cancelled') return null
-  const counted = run.items.filter(it => it.status !== 'cancelled')
-  const done = counted.filter(it => it.status === 'done').length
-  return { text: `${done}/${counted.length}`, tone: run.status === 'running' || run.status === 'waiting_user' ? 'active' : 'idle' }
-}
-
-export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus, browserSignal = 0, starting = false, projectId, onPinsChanged, process = null, processSignal = 0, onProcessView, onOpenRole }: SandboxPanelProps) {
+export default function SandboxPanel({ sessionId, container, source = '@base', theme, running, refreshSignal, onResume, resuming, gitSignal = 0, onGitChanged, plan = null, onApprovePlan, streaming, focus, browserSignal = 0, starting = false, projectId, onPinsChanged, process = null, processSignal = 0, onProcessView, onOpenRole, dossierSignal = 0 }: SandboxPanelProps) {
   const initial = focus?.tab ?? SandboxTab.Preview
   const [tab, setTab] = useState<SandboxTabId>(initial)
   // Panes mount on first open and stay mounted (terminal keeps its shell).
   const [mounted, setMounted] = useState<Set<SandboxTabId>>(() => new Set([initial]))
 
+  // The file the Files tab opens next (links from chat, cards and the board).
+  // Only the focus effect below sets it, also for the focus the panel opens
+  // with, so a link into a closed panel reads the file once.
+  const [filesOpen, setFilesOpen] = useState<{ path: string; seq: number } | undefined>()
+
   const select = (id: SandboxTabId) => {
     setTab(id)
     setMounted(prev => (prev.has(id) ? prev : new Set(prev).add(id)))
   }
+  const openFile = (path: string) => {
+    setFilesOpen(f => ({ path, seq: (f?.seq ?? 0) + 1 }))
+    select(SandboxTab.Files)
+  }
   useEffect(() => {
-    if (focus) select(focus.tab)
+    if (!focus) return
+    if (focus.tab === SandboxTab.Files && focus.path) openFile(focus.path)
+    else select(focus.tab)
   }, [focus?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const progress = plan ? planProgress(plan) : null
@@ -105,7 +108,7 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
       case SandboxTab.Plan:
         return <CodePlanPane plan={plan} visible={visible} disabled={streaming} onApprove={onApprovePlan} />
       case SandboxTab.Process:
-        return <ProcessPane sessionId={sessionId} visible={visible} running={running} streaming={streaming} refreshSignal={processSignal} onView={onProcessView} onOpenRole={onOpenRole} onOpenFile={() => select(SandboxTab.Files)} />
+        return <ProcessPane sessionId={sessionId} visible={visible} running={running} streaming={streaming} refreshSignal={processSignal} onView={onProcessView} onOpenRole={onOpenRole} onOpenFile={openFile} dossierSignal={dossierSignal} />
       case SandboxTab.Preview:
         return <PreviewPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
       case SandboxTab.Services:
@@ -117,7 +120,7 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
           </div>
         )
       case SandboxTab.Files:
-        return <FilesPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
+        return <FilesPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} openPath={filesOpen} />
       case SandboxTab.Git:
         return <GitPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal + gitSignal} onChanged={onGitChanged} />
       case SandboxTab.Compute:

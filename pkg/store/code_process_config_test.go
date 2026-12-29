@@ -35,3 +35,14 @@ func TestValidateArtifactsBase(t *testing.T) {
 		}
 	}
 }
+
+func TestCodeProcessConfigOffers(t *testing.T) {
+	all := CodeProcessConfig{}
+	if !all.Offers("software-dev") || !all.Offers("x") {
+		t.Fatal("empty PackIDs must offer every process")
+	}
+	some := CodeProcessConfig{PackID: "a", PackIDs: []string{"a", "b"}}
+	if !some.Offers("a") || !some.Offers("b") || some.Offers("software-dev") {
+		t.Fatal("PackIDs not respected")
+	}
+}

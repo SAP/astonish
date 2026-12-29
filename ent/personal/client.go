@@ -28,6 +28,7 @@ import (
 	"github.com/SAP/astonish/ent/personal/flow"
 	"github.com/SAP/astonish/ent/personal/memory"
 	"github.com/SAP/astonish/ent/personal/personalsettings"
+	"github.com/SAP/astonish/ent/personal/pluginenablement"
 	"github.com/SAP/astonish/ent/personal/scheduledjob"
 	"github.com/SAP/astonish/ent/personal/session"
 	"github.com/SAP/astonish/ent/personal/sessionevent"
@@ -63,6 +64,8 @@ type Client struct {
 	Memory *MemoryClient
 	// PersonalSettings is the client for interacting with the PersonalSettings builders.
 	PersonalSettings *PersonalSettingsClient
+	// PluginEnablement is the client for interacting with the PluginEnablement builders.
+	PluginEnablement *PluginEnablementClient
 	// ScheduledJob is the client for interacting with the ScheduledJob builders.
 	ScheduledJob *ScheduledJobClient
 	// Session is the client for interacting with the Session builders.
@@ -94,6 +97,7 @@ func (c *Client) init() {
 	c.Flow = NewFlowClient(c.config)
 	c.Memory = NewMemoryClient(c.config)
 	c.PersonalSettings = NewPersonalSettingsClient(c.config)
+	c.PluginEnablement = NewPluginEnablementClient(c.config)
 	c.ScheduledJob = NewScheduledJobClient(c.config)
 	c.Session = NewSessionClient(c.config)
 	c.SessionEvent = NewSessionEventClient(c.config)
@@ -202,6 +206,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		Flow:             NewFlowClient(cfg),
 		Memory:           NewMemoryClient(cfg),
 		PersonalSettings: NewPersonalSettingsClient(cfg),
+		PluginEnablement: NewPluginEnablementClient(cfg),
 		ScheduledJob:     NewScheduledJobClient(cfg),
 		Session:          NewSessionClient(cfg),
 		SessionEvent:     NewSessionEventClient(cfg),
@@ -237,6 +242,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		Flow:             NewFlowClient(cfg),
 		Memory:           NewMemoryClient(cfg),
 		PersonalSettings: NewPersonalSettingsClient(cfg),
+		PluginEnablement: NewPluginEnablementClient(cfg),
 		ScheduledJob:     NewScheduledJobClient(cfg),
 		Session:          NewSessionClient(cfg),
 		SessionEvent:     NewSessionEventClient(cfg),
@@ -272,7 +278,7 @@ func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
 		c.AgentPack, c.AgentRun, c.App, c.AppState, c.Bot, c.CacheDiagnostic,
 		c.Credential, c.Deck, c.DeckVersion, c.Flow, c.Memory, c.PersonalSettings,
-		c.ScheduledJob, c.Session, c.SessionEvent, c.Slide,
+		c.PluginEnablement, c.ScheduledJob, c.Session, c.SessionEvent, c.Slide,
 	} {
 		n.Use(hooks...)
 	}
@@ -284,7 +290,7 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
 		c.AgentPack, c.AgentRun, c.App, c.AppState, c.Bot, c.CacheDiagnostic,
 		c.Credential, c.Deck, c.DeckVersion, c.Flow, c.Memory, c.PersonalSettings,
-		c.ScheduledJob, c.Session, c.SessionEvent, c.Slide,
+		c.PluginEnablement, c.ScheduledJob, c.Session, c.SessionEvent, c.Slide,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -317,6 +323,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.Memory.mutate(ctx, m)
 	case *PersonalSettingsMutation:
 		return c.PersonalSettings.mutate(ctx, m)
+	case *PluginEnablementMutation:
+		return c.PluginEnablement.mutate(ctx, m)
 	case *ScheduledJobMutation:
 		return c.ScheduledJob.mutate(ctx, m)
 	case *SessionMutation:
@@ -1990,6 +1998,139 @@ func (c *PersonalSettingsClient) mutate(ctx context.Context, m *PersonalSettings
 	}
 }
 
+// PluginEnablementClient is a client for the PluginEnablement schema.
+type PluginEnablementClient struct {
+	config
+}
+
+// NewPluginEnablementClient returns a client for the PluginEnablement from the given config.
+func NewPluginEnablementClient(c config) *PluginEnablementClient {
+	return &PluginEnablementClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `pluginenablement.Hooks(f(g(h())))`.
+func (c *PluginEnablementClient) Use(hooks ...Hook) {
+	c.hooks.PluginEnablement = append(c.hooks.PluginEnablement, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `pluginenablement.Intercept(f(g(h())))`.
+func (c *PluginEnablementClient) Intercept(interceptors ...Interceptor) {
+	c.inters.PluginEnablement = append(c.inters.PluginEnablement, interceptors...)
+}
+
+// Create returns a builder for creating a PluginEnablement entity.
+func (c *PluginEnablementClient) Create() *PluginEnablementCreate {
+	mutation := newPluginEnablementMutation(c.config, OpCreate)
+	return &PluginEnablementCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of PluginEnablement entities.
+func (c *PluginEnablementClient) CreateBulk(builders ...*PluginEnablementCreate) *PluginEnablementCreateBulk {
+	return &PluginEnablementCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *PluginEnablementClient) MapCreateBulk(slice any, setFunc func(*PluginEnablementCreate, int)) *PluginEnablementCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &PluginEnablementCreateBulk{err: fmt.Errorf("calling to PluginEnablementClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*PluginEnablementCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &PluginEnablementCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for PluginEnablement.
+func (c *PluginEnablementClient) Update() *PluginEnablementUpdate {
+	mutation := newPluginEnablementMutation(c.config, OpUpdate)
+	return &PluginEnablementUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *PluginEnablementClient) UpdateOne(_m *PluginEnablement) *PluginEnablementUpdateOne {
+	mutation := newPluginEnablementMutation(c.config, OpUpdateOne, withPluginEnablement(_m))
+	return &PluginEnablementUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *PluginEnablementClient) UpdateOneID(id uuid.UUID) *PluginEnablementUpdateOne {
+	mutation := newPluginEnablementMutation(c.config, OpUpdateOne, withPluginEnablementID(id))
+	return &PluginEnablementUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for PluginEnablement.
+func (c *PluginEnablementClient) Delete() *PluginEnablementDelete {
+	mutation := newPluginEnablementMutation(c.config, OpDelete)
+	return &PluginEnablementDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *PluginEnablementClient) DeleteOne(_m *PluginEnablement) *PluginEnablementDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *PluginEnablementClient) DeleteOneID(id uuid.UUID) *PluginEnablementDeleteOne {
+	builder := c.Delete().Where(pluginenablement.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &PluginEnablementDeleteOne{builder}
+}
+
+// Query returns a query builder for PluginEnablement.
+func (c *PluginEnablementClient) Query() *PluginEnablementQuery {
+	return &PluginEnablementQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypePluginEnablement},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a PluginEnablement entity by its id.
+func (c *PluginEnablementClient) Get(ctx context.Context, id uuid.UUID) (*PluginEnablement, error) {
+	return c.Query().Where(pluginenablement.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *PluginEnablementClient) GetX(ctx context.Context, id uuid.UUID) *PluginEnablement {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *PluginEnablementClient) Hooks() []Hook {
+	return c.hooks.PluginEnablement
+}
+
+// Interceptors returns the client interceptors.
+func (c *PluginEnablementClient) Interceptors() []Interceptor {
+	return c.inters.PluginEnablement
+}
+
+func (c *PluginEnablementClient) mutate(ctx context.Context, m *PluginEnablementMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&PluginEnablementCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&PluginEnablementUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&PluginEnablementUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&PluginEnablementDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("personal: unknown PluginEnablement mutation op: %q", m.Op())
+	}
+}
+
 // ScheduledJobClient is a client for the ScheduledJob schema.
 type ScheduledJobClient struct {
 	config
@@ -2590,12 +2731,12 @@ func (c *SlideClient) mutate(ctx context.Context, m *SlideMutation) (Value, erro
 type (
 	hooks struct {
 		AgentPack, AgentRun, App, AppState, Bot, CacheDiagnostic, Credential, Deck,
-		DeckVersion, Flow, Memory, PersonalSettings, ScheduledJob, Session,
-		SessionEvent, Slide []ent.Hook
+		DeckVersion, Flow, Memory, PersonalSettings, PluginEnablement, ScheduledJob,
+		Session, SessionEvent, Slide []ent.Hook
 	}
 	inters struct {
 		AgentPack, AgentRun, App, AppState, Bot, CacheDiagnostic, Credential, Deck,
-		DeckVersion, Flow, Memory, PersonalSettings, ScheduledJob, Session,
-		SessionEvent, Slide []ent.Interceptor
+		DeckVersion, Flow, Memory, PersonalSettings, PluginEnablement, ScheduledJob,
+		Session, SessionEvent, Slide []ent.Interceptor
 	}
 )

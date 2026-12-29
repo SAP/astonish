@@ -65,7 +65,7 @@ func bodyText(p *rod.Page, n int) string {
 }
 
 // uiStage opens a Bot in Studio in a headless browser: the Bots area and
-// New Bot form, the Employee transcript, the specialist proposal approved
+// New Bot form, the Lead transcript, the specialist proposal approved
 // from the Team panel, the Researcher's tab and working line, the read-only
 // agent tab, delivery on the board, reload restoring tabs and board, the
 // Files / Routines / Identity panels, and plain Chat still sending.
@@ -103,9 +103,9 @@ func uiStage(h *harness) error {
 	h.pass("roster-row")
 	reply := `(()=>document.body.innerText.includes('I suggest adding a Researcher')?'ok':'')()`
 	if _, err := waitJS(page, 90*time.Second, reply); err != nil {
-		return h.fail("employee-transcript", fmt.Errorf("%w; page=%q", err, bodyText(page, 800)))
+		return h.fail("lead-transcript", fmt.Errorf("%w; page=%q", err, bodyText(page, 800)))
 	}
-	h.pass("employee-transcript")
+	h.pass("lead-transcript")
 
 	// Approve the proposed specialist from the Team panel.
 	approve := `(()=>{const t=[...document.querySelectorAll('[role="tablist"][aria-label="Bot panel"] [role="tab"]')].find(x=>x.textContent.trim().startsWith('Team'));if(!t)return '';t.click();const p=document.querySelector('[data-testid^="bot-proposal-"]');if(!p)return '';const btn=[...p.querySelectorAll('button')].find(x=>x.textContent.includes('Approve'));if(!btn||btn.disabled)return '';btn.click();return 'ok'})()`
@@ -119,8 +119,8 @@ func uiStage(h *harness) error {
 	}
 	h.pass("approve-card")
 
-	// Employee + Researcher tabs; the Activity working line.
-	tabs := `(()=>{const l=document.querySelector('[role="tablist"][aria-label="Agents"]');if(!l)return '';const n=[...l.querySelectorAll('[role="tab"]')].map(t=>t.textContent.trim());return n[0]==='Employee'&&n.some(x=>x.startsWith('Researcher'))?n.join('|'):''})()`
+	// Lead + Researcher tabs; the Activity working line.
+	tabs := `(()=>{const l=document.querySelector('[role="tablist"][aria-label="Agents"]');if(!l)return '';const n=[...l.querySelectorAll('[role="tab"]')].map(t=>t.textContent.trim());return n[0]==='Lead'&&n.some(x=>x.startsWith('Researcher'))?n.join('|'):''})()`
 	if _, err := waitJS(page, 30*time.Second, tabs); err != nil {
 		return h.fail("agent-tabs", err)
 	}
@@ -136,25 +136,47 @@ func uiStage(h *harness) error {
 	if _, err := waitJS(page, 30*time.Second, selectRole); err != nil {
 		return h.fail("agent-tab-read-only", err)
 	}
-	readOnly := `(()=>{const r=document.querySelector('[data-testid="bot-agent-read-only"]');return r&&r.textContent.includes('Talk to the Employee')&&document.body.innerText.includes('Find cheap flights to Lisbon')?'ok':''})()`
+	readOnly := `(()=>{const r=document.querySelector('[data-testid="bot-agent-read-only"]');const t=[...document.querySelectorAll('[data-testid="code-transcript"]')].find(x=>x.innerText.includes('Find cheap flights to Lisbon'));return r&&r.textContent.includes('Talk to the Lead')&&t&&t.clientHeight>100?'ok':''})()`
 	if _, err := waitJS(page, 60*time.Second, readOnly); err != nil {
 		return h.fail("agent-tab-read-only", fmt.Errorf("%w; page=%q", err, bodyText(page, 800)))
 	}
 	h.pass("agent-tab-read-only")
 
-	// Delivery: the board's task is done and the Employee posts the result.
+	// Delivery: the board's task is done and the Lead posts the result.
 	if _, err := h.waitTeam(b.ID, 120*time.Second, func(v *teamView) bool { return v.Run != nil && v.Run.Status == "delivered" }); err != nil {
 		return h.fail("delivered", err)
 	}
-	selectLead := `(()=>{const t=[...document.querySelectorAll('[role="tablist"][aria-label="Agents"] [role="tab"]')].find(x=>x.textContent.trim()==='Employee');if(!t)return '';t.click();return t.getAttribute('aria-selected')==='true'?'ok':''})()`
+	selectLead := `(()=>{const t=[...document.querySelectorAll('[role="tablist"][aria-label="Agents"] [role="tab"]')].find(x=>x.textContent.trim()==='Lead');if(!t)return '';t.click();return t.getAttribute('aria-selected')==='true'?'ok':''})()`
 	if _, err := waitJS(page, 10*time.Second, selectLead); err != nil {
 		return h.fail("delivered", err)
 	}
-	delivered := `(()=>{const b=document.querySelector('[data-testid="process-board"]');return b&&b.innerText.includes('Find flights to Lisbon')&&document.body.innerText.includes('Here are three flights to Lisbon')?'ok':''})()`
+	// A finished work is folded under Done on the works board: open it and
+	// the work's card to see its task.
+	delivered := `(()=>{const d=document.querySelector('[data-testid="bot-works-done"] button');if(d&&d.getAttribute('aria-expanded')!=='true')d.click();` +
+		`for(const c of document.querySelectorAll('[data-testid="bot-works"] section[aria-label]:not([aria-label="Done works"]) > div > button[aria-expanded="false"]'))c.click();` +
+		`const b=document.querySelector('[data-testid="process-board"]');return b&&b.innerText.includes('Find flights to Lisbon')&&document.body.innerText.includes('Here are three flights to Lisbon')?'ok':''})()`
 	if _, err := waitJS(page, 60*time.Second, delivered); err != nil {
 		return h.fail("delivered", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
 	}
 	h.pass("delivered")
+
+	// The delivery message links the produced file as a download card.
+	// Exactly one card: the deliverable, not the working notes.
+	card := `(()=>{const cs=[...document.querySelectorAll('[data-testid="workspace-file-link"]')];const c=cs.filter(x=>x.innerText.includes('Flights.md'));return c.length===1&&!cs.some(x=>x.innerText.includes('flight-notes.md'))&&c[0].querySelector('button[aria-label="Download Flights.md"]')?'ok':''})()`
+	if _, err := waitJS(page, 30*time.Second, card); err != nil {
+		return h.fail("delivered-file-card", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	h.pass("delivered-file-card")
+
+	if err := uiWorksBoard(h, page); err != nil {
+		return err
+	}
+	if err := uiCodeCard(h, page); err != nil {
+		return err
+	}
+	if _, err := page.Eval(`(id) => { location.hash = '#/bots/personal/' + encodeURIComponent(id); return 1 }`, b.ID); err != nil {
+		return h.fail("reopen", err)
+	}
 
 	// Reload restores the tabs and the board.
 	if err := page.Reload(); err != nil {
@@ -180,6 +202,15 @@ func uiStage(h *harness) error {
 		}
 		h.pass("panel-" + strings.ToLower(tc.tab))
 	}
+
+	// Computer: Code Cloud's Computer pane on the Bot's container. Launching
+	// starts the Bot computer's browser and shows the live viewer.
+	computer := `(()=>{const t=[...document.querySelectorAll('[role="tablist"][aria-label="Bot panel"] [role="tab"]')].find(x=>x.textContent.trim().startsWith('Computer'));if(!t)return '';t.click();` +
+		`if(document.querySelector('iframe[title="Container browser"]'))return 'ok';const b=[...document.querySelectorAll('button')].find(x=>/Launch browser|Show browser/.test(x.textContent));if(b&&!b.disabled)b.click();return ''})()`
+	if _, err := waitJS(page, 150*time.Second, computer); err != nil {
+		return h.fail("panel-computer", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	h.pass("panel-computer")
 
 	// Plain Studio Chat still sends: the user's message shows in the
 	// transcript (the reply needs a model; checked with a real model only).
@@ -214,5 +245,115 @@ func uiStage(h *harness) error {
 	} else {
 		h.skip("plain-chat-streams", "set ASTONISH_BOT_TEAM_LLM=1")
 	}
+	return nil
+}
+
+// uiWorksBoard opens a second Bot that ran two works (worksScript): the
+// Activity panel groups its tasks by work, folds the finished works, offers a
+// confirmed Delete and opens a specialist's conversation for one work.
+func uiWorksBoard(h *harness, page *rod.Page) error {
+	b, err := h.createBot("UI Trips "+randToken(), "Plan a Lisbon trip and a Porto trip", worksScript)
+	if err != nil {
+		return h.fail("works-board", err)
+	}
+	defer h.deleteBot(b.ID)
+	if err := h.waitBotRunning(b.ID, 180*time.Second); err != nil {
+		return h.fail("works-board", err)
+	}
+	v, err := h.waitTeam(b.ID, 60*time.Second, func(v *teamView) bool {
+		for _, p := range v.Proposals {
+			if p.Status == "pending" && p.Role.ID == "researcher" {
+				return true
+			}
+		}
+		return false
+	})
+	if err != nil {
+		return h.fail("works-board", err)
+	}
+	if err := h.decide(b.ID, v.Proposals[len(v.Proposals)-1].ID, "approve"); err != nil {
+		return h.fail("works-board", err)
+	}
+	if err := h.input(b.ID, "Approve"); err != nil {
+		return h.fail("works-board", err)
+	}
+	if _, err := h.waitTeam(b.ID, 120*time.Second, func(v *teamView) bool { return v.Run.Status == "delivered" }); err != nil {
+		return h.fail("works-board", err)
+	}
+	if _, err := page.Eval(`(id) => { location.hash = '#/bots/personal/' + encodeURIComponent(id); return 1 }`, b.ID); err != nil {
+		return h.fail("works-board", err)
+	}
+	activity := `const t=[...document.querySelectorAll('[role="tablist"][aria-label="Bot panel"] [role="tab"]')].find(x=>x.textContent.trim().startsWith('Activity'));if(t&&t.getAttribute('aria-selected')!=='true')t.click();`
+	// Both works finished: they sit folded under Done until it is opened.
+	folded := `(()=>{` + activity + `const w=document.querySelector('[data-testid="bot-works"]');const d=document.querySelector('[data-testid="bot-works-done"]');return w&&d&&/Done \(2\)/i.test(d.innerText)&&!document.querySelector('[data-testid="bot-work-lisbon"]')?'ok':''})()`
+	if _, err := waitJS(page, 60*time.Second, folded); err != nil {
+		return h.fail("works-done-folded", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	h.pass("works-done-folded")
+	open := `(()=>{const d=document.querySelector('[data-testid="bot-works-done"] button');if(d&&d.getAttribute('aria-expanded')!=='true')d.click();const l=document.querySelector('[data-testid="bot-work-lisbon"]');const p=document.querySelector('[data-testid="bot-work-porto"]');return l&&p&&l.innerText.includes('Lisbon trip')&&p.innerText.includes('Porto trip')?'ok':''})()`
+	if _, err := waitJS(page, 30*time.Second, open); err != nil {
+		return h.fail("works-board", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	h.pass("works-board")
+	confirm := `(()=>{const c=document.querySelector('[data-testid="bot-work-confirm-porto"]');if(!c){const d=document.querySelector('[data-testid="bot-work-delete-porto"]');if(d)d.click();return ''}if(!c.innerText.includes('removed for good'))return '';const x=[...c.querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancel');x.click();return 'ok'})()`
+	if _, err := waitJS(page, 30*time.Second, confirm); err != nil {
+		return h.fail("work-delete-confirm", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	if _, err := waitJS(page, 10*time.Second, `(()=>!document.querySelector('[data-testid="bot-work-confirm-porto"]')&&document.querySelector('[data-testid="bot-work-porto"]')?'ok':'')()`); err != nil {
+		return h.fail("work-delete-confirm", err)
+	}
+	if v, err := h.team(b.ID); err != nil || len(v.Run.Works) != 2 {
+		return h.fail("work-delete-confirm", fmt.Errorf("cancel must keep both works: %+v %v", v, err))
+	}
+	h.pass("work-delete-confirm")
+	// Expand Lisbon and open its Researcher conversation.
+	conv := `(()=>{const l=document.querySelector('[data-testid="bot-work-lisbon"]');if(!l)return '';const b=[...l.querySelectorAll('button')].find(x=>x.textContent.includes('Open Researcher conversation'));if(!b){const t=l.querySelector('button[aria-expanded]');if(t&&t.getAttribute('aria-expanded')!=='true')t.click();return ''}b.click();return 'ok'})()`
+	if _, err := waitJS(page, 30*time.Second, conv); err != nil {
+		return h.fail("work-open-conversation", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	shown := `(()=>{const w=document.querySelector('[data-testid="bot-role-work"]');const t=[...document.querySelectorAll('[data-testid="code-transcript"]')].find(x=>x.innerText.includes('Plan the Lisbon trip'));return w&&w.innerText.includes('Lisbon trip')&&t?'ok':''})()`
+	if _, err := waitJS(page, 60*time.Second, shown); err != nil {
+		return h.fail("work-open-conversation", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	h.pass("work-open-conversation")
+	return nil
+}
+
+// uiCodeCard opens a Bot that sent a request to a new Code Cloud session
+// (Normal mode): the Activity panel lists it on top, with its target, mode,
+// done state and the Open in Code Cloud link, without expanding anything.
+func uiCodeCard(h *harness, page *rod.Page) error {
+	script := []byte(`[
+  {"op":"reply","text":"I am asking Code Cloud to build it."},
+  {"op":"code_request","target":"new","text":"Build a hello page"},
+  {"op":"wait"},
+  {"op":"deliver","text":"Code Cloud built the page."}
+]`)
+	b, err := h.createBot("UI Builder "+randToken(), "Build me a hello page.", script)
+	if err != nil {
+		return h.fail("ui-code-card", err)
+	}
+	defer h.deleteBot(b.ID)
+	if err := h.waitBotRunning(b.ID, 180*time.Second); err != nil {
+		return h.fail("ui-code-card", err)
+	}
+	it, err := h.codeItem(b.ID, 300*time.Second, func(it teamItem) bool { return it.External.State == "done" })
+	if err != nil {
+		return h.fail("ui-code-card", err)
+	}
+	defer func() { _, _, _ = h.request("DELETE", "/api/code/sessions/"+it.External.SessionID, nil) }()
+	if _, err := page.Eval(`(id) => { location.hash = '#/bots/personal/' + encodeURIComponent(id); return 1 }`, b.ID); err != nil {
+		return h.fail("ui-code-card", err)
+	}
+	card := fmt.Sprintf(`(()=>{const t=[...document.querySelectorAll('[role="tablist"][aria-label="Bot panel"] [role="tab"]')].find(x=>x.textContent.trim().startsWith('Activity'));if(t&&t.getAttribute('aria-selected')!=='true')t.click();`+
+		`const s=document.querySelector('[data-testid="bot-code-requests"]');if(!s)return '';`+
+		`const st=s.querySelector('[data-testid^="process-item-external-state-"][data-state="done"]');`+
+		`const a=[...s.querySelectorAll('a[href^="#/code/s/"]')].find(x=>x.textContent.includes('Open in Code Cloud')&&x.getAttribute('href')==='#/code/s/'+%q);`+
+		`const tg=s.querySelector('[data-testid^="process-item-external-target-"]');const md=s.querySelector('[data-testid^="process-item-external-mode-"]');`+
+		`return st&&a&&tg&&tg.textContent.includes('New session')&&md&&md.textContent.includes('Normal')&&a.offsetParent!==null?'ok':''})()`, it.External.SessionID)
+	if _, err := waitJS(page, 60*time.Second, card); err != nil {
+		return h.fail("ui-code-card", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	h.pass("ui-code-card")
 	return nil
 }

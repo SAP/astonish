@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import ReactMarkdown from 'react-markdown'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AlertCircle, ArrowDown, Check, Cloud, Info, ListChecks, Loader2, PanelRight, RotateCcw, ShieldQuestion } from 'lucide-react'
 
@@ -8,11 +8,15 @@ import PlanPanel from '@/components/chat/PlanPanel'
 import ToolActivityBlock from '@/components/chat/ToolActivityBlock'
 import QuestionCard from '@/components/chat/questions/QuestionCard'
 import { isChatQuestionAnswered } from '@/components/chat/chatQuestions'
-import { markdownComponents } from '@/components/chat/markdownComponents'
 import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
 import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
+import { fileLinkComponents, type FileLinkOptions } from './fileLinks'
 import { planAwaitingApproval, planProgress } from './planProgress'
+import { keepWorkspaceLinks } from './fileKinds'
+
+/** How agent messages handle workspace file links (null = plain links). */
+const WorkspaceFilesContext = createContext<FileLinkOptions | null>(null)
 
 export interface CodeTranscriptProps {
   messages: ChatMsg[]
@@ -33,6 +37,19 @@ export interface CodeTranscriptProps {
   onRetry?: () => void
   /** Shown when the transcript is empty (defaults to the Code Cloud text). */
   emptyText?: string
+  /**
+   * Downloads a workspace file. When set, links in agent messages that point
+   * at workspace files (workspace:outputs/a.pdf, /root/workspace/a.zip,
+   * outputs/a.csv) render as download cards (binary files only, when
+   * onOpenFile is also set).
+   */
+  onDownloadFile?: (path: string) => Promise<void>
+  /** Absolute workspace path inside the container (default /root/workspace). */
+  workspace?: string
+  /** Opens a workspace text file the agent mentions (links and inline paths). */
+  onOpenFile?: (path: string) => void
+  /** Opens the full Delivery Dossier (the Process tab) from the chat summary's link. */
+  onOpenDossier?: () => void
 }
 
 function startingSteps(source: string): string[] {
@@ -61,11 +78,14 @@ function StartingCard({ source }: { source: string }) {
   )
 }
 
-/** Shared Studio markdown typography (headings, lists, paragraphs, code). */
+/** Shared Studio markdown typography (headings, lists, paragraphs, code); workspace files open or download. */
 function AgentMarkdown({ content }: { content: string }) {
+  const files = useContext(WorkspaceFilesContext)
+  const components = useMemo<Partial<Components>>(() => fileLinkComponents(files ?? {}), [files])
   return (
     <div className="markdown-body min-w-0 text-sm text-foreground">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{content}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}
+        urlTransform={files ? (url => keepWorkspaceLinks(url, defaultUrlTransform)) : undefined}>{content}</ReactMarkdown>
     </div>
   )
 }
@@ -99,7 +119,8 @@ function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMess
   )
 }
 
-export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container." }: CodeTranscriptProps) {
+export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace, onOpenFile, onOpenDossier }: CodeTranscriptProps) {
+  const files = useMemo<FileLinkOptions | null>(() => (onDownloadFile || onOpenFile || onOpenDossier ? { download: onDownloadFile, workspace, onOpenFile, onOpenDossier } : null), [onDownloadFile, workspace, onOpenFile, onOpenDossier])
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
   const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])
@@ -158,12 +179,20 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
         )
       case 'approval': {
         const options = Array.isArray(msg.options) ? (msg.options as unknown[]).map(String) : []
+        const folder = msg.kind === 'folder'
+        const paths = folder && Array.isArray(msg.paths) ? msg.paths : []
         return (
-          <div key={index} className="rounded-xl border border-[color:var(--border-soft)] bg-[color:var(--warning-soft,var(--item-hover))] p-3" role="group" aria-label="Tool approval">
+          <div key={index} className="rounded-xl border border-[color:var(--border-soft)] bg-[color:var(--warning-soft,var(--item-hover))] p-3" role="group" aria-label={folder ? 'Folder access approval' : 'Tool approval'}>
             <p className="mb-2 flex items-center gap-2 text-sm font-medium text-foreground">
               <ShieldQuestion className="size-4 text-primary" aria-hidden />
-              Approve <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{String(msg.toolName)}</code>
+              {folder ? 'Allow access outside the project' : <>Approve <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{String(msg.toolName)}</code></>}
+              {msg.subAgent && <span className="font-normal text-muted-foreground"> (sub-agent)</span>}
             </p>
+            {paths.length > 0 && (
+              <ul className="mb-2 space-y-0.5" aria-label="Requested paths">
+                {paths.map(p => <li key={p} className="font-mono text-xs break-all text-foreground">{p}</li>)}
+              </ul>
+            )}
             <div className="flex flex-wrap gap-2">
               {options.map(opt => (
                 <Button key={opt} size="sm" variant={/^(yes|approve|allow)/i.test(opt) ? 'default' : 'outline'} onClick={() => onApproval?.(opt)} disabled={isStreaming || !onApproval}>
@@ -222,6 +251,7 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
   }
 
   return (
+    <WorkspaceFilesContext.Provider value={files}>
     <div className="relative min-h-0 flex-1">
       <div ref={scrollRef} onScroll={onScroll} className="absolute inset-0 overflow-y-auto" data-testid="code-transcript">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-6 py-6">
@@ -252,5 +282,6 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
         </button>
       )}
     </div>
+    </WorkspaceFilesContext.Provider>
   )
 }

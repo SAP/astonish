@@ -32,6 +32,9 @@ const PlatformAdminPanel = lazy(() => import('./PlatformAdminPanel'))
 const KnowledgeBrowser = lazy(() => import('./KnowledgeBrowser'))
 const NetworkPolicySettings = lazy(() => import('./settings/NetworkPolicySettings'))
 const A2AAgentsSettings = lazy(() => import('./settings/A2AAgentsSettings'))
+const PluginsView = lazy(() => import('./plugins/PluginsView'))
+const OrgPluginsAdmin = lazy(() => import('./plugins/OrgPluginsAdmin'))
+const PlatformPluginsAdmin = lazy(() => import('./plugins/PlatformPluginsAdmin'))
 
 // ---------------------------------------------------------------------------
 // Types
@@ -76,7 +79,7 @@ interface MenuCategory {
 
 const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 const errMsg = (err: unknown, fallback: string) => err instanceof Error ? err.message : fallback
-const gradientPurple = { background: 'var(--brand)' }
+const gradientPurple = { background: 'var(--brand)', color: 'var(--brand-foreground)' }
 const inputStyle = { background: 'var(--bg-tertiary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' }
 const errorBg = { background: 'rgba(239, 68, 68, 0.1)', color: 'var(--danger)', border: '1px solid rgba(239, 68, 68, 0.2)' }
 
@@ -161,7 +164,7 @@ function MembersPanel({ user, team, canManageTeam }: MembersPanelProps) {
     <div className="h-full flex flex-col overflow-hidden">
       {canManageTeam && (
         <div className="flex items-center justify-end px-6 py-3 border-b" style={{ borderColor: 'var(--border-color)' }}>
-          <button onClick={() => setShowAddMember(true)} className="flex items-center gap-2 px-4 py-2 rounded-xl text-white text-sm font-medium hover:opacity-90" style={gradientPurple}>
+          <button onClick={() => setShowAddMember(true)} className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium hover:opacity-90" style={gradientPurple}>
             <UserPlus size={16} />Add Member
           </button>
         </div>
@@ -178,7 +181,7 @@ function MembersPanel({ user, team, canManageTeam }: MembersPanelProps) {
             <input type="checkbox" checked={addNotify} onChange={e => setAddNotify(e.target.checked)} className="rounded" />
             Notify
           </label>
-          <button type="submit" disabled={adding} className="px-4 py-2 rounded-lg text-white text-sm font-medium hover:opacity-90 disabled:opacity-50" style={gradientPurple}>
+          <button type="submit" disabled={adding} className="px-4 py-2 rounded-lg text-sm font-medium hover:opacity-90 disabled:opacity-50" style={gradientPurple}>
             {adding ? <Loader2 size={16} className="animate-spin" /> : 'Add'}
           </button>
           <button type="button" onClick={() => { setShowAddMember(false); setAddError('') }} className="px-3 py-2 rounded-lg text-sm" style={{ background: 'var(--bg-tertiary)', color: 'var(--text-secondary)' }}>Cancel</button>
@@ -1301,7 +1304,7 @@ function OrgGeneralView({ org, onOrgUpdated }: { org: { id: string; name: string
         <button
           type="submit"
           disabled={saving || name.trim() === org.name}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium text-white hover:opacity-90 disabled:opacity-50"
+          className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium hover:opacity-90 disabled:opacity-50"
           style={gradientPurple}
         >
           {saving ? <Loader2 size={14} className="animate-spin" /> : null}
@@ -1414,7 +1417,7 @@ function OrgTeamsView({ onTeamsChanged }: { onTeamsChanged?: () => void }) {
         <p className="text-sm" style={{ color: 'var(--text-muted)' }}>Manage teams in your organization. Each team has its own resources, members, and workspace.</p>
         <button
           onClick={() => setShowCreate(true)}
-          className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium text-white hover:opacity-90 shrink-0"
+          className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium hover:opacity-90 shrink-0"
           style={gradientPurple}
         >
           <Plus size={14} /> New Team
@@ -1446,7 +1449,7 @@ function OrgTeamsView({ onTeamsChanged }: { onTeamsChanged?: () => void }) {
                   <button
                     onClick={() => handleRename(team.slug)}
                     disabled={renaming || !editName.trim()}
-                    className="px-3 py-1.5 rounded-lg text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium hover:opacity-90 disabled:opacity-50"
                     style={gradientPurple}
                   >
                     {renaming ? <Loader2 size={12} className="animate-spin" /> : 'Save'}
@@ -1496,8 +1499,8 @@ function OrgTeamsView({ onTeamsChanged }: { onTeamsChanged?: () => void }) {
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setShowCreate(false)} />
           <div className="relative w-full max-w-md mx-4 rounded-2xl shadow-2xl overflow-hidden" style={{ background: 'var(--bg-secondary)' }}>
             <div className="px-6 py-5" style={gradientPurple}>
-              <h2 className="text-lg font-semibold text-white">Create Team</h2>
-              <p className="text-sm text-white/70 mt-0.5">Add a new team to the organization</p>
+              <h2 className="text-lg font-semibold">Create Team</h2>
+              <p className="text-sm opacity-70 mt-0.5">Add a new team to the organization</p>
             </div>
             <form onSubmit={handleCreate} className="p-6 space-y-4">
               <div>
@@ -1510,7 +1513,7 @@ function OrgTeamsView({ onTeamsChanged }: { onTeamsChanged?: () => void }) {
               </div>
               <div className="flex gap-3 pt-2">
                 <button type="button" onClick={() => setShowCreate(false)} className="flex-1 px-4 py-3 rounded-xl text-sm font-medium" style={{ background: 'var(--bg-tertiary)', color: 'var(--text-secondary)' }}>Cancel</button>
-                <button type="submit" disabled={creating} className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium text-white hover:opacity-90 disabled:opacity-50" style={gradientPurple}>
+                <button type="submit" disabled={creating} className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium hover:opacity-90 disabled:opacity-50" style={gradientPurple}>
                   {creating ? <Loader2 size={16} className="animate-spin" /> : 'Create Team'}
                 </button>
               </div>
@@ -1961,7 +1964,7 @@ export default function SettingsPage({
   // Platform-prefixed system sections (e.g., 'platform-chat') map to their
   // SettingsContent IDs (e.g., 'chat') for data loading and rendering.
   const settingsContentSection = PLATFORM_SYSTEM_SECTIONS[activeSection] ||
-    (!activeSection.startsWith('team-') && !activeSection.startsWith('org-') && !activeSection.startsWith('platform-') ? activeSection : '')
+    (!activeSection.startsWith('team-') && !activeSection.startsWith('org-') && !activeSection.startsWith('platform-') && activeSection !== 'plugins' ? activeSection : '')
   const isSystemSection = settingsContentSection !== ''
   const data = useSettingsData(settingsContentSection)
 
@@ -2084,6 +2087,18 @@ export default function SettingsPage({
             </Suspense>
           )}
 
+          {/* Personal plugin catalog */}
+          {activeSection === 'plugins' && (
+            <Suspense fallback={<div className="flex items-center justify-center h-full"><Loader2 size={24} className="animate-spin" style={{ color: 'var(--brand)' }} /></div>}>
+              <PluginsView
+                pluginKey={subsection || undefined}
+                onOpenPlugin={k => onSectionChange?.(`plugins/${encodeURIComponent(k)}`)}
+                onClosePlugin={() => onSectionChange?.('plugins')}
+                onOpenManage={() => onSectionChange?.(isSuperadmin ? 'platform/plugins' : 'org/plugins')}
+              />
+            </Suspense>
+          )}
+
           {/* Team sections */}
           {activeSection.startsWith('team-') && resolvedTeamSlug && selectedTeam && user && (
             <TeamContent
@@ -2136,6 +2151,12 @@ export default function SettingsPage({
               <div className="flex-1 overflow-hidden p-6 flex flex-col h-full">
                 <SkillsSettings config={null} onSaved={() => {}} theme={theme} scope="org" isPlatform canManage={isAdmin} teamSlug={resolvedTeamSlug} />
               </div>
+            </Suspense>
+          )}
+
+          {activeSection === 'org-plugins' && (
+            <Suspense fallback={<div className="flex items-center justify-center h-full"><Loader2 size={24} className="animate-spin" style={{ color: 'var(--brand)' }} /></div>}>
+              <OrgPluginsAdmin />
             </Suspense>
           )}
 
@@ -2220,7 +2241,12 @@ export default function SettingsPage({
               </div>
             </Suspense>
           )}
-          {activeSection.startsWith('platform-') && activeSection !== 'platform-providers' && activeSection !== 'platform-mcp' && activeSection !== 'platform-network' && activeSection !== 'platform-skills' && activeSection !== 'platform-slides-templates' && !PLATFORM_SYSTEM_SECTIONS[activeSection] && isSuperadmin && (
+          {activeSection === 'platform-plugins' && isSuperadmin && (
+            <Suspense fallback={<div className="flex items-center justify-center h-full"><Loader2 size={24} className="animate-spin" style={{ color: 'var(--brand)' }} /></div>}>
+              <PlatformPluginsAdmin />
+            </Suspense>
+          )}
+          {activeSection.startsWith('platform-') && activeSection !== 'platform-providers' && activeSection !== 'platform-mcp' && activeSection !== 'platform-network' && activeSection !== 'platform-skills' && activeSection !== 'platform-slides-templates' && activeSection !== 'platform-plugins' && !PLATFORM_SYSTEM_SECTIONS[activeSection] && isSuperadmin && (
             <Suspense fallback={<div className="flex items-center justify-center h-full"><Loader2 size={24} className="animate-spin" style={{ color: 'var(--brand)' }} /></div>}>
               <PlatformAdminPanel theme={theme as 'dark' | 'light'} activeTab={activeSection.replace('platform-', '')} />
             </Suspense>

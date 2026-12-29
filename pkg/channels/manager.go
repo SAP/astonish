@@ -19,6 +19,7 @@ import (
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/pdfgen"
+	pluginsvc "github.com/SAP/astonish/pkg/plugins/service"
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/provider/llmerror"
 	"github.com/SAP/astonish/pkg/skills"
@@ -848,6 +849,7 @@ func (m *ChannelManager) handleInbound(ctx context.Context, msg InboundMessage) 
 	var skillIndex string
 	// Build the full runtime cascade from the filesystem base and platform-only
 	// request stores. Personal/code mode has no SkillStores in its context.
+	ctx = withChannelPluginContributions(ctx)
 	if ss := store.SkillStoresFromContext(ctx); ss != nil {
 		skillIndex = buildChannelSkillIndex(ctx, m.filesystemSkills, ss)
 	}
@@ -1564,10 +1566,46 @@ func (m *ChannelManager) sendTypingLoop(ctx context.Context, ch Channel, target 
 // buildChannelSkillIndex overlays platform, org, and team DB skills on the
 // preloaded filesystem base. Names are matched case-insensitively and later
 // scopes win, yielding one rendered entry per skill name.
+// withChannelPluginContributions adds the resolved user's enabled Agent
+// Plugins to ctx: the contributions themselves and a Plugin SkillStores tier.
+// Failures are logged and leave ctx unchanged.
+func withChannelPluginContributions(ctx context.Context) context.Context {
+	if pluginsvc.ContributionsFromContext(ctx) != nil {
+		return ctx
+	}
+	svc := store.FromContext(ctx)
+	if svc == nil || svc.PluginEnablements == nil {
+		return ctx
+	}
+	// Channel turns reuse the agent's MCP config; only skills (and cached
+	// tools for remote servers) are added here, so stdio is never mounted.
+	c, err := pluginsvc.BuildContributions(ctx, svc, pluginsvc.RuntimeOptions{})
+	if err != nil {
+		slog.Warn("[channels] plugin contributions failed", "error", err)
+	}
+	if c.Empty() {
+		return ctx
+	}
+	ctx = pluginsvc.WithContributions(ctx, c)
+	if c.SkillStore != nil {
+		ss := &store.SkillStores{}
+		if cur := store.SkillStoresFromContext(ctx); cur != nil {
+			copy := *cur
+			ss = &copy
+		}
+		ss.Plugin = c.SkillStore
+		ctx = store.WithSkillStores(ctx, ss)
+	}
+	return ctx
+}
+
 func buildChannelSkillIndex(ctx context.Context, filesystem []skills.Skill, ss *store.SkillStores) string {
 	all := append([]skills.Skill(nil), filesystem...)
 	if ss == nil {
 		return skills.BuildSkillIndex(all)
+	}
+	if c := pluginsvc.ContributionsFromContext(ctx); c != nil {
+		all = append(all, c.Skills...)
 	}
 
 	for _, tier := range []struct {

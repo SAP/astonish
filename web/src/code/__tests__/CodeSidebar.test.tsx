@@ -27,6 +27,17 @@ describe('CodeSidebar', () => {
     expect(screen.getByText(/spins up a container/)).toBeInTheDocument()
   })
 
+  it('opens Process Studio from its entry and marks it current', async () => {
+    const onNavigate = vi.fn()
+    const { rerender } = render(<CodeSidebar sessions={[]} loading={false} activeId="" onNavigate={onNavigate} />)
+    const entry = screen.getByRole('button', { name: 'Process Studio' })
+    expect(entry).not.toHaveAttribute('aria-current')
+    await userEvent.click(entry)
+    expect(onNavigate).toHaveBeenCalledWith('/code/processes')
+    rerender(<CodeSidebar sessions={[]} loading={false} activeId="" onNavigate={onNavigate} activeView="processes" />)
+    expect(screen.getByRole('button', { name: 'Process Studio' })).toHaveAttribute('aria-current', 'page')
+  })
+
   it('shows skeleton rows while loading', () => {
     render(<CodeSidebar sessions={[]} loading activeId="" onNavigate={vi.fn()} />)
     expect(screen.getByTestId('code-sessions-loading')).toBeInTheDocument()

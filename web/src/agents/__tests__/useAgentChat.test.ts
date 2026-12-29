@@ -14,6 +14,8 @@ vi.mock('@/api/studioChat', () => ({
 }))
 
 import useAgentChat, { applyAgentEvent, historyToAgentMessages } from '../useAgentChat'
+import type { ConnectChatParams } from '@/api/studioChat'
+import type { AgentChatAttachParams } from '@/agents/useAgentChat'
 import type { ChatMsg } from '@/components/chat/chatTypes'
 
 type Opts = { flag: boolean }
@@ -100,5 +102,96 @@ describe('useAgentChat', () => {
     fetchSessionHistory.mockResolvedValue({ id: 's3', title: '', messages: [{ type: 'agent', content: 'Delivered.' }] })
     view.rerender({ k: 'b' })
     await waitFor(() => expect(view.result.current.messages.map(m => (m as { content?: string }).content)).toEqual(['Delivered.']))
+  })
+
+  describe('transport', () => {
+    const fake = () => ({
+      connect: vi.fn((_p: ConnectChatParams) => new AbortController()),
+      attach: vi.fn((_p: AgentChatAttachParams) => new AbortController()),
+      status: vi.fn().mockResolvedValue({ running: false }),
+      stop: vi.fn().mockResolvedValue(undefined),
+      history: vi.fn().mockResolvedValue([]),
+    })
+
+    it('send goes through transport.connect with the app name and flags', async () => {
+      const transport = fake()
+      const { result } = renderHook(() => useAgentChat<Opts>('t1', { appName: 'astonish_code', transport, requestFlags: o => ({ autoApprove: o.flag }) }))
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      act(() => result.current.send('hello', { flag: true }))
+      expect(transport.connect).toHaveBeenCalledTimes(1)
+      expect(transport.connect.mock.calls[0][0]).toMatchObject({ sessionId: 't1', message: 'hello', appName: 'astonish_code', autoApprove: true })
+      expect(connectChat).not.toHaveBeenCalled()
+    })
+
+    it('mount restores history from the transport and reattaches when running', async () => {
+      const transport = fake()
+      transport.history.mockResolvedValue(history)
+      transport.status.mockResolvedValue({ running: true })
+      const { result } = renderHook(() => useAgentChat<Opts>('t2', { appName: 'astonish_code', transport }))
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      expect(transport.history).toHaveBeenCalledWith('t2', 'astonish_code')
+      expect(transport.status).toHaveBeenCalledWith('t2')
+      expect(transport.attach).toHaveBeenCalledTimes(1)
+      expect(result.current.isStreaming).toBe(true)
+      expect(strip(result.current.messages)).toEqual(strip(historyToAgentMessages(history)))
+      const { onEvent, onDone } = transport.attach.mock.calls[0][0] as unknown as { onEvent: OnEvent; onDone: () => void }
+      act(() => { onEvent('text', { text: 'More.' }); onEvent('done', {}); onDone() })
+      expect(result.current.isStreaming).toBe(false)
+      expect(fetchSessionHistory).not.toHaveBeenCalled()
+      expect(fetchSessionStatus).not.toHaveBeenCalled()
+      expect(connectChatStream).not.toHaveBeenCalled()
+    })
+
+    it('historyFetcher keeps precedence over the transport history', async () => {
+      const transport = fake()
+      const historyFetcher = vi.fn().mockResolvedValue([])
+      const { result } = renderHook(() => useAgentChat<Opts>('t3', { appName: 'a', transport, historyFetcher }))
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      expect(historyFetcher).toHaveBeenCalledWith('t3', 'a')
+      expect(transport.history).not.toHaveBeenCalled()
+    })
+
+    it('stop goes through transport.stop', async () => {
+      const transport = fake()
+      const { result } = renderHook(() => useAgentChat<Opts>('t4', { appName: 'a', transport }))
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      act(() => result.current.send('go', { flag: false }))
+      act(() => result.current.stop())
+      expect(transport.stop).toHaveBeenCalledWith('t4')
+      expect(result.current.isStreaming).toBe(false)
+    })
+
+    it('without a transport the Studio APIs are used', async () => {
+      fetchSessionStatus.mockResolvedValue({ sessionId: 't5', running: true })
+      const { result } = renderHook(() => useAgentChat<Opts>('t5', { appName: 'a' }))
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      expect(fetchSessionHistory).toHaveBeenCalledWith('t5', 'a')
+      expect(fetchSessionStatus).toHaveBeenCalledWith('t5')
+      expect(connectChatStream).toHaveBeenCalledTimes(1)
+      act(() => result.current.send('hi', { flag: false }))
+      expect(connectChat).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('the approval reducer keeps kind, paths and subAgent', () => {
+    const folder = applyAgentEvent([], 'approval', { tool: 'read_file', options: ['Allow', 'Deny'], kind: 'folder', paths: ['/tmp/a', '/etc/b'], sub_agent: true })
+    expect(folder).toEqual([{ type: 'approval', toolName: 'read_file', options: ['Allow', 'Deny'], kind: 'folder', paths: ['/tmp/a', '/etc/b'], subAgent: true }])
+    const tool = applyAgentEvent([], 'approval', { tool: 'shell_command', options: ['Yes', 'No'] })
+    expect(tool).toEqual([{ type: 'approval', toolName: 'shell_command', options: ['Yes', 'No'] }])
+  })
+
+  it('a top-level plan event (local engine) shows the plan live, and later snapshots update it in place', () => {
+    const snap = (sequence: number, status: string) => ({
+      plan_id: 'p1', revision: 1, sequence, goal: 'Add index.html',
+      document: { context: 'Why' },
+      steps: [{ name: 'write', description: 'Write index.html', status }],
+    })
+    const live = applyAgentEvent([{ type: 'user', content: 'plan it' }], 'plan', { status: 'pending', snapshot: snap(1, 'pending') })
+    expect(live).toHaveLength(2)
+    expect(live[1]).toMatchObject({ type: 'plan', goal: 'Add index.html', steps: [{ name: 'write', status: 'pending' }] })
+    const updated = applyAgentEvent(live, 'plan_snapshot', { snapshot: snap(2, 'running') })
+    expect(updated).toHaveLength(2)
+    expect(updated[1]).toMatchObject({ type: 'plan', steps: [{ name: 'write', status: 'running' }] })
+    expect(historyToAgentMessages([{ type: 'user', content: 'plan it' }, { type: 'plan', snapshot: snap(2, 'running') }])).toEqual(updated)
   })
 })

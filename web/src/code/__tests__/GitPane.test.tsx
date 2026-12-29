@@ -22,6 +22,7 @@ import {
   initCodeGit, stageCodeGit, type CodeGitChanges,
 } from '@/api/code'
 import GitPane from '../GitPane'
+import type { GitDataSource } from '../gitSource'
 
 // Radix Checkbox measures itself; jsdom has no ResizeObserver.
 if (!('ResizeObserver' in globalThis)) {
@@ -119,5 +120,71 @@ describe('GitPane', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Initialize repository' }))
     expect(initCodeGit).toHaveBeenCalledWith('s1')
     expect(await screen.findByRole('region', { name: 'Changes' })).toBeInTheDocument()
+  })
+
+  describe('with an injected source', () => {
+    const makeSource = (over: Partial<GitDataSource> = {}): GitDataSource => ({
+      changes: vi.fn().mockResolvedValue({ ...dirty, upstream: 'origin/main', ahead: 1, behind: 0 }),
+      diff: vi.fn().mockResolvedValue('+local\n'),
+      log: vi.fn().mockResolvedValue([{ sha: 'b'.repeat(40), short: 'bbbbbbb', subject: 'Local commit', author: 'Me', date: new Date().toISOString() }]),
+      show: vi.fn().mockResolvedValue('commit bbb\n+local\n'),
+      branches: vi.fn().mockResolvedValue([]),
+      stage: vi.fn().mockResolvedValue(dirty),
+      unstage: vi.fn().mockResolvedValue(dirty),
+      discard: vi.fn().mockResolvedValue(dirty),
+      commit: vi.fn().mockResolvedValue(clean),
+      checkout: vi.fn().mockResolvedValue(dirty),
+      init: vi.fn().mockResolvedValue(dirty),
+      ...over,
+    })
+
+    it('uses the source for every call and never the Code Cloud API', async () => {
+      const source = makeSource()
+      render(<GitPane sessionId="s1" visible refreshSignal={0} source={source} />)
+      await userEvent.click(await screen.findByLabelText('game.js M'))
+      expect(await screen.findByTestId('git-diff')).toHaveTextContent('+local')
+      expect(source.diff).toHaveBeenCalledWith('s1', 'game.js', false)
+      await userEvent.click(screen.getByRole('button', { name: 'Stage' }))
+      expect(source.stage).toHaveBeenCalledWith('s1', ['game.js'])
+      await userEvent.click(screen.getByRole('button', { name: 'Back to changes' }))
+      await userEvent.click(screen.getByRole('button', { name: /History/ }))
+      await userEvent.click(await screen.findByText('Local commit'))
+      expect(source.show).toHaveBeenCalledWith('s1', 'b'.repeat(40))
+      expect(fetchCodeGitChanges).not.toHaveBeenCalled()
+      expect(fetchCodeGitDiff).not.toHaveBeenCalled()
+      expect(fetchCodeGitLog).not.toHaveBeenCalled()
+    })
+
+    it('hides Pull and Push when the source has no push/pull', async () => {
+      render(<GitPane sessionId="s1" visible refreshSignal={0} source={makeSource()} />)
+      await screen.findByRole('region', { name: 'Changes' })
+      expect(screen.queryByRole('button', { name: /Push/ })).toBeNull()
+      expect(screen.queryByRole('button', { name: /Pull/ })).toBeNull()
+    })
+
+    it('shows ahead/behind and pushes, showing the result message', async () => {
+      const push = vi.fn().mockResolvedValue({ changes: { ...clean, upstream: 'origin/main', ahead: 0, behind: 0 }, message: 'Pushed main to origin/main' })
+      const pull = vi.fn()
+      const onChanged = vi.fn()
+      render(<GitPane sessionId="s1" visible refreshSignal={0} source={makeSource({ push, pull })} onChanged={onChanged} />)
+      expect(await screen.findByTestId('git-ahead-behind')).toHaveTextContent('↑1 ↓0')
+      await userEvent.click(screen.getByRole('button', { name: /^Push$/ }))
+      expect(push).toHaveBeenCalledWith('s1')
+      expect(await screen.findByRole('status')).toHaveTextContent('Pushed main to origin/main')
+      expect(screen.getByTestId('git-ahead-behind')).toHaveTextContent('↑0 ↓0')
+      expect(onChanged).toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: /Pull/ })).toBeEnabled()
+    })
+
+    it('offers Publish branch without an upstream and shows push errors', async () => {
+      const push = vi.fn().mockRejectedValue(new Error('Git could not authenticate.'))
+      const source = makeSource({ changes: vi.fn().mockResolvedValue(dirty), push, pull: vi.fn() })
+      render(<GitPane sessionId="s1" visible refreshSignal={0} source={source} />)
+      const publish = await screen.findByRole('button', { name: /Publish branch/ })
+      expect(screen.getByRole('button', { name: /Pull/ })).toBeDisabled()
+      expect(screen.queryByTestId('git-ahead-behind')).toBeNull()
+      await userEvent.click(publish)
+      expect(await screen.findByRole('alert')).toHaveTextContent('Git could not authenticate.')
+    })
   })
 })

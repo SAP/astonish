@@ -1,5 +1,5 @@
 // Package githubclient implements the small slice of GitHub the Code Cloud
-// publish flow needs: the OAuth device flow and a few REST calls. Endpoints
+// publish flow needs: the OAuth web flow token exchange and a few REST calls. Endpoints
 // are configurable so GitHub Enterprise or a test fake can be used. Tokens are
 // never logged or included in errors.
 package githubclient
@@ -19,19 +19,12 @@ import (
 	"time"
 )
 
-// Config holds GitHub endpoints and the OAuth App client ID.
+// Config holds the GitHub endpoints.
 type Config struct {
-	WebURL   string
-	APIURL   string
-	ClientID string
-	HTTP     *http.Client
+	WebURL string
+	APIURL string
+	HTTP   *http.Client
 }
-
-// DefaultClientID is the public client ID of the "Astonish" GitHub OAuth App
-// (device flow enabled, no client secret). It is safe to embed: device flow
-// uses no secret and no callback, so one ID serves every Astonish deployment
-// that talks to github.com.
-const DefaultClientID = "Ov23limctA2MO3WFsE7M"
 
 // DefaultWebURL and DefaultAPIURL are the public GitHub endpoints.
 const (
@@ -39,15 +32,13 @@ const (
 	DefaultAPIURL = "https://api.github.com"
 )
 
-// ConfigFromEnv reads ASTONISH_GITHUB_URL, ASTONISH_GITHUB_API_URL and
-// ASTONISH_GITHUB_CLIENT_ID. Without a client ID override, github.com uses
-// DefaultClientID; other hosts (GitHub Enterprise Server) need their own
-// OAuth App and stay unconfigured until ASTONISH_GITHUB_CLIENT_ID is set.
+// ConfigFromEnv reads ASTONISH_GITHUB_URL and ASTONISH_GITHUB_API_URL
+// (default github.com). The OAuth client comes from the GitHub plugin's
+// sign-in settings, not from the environment.
 func ConfigFromEnv() Config {
 	c := Config{
-		WebURL:   strings.TrimRight(os.Getenv("ASTONISH_GITHUB_URL"), "/"),
-		APIURL:   strings.TrimRight(os.Getenv("ASTONISH_GITHUB_API_URL"), "/"),
-		ClientID: strings.TrimSpace(os.Getenv("ASTONISH_GITHUB_CLIENT_ID")),
+		WebURL: strings.TrimRight(os.Getenv("ASTONISH_GITHUB_URL"), "/"),
+		APIURL: strings.TrimRight(os.Getenv("ASTONISH_GITHUB_API_URL"), "/"),
 	}
 	if c.WebURL == "" {
 		c.WebURL = DefaultWebURL
@@ -55,15 +46,9 @@ func ConfigFromEnv() Config {
 	if c.APIURL == "" {
 		c.APIURL = DefaultAPIURL
 	}
-	if c.ClientID == "" && c.WebURL == DefaultWebURL {
-		c.ClientID = DefaultClientID
-	}
 	c.HTTP = newHTTPClient()
 	return c
 }
-
-// Configured reports whether an OAuth client ID is set.
-func (c Config) Configured() bool { return c.ClientID != "" }
 
 func newHTTPClient() *http.Client {
 	return &http.Client{
@@ -205,6 +190,44 @@ func (c *Client) User(ctx context.Context) (*User, error) {
 		return nil, err
 	}
 	return &u, nil
+}
+
+// UserScopes returns the authenticated user and the OAuth scopes GitHub
+// reports for the token (the X-OAuth-Scopes header). reported is false
+// when GitHub sends no such header (GitHub App user tokens, which carry
+// the app's permissions instead of scopes).
+func (c *Client) UserScopes(ctx context.Context) (u *User, scopes []string, reported bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.cfg.APIURL, "/")+"/user", nil)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := c.cfg.httpClient().Do(req)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 {
+		return nil, nil, false, apiErrorFrom(resp.StatusCode, data)
+	}
+	var out User
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, nil, false, fmt.Errorf("github: decode GET /user: %w", err)
+	}
+	if vals, ok := resp.Header[http.CanonicalHeaderKey("X-OAuth-Scopes")]; ok {
+		reported = true
+		for _, v := range vals {
+			for _, s := range strings.Split(v, ",") {
+				if s = strings.TrimSpace(s); s != "" {
+					scopes = append(scopes, s)
+				}
+			}
+		}
+	}
+	return &out, scopes, reported, nil
 }
 
 // Owners returns the user followed by their organizations.

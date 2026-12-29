@@ -1,6 +1,5 @@
 import { useState } from 'react'
-import { Key, Server, ChevronRight, Save, Plus, Trash2, Check, AlertCircle, Code, LayoutGrid, Loader2, Package, Search, Play, Download, RefreshCw, Bot, Sparkles } from 'lucide-react'
-import MCPStoreModal from '../MCPStoreModal'
+import { Key, Server, ChevronRight, Save, Plus, Trash2, Check, AlertCircle, Code, LayoutGrid, Loader2, Search, Play, Download, RefreshCw, Bot, Sparkles, Puzzle } from 'lucide-react'
 import MCPInspector from '../MCPInspector'
 import CodeMirror from '@uiw/react-codemirror'
 import { json } from '@codemirror/lang-json'
@@ -80,7 +79,6 @@ export default function MCPServersSettings({
   const [mcpSourceError, setMcpSourceError] = useState<string | null>(null)
   const [expandedMcpServer, setExpandedMcpServer] = useState<string | null>(null)
   const [savingServer, setSavingServer] = useState<string | null>(null)
-  const [showMCPStore, setShowMCPStore] = useState(false)
   const [mcpServerStatus, setMcpServerStatus] = useState<Record<string, MCPServerStatusEntry>>({})
   const [inspectServer, setInspectServer] = useState<string | null>(null)
 
@@ -348,12 +346,12 @@ export default function MCPServersSettings({
               }}
               className={`flex items-center gap-2 px-3 py-1.5 text-sm font-medium transition-colors ${
                 mcpViewMode === 'editor'
-                  ? 'text-white shadow-sm'
+                  ? 'shadow-sm'
                   : 'hover:bg-gray-600/20'
               }`}
               style={{
                 background: mcpViewMode === 'editor' ? 'var(--brand)' : 'transparent',
-                color: mcpViewMode !== 'editor' ? 'var(--text-secondary)' : undefined
+                color: mcpViewMode !== 'editor' ? 'var(--text-secondary)' : 'var(--brand-foreground)'
               }}
             >
               <LayoutGrid size={14} />
@@ -367,12 +365,12 @@ export default function MCPServersSettings({
               }}
               className={`flex items-center gap-2 px-3 py-1.5 text-sm font-medium transition-all ${
                 mcpViewMode === 'source'
-                  ? 'text-white shadow-sm'
+                  ? 'shadow-sm'
                   : 'hover:bg-gray-600/20'
               }`}
               style={{
                 background: mcpViewMode === 'source' ? 'var(--brand)' : undefined,
-                color: mcpViewMode !== 'source' ? 'var(--text-secondary)' : undefined
+                color: mcpViewMode !== 'source' ? 'var(--text-secondary)' : 'var(--brand-foreground)'
               }}
             >
               <Code size={14} />
@@ -613,14 +611,14 @@ export default function MCPServersSettings({
             )}
 
             <div className="flex items-center gap-3">
-              <button
-                onClick={() => setShowMCPStore(true)}
-                className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all shadow-md hover:shadow-lg hover:scale-[1.02] active:scale-95"
-                style={{ background: 'var(--brand)', color: '#fff' }}
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => { window.location.hash = '#/settings/plugins' }}
               >
-                <Package size={16} />
-                Browse Store
-              </button>
+                <Puzzle size={16} />
+                Browse plugins
+              </Button>
               <button
                 onClick={handleAddMcpServer}
                 className="flex items-center gap-2 px-4 py-2 rounded-lg border font-medium transition-colors"
@@ -961,7 +959,7 @@ export default function MCPServersSettings({
                               }}
                               disabled={isSaving}
                               className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all shadow-md hover:shadow-lg hover:scale-[1.02] active:scale-95 disabled:opacity-50"
-                              style={{ background: 'var(--brand)', color: '#fff' }}
+                              style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}
                             >
                               {isSaving ? (
                                 <>
@@ -1070,7 +1068,7 @@ export default function MCPServersSettings({
                 }}
                 disabled={saving}
                 className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all shadow-md hover:shadow-lg hover:scale-[1.02] active:scale-95 disabled:opacity-50"
-                style={{ background: 'var(--brand)', color: '#fff' }}
+                style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}
               >
                 <Save size={16} />
                 {saving ? 'Saving...' : 'Apply & Save'}
@@ -1079,20 +1077,6 @@ export default function MCPServersSettings({
           </div>
         )}
       </div>
-
-      {/* MCP Store Modal */}
-      <MCPStoreModal
-        isOpen={showMCPStore}
-        onClose={() => setShowMCPStore(false)}
-        onInstall={() => {
-          setShowMCPStore(false)
-          loadData()
-          loadMcpServerStatus()
-          if (onToolsRefresh) onToolsRefresh()
-        }}
-        teamSlug={effectiveTeamSlug}
-        scope={effectiveScope}
-      />
 
       {/* MCP Inspector Modal */}
       {inspectServer && (

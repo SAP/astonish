@@ -108,6 +108,7 @@ func TestPlanHistoryOrderResumeAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPlanHistory(t, hist, nil)
+	reopened.releaseSessionLock() // the earlier "process" exits before reopening
 	reopened = newFileStoreBackend(t, dir, codeUserID)
 	hist, err = reopened.ResumeSession(ctx, id)
 	if err != nil {
@@ -157,6 +158,7 @@ func TestPlanHistoryOrderRollbackBoundaries(t *testing.T) {
 				if !beforeSnapshot && tr.Items[2].PlanSnapshot.Revision != 1 {
 					t.Fatal("resume resurrected a removed revision")
 				}
+				restored.releaseSessionLock() // simulate this "process" exiting before the next reopen
 			}
 		})
 	}

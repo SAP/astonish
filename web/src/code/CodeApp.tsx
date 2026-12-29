@@ -11,6 +11,7 @@ import CodeSessionView from './CodeSessionView'
 import CodeSidebar from './CodeSidebar'
 import ImportProjectView from './ImportProjectView'
 import ProjectView from './ProjectView'
+import ProcessStudio from './ProcessStudio'
 import { setPendingProcess, setPendingTurn } from './pendingTurn'
 import { CodeMode, titleFrom } from './codeModes'
 
@@ -19,8 +20,10 @@ export interface CodeAppProps {
   sessionId: string
   /** Project page route (#/code/p/:projectId); empty when not on a project. */
   projectId?: string
-  /** Code sub-page ('import' for #/code/import); empty otherwise. */
+  /** Code sub-page ('import' for #/code/import, 'processes' for Process Studio); empty otherwise. */
   subView?: string
+  /** Process Studio: the selected process id (#/code/processes/:id). */
+  subKey?: string
   onNavigate: (path: string) => void
 }
 
@@ -52,7 +55,7 @@ export function CodeSessionPlaceholder({ session, missing }: { session?: CodeSes
   )
 }
 
-export default function CodeApp({ theme, sessionId, projectId = '', subView = '', onNavigate }: CodeAppProps) {
+export default function CodeApp({ theme, sessionId, projectId = '', subView = '', subKey = '', onNavigate }: CodeAppProps) {
   const [sessions, setSessions] = useState<CodeSession[]>([])
   const [projects, setProjects] = useState<CodeProject[]>([])
   const [projectsLoading, setProjectsLoading] = useState(true)
@@ -141,7 +144,7 @@ export default function CodeApp({ theme, sessionId, projectId = '', subView = ''
       if (!mounted.current) return
       if (request.projectId) void refreshProjects()
       if (request.mode === CodeMode.Factory) {
-        setPendingProcess({ sessionId: created.id, request: request.text, ...(request.track ? { track: request.track } : {}) })
+        setPendingProcess({ sessionId: created.id, request: request.text, ...(request.track ? { track: request.track } : {}), ...(request.packId ? { packId: request.packId } : {}) })
       } else {
         setPendingTurn({ sessionId: created.id, text: request.text, mode: request.mode, autoApprove: request.autoApprove })
       }
@@ -201,6 +204,7 @@ export default function CodeApp({ theme, sessionId, projectId = '', subView = ''
         projects={projects}
         projectsLoading={projectsLoading}
         activeProjectId={projectId}
+        activeView={!sessionId && !projectId && subView === 'processes' ? 'processes' : undefined}
         onNewProjectSession={id => { void newProjectSession(id) }}
       />
       <main className="flex min-w-0 flex-1 flex-col min-h-0">
@@ -226,6 +230,8 @@ export default function CodeApp({ theme, sessionId, projectId = '', subView = ''
           />
         ) : subView === 'import' ? (
           <ImportProjectView onNavigate={onNavigate} onChanged={() => { void refreshProjects() }} />
+        ) : subView === 'processes' ? (
+          <ProcessStudio packId={subKey} onNavigate={onNavigate} />
         ) : (
           <CodeHome
             onStart={req => { void start(req) }}

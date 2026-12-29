@@ -65,7 +65,7 @@ export default function BotsApp({ theme, botId = '', onNavigate }: BotsAppProps)
         <div className="space-y-1 text-center">
           <BotIcon className="mx-auto size-8 text-primary" aria-hidden />
           <h1 className="text-xl font-semibold text-foreground">Bots</h1>
-          <p className="text-sm text-muted-foreground">Each Bot is an Employee with its own workspace, memory and team of specialists.</p>
+          <p className="text-sm text-muted-foreground">Each Bot is a Lead with its own workspace, memory and team of specialists.</p>
         </div>
         <NewBotDialog large onCreated={created} onCancel={showNew && botId ? () => setShowNew(false) : undefined} />
       </div>

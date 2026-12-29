@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowUp, Cloud, FolderGit2, Layers, ListChecks, MessageSquare, Square, Workflow, type LucideIcon } from 'lucide-react'
 
-import { listCodeProcessPacks, type CodeProcessTrack, type CodeProcessTrackInfo, type CodeProject } from '@/api/code'
+import { listCodeProcessPacks, type CodeProcessPacks, type CodeProcessTrack, type CodeProcessTrackInfo, type CodeProject } from '@/api/code'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import { CodeMode, availableCodeModes, codeModeInfo, nextCodeMode, type CodeModeId } from './codeModes'
@@ -32,48 +32,71 @@ export interface CodeComposerProps {
   /** Factory: selected track ('' = Auto). */
   track?: CodeProcessTrack | ''
   onTrackChange?: (track: CodeProcessTrack | '') => void
+  /** Factory (hero): selected process ('' = the target's default); the picker shows when onPackChange is set. */
+  pack?: string
+  onPackChange?: (packId: string) => void
   /** Replaces the mode control (e.g. a "Factory run" pill during a run). */
   modeSlot?: ReactNode
   /** Overrides the mode placeholder. */
   placeholder?: string
+  /** Tooltip of the Auto-approve switch (where the tools run). */
+  autoApproveHint?: string
 }
 
-/** Tracks of the default process pack ([] while loading or unavailable). */
-export function useProcessTracks(): CodeProcessTrackInfo[] {
-  const [tracks, setTracks] = useState<CodeProcessTrackInfo[]>([])
+/** The processes offered for a target (the project's, or all for a standalone session). */
+function useProcessPacks(projectId = ''): CodeProcessPacks | null {
+  const [packs, setPacks] = useState<CodeProcessPacks | null>(null)
   useEffect(() => {
     let cancelled = false
-    listCodeProcessPacks()
-      .then(v => {
-        if (cancelled) return
-        const pack = v.packs.find(p => p.id === v.defaultPackId) ?? v.packs[0]
-        setTracks(pack?.tracks ?? [])
-      })
-      .catch(() => { /* Auto only */ })
+    setPacks(null)
+    listCodeProcessPacks(projectId || undefined)
+      .then(v => { if (!cancelled) setPacks(v) })
+      .catch(() => { /* default process, Auto track */ })
     return () => { cancelled = true }
-  }, [])
-  return tracks
+  }, [projectId])
+  return packs
+}
+
+/** Tracks of the chosen process pack, else the default one ([] while loading or unavailable). */
+function tracksOf(packs: CodeProcessPacks | null, packId = ''): CodeProcessTrackInfo[] {
+  if (!packs) return []
+  const pack = packs.packs.find(p => p.id === (packId || packs.defaultPackId)) ?? packs.packs[0]
+  return pack?.tracks ?? []
 }
 
 function trackLabel(id: string): string {
   return id ? id.charAt(0).toUpperCase() + id.slice(1).replace(/[-_]/g, ' ') : 'Auto'
 }
 
+const SELECT_CLASS = 'h-7 rounded-md border border-[color:var(--border-soft)] bg-background px-1.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50'
+
 /** Track picker: Auto plus the tracks the process pack declares. */
-export function TrackSelect({ value, onChange, disabled }: { value: CodeProcessTrack | ''; onChange: (t: CodeProcessTrack | '') => void; disabled?: boolean }) {
-  const tracks = useProcessTracks()
+export function TrackSelect({ value, onChange, disabled, packId, projectId }: { value: CodeProcessTrack | ''; onChange: (t: CodeProcessTrack | '') => void; disabled?: boolean; packId?: string; projectId?: string }) {
+  const tracks = tracksOf(useProcessPacks(projectId), packId)
   return (
     <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
       Track
-      <select
-        aria-label="Track"
-        value={value}
-        disabled={disabled}
-        onChange={e => onChange(e.target.value)}
-        className="h-7 rounded-md border border-[color:var(--border-soft)] bg-background px-1.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
-      >
+      <select aria-label="Track" value={value} disabled={disabled} onChange={e => onChange(e.target.value)} className={SELECT_CLASS}>
         <option value="">Auto</option>
         {tracks.map(t => <option key={t.id} value={t.id} title={t.description}>{trackLabel(t.id)}</option>)}
+      </select>
+    </label>
+  )
+}
+
+/** Process picker: the target's default plus the other processes it offers. */
+export function ProcessSelect({ projectId, value, onChange, disabled }: { projectId?: string; value: string; onChange: (id: string) => void; disabled?: boolean }) {
+  const packs = useProcessPacks(projectId)
+  const offered = packs?.packs ?? []
+  const def = offered.find(p => p.id === packs?.defaultPackId)
+  // A choice the target no longer offers falls back to its default.
+  const current = offered.some(p => p.id === value) ? value : ''
+  return (
+    <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      Process
+      <select aria-label="Process" value={current} disabled={disabled || !packs} onChange={e => onChange(e.target.value)} className={SELECT_CLASS}>
+        <option value="">{def ? `Default (${def.name})` : 'Default'}</option>
+        {offered.filter(p => p.id !== def?.id).map(p => <option key={p.id} value={p.id} title={p.description}>{p.name}</option>)}
       </select>
     </label>
   )
@@ -173,7 +196,8 @@ export default function CodeComposer({
   value, onChange, onSubmit, mode, onModeChange, autoApprove, onAutoApproveChange,
   disabled, disabledReason, busy, onStop, variant, autoFocus,
   projects = [], projectId = '', onProjectChange,
-  allowFactory, track = '', onTrackChange, modeSlot, placeholder: placeholderOverride,
+  allowFactory, track = '', onTrackChange, pack = '', onPackChange, modeSlot, placeholder: placeholderOverride,
+  autoApproveHint = 'Tools run inside the isolated container',
 }: CodeComposerProps) {
   const factory = allowFactory && mode === CodeMode.Factory
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -247,13 +271,14 @@ export default function CodeComposer({
           {modeSlot ?? <ModeSegmentedControl mode={mode} onModeChange={onModeChange} disabled={disabled} allowFactory={allowFactory} />}
           {factory ? (
             <>
-              <TrackSelect value={track} onChange={t => onTrackChange?.(t)} disabled={disabled || busy} />
+              {onPackChange && <ProcessSelect projectId={projectId} value={pack} onChange={onPackChange} disabled={disabled || busy} />}
+              <TrackSelect value={track} onChange={t => onTrackChange?.(t)} disabled={disabled || busy} packId={pack} projectId={projectId} />
               <span className="text-[11px] text-muted-foreground">The Orchestrator runs the team</span>
             </>
           ) : !modeSlot && (
             <label
               className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
-              title="Tools run inside the isolated container"
+              title={autoApproveHint}
             >
               <Switch
                 checked={autoApprove}

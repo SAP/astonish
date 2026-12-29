@@ -376,7 +376,13 @@ func SandboxContainerListHandler(w http.ResponseWriter, r *http.Request) {
 					hostPorts[portStr] = hp
 				}
 
-				// Auto-recover subdomain routes only for a container this caller owns.
+				// Auto-recover subdomain routes only for a container this caller
+				// owns, and never for a Code Cloud session: its previews are
+				// token-gated, and a base domain stored by an older version is
+				// a stale untokened alias (retired here).
+				if e.BaseDomain != "" && !restorableSubdomainRoute(r, sessRegistry, e.SessionID, e.ContainerName) {
+					e.BaseDomain = ""
+				}
 				if e.BaseDomain != "" {
 					hostname := SubdomainHostname(e.ContainerName, port, e.BaseDomain)
 					if _, _, _, ok := sr.Lookup(hostname); !ok && status == "running" {
@@ -876,6 +882,20 @@ func SandboxExposePortHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := sess.SessionID
+	// Code Cloud sessions only get token-gated previews (GET
+	// …/code/sessions/{id}/ports), never an untokened public alias.
+	if req.BaseDomain != "" {
+		code, kindErr := sandboxIsCodeCloud(r, sess)
+		if kindErr != nil {
+			slog.Warn("sandbox expose: cannot classify the sandbox; refusing a subdomain route", "session", sessionID, "error", kindErr)
+			respondError(w, http.StatusServiceUnavailable, "Cannot publish a subdomain route right now; try again later")
+			return
+		}
+		if code {
+			respondError(w, http.StatusConflict, "Code Cloud sessions publish previews through the session's Preview tab; public subdomain routes are not available")
+			return
+		}
+	}
 
 	added, err := sessRegistry.ExposePort(containerName, req.Port)
 	if err != nil {
@@ -893,7 +913,7 @@ func SandboxExposePortHandler(w http.ResponseWriter, r *http.Request) {
 		slog.Error("failed to start port listener", "component", "sandbox-proxy", "container", containerName, "port", req.Port, "error", proxyErr)
 	}
 
-	// Register subdomain proxy route if base_domain was provided
+	// Register subdomain proxy route if base_domain was provided.
 	var proxyHost string
 	if req.BaseDomain != "" {
 		// Persist the base domain so it can be recovered after daemon restart
@@ -1278,4 +1298,34 @@ func sandboxOpenShellHealth(appCfg *config.AppConfig) *sandbox.BackendHealth {
 		}
 	}
 	return health
+}
+
+// restorableSubdomainRoute reports whether the listing may (re-)register the
+// stored untokened subdomain route of a sandbox. Code Cloud sessions (with or
+// without a project) never get one: their old aliases are retired (routes
+// and stored base domain). When the sandbox cannot be classified (its
+// registry row or chat record cannot be read), any existing untokened route
+// of the container is suspended — the Studio launcher serves such routes
+// before any preview token check — but the stored base domain is kept, so
+// an ordinary sandbox gets its route back once it can be classified.
+func restorableSubdomainRoute(r *http.Request, reg *sandbox.SessionRegistry, sessionID, container string) bool {
+	rec, ok := lookupSandboxSession(reg, sessionID)
+	var code bool
+	err := errSandboxKindUnknown
+	if ok && rec != nil {
+		code, err = sandboxIsCodeCloud(r, rec)
+	}
+	switch {
+	case code:
+		retireLegacyCodePreviewRoutes(reg, container)
+		return false
+	case err != nil:
+		if n := GetSubdomainRouter().UnregisterUntokenedForContainer(container); n > 0 {
+			slog.Warn("sandbox listing: suspended untokened subdomain routes of an unclassified sandbox", "session", sessionID, "routes", n, "error", err)
+		} else {
+			slog.Warn("sandbox listing: not restoring a subdomain route", "session", sessionID, "error", err)
+		}
+		return false
+	}
+	return true
 }

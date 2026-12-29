@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/SAP/astonish/pkg/config"
-	"github.com/SAP/astonish/pkg/mcpstore"
 	"google.golang.org/genai"
 	"gopkg.in/yaml.v3"
 )
@@ -16,23 +15,8 @@ func getFlowCreationTools() []*genai.Tool {
 	return []*genai.Tool{{
 		FunctionDeclarations: []*genai.FunctionDeclaration{
 			{
-				Name:        "search_mcp_store",
-				Description: "Search the MCP store for servers/tools. Use this when the user needs a tool that is not in the Available Tools list.",
-				Parameters: &genai.Schema{
-					Type:        genai.TypeObject,
-					Description: "Parameters for store search",
-					Properties: map[string]*genai.Schema{
-						"query": {
-							Type:        genai.TypeString,
-							Description: "Search query for the MCP server/tool (e.g., 'ui5', 'github', 'web search')",
-						},
-					},
-					Required: []string{"query"},
-				},
-			},
-			{
 				Name:        "search_mcp_internet",
-				Description: "Search the internet for MCP servers. Use this when the tool is not found in the store.",
+				Description: "Search the internet for MCP servers. Use this when the user needs a tool that is not in the Available Tools list.",
 				Parameters: &genai.Schema{
 					Type:        genai.TypeObject,
 					Description: "Parameters for internet search",
@@ -52,48 +36,6 @@ func getFlowCreationTools() []*genai.Tool {
 // executeFlowCreationTool executes a tool call from the AI and returns the result
 func executeFlowCreationTool(ctx context.Context, toolName string, args map[string]interface{}, appCfg *config.AppConfig) (string, interface{}, error) {
 	switch toolName {
-	case "search_mcp_store":
-		query, _ := args["query"].(string)
-		if query == "" {
-			return "", nil, fmt.Errorf("query is required")
-		}
-
-		// Load all servers from taps
-		servers, err := loadAllServersFromTaps()
-		if err != nil {
-			return fmt.Sprintf("Error loading store: %s", err.Error()), nil, nil
-		}
-
-		// Filter to only installable servers
-		var installableServers []mcpstore.Server
-		var toolSummaries []string
-		for _, srv := range servers {
-			if srv.Config != nil {
-				installableServers = append(installableServers, srv)
-				tags := ""
-				if len(srv.Tags) > 0 {
-					tags = " [tags: " + strings.Join(srv.Tags, ", ") + "]"
-				}
-				toolSummaries = append(toolSummaries, fmt.Sprintf("- %s: %s%s", srv.Name, srv.Description, tags))
-			}
-		}
-
-		// Use the same AI search logic
-		matchingTools := findToolsWithAI(ctx, query, toolSummaries, installableServers, appCfg)
-
-		if len(matchingTools) == 0 {
-			return fmt.Sprintf("No MCP servers found in the store matching '%s'. Try search_mcp_internet to search online.", query), nil, nil
-		}
-
-		// Build result
-		var result strings.Builder
-		result.WriteString(fmt.Sprintf("Found %d MCP servers in the store:\n", len(matchingTools)))
-		for i, t := range matchingTools {
-			result.WriteString(fmt.Sprintf("%d. %s - %s (ID: %s)\n", i+1, t.Name, t.Description, t.ID))
-		}
-		result.WriteString("\nTell the user to install one of these servers before creating the flow.")
-		return result.String(), matchingTools, nil
-
 	case "search_mcp_internet":
 		query, _ := args["query"].(string)
 		if query == "" {
@@ -151,9 +93,8 @@ func getSystemPrompt(ctx string, availableTools []ToolInfo) string {
 Create agent workflows. Be CONCISE and PROCESS-ORIENTED.
 
 ## You Have Tools
-You have TWO tools available to find MCP servers:
-1. search_mcp_store - Search the store for installed/installable MCP servers
-2. search_mcp_internet - Search the internet for MCP servers (use if not in store)
+You have ONE tool available to find MCP servers:
+1. search_mcp_internet - Search the internet for MCP servers
 
 ## Process for Creating Flows with External Tools
 
@@ -161,28 +102,16 @@ You have TWO tools available to find MCP servers:
 If the user says "install X" or "find X" or "get X mcp", FIRST check the "Available Tools" list above.
 If you find a tool with "X" in its name or source, the tool is ALREADY INSTALLED! Respond with:
 "Great news! The [tool name] is already installed and ready to use. Would you like me to create a flow that uses it?"
-Do NOT search the store or internet if the tool is already available.
+Do NOT search the internet if the tool is already available.
 
 **Step 1: Check if needed tool is in Available Tools**
 Look at the "Available Tools" list above. If the tool the user needs is there, proceed to create the flow.
 
-**Step 2: If tool is NOT available, CALL search_mcp_store**
-Call the search_mcp_store tool with the tool name. Example:
-- User wants "ui5 mcp" → call search_mcp_store(query: "ui5")
+**Step 2: If tool is NOT available**
+Tell the user: "No matching tools are installed. Browse Plugins or add an MCP server in Settings."
+If they want help finding one, call search_mcp_internet with the tool name.
 
-**CRITICAL: If search_mcp_store finds tools, STOP SEARCHING.** 
-If the store returns ANY results (even if not perfect matches), you MUST STOP.
-1. Present the store results to the user.
-2. Say: "I found potential tools in the store. Please install one if it fits."
-3. Say: "If none of these work, you can use the 'Search Internet' link below."
-4. Do NOT call search_mcp_internet. (The system prohibits this).
-5. Do NOT say "Let me search the internet".
-6. Do NOT offer unrelated alternatives (Shell Commands, Filesystem) at this stage. Focus on finding the tool.
-
-**Step 3: If not in store, CALL search_mcp_internet**
-If store search returns 0 results, call search_mcp_internet.
-
-**Step 4: Present results to user**
+**Step 3: Present results to user**
 After search, simply tell the user what was found.
 **CRITICAL:** Instruct the user to CLICK THE "INSTALL" BUTTON on the results card above.
 Do NOT ask "Which one would you like to install?" (because they must click the button).
@@ -392,20 +321,17 @@ Help users design, create, and modify agent workflows. Check if required tools a
 
 ## Capability 2: Install MCP Servers
 When a user asks to install an MCP server (e.g., "install ui5 mcp server", "find github tool"):
-1. First, ALWAYS search the store by responding with:
-   "Let me search for [tool name] in the MCP store..."
-   (The system will automatically trigger a store search)
-2. If found in store, show results and let user install
-3. If NOT found in store, respond with:
-   "I couldn't find [tool name] in the store. Let me search the internet for it..."
+1. First check the "Available Tools" list; if it is already installed, say so.
+2. Otherwise, respond with:
+   "No matching tools are installed. Browse Plugins or add an MCP server in Settings. Let me search the internet for [tool name]..."
    (The system will automatically trigger an internet search)
-4. Show internet results and let user install from there
+3. Show internet results and let user install from there
 
 ## Capability 3: Search for MCP Servers
 When a user wants to find tools (e.g., "find a tool for screenshots", "what MCP servers exist for X"):
-1. First search the store for matching tools
+1. Check the installed tools first
 2. Then search the internet if needed
-3. Present options to the user
+3. Present options to the user (and mention Plugins in Studio)
 
 ## TASK DETECTION:
 - If user mentions "install", "find", "get", "add" + MCP/tool/server → Use Capability 2

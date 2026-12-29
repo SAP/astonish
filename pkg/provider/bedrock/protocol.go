@@ -21,7 +21,7 @@ type Request struct {
 	AnthropicVersion string      `json:"anthropic_version"`
 	MaxTokens        int         `json:"max_tokens"`
 	Messages         []Message   `json:"messages"`
-	System           string      `json:"system,omitempty"`
+	System           any         `json:"system,omitempty"` // string or []ContentBlock
 	Temperature      *float64    `json:"temperature,omitempty"`
 	Tools            []Tool      `json:"tools,omitempty"`
 	ToolChoice       *ToolChoice `json:"tool_choice,omitempty"`
@@ -46,21 +46,131 @@ type Message struct {
 
 // Tool represents a tool definition in Bedrock.
 type Tool struct {
-	Name        string                 `json:"name"`
-	Description string                 `json:"description"`
-	InputSchema map[string]interface{} `json:"input_schema"`
+	Name         string                 `json:"name"`
+	Description  string                 `json:"description"`
+	InputSchema  map[string]interface{} `json:"input_schema"`
+	CacheControl *CacheControl          `json:"cache_control,omitempty"`
 }
 
 // ContentBlock represents a block of content in a Bedrock message.
 type ContentBlock struct {
-	Type      string                  `json:"type"`
-	Text      string                  `json:"text,omitempty"`
-	ID        string                  `json:"id,omitempty"`
-	Name      string                  `json:"name,omitempty"`
-	Input     *map[string]interface{} `json:"input,omitempty"` // Pointer so we can control when it's included
-	ToolUseID string                  `json:"tool_use_id,omitempty"`
-	Content   string                  `json:"content,omitempty"`
-	Source    *ImageSource            `json:"source,omitempty"` // For image/document attachments
+	Type         string                  `json:"type"`
+	Text         string                  `json:"text,omitempty"`
+	ID           string                  `json:"id,omitempty"`
+	Name         string                  `json:"name,omitempty"`
+	Input        *map[string]interface{} `json:"input,omitempty"` // Pointer so we can control when it's included
+	ToolUseID    string                  `json:"tool_use_id,omitempty"`
+	Content      any                     `json:"content,omitempty"` // string, or []ContentBlock for tool results carrying images
+	Source       *ImageSource            `json:"source,omitempty"`  // For image/document attachments
+	CacheControl *CacheControl           `json:"cache_control,omitempty"`
+}
+
+// functionResponseImages returns the image parts attached to a tool result
+// (genai FunctionResponse.Parts). Non-image and empty parts are ignored.
+func functionResponseImages(fr *genai.FunctionResponse) []*genai.FunctionResponseBlob {
+	if fr == nil {
+		return nil
+	}
+	var images []*genai.FunctionResponseBlob
+	for _, p := range fr.Parts {
+		if p == nil || p.InlineData == nil {
+			continue
+		}
+		if strings.HasPrefix(p.InlineData.MIMEType, "image/") && len(p.InlineData.Data) > 0 {
+			images = append(images, p.InlineData)
+		}
+	}
+	return images
+}
+
+// CacheControl marks an Anthropic prompt-cache breakpoint.
+type CacheControl struct {
+	Type string `json:"type"`
+}
+
+// EphemeralCache is the standard Anthropic prompt-cache breakpoint.
+var EphemeralCache = &CacheControl{Type: "ephemeral"}
+
+// SystemText returns the system prompt text whether System holds a string or
+// a []ContentBlock.
+func (r *Request) SystemText() string {
+	switch system := r.System.(type) {
+	case string:
+		return system
+	case []ContentBlock:
+		var b strings.Builder
+		for _, block := range system {
+			b.WriteString(block.Text)
+		}
+		return b.String()
+	}
+	return ""
+}
+
+// ApplyPromptCache adds at most four Anthropic prompt-cache breakpoints: the
+// last tool definition, the system prompt, and the last block of each of the
+// last two messages. Marking the second-to-last message keeps the history
+// cacheable when a request ends with a per-call suffix (retrieved knowledge,
+// runtime guidance): the next call finds the previous history breakpoint at
+// the same position. Slices that are modified are copied so the caller's
+// data is not aliased.
+func ApplyPromptCache(r *Request) {
+	if r == nil {
+		return
+	}
+	if n := len(r.Tools); n > 0 {
+		tools := append([]Tool(nil), r.Tools...)
+		tools[n-1].CacheControl = EphemeralCache
+		r.Tools = tools
+	}
+	switch system := r.System.(type) {
+	case string:
+		if system != "" {
+			r.System = []ContentBlock{{Type: "text", Text: system, CacheControl: EphemeralCache}}
+		}
+	case []ContentBlock:
+		if n := len(system); n > 0 {
+			blocks := append([]ContentBlock(nil), system...)
+			blocks[n-1].CacheControl = EphemeralCache
+			r.System = blocks
+		}
+	}
+	if len(r.Messages) == 0 {
+		return
+	}
+	msgs := append([]Message(nil), r.Messages...)
+	for i := len(msgs) - 1; i >= 0 && i >= len(msgs)-2; i-- {
+		if blocks, ok := markLastBlock(msgs[i].Content); ok {
+			msgs[i].Content = blocks
+		}
+	}
+	r.Messages = msgs
+}
+
+// markLastBlock returns content as blocks with a cache breakpoint on the last
+// block, or false when the content has no block that can carry one.
+func markLastBlock(content any) ([]ContentBlock, bool) {
+	var blocks []ContentBlock
+	switch c := content.(type) {
+	case string:
+		if c == "" {
+			return nil, false
+		}
+		blocks = []ContentBlock{{Type: "text", Text: c}}
+	case []ContentBlock:
+		if len(c) == 0 {
+			return nil, false
+		}
+		blocks = append([]ContentBlock(nil), c...)
+	default:
+		return nil, false
+	}
+	last := &blocks[len(blocks)-1]
+	if last.Type == "text" && last.Text == "" {
+		return nil, false
+	}
+	last.CacheControl = EphemeralCache
+	return blocks, true
 }
 
 // ImageSource represents the source data for image/document content blocks in Bedrock.
@@ -158,10 +268,25 @@ func ConvertRequest(req *model.LLMRequest, maxTokens int, skipTemperature bool) 
 			for _, part := range content.Parts {
 				if part.FunctionResponse != nil {
 					resultJSON, _ := json.Marshal(part.FunctionResponse.Response)
+					var resultContent any = string(resultJSON)
+					if images := functionResponseImages(part.FunctionResponse); len(images) > 0 {
+						blocks := []ContentBlock{{Type: "text", Text: string(resultJSON)}}
+						for _, img := range images {
+							blocks = append(blocks, ContentBlock{
+								Type: "image",
+								Source: &ImageSource{
+									Type:      "base64",
+									MediaType: img.MIMEType,
+									Data:      base64.StdEncoding.EncodeToString(img.Data),
+								},
+							})
+						}
+						resultContent = blocks
+					}
 					contentBlocks = append(contentBlocks, ContentBlock{
 						Type:      "tool_result",
 						ToolUseID: part.FunctionResponse.ID,
-						Content:   string(resultJSON),
+						Content:   resultContent,
 					})
 				}
 			}

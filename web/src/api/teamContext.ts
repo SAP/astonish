@@ -150,7 +150,10 @@ export async function teamFetch(input: Parameters<typeof fetch>[0], init?: Param
   }
 
   if (_tokenRefreshEnabled && res.status === 401 && !isAuthApiPath(requestUrl(input))) {
-    const refreshed = await refreshAccessTokenOnce()
+    // The refresh is shared with other callers and is never cancelled; only
+    // this caller's wait for it follows the request's signal, so a deadline
+    // (an aborted signal) also bounds a refresh that stalls.
+    const refreshed = await abortableWait(refreshAccessTokenOnce(), init?.signal ?? undefined)
     if (refreshed) {
       return fetch(input, { ...init, headers })
     }
@@ -160,4 +163,21 @@ export async function teamFetch(input: Parameters<typeof fetch>[0], init?: Param
   }
 
   return res
+}
+
+/**
+ * Waits for p unless signal aborts first, in which case it rejects with the
+ * signal's reason (an AbortError by default). p itself keeps running.
+ */
+function abortableWait<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return p
+  if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    p.then(
+      v => { signal.removeEventListener('abort', onAbort); resolve(v) },
+      e => { signal.removeEventListener('abort', onAbort); reject(e) },
+    )
+  })
 }

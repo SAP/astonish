@@ -67,6 +67,8 @@ export interface AgentPackRole {
   id: string
   name: string
   description?: string
+  /** The agent's brief: what it does and how (Markdown). */
+  instructions?: string
 }
 
 export interface AgentPackKind {
@@ -94,6 +96,18 @@ export const AgentExternalKind = { Bot: 'bot', Code: 'code' } as const
 // eslint-disable-next-line no-redeclare -- const + type pair
 export type AgentExternalKind = (typeof AgentExternalKind)[keyof typeof AgentExternalKind]
 
+/** State of a Code Cloud request a Bot tracks (pkg/process ExternalCodeState). */
+export const AgentCodeState = {
+  Starting: 'starting', Working: 'working', NeedsApproval: 'needs_approval', Done: 'done', Delivered: 'delivered', Failed: 'failed',
+} as const
+// eslint-disable-next-line no-redeclare -- const + type pair
+export type AgentCodeState = (typeof AgentCodeState)[keyof typeof AgentCodeState]
+
+/** How a Code Cloud request runs: one coding agent, or the Factory process. */
+export const AgentCodeMode = { Normal: 'normal', Factory: 'factory' } as const
+// eslint-disable-next-line no-redeclare -- const + type pair
+export type AgentCodeMode = (typeof AgentCodeMode)[keyof typeof AgentCodeMode]
+
 /** Work handed outside the team: another Bot, or a Code Cloud run. */
 export interface AgentExternalRef {
   type: AgentExternalKind
@@ -104,6 +118,13 @@ export interface AgentExternalRef {
   projectId?: string
   /** The delivered result (a pull request). */
   url?: string
+  /** Code Cloud requests: how it runs, the Factory process, its state and latest status. */
+  mode?: AgentCodeMode
+  process?: string
+  state?: AgentCodeState
+  note?: string
+  /** Factory gate ids already reported to the Bot. */
+  gates?: string[]
 }
 
 export interface AgentItemView {
@@ -120,11 +141,17 @@ export interface AgentItemView {
   verdict?: string
   interrupts?: number
   external?: AgentExternalRef
+  /** Bots: the work this item belongs to. */
+  work?: string
 }
 
 /** Runtime state of one pack role. */
 export interface AgentRoleView {
   sessionId?: string
+  /** Bot only: session per work. */
+  sessions?: Record<string, string>
+  /** Bot only: the work the role last ran. */
+  work?: string
   status: 'idle' | 'running' | 'failed'
   usage: AgentUsage
   turns: number
@@ -134,6 +161,8 @@ export interface AgentHandoffView {
   id: string
   role: string
   items: string[]
+  /** Bots: the work this handoff belongs to. */
+  work?: string
   status: 'pending' | 'running' | 'done' | 'failed'
   attempt: number
   report?: string
@@ -172,6 +201,59 @@ export interface AgentRunView {
   recoveredAt?: string
   recoveries?: number
   interruptReason?: string
+  /** Bots: the run's works (active first, newest activity first). */
+  works?: AgentWorkView[]
+  /** Bots: deleted works whose files are not removed yet. */
+  workCleanups?: AgentWorkCleanupView[]
+  /** Bots: the folder agents save into (default outputs). */
+  artifactsDir?: string
+}
+
+/** A deleted Bot work whose files are not removed yet. */
+export interface AgentWorkCleanupView {
+  work: string
+  attempts?: number
+  lastError?: string
+  nextAt?: string
+  blocked?: boolean
+}
+
+/** Derived status of a Bot work. */
+export const AgentWorkStatus = { Active: 'active', Done: 'done' } as const
+// eslint-disable-next-line no-redeclare -- const + type pair (same pattern as api/code.ts)
+export type AgentWorkStatus = typeof AgentWorkStatus[keyof typeof AgentWorkStatus]
+
+/** One work of a Bot: its own tasks, specialist conversations and folder. */
+export interface AgentWorkView {
+  id: string
+  title: string
+  status: AgentWorkStatus
+  open: number
+  done: number
+  total: number
+  roles: string[]
+  createdAt: string
+  updatedAt: string
+}
+
+/** A work with its items; work is null for the General group (no work). */
+export interface AgentWorkGroup {
+  work: AgentWorkView | null
+  items: AgentItemView[]
+}
+
+/**
+ * The run's items grouped by work, in run.works order. Items without a work
+ * (or with one the list does not know) go to a trailing General group, present
+ * only when it has items.
+ */
+export function groupWorks(run: Pick<AgentRunView, 'items' | 'works'>): AgentWorkGroup[] {
+  const works = run.works ?? []
+  const known = new Set(works.map(w => w.id))
+  const out: AgentWorkGroup[] = works.map(w => ({ work: w, items: run.items.filter(it => it.work === w.id) }))
+  const general = run.items.filter(it => !it.work || !known.has(it.work))
+  if (general.length > 0) out.push({ work: null, items: general })
+  return out
 }
 
 /** A work-item interrupt the lead requested on an open handoff. */
@@ -244,11 +326,15 @@ export interface AgentTabRole {
 
 /** The run's pack roles as tabs, in pack order. */
 export function tabRolesFromRun(run: Pick<AgentRunView, 'pack' | 'roles'>): AgentTabRole[] {
-  return run.pack.roles.map(r => ({
-    id: r.id,
-    name: r.name || r.id,
-    sessionId: run.roles[r.id]?.sessionId,
-    running: run.roles[r.id]?.status === 'running',
-    description: r.description,
-  }))
+  return run.pack.roles.map(r => {
+    const st = run.roles[r.id]
+    return {
+      id: r.id,
+      name: r.name || r.id,
+      // A Bot role opens its current work's session; others their single session.
+      sessionId: (st?.work && st.sessions?.[st.work]) || st?.sessionId,
+      running: st?.status === 'running',
+      description: r.description,
+    }
+  })
 }

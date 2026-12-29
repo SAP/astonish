@@ -1,0 +1,321 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Loader2, RefreshCw } from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import CliInstallBanner from './CliInstallBanner'
+import { setPendingTurn } from '@/code/pendingTurn'
+import DesktopHome, { type DesktopSelection } from './DesktopHome'
+import type { LocalStartRequest } from './LocalHome'
+import RepositoriesSidebar from './RepositoriesSidebar'
+import {
+  addRepository, createSession, engineLogs, fetchConfigSummary, fetchHealth, getEngineInfo, isEngineLost, listRepositories,
+  onEngineTerminated, pickFolder, removeRepository, resetEngineInfo, restartEngine,
+  EngineError, LocalSessionError, type ConfigSummary, type Repository,
+} from './localEngine'
+import { READ_ONLY_TEXT } from './localTransport'
+import { STOP_FIRST_TEXT } from './SidebarSessionRow'
+import type { RepositoryOpenTarget } from './RepositoriesSidebar'
+import { openRepository } from './localWorkbench'
+import useDesktopLifecycle from './useDesktopLifecycle'
+import useLocalSessions from './useLocalSessions'
+
+export const EngineStatus = {
+  Connecting: 'connecting',
+  Ready: 'ready',
+  Failed: 'failed',
+} as const
+export type EngineStatusId = typeof EngineStatus[keyof typeof EngineStatus]
+
+const NOTICE_MS = 3000
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** User-facing text for a failed session rename or delete. */
+export function sessionActionError(err: unknown): string {
+  if (err instanceof EngineError) {
+    if (err.code === LocalSessionError.ReadOnly) return READ_ONLY_TEXT
+    if (err.code === LocalSessionError.Busy) return STOP_FIRST_TEXT
+    // 409 with a message: the workspace is in use elsewhere (or similar).
+    if (err.status === 409) return err.message
+    if (err.status === 404) return 'This session no longer exists.'
+  }
+  return message(err)
+}
+
+export default function DesktopApp() {
+  const [status, setStatus] = useState<EngineStatusId>(EngineStatus.Connecting)
+  const [failure, setFailure] = useState<string>('')
+  const [logs, setLogs] = useState<string[]>([])
+  const [repositories, setRepositories] = useState<Repository[]>([])
+  const [loadingRepos, setLoadingRepos] = useState(true)
+  const [config, setConfig] = useState<ConfigSummary | null>(null)
+  const [configError, setConfigError] = useState<string | null>(null)
+  const [selection, setSelection] = useState<DesktopSelection | null>(null)
+  const selectedId = selection?.repoId ?? null
+  const [streamingSessionId, setStreamingSessionId] = useState<string | null>(null)
+  const [creatingRepoId, setCreatingRepoId] = useState<string | null>(null)
+  const [startError, setStartError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [listError, setListError] = useState<string | null>(null)
+  const noticeTimer = useRef<number | undefined>(undefined)
+  const [attempt, setAttempt] = useState(0)
+  useDesktopLifecycle()
+
+  // Selecting a repository shows its start page; sessions open from the sidebar.
+  const selectRepo = useCallback((id: string) => { setStartError(null); setSelection({ repoId: id, sessionId: null }) }, [])
+  // The sidebar + opens the repository's start page and focuses its composer;
+  // the session is created by the first message there (current branch or a
+  // new workspace), so no empty session or unused workspace is ever made.
+  const [composeSignal, setComposeSignal] = useState(0)
+  const newSession = useCallback((id: string) => {
+    selectRepo(id)
+    setComposeSignal(n => n + 1)
+  }, [selectRepo])
+  const openSession = useCallback((repoId: string, sessionId: string) => { setStartError(null); setSelection({ repoId, sessionId }) }, [])
+
+  const showNotice = useCallback((text: string) => {
+    setNotice(text)
+    window.clearTimeout(noticeTimer.current)
+    noticeTimer.current = window.setTimeout(() => setNotice(null), NOTICE_MS)
+  }, [])
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), [])
+
+  // The engine died after it was ready (Tauri event or a network failure):
+  // forget the cached URL/token and show the failure screen with Retry.
+  const engineLost = useCallback(async (reason: string) => {
+    resetEngineInfo()
+    setFailure(reason)
+    setLogs(await engineLogs())
+    setStatus(EngineStatus.Failed)
+  }, [])
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined
+    let disposed = false
+    onEngineTerminated(reason => { void engineLost(reason) })
+      .then(fn => { if (disposed) fn(); else unlisten = fn })
+      .catch(() => {})
+    return () => { disposed = true; unlisten?.() }
+  }, [engineLost])
+
+  // Server answers become inline errors; an unreachable engine is a failure.
+  const handleError = useCallback((err: unknown) => {
+    if (isEngineLost(err)) {
+      void engineLost('The local engine stopped responding.')
+      return
+    }
+    setListError(message(err))
+  }, [engineLost])
+
+  const reload = useCallback(async () => {
+    setLoadingRepos(true)
+    try {
+      const list = await listRepositories()
+      setRepositories(list)
+      setListError(null)
+      setSelection(prev => (prev && list.some(r => r.id === prev.repoId) ? prev : list[0] ? { repoId: list[0].id, sessionId: null } : null))
+    } catch (err) {
+      handleError(err)
+    } finally {
+      setLoadingRepos(false)
+    }
+  }, [handleError])
+
+  useEffect(() => {
+    let cancelled = false
+    setStatus(EngineStatus.Connecting)
+    ;(async () => {
+      try {
+        await getEngineInfo()
+        await fetchHealth()
+        if (cancelled) return
+        setStatus(EngineStatus.Ready)
+        setConfig(null)
+        setConfigError(null)
+        fetchConfigSummary()
+          .then(c => { if (!cancelled) setConfig(c) })
+          .catch(err => { if (!cancelled) setConfigError(message(err)) })
+        void reload()
+      } catch (err) {
+        if (cancelled) return
+        setFailure(message(err))
+        setLogs(await engineLogs())
+        setStatus(EngineStatus.Failed)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [attempt, reload])
+
+  const retry = useCallback(async () => {
+    setStatus(EngineStatus.Connecting)
+    try {
+      await restartEngine()
+    } catch {
+      /* the next connect attempt reports the failure */
+    }
+    setAttempt(a => a + 1)
+  }, [])
+
+  const add = useCallback(async () => {
+    setListError(null)
+    let path: string | null
+    try {
+      path = await pickFolder()
+    } catch (err) {
+      setListError(message(err))
+      return
+    }
+    if (!path) return
+    try {
+      const result = await addRepository(path)
+      if (result.status === 'duplicate') showNotice('Already added')
+      await reload()
+      selectRepo(result.repository.id)
+    } catch (err) {
+      handleError(err)
+    }
+  }, [reload, showNotice, handleError, selectRepo])
+
+  // Session list failures: a lost engine shows the failure screen; HTTP
+  // errors stay inline in the sessions view.
+  const sessionError = useCallback((err: unknown) => {
+    if (isEngineLost(err)) void engineLost('The local engine stopped responding.')
+  }, [engineLost])
+
+  const sessions = useLocalSessions(repositories, sessionError)
+  const activeSessionId = selection?.sessionId ?? null
+  const onStreamingChange = useCallback((streaming: boolean) => {
+    setStreamingSessionId(streaming ? activeSessionId : null)
+  }, [activeSessionId])
+
+  // New session from the sidebar "+" (empty session) or from the start page
+  // (the prompt becomes the session's first turn).
+  const startSession = useCallback(async (repoId: string, first?: LocalStartRequest) => {
+    setCreatingRepoId(repoId)
+    setStartError(null)
+    try {
+      const s = first?.workspace ? await createSession(repoId, { workspace: first.workspace }) : await createSession(repoId)
+      if (first) setPendingTurn({ sessionId: s.id, text: first.text, mode: first.mode, autoApprove: first.autoApprove })
+      sessions.add(repoId, s)
+      setSelection({ repoId, sessionId: s.id })
+    } catch (err) {
+      if (isEngineLost(err)) void engineLost('The local engine stopped responding.')
+      else {
+        setStartError(message(err))
+        setSelection({ repoId, sessionId: null })
+      }
+    } finally {
+      setCreatingRepoId(null)
+    }
+  }, [sessions, engineLost])
+
+  // Rename/delete from a sidebar row: a lost engine shows the failure
+  // screen; other errors are rethrown as readable text for the row.
+  const renameSession = useCallback(async (repoId: string, sessionId: string, title: string) => {
+    try {
+      await sessions.rename(repoId, sessionId, title)
+    } catch (err) {
+      if (isEngineLost(err)) { void engineLost('The local engine stopped responding.'); return }
+      throw new Error(sessionActionError(err), { cause: err })
+    }
+  }, [sessions, engineLost])
+
+  const deleteSession = useCallback(async (repoId: string, sessionId: string) => {
+    try {
+      await sessions.remove(repoId, sessionId)
+      setSelection(prev => (prev && prev.sessionId === sessionId ? { repoId: prev.repoId, sessionId: null } : prev))
+    } catch (err) {
+      if (isEngineLost(err)) { void engineLost('The local engine stopped responding.'); return }
+      throw new Error(sessionActionError(err), { cause: err })
+    }
+  }, [sessions, engineLost])
+
+  const openRepo = useCallback(async (id: string, target: RepositoryOpenTarget) => {
+    try {
+      await openRepository(id, target)
+    } catch (err) {
+      handleError(err)
+    }
+  }, [handleError])
+
+  const remove = useCallback(async (id: string) => {
+    try {
+      await removeRepository(id)
+      await reload()
+    } catch (err) {
+      handleError(err)
+    }
+  }, [reload, handleError])
+
+  if (status === EngineStatus.Connecting) {
+    return (
+      <div className="flex h-screen items-center justify-center gap-3 bg-background text-sm text-muted-foreground">
+        <Loader2 className="size-5 animate-spin text-primary" aria-hidden /> Starting local engine…
+      </div>
+    )
+  }
+
+  if (status === EngineStatus.Failed) {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center gap-4 bg-background px-8">
+        <h1 className="text-lg font-semibold text-foreground">Local engine failed to start</h1>
+        <p className="max-w-xl text-center text-sm text-muted-foreground">{failure}</p>
+        {logs.length > 0 && (
+          <pre className="max-h-64 w-full max-w-3xl overflow-auto rounded-md border border-border bg-card p-3 text-xs text-muted-foreground">
+            {logs.join('\n')}
+          </pre>
+        )}
+        <Button onClick={retry}><RefreshCw /> Retry</Button>
+      </div>
+    )
+  }
+
+  const selected = repositories.find(r => r.id === selectedId) ?? null
+  return (
+    <div className="flex h-screen bg-background text-foreground">
+      <RepositoriesSidebar
+        repositories={repositories}
+        loading={loadingRepos}
+        sessions={sessions.byRepo}
+        sessionsLoaded={sessions.loaded}
+        selectedId={selectedId}
+        activeSessionId={selection?.sessionId ?? null}
+        creatingRepoId={creatingRepoId}
+        streamingSessionId={streamingSessionId}
+        notice={notice}
+        error={listError}
+        config={config}
+        configError={configError}
+        onSelect={selectRepo}
+        onOpenSession={openSession}
+        onNewSession={newSession}
+        onRenameSession={renameSession}
+        onDeleteSession={deleteSession}
+        onAdd={add}
+        onRemove={remove}
+        onOpenRepository={(id, target) => { void openRepo(id, target) }}
+      />
+      <main className="flex min-w-0 flex-1 flex-col">
+        <CliInstallBanner />
+        <div className="min-h-0 flex-1">
+          <DesktopHome
+            repositories={repositories}
+            loading={loadingRepos}
+            selected={selected}
+            sessionId={selection?.sessionId ?? null}
+            sessions={selected ? sessions.byRepo[selected.id] ?? [] : []}
+            onAdd={add}
+            onStart={req => { if (selected) void startSession(selected.id, req) }}
+            starting={!!selected && creatingRepoId === selected.id}
+            composeSignal={composeSignal}
+            startError={startError}
+            onChanged={() => { void sessions.refresh() }}
+            onStreamingChange={onStreamingChange}
+          />
+        </div>
+      </main>
+    </div>
+  )
+}

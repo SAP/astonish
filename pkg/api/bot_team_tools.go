@@ -17,11 +17,11 @@ import (
 	"github.com/SAP/astonish/pkg/process"
 )
 
-// Bot team tools: how the Employee grows and edits its team.
+// Bot team tools: how the Lead grows and edits its team.
 //
 // team_propose_role records a proposal on the run and shows the ordinary
 // ask-user card (Approve / Change / Skip); the user's answer arrives as an
-// ordinary message and the Employee then calls team_apply_proposal. Every
+// ordinary message and the Lead then calls team_apply_proposal. Every
 // pack write is a digest compare-and-set on the Bot's AgentPack; the run
 // adopts new roles with process.Run.AdoptPack (roles are only added).
 
@@ -31,7 +31,7 @@ type BotRoleArgs struct {
 	Name         string   `json:"name" jsonschema:"Display name, e.g. Researcher."`
 	Description  string   `json:"description" jsonschema:"One sentence: what this agent does."`
 	Instructions string   `json:"instructions" jsonschema:"How the agent works: its job, its standards, what it produces."`
-	ToolGroups   []string `json:"tool_groups,omitempty" jsonschema:"Tool groups it may use: browser, web, files, shell, mcp, memory. Empty means files and shell only."`
+	ToolGroups   []string `json:"tool_groups,omitempty" jsonschema:"Optional limit on the tool groups this agent may use (browser, web, files, shell, mcp, memory). Leave empty for all tools; set it only when the user or their process asks to limit this agent."`
 }
 
 // BotProposalArgs answers a role proposal.
@@ -189,7 +189,7 @@ func botRoleRunning(run *process.Run, role process.RoleID) bool {
 	return false
 }
 
-// botTeamTools returns the Employee's team, routine and Orchestrator tools
+// botTeamTools returns the Lead's team, routine and Orchestrator tools
 // for a turn in the Bot's main session (nil for role turns and non-Bot
 // sessions).
 func botTeamTools(ctx context.Context, sessionID string) []tool.Tool {
@@ -217,7 +217,7 @@ func botTeamTools(ctx context.Context, sessionID string) []tool.Tool {
 	}
 	var out []tool.Tool
 	if cur.Status.Open() {
-		out = append(out, teamOrchestratorTools(t.runStore(), sessionID, &cur.Pack,
+		out = append(out, teamOrchestratorTools(t.runStore(), sessionID, &cur.Pack, true,
 			"Deliver the result to the user: your summary becomes your final message, with the files the agents produced. Refused until the team's work is finished.",
 			func(ctx context.Context) map[string]any {
 				run, _, err := t.runStore().Load(ctx, sessionID)
@@ -247,7 +247,8 @@ func botManageTools(t *botTeam) []tool.Tool {
 	add(functiontool.New(functiontool.Config{
 		Name: "team_propose_role",
 		Description: "Propose a new specialist agent for your team. The user decides: after this call, ask them with ask_user " +
-			"(kind select, options Approve / Change / Skip) and then call team_apply_proposal with their decision. Never add a role without asking.",
+			"(kind select, options Approve / Change / Skip) and then call team_apply_proposal with their decision. Never add a role without asking. " +
+			"You choose the agent's tool groups yourself; when you ask, describe what the agent is for and how it will work, not its tools or model.",
 	}, func(ctx tool.Context, args BotRoleArgs) (map[string]any, error) {
 		spec, err := args.spec()
 		if err != nil {
@@ -258,7 +259,7 @@ func botManageTools(t *botTeam) []tool.Tool {
 			return map[string]any{"ok": false, "refused": true, "reason": err.Error()}, nil
 		}
 		return map[string]any{"ok": true, "proposal": p.ID, "role": p.Role.ID,
-			"next": "Ask the user now with ask_user (kind select, options Approve, Change, Skip), then end your turn."}, nil
+			"next": `Ask the user now, then end your turn: ask_user{"kind":"select","prompt":"<your question>","options":[{"id":"approve","label":"Approve"},{"id":"change","label":"Change"},{"id":"skip","label":"Skip"}]}`}, nil
 	}))
 	add(functiontool.New(functiontool.Config{
 		Name:        "team_apply_proposal",
@@ -312,6 +313,78 @@ func botManageTools(t *botTeam) []tool.Tool {
 			return map[string]any{"ok": false, "refused": true, "reason": err.Error()}, nil
 		}
 		return map[string]any{"ok": true, "removed": id}, nil
+	}))
+	out = append(out, botLibraryTools(t)...)
+	return out
+}
+
+// BotLibraryAddArgs is the body of library_add.
+type BotLibraryAddArgs struct {
+	Source string `json:"source" jsonschema:"The workspace file to copy, relative to the workspace (e.g. outputs/market-report/Report.md)."`
+	Name   string `json:"name" jsonschema:"Its path inside library/ (e.g. examples/report-format.md); an existing entry with this name is replaced."`
+	Note   string `json:"note" jsonschema:"What it is and when to use it (e.g. 'report format the user liked')."`
+}
+
+// BotLibraryRemoveArgs is the body of library_remove.
+type BotLibraryRemoveArgs struct {
+	Name string `json:"name" jsonschema:"The library file to remove (its path inside library/)."`
+}
+
+// botLibraryTools are the Lead's library tools.
+func botLibraryTools(t *botTeam) []tool.Tool {
+	var out []tool.Tool
+	add := func(tl tool.Tool, err error) {
+		if err != nil {
+			slog.Warn("bot library tool", "error", err)
+			return
+		}
+		out = append(out, tl)
+	}
+	library := func(ctx context.Context) (*botLibrary, error) {
+		pool, err := codeSandboxPoolCtx(ctx)
+		if err != nil {
+			return nil, err
+		}
+		dir := process.DefaultArtifactsDir
+		if run, _, err := t.runStore().Load(ctx, t.bot.SessionID); err == nil && run != nil {
+			dir = run.Pack.ArtifactsDir()
+		}
+		lib := botLibraryFor(pool, t.bot.SessionID, dir)
+		if lib == nil {
+			return nil, errors.New("the Bot's computer is not available")
+		}
+		return lib, nil
+	}
+	refused := func(err error) map[string]any {
+		return map[string]any{"ok": false, "refused": true, "reason": err.Error()}
+	}
+	add(functiontool.New(functiontool.Config{
+		Name: "library_add",
+		Description: "Copy a workspace file into the Bot's reference library (library/) so future work can reuse it — for example when the user likes a result or a format. " +
+			"The copy survives when its work is deleted, and library/INDEX.md (in every turn of yours) lists it with your note. Name the library file in later handoffs instead of another work's outputs.",
+	}, func(ctx tool.Context, args BotLibraryAddArgs) (map[string]any, error) {
+		lib, err := library(ctx)
+		if err != nil {
+			return refused(err), nil
+		}
+		p, err := lib.add(ctx, args.Source, args.Name, args.Note)
+		if err != nil {
+			return refused(err), nil
+		}
+		return map[string]any{"ok": true, "path": p}, nil
+	}))
+	add(functiontool.New(functiontool.Config{
+		Name:        "library_remove",
+		Description: "Remove a file from the Bot's reference library (library/) and from library/INDEX.md, when it is outdated or replaced.",
+	}, func(ctx tool.Context, args BotLibraryRemoveArgs) (map[string]any, error) {
+		lib, err := library(ctx)
+		if err != nil {
+			return refused(err), nil
+		}
+		if err := lib.remove(ctx, args.Name); err != nil {
+			return refused(err), nil
+		}
+		return map[string]any{"ok": true, "removed": BotLibraryDir + "/" + strings.Trim(strings.TrimSpace(args.Name), "/")}, nil
 	}))
 	return out
 }

@@ -65,6 +65,15 @@ filesystem and built-ins < platform < organization < team
 
 Thus the most specific available definition wins while unrelated skills from every scope remain visible.
 
+### Plugin Skill Tier
+
+Skills from the requesting user's enabled [Agent Plugins](./plugins.md) form a fourth, read-only tier, `store.SkillStores.Plugin`.
+
+- They are named `<plugin>:<skill>`, so they never collide with filesystem or database skills.
+- They appear in the skill index and in `skill_lookup`. The lookup tries Team, Org, Platform and then Plugin, and serves auxiliary files from the local content-addressed package cache after a containment check, capped at 1 MiB.
+- Every write returns `ErrPluginSkillReadOnly`. Settings ▸ Skills does not list them (the merged `GET /api/skills` excludes them); each plugin's detail panel in Settings ▸ Personal ▸ Plugins lists its skills. `GET /api/skills?scope=plugin` still returns them read-only.
+- The tier is per user. Another user who has not enabled the plugin does not see its skills. Team-owned runtimes and Code mode have no plugin tier.
+
 ### Why Progressive Disclosure
 
 The system prompt includes only skill names and one-line descriptions. Calling `skill_lookup` with a skill name returns the main instructions plus a manifest of auxiliary files. The agent can then request one file by relative path. This keeps the prompt small while making complete multi-file skills available when needed.
@@ -111,9 +120,9 @@ Filesystem access is constrained as follows:
 - Recursive manifests skip symlinks and non-regular files.
 - A requested file is resolved through symlinks and must still be contained within the resolved skill root.
 - Only regular files are returned.
-- Reads are capped at **256 KiB per file**; larger files are rejected.
+- Reads are capped at **512 KiB per file** (`skills.MaxSkillFileBytes`, also the SKILL.md parse limit); larger files are rejected. The bound refuses accidental dumps; real skills with long workflows load whole: the agent's 50 KiB tool-response cap does not apply to `skill_lookup` (`agent.toolResponseLimitFor`, up to 2× the file limit for JSON escaping).
 
-Database-backed platform auxiliary files use the same lookup interface and 256 KiB read limit.
+Database-backed platform auxiliary files use the same lookup interface and 512 KiB read limit.
 
 See [Multi-File ClawHub Skill Support](./skills-multi-file-clawhub-support.md) for the detailed multi-file design.
 

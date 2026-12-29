@@ -15,7 +15,9 @@ export default function SubAgentsSettings({ config, onSaved }: { config: Record<
     enabled: true,
     max_depth: 2,
     max_concurrent: 5,
-    task_timeout_sec: 300
+    progress_check_interval_sec: 600,
+    tool_timeout_sec: 1800,
+    max_task_duration_sec: 5400
   })
   const [saving, setSaving] = useState(false)
   const [saveSuccess, setSaveSuccess] = useState(false)
@@ -27,7 +29,9 @@ export default function SubAgentsSettings({ config, onSaved }: { config: Record<
         enabled: config.enabled !== false,
         max_depth: config.max_depth || 2,
         max_concurrent: config.max_concurrent || 5,
-        task_timeout_sec: config.task_timeout_sec || 300
+        progress_check_interval_sec: config.progress_check_interval_sec || 600,
+        tool_timeout_sec: config.tool_timeout_sec || 1800,
+        max_task_duration_sec: config.max_task_duration_sec || 5400
       })
     }
   }, [config])
@@ -100,17 +104,43 @@ export default function SubAgentsSettings({ config, onSaved }: { config: Record<
                 <p className="text-xs text-muted-foreground">Maximum sub-agents running in parallel.</p>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="sub-agent-timeout">Task Timeout (seconds)</Label>
+                <Label htmlFor="sub-agent-progress-check">Progress Check Interval (seconds)</Label>
                 <Input
-                  id="sub-agent-timeout"
+                  id="sub-agent-progress-check"
                   type="number"
-                  value={form.task_timeout_sec}
-                  onChange={(e) => setForm({ ...form, task_timeout_sec: parseInt(e.target.value) || 300 })}
-                  min="30"
+                  value={form.progress_check_interval_sec}
+                  onChange={(e) => setForm({ ...form, progress_check_interval_sec: parseInt(e.target.value) || 600 })}
+                  min="60"
                   max="3600"
                   className="bg-background"
                 />
-                <p className="text-xs text-muted-foreground">Maximum time before a sub-agent task is cancelled.</p>
+                <p className="text-xs text-muted-foreground">Running tasks are checked at this interval and stopped when idle or repeating the same tool call.</p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="sub-agent-tool-timeout">Tool Time Limit (seconds)</Label>
+                <Input
+                  id="sub-agent-tool-timeout"
+                  type="number"
+                  value={form.tool_timeout_sec}
+                  onChange={(e) => setForm({ ...form, tool_timeout_sec: parseInt(e.target.value) || 1800 })}
+                  min="60"
+                  max="86400"
+                  className="bg-background"
+                />
+                <p className="text-xs text-muted-foreground">A single tool call running longer than this stops the task.</p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="sub-agent-max-duration">Max Task Duration (seconds)</Label>
+                <Input
+                  id="sub-agent-max-duration"
+                  type="number"
+                  value={form.max_task_duration_sec}
+                  onChange={(e) => setForm({ ...form, max_task_duration_sec: parseInt(e.target.value) || 5400 })}
+                  min="300"
+                  max="86400"
+                  className="bg-background"
+                />
+                <p className="text-xs text-muted-foreground">Absolute limit for one sub-agent task, even when it keeps making progress.</p>
               </div>
             </div>
           )}

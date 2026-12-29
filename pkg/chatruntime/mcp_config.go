@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/SAP/astonish/pkg/config"
+	pluginsvc "github.com/SAP/astonish/pkg/plugins/service"
 	"github.com/SAP/astonish/pkg/store"
 )
 
@@ -50,4 +51,10 @@ func LoadMCPConfigChecked(ctx context.Context, svc *store.Services, app *config.
 		return cfg, nil
 	}
 	return loaded, nil
+}
+
+// MergePluginMCP adds plugin-contributed MCP servers to cfg without
+// overriding servers that already exist under the same name.
+func MergePluginMCP(cfg *config.MCPConfig, c *pluginsvc.Contributions) *config.MCPConfig {
+	return pluginsvc.MergeMCP(cfg, c)
 }

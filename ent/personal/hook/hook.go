@@ -153,6 +153,18 @@ func (f PersonalSettingsFunc) Mutate(ctx context.Context, m personal.Mutation) (
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.PersonalSettingsMutation", m)
 }
 
+// The PluginEnablementFunc type is an adapter to allow the use of ordinary
+// function as PluginEnablement mutator.
+type PluginEnablementFunc func(context.Context, *personal.PluginEnablementMutation) (personal.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f PluginEnablementFunc) Mutate(ctx context.Context, m personal.Mutation) (personal.Value, error) {
+	if mv, ok := m.(*personal.PluginEnablementMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *personal.PluginEnablementMutation", m)
+}
+
 // The ScheduledJobFunc type is an adapter to allow the use of ordinary
 // function as ScheduledJob mutator.
 type ScheduledJobFunc func(context.Context, *personal.ScheduledJobMutation) (personal.Value, error)

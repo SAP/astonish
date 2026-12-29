@@ -5,6 +5,8 @@ export interface DelegationAttempt extends DelegationIdentity {
   status: 'pending' | 'running' | 'complete' | 'failed' | 'interrupted'
   retrying?: boolean
   evaluating?: boolean
+  /** Tool call in flight from the liveness heartbeat, e.g. "shell_command (running 3m10s)". */
+  runningTool?: string
   duration?: string
   error?: string
   startTimestamp?: number
@@ -60,6 +62,8 @@ export function deriveDelegationTasks(data: SubTaskExecutionMessage): Delegation
       case 'task_complete': attempt.status = 'complete'; attempt.retrying = false; attempt.evaluating = false; attempt.duration = event.duration; attempt.error = undefined; break
       case 'task_failed': attempt.status = 'failed'; attempt.retrying = false; attempt.evaluating = false; attempt.duration = event.duration; attempt.error = event.error; break
     }
+    if (event.type === 'task_state') attempt.runningTool = event.tool_name || undefined
+    if (event.type === 'task_complete' || event.type === 'task_failed') attempt.runningTool = undefined
   }
   tasks.forEach(task => {
     task.attempts.sort((a, b) => (a.attempt ?? 1) - (b.attempt ?? 1))
@@ -718,6 +722,7 @@ const EXACT_CATEGORY: Record<string, ToolActivityCategory> = {
   code_definition: 'explore',
   code_references: 'explore',
   read_pdf: 'explore',
+  view_image: 'explore',
   grep_search: 'search',
   search_tools: 'search',
   search_flows: 'search',
@@ -861,6 +866,16 @@ export function liveActivityHint(step: ToolActivityStep): string {
   if (key === 'write_file' || key === 'edit_file') {
     if (path) return withTool('Editing', truncateDetail(path))
     return withTool('Editing')
+  }
+  if (key === 'view_image') {
+    const paths = Array.isArray((args as Record<string, unknown> | undefined)?.paths)
+      ? ((args as Record<string, unknown>).paths as unknown[]).filter((p) => typeof p === 'string')
+      : []
+    const count = paths.length || (path ? 1 : 0)
+    if (count > 1) return withTool(`Viewing ${count} images`)
+    const one = (paths[0] as string | undefined) || path
+    if (one) return withTool('Viewing image', truncateDetail(one))
+    return withTool('Viewing image')
   }
   if (key === 'read_file' || key === 'read_pdf') {
     if (path) return withTool('Reading', truncateDetail(path))
@@ -1108,7 +1123,6 @@ export function activitySummary(
     return withSplit('No tools', 'complete')
   }
 
-  const failed = steps.filter(s => s.status === 'error')
   const running = steps.find(s => s.status === 'running')
 
   if (opts.streaming && running) {
@@ -1120,13 +1134,9 @@ export function activitySummary(
     body = `${body} · ${opts.noteCount} ${opts.noteCount === 1 ? 'note' : 'notes'}`
   }
 
-  if (failed.length > 0) {
-    if (failed.length === 1) {
-      return withSplit(`${body} · ${failed[0].toolName} failed`, 'error')
-    }
-    return withSplit(`${body} · ${failed.length} failed`, 'error')
-  }
-
+  // A failed step inside the group is usually a bad argument the agent then
+  // corrects; the group header stays neutral. The failed step keeps its own
+  // error mark in the expanded list.
   return withSplit(body, 'complete')
 }
 

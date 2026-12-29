@@ -164,7 +164,7 @@ func ListSkillsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resp := SkillsListResponse{
-			Skills:      items,
+			Skills:      appendPluginSkillItems(r, svc, scope, items),
 			IsTeamAdmin: IsTeamAdmin(r),
 			IsOrgAdmin:  !isPlatformMode(r) || CanManageOrg(GetPlatformUser(r)),
 		}
@@ -195,6 +195,10 @@ func GetSkillContentHandler(w http.ResponseWriter, r *http.Request) {
 	scope := r.URL.Query().Get("scope")
 
 	svc := store.FromRequest(r)
+	if scope == pluginSkillScope {
+		getPluginSkillContent(w, r, svc, name)
+		return
+	}
 	if svc != nil && (svc.PlatformSkills != nil || svc.Skills != nil || svc.TeamSkills != nil) {
 		// Platform mode: scope-aware get
 		getSkillContentPlatform(w, r, svc, name, scope)
@@ -214,6 +218,9 @@ func GetSkillContentHandler(w http.ResponseWriter, r *http.Request) {
 func UpdateSkillContentHandler(w http.ResponseWriter, r *http.Request) {
 	name := mux.Vars(r)["name"]
 	scope := r.URL.Query().Get("scope")
+	if rejectPluginSkillWrite(w, scope) {
+		return
+	}
 
 	var req SkillContentUpdateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -426,9 +433,11 @@ func ListSkillFilesHandler(w http.ResponseWriter, r *http.Request) {
 	scope := r.URL.Query().Get("scope")
 
 	svc := store.FromRequest(r)
-	if svc != nil && (svc.Skills != nil || svc.TeamSkills != nil) {
+	if svc != nil && (svc.Skills != nil || svc.TeamSkills != nil || scope == pluginSkillScope) {
 		var skillStore store.SkillStore
-		if scope == "team" && svc.TeamSkills != nil {
+		if scope == pluginSkillScope {
+			skillStore = pluginSkillStoreForRequest(r, svc)
+		} else if scope == "team" && svc.TeamSkills != nil {
 			skillStore = svc.TeamSkills
 		} else if scope == "org" && svc.Skills != nil {
 			skillStore = svc.Skills
@@ -487,10 +496,12 @@ func GetSkillFileHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	svc := store.FromRequest(r)
-	if svc != nil && (svc.Skills != nil || svc.TeamSkills != nil) {
+	scope := r.URL.Query().Get("scope")
+	if svc != nil && (svc.Skills != nil || svc.TeamSkills != nil || scope == pluginSkillScope) {
 		var skillStore store.SkillStore
-		scope := r.URL.Query().Get("scope")
-		if scope == "team" && svc.TeamSkills != nil {
+		if scope == pluginSkillScope {
+			skillStore = pluginSkillStoreForRequest(r, svc)
+		} else if scope == "team" && svc.TeamSkills != nil {
 			skillStore = svc.TeamSkills
 		} else if scope == "org" && svc.Skills != nil {
 			skillStore = svc.Skills
@@ -526,6 +537,9 @@ func GetSkillFileHandler(w http.ResponseWriter, r *http.Request) {
 // SaveSkillFileHandler handles PUT /api/skills/{name}/file?path=...&filename=...
 func SaveSkillFileHandler(w http.ResponseWriter, r *http.Request) {
 	name := mux.Vars(r)["name"]
+	if rejectPluginSkillWrite(w, r.URL.Query().Get("scope")) {
+		return
+	}
 	path := r.URL.Query().Get("path")
 	filename := r.URL.Query().Get("filename")
 
@@ -583,6 +597,9 @@ func SaveSkillFileHandler(w http.ResponseWriter, r *http.Request) {
 // DeleteSkillFileHandler handles DELETE /api/skills/{name}/file?path=...&filename=...
 func DeleteSkillFileHandler(w http.ResponseWriter, r *http.Request) {
 	name := mux.Vars(r)["name"]
+	if rejectPluginSkillWrite(w, r.URL.Query().Get("scope")) {
+		return
+	}
 	path := r.URL.Query().Get("path")
 	filename := r.URL.Query().Get("filename")
 
@@ -625,6 +642,9 @@ func DeleteSkillFileHandler(w http.ResponseWriter, r *http.Request) {
 // resolveSkillStoreForWrite returns the appropriate SkillStore for a write operation
 // based on the requested scope. Returns nil and writes an error if auth fails.
 func resolveSkillStoreForWrite(w http.ResponseWriter, r *http.Request, svc *store.Services, scope string) store.SkillStore {
+	if rejectPluginSkillWrite(w, scope) {
+		return nil
+	}
 	switch scope {
 	case "platform":
 		if svc.PlatformSkills == nil {
@@ -1534,6 +1554,9 @@ func AcknowledgeSkillHandler(w http.ResponseWriter, r *http.Request) {
 
 	name := mux.Vars(r)["name"]
 	scope := r.URL.Query().Get("scope")
+	if rejectPluginSkillWrite(w, scope) {
+		return
+	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, 16*1024) // 16 KiB — type + message
 	var req AcknowledgeSkillRequest
@@ -1761,6 +1784,9 @@ func ForceSkillStatusHandler(w http.ResponseWriter, r *http.Request) {
 
 	name := mux.Vars(r)["name"]
 	scope := r.URL.Query().Get("scope")
+	if rejectPluginSkillWrite(w, scope) {
+		return
+	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, 4*1024)
 	var req struct {
@@ -1861,4 +1887,25 @@ func ForceSkillStatusHandler(w http.ResponseWriter, r *http.Request) {
 // contents between two paths both invalidate the composite hash.
 func skillFileHash(f store.SkillFile) string {
 	return skills.ContentHash(f.Path + "/" + f.Filename + "\x00" + f.Content)
+}
+
+// appendPluginSkillItems serves scope=plugin: only the user's read-only
+// plugin skills. The merged Skills view (scope "") deliberately excludes them;
+// Studio shows a plugin's skills in its plugin detail. Plugin names are
+// namespaced ("<plugin>:<skill>") so they never collide with DB skills.
+func appendPluginSkillItems(r *http.Request, svc *store.Services, scope string, items []SkillListItem) []SkillListItem {
+	if scope != pluginSkillScope {
+		return items
+	}
+	items = nil
+	plugin := listPluginSkillItems(r, svc)
+	if len(plugin) == 0 {
+		if items == nil {
+			return []SkillListItem{}
+		}
+		return items
+	}
+	out := append(items, plugin...)
+	sortListItems(out)
+	return out
 }

@@ -551,6 +551,18 @@ The optional `sandbox.SessionDataBackend` interface (`PrepareSessionData(ctx, se
 - **Docker:** `docker exec` tar of the upper, extracted on the host layers dir.
 - **Kubernetes:** the session pod's layers mount is read-only, so the tar is streamed from the session pod's outer container through the API into a short-lived `astonish.io/type=layer-writer` pod that mounts the layers PVC read-write, extracts into `__staging-<pod>-1` and renames it to `<sha256>`. The GC reconciler's staging cleanup skips running writer pods.
 - **OpenShell:** not implemented (`sandbox.ErrSnapshotUnsupported`).
+- **Plugin bundles:** `DefaultSnapshotExcludes` (`pkg/sandbox/backend.go`) includes `opt/astonish/plugins`, so plugin packages materialised by 3.7.1c never end up in environment layers.
+
+### 3.7.1c Plugin bundle materialisation (`MaterializePluginBundle`)
+
+Stdio MCP servers contributed by [Agent Plugins](./plugins.md) run only in the sandbox. Their runtime config (`config.MCPServerConfig`) carries a non-persisted `Bundle *config.PluginBundle{Digest, Root, DataDir, Cwd, Load}`. Before the server process starts, `backendMCPTransport.Connect` calls `sandbox.MaterializePluginBundle` (`pkg/sandbox/plugin_bundle.go`). It works the same way on every backend, using only `Exec` and `PushFile`:
+
+1. The package root is derived only from the digest: `/opt/astonish/plugins/<hex>` (`PluginBundleRoot`; digests must match `sha256:<64 hex>`).
+2. If `<root>/.ready` is missing, it loads the package bytes through `Bundle.Load` (from the plugin catalog in the DB) and pushes them to `/tmp/astonish-plugin-<hex>.tgz`. It then unpacks them into `<root>.tmp`, touches `.ready`, and renames the directory into place atomically.
+3. It creates the per-user `PLUGIN_DATA` directory (`/var/lib/astonish/plugin-data/<hash>`, validated path).
+4. It remembers each session+digest pair in-process, so later `Connect` calls are no-ops.
+
+`PLUGIN_ROOT` and `PLUGIN_DATA` are expanded in the server's args and env, and `./` commands and `cwd` resolve against the root. When the sandbox is disabled, stdio plugin servers are not mounted ("Requires sandbox").
 
 **Kubernetes exec target.** Ordinary (unmanaged) `Exec`, `ExecStreaming` and `ExecInteractive` commands are wrapped to `chroot /sandbox/rootfs` and `cd` into `WorkDir`, so they see the session's filesystem as on Docker. Commands starting with `astonish-shell`, the `astonish` wrapper or `astonish-host` are passed through. Before the overlay exists the command runs in the base image with its arguments.
 

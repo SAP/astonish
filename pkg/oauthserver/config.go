@@ -24,7 +24,7 @@ type Config struct {
 	Development     bool
 	// LoginPath is the same-origin Studio route used when an authorization
 	// request needs interactive platform authentication.
-	LoginPath       string
+	LoginPath string
 }
 
 func (c Config) normalized() (Config, error) {

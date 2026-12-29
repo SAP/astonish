@@ -3,7 +3,6 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import MCPInspector from '../MCPInspector'
-import MCPStoreModal from '../MCPStoreModal'
 import ProviderModelSelector from '../ProviderModelSelector'
 import { teamFetch } from '../../api/teamContext'
 
@@ -51,79 +50,6 @@ describe('ProviderModelSelector', () => {
     await user.click(screen.getByText('Model A'))
     expect(onSelect).toHaveBeenCalledWith('model-a')
     expect(onClose).toHaveBeenCalled()
-  })
-})
-
-describe('MCPStoreModal', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    vi.mocked(teamFetch).mockImplementation(async (url, init) => {
-      if (String(url).includes('/install')) {
-        return { ok: true, json: async () => ({}) } as Response
-      }
-      return {
-        ok: true,
-        json: async () => ({
-          servers: [{
-            mcpId: 'github/server',
-            name: 'GitHub Tools',
-            author: 'astonish',
-            description: 'GitHub integration tools',
-            githubStars: 12,
-            githubUrl: 'https://example.com/docs',
-            tags: ['git'],
-            config: { command: 'npx', env: { GITHUB_TOKEN: '' } },
-          }],
-          sources: ['official'],
-        }),
-      } as Response
-    })
-  })
-
-  it('browses and installs an MCP server', async () => {
-    const user = userEvent.setup()
-    const onInstall = vi.fn()
-
-    render(<MCPStoreModal isOpen onClose={vi.fn()} onInstall={onInstall} teamSlug="core" scope="team" />)
-
-    expect(await screen.findByText('GitHub Tools')).toBeInTheDocument()
-    await user.click(screen.getByText('GitHub Tools'))
-    await user.type(screen.getByLabelText('GITHUB_TOKEN'), 'secret-token')
-    await user.click(screen.getByRole('button', { name: /^install$/i }))
-
-    await waitFor(() => {
-      expect(teamFetch).toHaveBeenCalledWith(
-        '/api/mcp-store/github/server/install?scope=team',
-        expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({ env: { GITHUB_TOKEN: 'secret-token' } }),
-        }),
-        'core'
-      )
-    })
-    expect(onInstall).toHaveBeenCalled()
-    expect(await screen.findByText(/installed!/i)).toBeInTheDocument()
-  })
-
-  it('omits blank sensitive env overrides when installing an MCP server', async () => {
-    const user = userEvent.setup()
-
-    render(<MCPStoreModal isOpen onClose={vi.fn()} teamSlug="core" scope="team" />)
-
-    expect(await screen.findByText('GitHub Tools')).toBeInTheDocument()
-    await user.click(screen.getByText('GitHub Tools'))
-    await user.click(screen.getByRole('button', { name: /^install$/i }))
-
-    await waitFor(() => {
-      expect(teamFetch).toHaveBeenCalledWith(
-        '/api/mcp-store/github/server/install?scope=team',
-        expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({ env: {} }),
-        }),
-        'core'
-      )
-    })
   })
 })
 

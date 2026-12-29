@@ -17,7 +17,7 @@ import (
 
 func init() { register("upload", uploadStage) }
 
-// uploadScript: the Employee only replies (the stage is about files).
+// uploadScript: the Lead only replies (the stage is about files).
 var uploadScript = json.RawMessage(`[
   {"op":"reply","text":"Hi! Send me the files and I will look at them."},
   {"op":"wait"}
@@ -90,7 +90,7 @@ func (h *harness) botFile(id, rel string) (string, error) {
 // uploadStage proves files reach the Bot's computer and stay in its files:
 // a plain file and a zip (extracted next to it) through the API, the same
 // name twice (kept, renamed), and an attachment from the Bot composer in the
-// browser that the Employee message names by path and the Files tab shows.
+// browser that the Lead message names by path and the Files tab shows.
 func uploadStage(h *harness) error {
 	b, err := h.createBot("Files "+randToken(), "I will send you some files", uploadScript)
 	if err != nil {
@@ -134,6 +134,34 @@ func uploadStage(h *harness) error {
 		return h.fail("upload-zip", fmt.Errorf("extracted content %q %v", got, err))
 	}
 	h.pass("upload-zip-extracted")
+
+	// A zip carrying a skill installs it as a Bot skill: skills/<name>/.
+	skillZip, err := smokeZip(map[string]string{
+		"kit/my-workflow/SKILL.md":           "---\nname: my-workflow\ndescription: smoke skill\n---\n# My workflow\n",
+		"kit/my-workflow/references/rule.md": "rule one",
+	})
+	if err != nil {
+		return h.fail("upload-skill", err)
+	}
+	code, res, err = h.upload(b.ID, "kit.zip", skillZip, "application/zip")
+	installed, _ := res["skills"].([]any)
+	if err != nil || code != http.StatusOK || len(installed) != 1 || installed[0] != "skills/my-workflow" {
+		return h.fail("upload-skill", fmt.Errorf("HTTP %d %v %v", code, res, err))
+	}
+	if got, err := h.botFile(b.ID, "skills/my-workflow/references/rule.md"); err != nil || got != "rule one" {
+		return h.fail("upload-skill", fmt.Errorf("installed skill file %q %v", got, err))
+	}
+	h.pass("upload-zip-installs-bot-skill")
+
+	// Downloads return the exact bytes as an attachment; a binary file is
+	// refused by the text preview (the UI downloads it instead).
+	if code, body, err := h.request(http.MethodGet, "/api/studio/bots/"+b.ID+"/files/download?path="+url.QueryEscape("uploads/q3.zip"), nil); err != nil || code != http.StatusOK || !bytes.Equal(body, zipData) {
+		return h.fail("download-file", fmt.Errorf("HTTP %d, %d bytes (want %d) %v", code, len(body), len(zipData), err))
+	}
+	if code, _, _ := h.request(http.MethodGet, "/api/studio/bots/"+b.ID+"/files/content?path="+url.QueryEscape("uploads/q3.zip"), nil); code != http.StatusUnsupportedMediaType {
+		return h.fail("binary-preview-refused", fmt.Errorf("HTTP %d, want 415", code))
+	}
+	h.pass("download-exact-bytes-binary-preview-refused")
 
 	// A zip bomb (about 1 MB that unpacks to 1.2 GB) is stored packed.
 	bomb, err := smokeZipBomb(1200 << 20)
@@ -221,5 +249,25 @@ func uploadStage(h *harness) error {
 		return h.fail("files-tab-uploads", fmt.Errorf("%w; page=%q", err, bodyText(page, 1500)))
 	}
 	h.pass("files-tab-uploads")
+
+	// Clicking a zip in the Files tab downloads it (no binary text dump).
+	wait := page.Browser().WaitDownload(dir)
+	openDir := `(()=>{const p=document.querySelector('[role="tabpanel"][aria-label="Files"]');const b=p&&[...p.querySelectorAll('button')].find(x=>x.textContent.trim().startsWith('uploads'));if(!b)return '';b.click();return 'ok'})()`
+	if _, err := waitJS(page, 20*time.Second, openDir); err != nil {
+		return h.fail("files-tab-binary-downloads", err)
+	}
+	clickZip := `(()=>{const p=document.querySelector('[role="tabpanel"][aria-label="Files"]');const b=p&&[...p.querySelectorAll('button')].find(x=>x.textContent.trim().startsWith('q3.zip'));if(!b)return '';b.click();return 'ok'})()`
+	if _, err := waitJS(page, 20*time.Second, clickZip); err != nil {
+		return h.fail("files-tab-binary-downloads", fmt.Errorf("%w; page=%q", err, bodyText(page, 1500)))
+	}
+	info := wait()
+	got, err := os.ReadFile(filepath.Join(dir, info.GUID))
+	if err != nil || !bytes.Equal(got, zipData) {
+		return h.fail("files-tab-binary-downloads", fmt.Errorf("downloaded %d bytes (want %d) %v", len(got), len(zipData), err))
+	}
+	if txt, _ := waitJS(page, 2*time.Second, `(()=>document.body.innerText.includes('PK')?'dump':'')()`); txt != "" {
+		return h.fail("files-tab-binary-downloads", fmt.Errorf("the zip bytes were shown as text"))
+	}
+	h.pass("files-tab-binary-downloads")
 	return nil
 }

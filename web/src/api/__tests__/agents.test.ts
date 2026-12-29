@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { fetchAgents, fetchAgent, saveAgent, deleteAgent, fetchTools, checkMcpDependencies, getMcpStoreServer, installMcpServer, installInlineMcpServer, fetchStandardServers, installStandardServer } from '../../api/agents'
+import { fetchAgents, fetchAgent, saveAgent, deleteAgent, fetchTools, checkMcpDependencies, installInlineMcpServer, fetchStandardServers, installStandardServer } from '../../api/agents'
 
 // Helper to mock fetch
 function mockFetch(data: unknown, ok = true, statusText = 'OK', status = 200) {
@@ -109,39 +109,6 @@ describe('agents API', () => {
       }))
       const headers = getCallHeaders(globalThis.fetch as ReturnType<typeof vi.fn>)
       expect(headers.get('Content-Type')).toBe('application/json')
-    })
-  })
-
-  describe('getMcpStoreServer', () => {
-    it('preserves forward slashes in store ID', async () => {
-      globalThis.fetch = mockFetch({})
-      await getMcpStoreServer('org/repo')
-      expect(globalThis.fetch).toHaveBeenCalledWith('/api/mcp-store/org/repo', expect.objectContaining({ headers: expect.any(Headers) }))
-    })
-  })
-
-  describe('installMcpServer', () => {
-    it('calls POST with env', async () => {
-      const expected = { status: 'ok', serverName: 's', toolsLoaded: 3 }
-      globalThis.fetch = mockFetch(expected)
-
-      const result = await installMcpServer('org/repo', { KEY: 'val' })
-      expect(result).toEqual(expected)
-      expect(globalThis.fetch).toHaveBeenCalledWith('/api/mcp-store/org/repo/install?scope=team', expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({ env: { KEY: 'val' } }),
-      }))
-      const headers = getCallHeaders(globalThis.fetch as ReturnType<typeof vi.fn>)
-      expect(headers.get('Content-Type')).toBe('application/json')
-    })
-
-    it('throws error text on failure', async () => {
-      globalThis.fetch = vi.fn().mockResolvedValue({
-        ok: false,
-        status: 400,
-        text: () => Promise.resolve('bad request'),
-      })
-      await expect(installMcpServer('x')).rejects.toThrow('bad request')
     })
   })
 

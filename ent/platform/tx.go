@@ -40,6 +40,14 @@ type Tx struct {
 	PlatformMCPServer *PlatformMCPServerClient
 	// PlatformNetworkPolicy is the client for interacting with the PlatformNetworkPolicy builders.
 	PlatformNetworkPolicy *PlatformNetworkPolicyClient
+	// PlatformPlugin is the client for interacting with the PlatformPlugin builders.
+	PlatformPlugin *PlatformPluginClient
+	// PlatformPluginMarketplace is the client for interacting with the PlatformPluginMarketplace builders.
+	PlatformPluginMarketplace *PlatformPluginMarketplaceClient
+	// PlatformPluginOAuthClient is the client for interacting with the PlatformPluginOAuthClient builders.
+	PlatformPluginOAuthClient *PlatformPluginOAuthClientClient
+	// PlatformPluginPackage is the client for interacting with the PlatformPluginPackage builders.
+	PlatformPluginPackage *PlatformPluginPackageClient
 	// PlatformSecret is the client for interacting with the PlatformSecret builders.
 	PlatformSecret *PlatformSecretClient
 	// PlatformSetting is the client for interacting with the PlatformSetting builders.
@@ -205,6 +213,10 @@ func (tx *Tx) init() {
 	tx.PendingLinkCode = NewPendingLinkCodeClient(tx.config)
 	tx.PlatformMCPServer = NewPlatformMCPServerClient(tx.config)
 	tx.PlatformNetworkPolicy = NewPlatformNetworkPolicyClient(tx.config)
+	tx.PlatformPlugin = NewPlatformPluginClient(tx.config)
+	tx.PlatformPluginMarketplace = NewPlatformPluginMarketplaceClient(tx.config)
+	tx.PlatformPluginOAuthClient = NewPlatformPluginOAuthClientClient(tx.config)
+	tx.PlatformPluginPackage = NewPlatformPluginPackageClient(tx.config)
 	tx.PlatformSecret = NewPlatformSecretClient(tx.config)
 	tx.PlatformSetting = NewPlatformSettingClient(tx.config)
 	tx.PlatformSkill = NewPlatformSkillClient(tx.config)

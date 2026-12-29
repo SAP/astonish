@@ -32,6 +32,9 @@ type CodeProcessPackRole struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// Instructions is the role's brief: what it does and how. Tool groups
+	// and model stay server-side (the Bot's Lead chooses them).
+	Instructions string `json:"instructions,omitempty"`
 }
 
 type CodeProcessPackKind struct {
@@ -137,10 +140,12 @@ type CodeProcessItemView struct {
 	Owner    string               `json:"owner"`
 	Status   string               `json:"status"`
 	Parent   string               `json:"parent,omitempty"`
-	Docs     []CodeProcessFile    `json:"docs"`
-	Loops    int                  `json:"loops"`
-	Answer   string               `json:"answer,omitempty"`
-	Verdict  string               `json:"verdict,omitempty"`
+	// Work is a Bot item's work label (Code Cloud items never have one).
+	Work    string            `json:"work,omitempty"`
+	Docs    []CodeProcessFile `json:"docs"`
+	Loops   int               `json:"loops"`
+	Answer  string            `json:"answer,omitempty"`
+	Verdict string            `json:"verdict,omitempty"`
 	// Interrupts counts Orchestrator interrupts of the item's handoffs.
 	Interrupts int `json:"interrupts,omitempty"`
 }
@@ -153,16 +158,22 @@ type CodeProcessProgressView struct {
 }
 
 type CodeProcessRoleView struct {
-	SessionID string        `json:"sessionId,omitempty"`
-	Status    string        `json:"status"`
-	Usage     process.Usage `json:"usage"`
-	Turns     int           `json:"turns"`
+	SessionID string `json:"sessionId,omitempty"`
+	// Sessions and Work are a Bot role's session per work and its current
+	// work (Code Cloud roles never have them).
+	Sessions map[string]string `json:"sessions,omitempty"`
+	Work     string            `json:"work,omitempty"`
+	Status   string            `json:"status"`
+	Usage    process.Usage     `json:"usage"`
+	Turns    int               `json:"turns"`
 }
 
 type CodeProcessHandoffView struct {
-	ID        string     `json:"id"`
-	Role      string     `json:"role"`
-	Items     []string   `json:"items"`
+	ID    string   `json:"id"`
+	Role  string   `json:"role"`
+	Items []string `json:"items"`
+	// Work is a Bot handoff's work (Code Cloud handoffs never have one).
+	Work      string     `json:"work,omitempty"`
 	Status    string     `json:"status"`
 	Attempt   int        `json:"attempt"`
 	At        time.Time  `json:"at"`
@@ -225,14 +236,68 @@ type CodeProcessRunView struct {
 	RecoveredAt     *time.Time `json:"recoveredAt,omitempty"`
 	Recoveries      int        `json:"recoveries,omitempty"`
 	InterruptReason string     `json:"interruptReason,omitempty"`
+	// Works are a Bot run's works with their derived status and progress
+	// (active first, newest activity first). Code Cloud runs have none.
+	Works []CodeProcessWorkView `json:"works,omitempty"`
+	// WorkCleanups are deleted works (Bots) whose files are not removed yet:
+	// retried in the background, or blocked until the user dismisses them.
+	WorkCleanups []CodeProcessWorkCleanupView `json:"workCleanups,omitempty"`
+	// ArtifactsDir is the folder agents save into (Bots: outputs/<work>/).
+	ArtifactsDir string `json:"artifactsDir,omitempty"`
+	// Dossier summarizes the last delivery; FromConversation marks a run
+	// that took over the session's conversation (the transcript itself is
+	// never sent to the client).
+	Dossier          *process.Dossier `json:"dossier,omitempty"`
+	FromConversation bool             `json:"fromConversation,omitempty"`
+}
+
+// CodeProcessWorkView is one work of a Bot run.
+type CodeProcessWorkView struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	Status    string    `json:"status"`
+	Open      int       `json:"open"`
+	Done      int       `json:"done"`
+	Total     int       `json:"total"`
+	Roles     []string  `json:"roles"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// CodeProcessWorkCleanupView is a deleted work whose files are not removed
+// yet (Bots).
+type CodeProcessWorkCleanupView struct {
+	Work      string     `json:"work"`
+	Attempts  int        `json:"attempts,omitempty"`
+	LastError string     `json:"lastError,omitempty"`
+	NextAt    *time.Time `json:"nextAt,omitempty"`
+	Blocked   bool       `json:"blocked,omitempty"`
+}
+
+// codeWorkViews lists a run's works for the view (nil for runs without works).
+func codeWorkViews(run *process.Run) []CodeProcessWorkView {
+	if !run.WorksRequired && len(run.Works) == 0 {
+		return nil
+	}
+	out := []CodeProcessWorkView{}
+	for _, w := range run.WorkSummaries() {
+		roles := make([]string, len(w.Roles))
+		for i, r := range w.Roles {
+			roles[i] = string(r)
+		}
+		out = append(out, CodeProcessWorkView{ID: w.ID, Title: w.Title, Status: string(w.Status), Open: w.Open, Done: w.Done,
+			Total: w.Total, Roles: roles, CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt})
+	}
+	return out
 }
 
 type CodeProcessHistoryItem struct {
-	ID         string     `json:"id"`
-	Request    string     `json:"request"`
-	Status     string     `json:"status"`
-	PRURL      string     `json:"prUrl,omitempty"`
-	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	ID         string           `json:"id"`
+	Request    string           `json:"request"`
+	Status     string           `json:"status"`
+	PRURL      string           `json:"prUrl,omitempty"`
+	FinishedAt *time.Time       `json:"finishedAt,omitempty"`
+	Dossier    *process.Dossier `json:"dossier,omitempty"`
 }
 
 type CodeProcessView struct {
@@ -292,12 +357,21 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 		Delivered: run.Delivered, Standalone: standalone, StartedAt: run.StartedAt, UpdatedAt: run.UpdatedAt, FinishedAt: run.FinishedAt,
 		RecoveredAt: run.RecoveredAt, Recoveries: run.Recoveries,
 		Gates: []CodeProcessGateView{}, PendingGates: len(run.PendingGates()), Risk: string(run.Risk),
+		Dossier: run.Dossier, FromConversation: run.FromConversation || run.Conversation != "",
 	}
 	for i := range run.Gates {
 		v.Gates = append(v.Gates, codeGateView(run, &run.Gates[i]))
 	}
 	if run.Status == process.RunInterrupted {
 		v.InterruptReason = run.Error
+	}
+	v.Works = codeWorkViews(run)
+	if v.Works != nil {
+		v.ArtifactsDir = run.Pack.ArtifactsDir()
+		for _, c := range run.WorkCleanups {
+			v.WorkCleanups = append(v.WorkCleanups, CodeProcessWorkCleanupView{Work: c.Work, Attempts: c.Attempts,
+				LastError: c.LastError, NextAt: c.NextAt, Blocked: c.Blocked})
+		}
 	}
 	v.Pack = CodeProcessPackView{ID: run.PackID, Name: run.Pack.Name, Version: run.PackVersion, Digest: run.PackDigest,
 		Roles: []CodeProcessPackRole{}, Kinds: []CodeProcessPackKind{}, Rules: process.RulesSummary(&run.Pack), Gates: []CodeProcessPackGate{}}
@@ -307,7 +381,7 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 			RiskAtLeast: string(g.RiskAtLeast), Approver: g.Approver, Blocks: kindStrings(run.Pack.GateBlocks(g))})
 	}
 	for _, r := range run.Pack.Roles {
-		v.Pack.Roles = append(v.Pack.Roles, CodeProcessPackRole{ID: string(r.ID), Name: r.Name, Description: r.Description})
+		v.Pack.Roles = append(v.Pack.Roles, CodeProcessPackRole{ID: string(r.ID), Name: r.Name, Description: r.Description, Instructions: strings.TrimSpace(r.Instructions)})
 	}
 	for _, k := range run.Pack.Kinds {
 		v.Pack.Kinds = append(v.Pack.Kinds, CodeProcessPackKind{ID: string(k.ID), Label: k.Label, Prefix: k.Prefix, Owner: string(k.Owner),
@@ -316,7 +390,7 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 	for _, it := range run.Items {
 		iv := CodeProcessItemView{ID: it.ID, Kind: string(it.Kind), Title: it.Title, Detail: it.Detail, Owner: string(it.Owner),
 			Status: string(it.Status), Parent: it.Parent, Docs: []CodeProcessFile{}, Loops: it.Loops, Answer: it.Answer, Verdict: string(it.Verdict),
-			Interrupts: it.Interrupts, External: it.External}
+			Interrupts: it.Interrupts, External: it.External, Work: it.Work}
 		for _, d := range it.Docs {
 			p := run.FeatureDir + "/" + d
 			f := CodeProcessFile{Path: p}
@@ -330,11 +404,11 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 	}
 	for id, rs := range run.Roles {
 		if rs != nil {
-			v.Roles[string(id)] = CodeProcessRoleView{SessionID: rs.SessionID, Status: string(rs.Status), Usage: rs.Usage, Turns: rs.Turns}
+			v.Roles[string(id)] = CodeProcessRoleView{SessionID: rs.SessionID, Sessions: rs.Sessions, Work: rs.Work, Status: string(rs.Status), Usage: rs.Usage, Turns: rs.Turns}
 		}
 	}
 	for _, h := range run.Handoffs {
-		hv := CodeProcessHandoffView{ID: h.ID, Role: string(h.Role), Items: h.Items, Status: string(h.Status), Attempt: h.Attempt,
+		hv := CodeProcessHandoffView{ID: h.ID, Role: string(h.Role), Items: h.Items, Work: h.Work, Status: string(h.Status), Attempt: h.Attempt,
 			At: h.At, StartedAt: h.StartedAt, EndedAt: h.EndedAt, Error: h.Error, Created: h.Created,
 			Interrupted: h.Interrupted, Recoveries: h.Recoveries, Redirects: h.Redirects, Redirect: h.Redirect}
 		if h.Status == process.HandoffRunning && h.StartedAt != nil {
@@ -371,6 +445,8 @@ func registerCodeProcessRoutes(router *mux.Router) {
 	if codeTestRoutesEnabled() {
 		// Test-only stand-in for the Orchestrator's process_interrupt tool.
 		router.HandleFunc("/api/code/sessions/{id}/process/_interrupt", CodeProcessTestInterruptHandler).Methods(http.MethodPost)
+		// Test-only: seed a chat message (escalation smoke stages).
+		router.HandleFunc("/api/code/sessions/{id}/_message", CodeTestSeedMessageHandler).Methods(http.MethodPost)
 	}
 }
 
@@ -535,18 +611,76 @@ func codeDecideGateRequest(ctx context.Context, ps store.CodeProjectStore, sessi
 	return run, http.StatusOK, ""
 }
 
+// codePackListInfo is a pack in the packs listing.
+type codePackListInfo struct {
+	process.PackInfo
+	Builtin bool `json:"builtin,omitempty"`
+}
+
 // CodeProcessPacksHandler handles GET /api/code/process/packs: the packs a
-// run can use (id, name, tracks) and the default id.
+// run can use (id, name, tracks) and the default id. With ?projectId= it
+// lists only the processes that project offers and its default.
 func CodeProcessPacksHandler(w http.ResponseWriter, r *http.Request) {
-	infos, err := codePackSource().List(r.Context())
+	infos, err := codePackSourceFor(r).List(r.Context())
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if infos == nil {
-		infos = []process.PackInfo{}
+	defaultID := process.DefaultPackID
+	var project *store.CodeProject
+	if pid := strings.TrimSpace(r.URL.Query().Get("projectId")); pid != "" {
+		ps := codeProjectStore(r)
+		if ps == nil {
+			respondError(w, http.StatusServiceUnavailable, codeProjectStoreMissing)
+			return
+		}
+		p, err := ps.GetProject(r.Context(), pid)
+		if errors.Is(err, store.ErrCodeProjectNotFound) || (err == nil && p == nil) {
+			respondError(w, http.StatusNotFound, "Project not found")
+			return
+		}
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		project = p
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"packs": infos, "defaultPackId": process.DefaultPackID})
+	builtin := map[string]bool{}
+	for _, id := range process.BuiltinIDs() {
+		builtin[id] = true
+	}
+	out := []codePackListInfo{}
+	for _, in := range infos {
+		if project != nil && !project.Process.Offers(in.ID) {
+			continue
+		}
+		out = append(out, codePackListInfo{PackInfo: in, Builtin: builtin[in.ID]})
+	}
+	if project != nil {
+		defaultID = codeProjectDefaultPackID(project, out)
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"packs": out, "defaultPackId": defaultID})
+}
+
+// codeProjectDefaultPackID is the project's default process among offered:
+// its configured default, else the built-in default when offered, else the
+// first offered process.
+func codeProjectDefaultPackID(p *store.CodeProject, offered []codePackListInfo) string {
+	has := func(id string) bool {
+		for _, o := range offered {
+			if o.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if id := strings.TrimSpace(p.Process.PackID); id != "" && has(id) {
+		return id
+	}
+	if has(process.DefaultPackID) || len(offered) == 0 {
+		return process.DefaultPackID
+	}
+	return offered[0].ID
 }
 
 // codeProcessCtx resolves the owned session, its store and sandbox state.
@@ -627,6 +761,9 @@ type codeProcessStartRequest struct {
 	// Gates "off" ignores the pack's approval gates (test-only, scripted
 	// runs).
 	Gates string `json:"gates,omitempty"`
+	// FromConversation takes over the session's chat conversation ("Take
+	// it from here"); request is then optional.
+	FromConversation bool `json:"fromConversation,omitempty"`
 }
 
 // codeCheckGatesOption validates the test-only gates option: "off" is
@@ -643,9 +780,12 @@ func codeCheckGatesOption(gates string, scripted bool) error {
 	return nil
 }
 
+// errCodePackNotOffered means the project does not offer the process.
+var errCodePackNotOffered = errors.New("not available in this project")
+
 // codeResolvePack picks the pack: the request's id, then the project's,
-// then the default.
-func codeResolvePack(ctx context.Context, reqID string, project *store.CodeProject) (*process.Pack, error) {
+// then the default. A project only runs the processes it offers.
+func codeResolvePack(r *http.Request, reqID string, project *store.CodeProject) (*process.Pack, error) {
 	id := strings.TrimSpace(reqID)
 	if id == "" && project != nil {
 		id = strings.TrimSpace(project.Process.PackID)
@@ -653,7 +793,15 @@ func codeResolvePack(ctx context.Context, reqID string, project *store.CodeProje
 	if id == "" {
 		id = process.DefaultPackID
 	}
-	return codePackSource().Pack(ctx, id)
+	if project != nil && !project.Process.Offers(id) {
+		return nil, fmt.Errorf("process %q is %w", id, errCodePackNotOffered)
+	}
+	p, err := codePackSourceFor(r).Pack(r.Context(), id)
+	if errors.Is(err, process.ErrUnknownPack) && project != nil && strings.TrimSpace(reqID) == "" {
+		// The project names a process that was deleted (or no longer loads).
+		return nil, fmt.Errorf("this project's default process %q no longer exists; choose another on the project page: %w", id, err)
+	}
+	return p, err
 }
 
 // CodeProcessStartHandler handles POST /api/code/sessions/{id}/process.
@@ -668,7 +816,7 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Request = strings.TrimSpace(req.Request)
-	if req.Request == "" || len(req.Request) > codeProcessRequestMax {
+	if (req.Request == "" && !req.FromConversation) || len(req.Request) > codeProcessRequestMax {
 		respondError(w, http.StatusBadRequest, fmt.Sprintf("request is required (at most %d bytes)", codeProcessRequestMax))
 		return
 	}
@@ -694,8 +842,24 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusForbidden, errCodeRoleSessionForbidden)
 		return
 	}
+	conversation := ""
+	if req.FromConversation {
+		conv, last, ok, err := codeConversationTranscript(r, id)
+		switch {
+		case err != nil:
+			respondError(w, http.StatusInternalServerError, "load conversation: "+err.Error())
+			return
+		case !ok:
+			respondError(w, http.StatusBadRequest, "this session has no conversation to take over")
+			return
+		}
+		conversation = conv
+		if req.Request == "" {
+			req.Request = codeClipRunes(last, 2000)
+		}
+	}
 	project := codeBoundProject(r, id)
-	pack, err := codeResolvePack(r.Context(), req.PackID, project)
+	pack, err := codeResolvePack(r, req.PackID, project)
 	if err != nil {
 		respondError(w, http.StatusBadRequest, err.Error())
 		return
@@ -712,9 +876,7 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 	if scripted {
 		script = req.Script
 		if len(script) == 0 {
-			if s, ok := process.BuiltinScript(pack.ID); ok {
-				script = s
-			}
+			script = codeDefaultScript(pack)
 		}
 		if _, err := codeParseScript(script); err != nil {
 			respondError(w, http.StatusBadRequest, "script: "+err.Error())
@@ -802,6 +964,7 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 	run := process.NewRun(pack, uuid.NewString(), req.Request, track, flags, feature, time.Now())
 	run.FeatureDir, run.Branch, run.Scripted, run.Script = featureDir, branch, scripted, script
 	run.GatesOff = req.Gates == "off"
+	run.Conversation, run.FromConversation = conversation, conversation != ""
 	run.OrchPending = true
 	// The owner lets a server continue the run after its pod died
 	// (code_process_recover.go).
@@ -1323,4 +1486,20 @@ func codeTakeStaleLease(ctx context.Context, ps store.CodeProjectStore, sessionI
 		return false
 	}
 	return ps.AcquireProcessLease(ctx, sessionID, codeProcessOwner, time.Now().Add(codeProcessLeaseTTL)) == nil
+}
+
+// codeDefaultScript is the built-in scripted-run script of pack, or of the
+// built-in pack a library pack was forked from (scripted runs are test-only).
+func codeDefaultScript(pack *process.Pack) json.RawMessage {
+	if s, ok := process.BuiltinScript(pack.ID); ok {
+		return s
+	}
+	if pack.Library != nil {
+		if src, _, ok := strings.Cut(pack.Library.ForkedFrom, "@"); ok {
+			if s, ok := process.BuiltinScript(src); ok {
+				return s
+			}
+		}
+	}
+	return nil
 }

@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Check, ChevronLeft, GitBranch, GitBranchPlus, History, Loader2, RefreshCw } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, ChevronLeft, GitBranch, GitBranchPlus, History, Loader2, RefreshCw, Upload } from 'lucide-react'
 
-import {
-  checkoutCodeGit, commitCodeGit, discardCodeGit, fetchCodeGitBranches, fetchCodeGitChanges, fetchCodeGitDiff,
-  initCodeGit, stageCodeGit, unstageCodeGit, type CodeGitBranch, type CodeGitChanges,
-} from '@/api/code'
+import type { CodeGitBranch } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -15,6 +12,7 @@ import { Textarea } from '@/components/ui/textarea'
 import GitChangeList, { type GitChangeGroup } from './GitChangeList'
 import GitDiffView from './GitDiffView'
 import GitHistory from './GitHistory'
+import { codeGitSource, type GitDataSource, type GitSyncChanges, type GitSyncResult } from './gitSource'
 
 export interface GitPaneProps {
   sessionId: string
@@ -23,6 +21,11 @@ export interface GitPaneProps {
   refreshSignal: number
   /** Called after this pane changes the repository (commit, stage, branch…). */
   onChanged?: () => void
+  /**
+   * Where git data comes from (defaults to the Code Cloud API). A source
+   * with push/pull adds Pull and Push to the toolbar.
+   */
+  source?: GitDataSource
 }
 
 type View = 'changes' | 'history'
@@ -30,11 +33,12 @@ type View = 'changes' | 'history'
 /**
  * Source control for the session checkout: changed files (staged and
  * unstaged), diffs, stage/unstage/discard, commit (with amend), branches and
- * history. It runs plain git in the container, so it always matches the
- * terminal and the agent; Push/Pull live in the session header.
+ * history. It runs plain git in the session checkout, so it always matches
+ * the terminal and the agent. In Code Cloud Push/Pull live in the session
+ * header; a source with push/pull (the desktop app) adds them here.
  */
-export default function GitPane({ sessionId, visible, refreshSignal, onChanged }: GitPaneProps) {
-  const [state, setState] = useState<CodeGitChanges | null>(null)
+export default function GitPane({ sessionId, visible, refreshSignal, onChanged, source = codeGitSource }: GitPaneProps) {
+  const [state, setState] = useState<GitSyncChanges | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -45,15 +49,17 @@ export default function GitPane({ sessionId, visible, refreshSignal, onChanged }
   const [diff, setDiff] = useState<string | null>(null)
   const [branches, setBranches] = useState<CodeGitBranch[]>([])
   const [newBranch, setNewBranch] = useState<string | null>(null)
+  const [syncing, setSyncing] = useState<'push' | 'pull' | null>(null)
+  const [syncMessage, setSyncMessage] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
-      setState(await fetchCodeGitChanges(sessionId))
+      setState(await source.changes(sessionId))
       setLoadError(null)
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err))
     }
-  }, [sessionId])
+  }, [sessionId, source])
 
   useEffect(() => { if (visible) void load() }, [visible, load, refreshSignal])
   useEffect(() => {
@@ -79,15 +85,16 @@ export default function GitPane({ sessionId, visible, refreshSignal, onChanged }
       return
     }
     let cancelled = false
-    fetchCodeGitDiff(sessionId, selected.path, selected.group === 'staged')
+    source.diff(sessionId, selected.path, selected.group === 'staged')
       .then(d => { if (!cancelled) setDiff(d) })
       .catch(err => { if (!cancelled) setDiff(err instanceof Error ? err.message : String(err)) })
     return () => { cancelled = true }
-  }, [selected, staged, unstaged, sessionId])
+  }, [selected, staged, unstaged, sessionId, source])
 
-  const act = async (fn: () => Promise<CodeGitChanges>, after?: () => void) => {
+  const act = async (fn: () => Promise<GitSyncChanges>, after?: () => void) => {
     setBusy(true)
     setError(null)
+    setSyncMessage(null)
     try {
       setState(await fn())
       after?.()
@@ -99,13 +106,31 @@ export default function GitPane({ sessionId, visible, refreshSignal, onChanged }
     }
   }
 
+  const sync = async (kind: 'push' | 'pull', fn: (id: string) => Promise<GitSyncResult>) => {
+    setBusy(true)
+    setSyncing(kind)
+    setError(null)
+    setSyncMessage(null)
+    try {
+      const res = await fn(sessionId)
+      setState(res.changes)
+      setSyncMessage(res.message)
+      onChanged?.()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+      setSyncing(null)
+    }
+  }
+
   const commit = () => act(
-    () => commitCodeGit(sessionId, message, { amend }),
+    () => source.commit(sessionId, message, { amend }),
     () => { setMessage(''); setAmend(false) },
   )
 
   const loadBranches = async () => {
-    try { setBranches(await fetchCodeGitBranches(sessionId)) } catch { setBranches([]) }
+    try { setBranches(await source.branches(sessionId)) } catch { setBranches([]) }
   }
 
   if (loadError && !state) {
@@ -123,7 +148,7 @@ export default function GitPane({ sessionId, visible, refreshSignal, onChanged }
         <GitBranch className="size-5 text-muted-foreground" aria-hidden />
         <p className="text-sm font-medium text-foreground">No git repository yet</p>
         <p className="text-xs text-muted-foreground">Initialize one to track changes. Publishing to GitHub also does this.</p>
-        <Button size="sm" onClick={() => { void act(() => initCodeGit(sessionId)) }} disabled={busy}>Initialize repository</Button>
+        <Button size="sm" onClick={() => { void act(() => source.init(sessionId)) }} disabled={busy}>Initialize repository</Button>
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       </div>
     )
@@ -140,8 +165,8 @@ export default function GitPane({ sessionId, visible, refreshSignal, onChanged }
           <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">{selected.path}</span>
           <span className="text-[10px] text-muted-foreground">{selected.group === 'staged' ? 'Staged' : 'Working tree'}</span>
           {selected.group === 'unstaged'
-            ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void act(() => stageCodeGit(sessionId, [selected.path])) }}>Stage</Button>
-            : <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void act(() => unstageCodeGit(sessionId, [selected.path])) }}>Unstage</Button>}
+            ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void act(() => source.stage(sessionId, [selected.path])) }}>Stage</Button>
+            : <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void act(() => source.unstage(sessionId, [selected.path])) }}>Unstage</Button>}
         </div>
         <div className="min-h-0 flex-1 overflow-auto">
           {diff === null ? <div className="flex justify-center py-10"><Loader2 className="size-4 animate-spin text-primary" aria-hidden /></div> : <GitDiffView diff={diff} />}
@@ -164,7 +189,7 @@ export default function GitPane({ sessionId, visible, refreshSignal, onChanged }
           <DropdownMenuContent align="start" className="max-h-72 w-56 overflow-auto">
             <DropdownMenuLabel>Switch branch</DropdownMenuLabel>
             {branches.map(b => (
-              <DropdownMenuItem key={b.name} disabled={b.current || busy} onSelect={() => { void act(() => checkoutCodeGit(sessionId, b.name)) }}>
+              <DropdownMenuItem key={b.name} disabled={b.current || busy} onSelect={() => { void act(() => source.checkout(sessionId, b.name)) }}>
                 {b.current ? <Check className="size-3.5" aria-hidden /> : <span className="size-3.5" />}
                 <span className="truncate font-mono text-xs">{b.name}</span>
               </DropdownMenuItem>
@@ -176,6 +201,26 @@ export default function GitPane({ sessionId, visible, refreshSignal, onChanged }
           </DropdownMenuContent>
         </DropdownMenu>
         <span className="flex-1" />
+        {(state.ahead !== undefined || state.behind !== undefined) && state.upstream && (
+          <span className="font-mono text-[10px] tabular-nums text-muted-foreground" title={`Compared with ${state.upstream}`} data-testid="git-ahead-behind">
+            ↑{state.ahead ?? 0} ↓{state.behind ?? 0}
+          </span>
+        )}
+        {source.pull && (
+          <Button size="sm" variant="ghost" disabled={busy || !state.upstream} title={state.upstream ? `Pull from ${state.upstream}` : 'This branch has no upstream yet'}
+            onClick={() => { if (source.pull) void sync('pull', source.pull) }}>
+            {syncing === 'pull' ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <ArrowDown className="size-3.5" aria-hidden />} Pull
+          </Button>
+        )}
+        {source.push && (
+          <Button size="sm" variant="ghost" disabled={busy} title={state.upstream ? `Push to ${state.upstream}` : 'Publish this branch to origin'}
+            onClick={() => { if (source.push) void sync('push', source.push) }}>
+            {syncing === 'push'
+              ? <Loader2 className="size-3.5 animate-spin" aria-hidden />
+              : state.upstream ? <ArrowUp className="size-3.5" aria-hidden /> : <Upload className="size-3.5" aria-hidden />}
+            {state.upstream ? 'Push' : 'Publish branch'}
+          </Button>
+        )}
         <Button size="sm" variant={view === 'history' ? 'secondary' : 'ghost'} aria-pressed={view === 'history'} onClick={() => setView(v => (v === 'history' ? 'changes' : 'history'))} title="History">
           <History className="size-3.5" aria-hidden /> History
         </Button>
@@ -187,15 +232,22 @@ export default function GitPane({ sessionId, visible, refreshSignal, onChanged }
 
       {newBranch !== null && (
         <form className="flex items-center gap-1 border-b border-border px-2 py-1.5"
-          onSubmit={e => { e.preventDefault(); void act(() => checkoutCodeGit(sessionId, newBranch.trim(), true), () => setNewBranch(null)) }}>
+          onSubmit={e => { e.preventDefault(); void act(() => source.checkout(sessionId, newBranch.trim(), true), () => setNewBranch(null)) }}>
           <Input autoFocus value={newBranch} onChange={e => setNewBranch(e.target.value)} placeholder="new-branch-name" aria-label="New branch name" className="h-7 font-mono text-xs" />
           <Button size="sm" type="submit" disabled={busy || !newBranch.trim()}>Create</Button>
           <Button size="sm" type="button" variant="ghost" onClick={() => setNewBranch(null)}>Cancel</Button>
         </form>
       )}
 
+      {syncMessage && (
+        <p role="status" className="border-b border-border px-3 py-1 text-[11px] text-muted-foreground">{syncMessage}</p>
+      )}
+      {view === 'history' && error && (
+        <p role="alert" className="border-b border-border px-3 py-1 text-xs text-destructive">{error}</p>
+      )}
+
       {view === 'history' ? (
-        <div className="min-h-0 flex-1 overflow-auto"><GitHistory sessionId={sessionId} refreshSignal={refreshSignal} /></div>
+        <div className="min-h-0 flex-1 overflow-auto"><GitHistory sessionId={sessionId} refreshSignal={refreshSignal} source={source} /></div>
       ) : (
         <>
           <form className="space-y-1.5 border-b border-border p-2" onSubmit={e => { e.preventDefault(); if (canCommit) void commit() }}>
@@ -220,11 +272,11 @@ export default function GitPane({ sessionId, visible, refreshSignal, onChanged }
               <>
                 <GitChangeList title="Staged changes" group="staged" changes={staged} selected={selected} busy={busy}
                   onSelect={(path, group) => { setDiff(null); setSelected({ path, group }) }}
-                  onUnstage={paths => { void act(() => unstageCodeGit(sessionId, paths.length === staged.length ? 'all' : paths)) }} />
+                  onUnstage={paths => { void act(() => source.unstage(sessionId, paths.length === staged.length ? 'all' : paths)) }} />
                 <GitChangeList title="Changes" group="unstaged" changes={unstaged} selected={selected} busy={busy}
                   onSelect={(path, group) => { setDiff(null); setSelected({ path, group }) }}
-                  onStage={paths => { void act(() => stageCodeGit(sessionId, paths.length === unstaged.length ? 'all' : paths)) }}
-                  onDiscard={paths => { void act(() => discardCodeGit(sessionId, paths)) }} />
+                  onStage={paths => { void act(() => source.stage(sessionId, paths.length === unstaged.length ? 'all' : paths)) }}
+                  onDiscard={paths => { void act(() => source.discard(sessionId, paths)) }} />
                 {state.truncated && <p className="px-3 py-2 text-[10px] text-muted-foreground">Showing the first {state.changes.length} changes.</p>}
               </>
             )}

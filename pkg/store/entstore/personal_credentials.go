@@ -170,7 +170,66 @@ func (cs *personalCredentialStore) Count(ctx context.Context) int {
 
 func (cs *personalCredentialStore) Resolve(ctx context.Context, name string) (string, string, error) {
 	cred := cs.Get(ctx, name)
-	return store.ResolveCredentialHeader(name, cred, oauthFetcher(cs.cacheScope, name))
+	if cred != nil && cred.ClientSecretRef != "" {
+		cred = cs.withClientSecretRef(ctx, name, cred)
+	}
+	var snapshotRefresh, snapshotSecretRef string
+	if cred != nil {
+		snapshotRefresh, snapshotSecretRef = cred.RefreshToken, cred.ClientSecretRef
+	}
+	return store.ResolveCredentialHeader(name, cred, oauthFetcherWithRefreshHook(cs.cacheScope, name, func(updated *store.Credential) {
+		// Persist the refreshed access token, expiry and rotated refresh
+		// token so the next resolve (and the sandbox vault sync) uses them.
+		// Never log token values.
+		cs.persistRefreshed(ctx, name, updated, snapshotRefresh, snapshotSecretRef)
+	}))
+}
+
+// withClientSecretRef returns cred prepared for a refresh with the client of
+// its daemon-only record. The user-visible credential can be rewritten by its
+// owner (credentials API, agent tools), so it decides nothing about where
+// the shared secret goes: the record must be the one bound to this name, and
+// the client ID and token URL come from the record, not from cred. Any
+// mismatch drops the secret and refreshes as a public client.
+func (cs *personalCredentialStore) withClientSecretRef(ctx context.Context, name string, cred *store.Credential) *store.Credential {
+	out := *cred
+	out.ClientSecret = ""
+	want := store.PluginOAuthClientRecordName(name)
+	if cred.ClientSecretRef != want {
+		slog.Warn("personal credential: ignoring client secret reference not bound to this credential", "name", name)
+		out.ClientSecretRef = ""
+		return &out
+	}
+	ref := cs.Get(ctx, want)
+	if ref == nil || ref.ClientSecret == "" || ref.TokenURL == "" || ref.ClientID == "" {
+		return &out
+	}
+	out.ClientID = ref.ClientID
+	out.ClientSecret = ref.ClientSecret
+	out.TokenURL = ref.TokenURL
+	return &out
+}
+
+// persistRefreshed writes a refreshed authorization-code credential back,
+// but only if it still exists unchanged since the refresh started: a
+// credential removed meanwhile (disconnect) is not revived, and a newer
+// rotation by another writer is not overwritten.
+func (cs *personalCredentialStore) persistRefreshed(ctx context.Context, name string, updated *store.Credential, snapshotRefresh, snapshotSecretRef string) {
+	current := cs.Get(ctx, name)
+	if current == nil {
+		return
+	}
+	if current.RefreshToken != snapshotRefresh {
+		return
+	}
+	out := *updated
+	if snapshotSecretRef != "" {
+		out.ClientSecret = "" // stays in the referenced daemon-only record
+		out.ClientSecretRef = snapshotSecretRef
+	}
+	if err := cs.Set(ctx, name, &out); err != nil {
+		slog.Warn("personal credential: persist refreshed oauth token failed", "name", name, "error", err)
+	}
 }
 
 func (cs *personalCredentialStore) InvalidateToken(_ context.Context, name string) {

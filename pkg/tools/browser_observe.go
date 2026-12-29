@@ -88,6 +88,7 @@ type BrowserScreenshotResult struct {
 	ImageBase64 string                           `json:"image_base64,omitempty"`
 	Artifact    *common.GeneratedArtifactReceipt `json:"artifact,omitempty"`
 	Format      string                           `json:"format"`
+	ModelImages []ModelImage                     `json:"model_images,omitempty"`
 }
 
 func BrowserTakeScreenshot(mgr *browser.Manager, refs *browser.RefMap) func(tool.Context, BrowserScreenshotArgs) (BrowserScreenshotResult, error) {
@@ -113,6 +114,7 @@ func BrowserTakeScreenshot(mgr *browser.Manager, refs *browser.RefMap) func(tool
 		return BrowserScreenshotResult{
 			ImageBase64: base64.StdEncoding.EncodeToString(data),
 			Format:      format,
+			ModelImages: screenshotModelImages(data),
 		}, nil
 	}
 }
@@ -254,5 +256,15 @@ func saveBrowserScreenshot(ctx tool.Context, sink common.GeneratedArtifactSink, 
 		return BrowserScreenshotResult{}, fmt.Errorf("save screenshot: %w", err)
 	}
 	common.ObserveGeneratedImage(ctx, data, format)
-	return BrowserScreenshotResult{Format: format, Artifact: receipt}, nil
+	return BrowserScreenshotResult{Format: format, Artifact: receipt, ModelImages: screenshotModelImages(data)}, nil
+}
+
+// screenshotModelImages returns the screenshot resized for the model, or nil
+// when it cannot be encoded. It never fails the screenshot.
+func screenshotModelImages(data []byte) []ModelImage {
+	img, _, _, err := ModelImageFromBytes(data, ModelImageDefaultSide)
+	if err != nil {
+		return nil
+	}
+	return []ModelImage{img}
 }

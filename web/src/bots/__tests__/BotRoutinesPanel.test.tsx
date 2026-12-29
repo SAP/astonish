@@ -8,12 +8,14 @@ const listBotRoutines = vi.fn()
 const testBotRoutine = vi.fn()
 const pauseBotRoutine = vi.fn()
 const setBotRoutineNotify = vi.fn()
+const deleteBotRoutine = vi.fn()
 vi.mock('@/api/bots', async (orig) => ({
   ...(await orig<typeof import('@/api/bots')>()),
   listBotRoutines: (...a: unknown[]) => listBotRoutines(...a),
   testBotRoutine: (...a: unknown[]) => testBotRoutine(...a),
   pauseBotRoutine: (...a: unknown[]) => pauseBotRoutine(...a),
   setBotRoutineNotify: (...a: unknown[]) => setBotRoutineNotify(...a),
+  deleteBotRoutine: (...a: unknown[]) => deleteBotRoutine(...a),
 }))
 const listLinkedChannels = vi.fn()
 vi.mock('@/api/channelLink', () => ({ listLinkedChannels: () => listLinkedChannels() }))
@@ -35,6 +37,7 @@ describe('BotRoutinesPanel', () => {
     testBotRoutine.mockReset().mockResolvedValue(routine)
     pauseBotRoutine.mockReset().mockResolvedValue({ ...routine, paused: true })
     setBotRoutineNotify.mockReset().mockResolvedValue({ ...routine, notify: true })
+    deleteBotRoutine.mockReset().mockResolvedValue(undefined)
     listLinkedChannels.mockReset().mockResolvedValue([
       { id: 'c1', channel_type: 'telegram', enabled: true, verified: true },
       { id: 'c2', channel_type: 'email', enabled: true, verified: true },
@@ -75,5 +78,29 @@ describe('BotRoutinesPanel', () => {
     // Narrowing to one channel sends only that type.
     await userEvent.click(await screen.findByRole('checkbox', { name: 'Email' }))
     expect(setBotRoutineNotify).toHaveBeenLastCalledWith('b1', 'r1', true, ['telegram'])
+  })
+
+  it('Delete asks first; Cancel keeps the routine, confirming removes it', async () => {
+    listBotRoutines.mockResolvedValue([routine])
+    render(<BotRoutinesPanel botId="b1" botName="Scout" visible />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete routine Morning digest' }))
+    expect(screen.getByTestId('bot-routine-confirm-r1')).toHaveTextContent('stops running for good')
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByTestId('bot-routine-confirm-r1')).not.toBeInTheDocument()
+    expect(deleteBotRoutine).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Delete routine Morning digest' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete routine' }))
+    expect(deleteBotRoutine).toHaveBeenCalledWith('b1', 'r1')
+    expect(await screen.findByTestId('bot-routines-empty')).toBeInTheDocument()
+  })
+
+  it('shows a delete failure and keeps the routine', async () => {
+    listBotRoutines.mockResolvedValue([routine])
+    deleteBotRoutine.mockRejectedValue(new Error('routine not found'))
+    render(<BotRoutinesPanel botId="b1" botName="Scout" visible />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete routine Morning digest' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete routine' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('routine not found')
+    expect(screen.getByTestId('bot-routine-r1')).toBeInTheDocument()
   })
 })

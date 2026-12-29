@@ -77,8 +77,9 @@ var (
 	codeRunTurn func(codeTurnContext, codeTurnSpec) codeTurnResult
 	// codeClassifyRequest classifies a request against a pack (tests swap it).
 	codeClassifyRequest = classifyCodeRequest
-	// codePackSource resolves pack ids (tests swap it).
-	codePackSource = defaultCodePackSource
+	// codePackSourceOverride replaces every pack source in tests (nil in
+	// production: packs resolve per request through codePackSourceFor).
+	codePackSourceOverride process.PackSource
 )
 
 func init() {
@@ -160,14 +161,58 @@ func codeProcessScripted(requested bool) (bool, error) {
 // defaultCodePackSource is the built-in packs, preceded (test routes only)
 // by the packs in ASTONISH_CODE_PROCESS_EXTRA_PACKS.
 func defaultCodePackSource() process.PackSource {
+	return codeChainPackSource(nil)
+}
+
+// codeChainPackSource is the test-only extra packs, then library (when not
+// nil), then the built-in packs, limited to pull-request delivery.
+func codeChainPackSource(library process.PackSource) process.PackSource {
 	var src process.ChainSource
 	if codeTestRoutesEnabled() {
 		if dir := strings.TrimSpace(os.Getenv("ASTONISH_CODE_PROCESS_EXTRA_PACKS")); dir != "" {
 			src = append(src, codeDirPackSource{dir: dir})
 		}
 	}
+	if library != nil {
+		src = append(src, library)
+	}
 	// Code Cloud delivers by pull request only.
 	return process.DeliverySource{Inner: append(src, process.BuiltinSource{}), Allow: []process.Delivery{process.DeliveryPR}}
+}
+
+// codeLibraryScope is the agent-pack scope key of the team's Process
+// Studio library.
+const codeLibraryScope = "code:library"
+
+// codeLibraryStore returns the team's pack store for the Process Studio
+// library, or nil outside a team workspace (tests swap it).
+var codeLibraryStore = func(r *http.Request) process.PackStore {
+	svc := store.FromRequest(r)
+	if svc == nil || svc.AgentPacks == nil {
+		return nil
+	}
+	return svc.AgentPacks
+}
+
+// codeLibrarySource serves the team library packs. Library ids never equal
+// a built-in id (create refuses them), so a library pack never shadows a
+// built-in one.
+func codeLibrarySource(r *http.Request) process.PackSource {
+	st := codeLibraryStore(r)
+	if st == nil {
+		return nil
+	}
+	return process.StoreSource{Store: st, ScopeKey: codeLibraryScope}
+}
+
+// codePackSourceFor resolves pack ids for a request: the test-only extra
+// packs, the team library, then the built-ins (codePackSourceOverride
+// replaces all of it in tests).
+func codePackSourceFor(r *http.Request) process.PackSource {
+	if codePackSourceOverride != nil {
+		return codePackSourceOverride
+	}
+	return codeChainPackSource(codeLibrarySource(r))
 }
 
 var codePackIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
@@ -300,8 +345,9 @@ type codeProcessEnv struct {
 	turn       func(spec codeTurnSpec) codeTurnResult
 	deliver    func(ctx context.Context, run *process.Run) (prURL string, err error)
 	// roleSession returns the role's hidden session, creating it when
-	// existing is empty or gone.
-	roleSession func(role *process.RoleSpec, existing string) (string, error)
+	// existing is empty or gone. work is the handoff's work with
+	// sessionPerWork, else "" (Code ignores it).
+	roleSession func(role *process.RoleSpec, work, existing string) (string, error)
 	// persist appends a user or model text message to a session.
 	persist func(ctx context.Context, sessionID, role, text string)
 	// stopRole stops the running turn of a role session (an Orchestrator
@@ -316,16 +362,22 @@ type codeProcessEnv struct {
 	log     string
 	// propose records a role proposal (scripted propose_role; Bots only).
 	propose func(ctx context.Context, spec process.RoleSpec) error
+	// libraryAdd copies a workspace file into the Bot's reference library
+	// (scripted library_add; Bots only).
+	libraryAdd func(ctx context.Context, src, name, note string) error
 	// orchWhileWorking lets the Orchestrator answer queued input while
 	// roles work (Bots).
 	orchWhileWorking bool
+	// sessionPerWork gives roles a fresh session per work (Bots); Code
+	// keeps one session per role for the run.
+	sessionPerWork bool
 	// activity is called when a turn starts (Bots: keeps the idle sweep
 	// from pausing a working Bot's container).
 	activity func()
 	// handoff and codeRequest run the scripted bot_handoff / code_request
 	// steps (Bots only).
 	handoff     func(ctx context.Context, bot, request string) error
-	codeRequest func(ctx context.Context, project, request string) error
+	codeRequest func(ctx context.Context, s codeScriptStep) error
 }
 
 func (e *codeProcessEnv) touch() {
@@ -379,13 +431,16 @@ func codeExecScript(ctx context.Context, backend sandbox.Backend, sessionID, scr
 	return string(res.Stdout) + string(res.Stderr), res.ExitCode, nil
 }
 
-// codeRunSessionIDs lists the main session and every role session of run.
+// codeRunSessionIDs lists the main session and every role session of run:
+// the role's legacy session and its per-work sessions (a Bot specialist runs
+// named work in RoleState.Sessions), so pause and delete stop and wait for
+// every runner.
 func codeRunSessionIDs(mainID string, run *process.Run) []string {
 	ids := []string{mainID}
 	if run != nil {
 		for _, rs := range run.Roles {
-			if rs != nil && rs.SessionID != "" {
-				ids = append(ids, rs.SessionID)
+			if rs != nil {
+				ids = append(ids, rs.AllSessions()...)
 			}
 		}
 	}
@@ -434,7 +489,7 @@ func codeProcessEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, e
 		return codeParseDocRead(out)
 	}
 	env.turn = func(spec codeTurnSpec) codeTurnResult { return codeRunTurn(tc, spec) }
-	env.roleSession = func(role *process.RoleSpec, existing string) (string, error) {
+	env.roleSession = func(role *process.RoleSpec, _, existing string) (string, error) {
 		return codeEnsureRoleSession(r, sessionID, role, existing)
 	}
 	env.persist = func(ctx context.Context, sid, role, text string) {
@@ -551,24 +606,44 @@ func codeDeliverPR(ctx context.Context, r *http.Request, backend sandbox.Backend
 	return pr.URL, nil
 }
 
+// codeRunPRBodyMax keeps a delivery's PR body under GitHub's 65,536-character
+// limit (bytes, which is stricter than characters), with room to spare.
+const codeRunPRBodyMax = 60000
+
 func codeRunPRBody(run *process.Run) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n\nDelivered by a %s process run.\n", strings.TrimSpace(run.Request), run.Pack.Name)
+	fmt.Fprintf(&b, "%s\n\nDelivered by a %s process run.\n", process.ClipRunes(run.Request, 4000), run.Pack.Name)
 	if s := strings.TrimSpace(run.DeliverSummary); s != "" {
-		fmt.Fprintf(&b, "\n%s\n", s)
+		fmt.Fprintf(&b, "\n%s\n", process.ClipRunes(s, 4000))
 	}
 	if docs := codeRunDocs(run); len(docs) > 0 {
 		fmt.Fprintf(&b, "\nDocuments in `%s/`:\n", run.FeatureDir)
-		for _, d := range docs {
+		for i, d := range docs {
+			if i == 50 {
+				fmt.Fprintf(&b, "- … and %d more\n", len(docs)-i)
+				break
+			}
 			fmt.Fprintf(&b, "- `%s/%s`\n", run.FeatureDir, d)
 		}
 	}
 	b.WriteString("\nWork items:\n")
+	n := 0
 	for _, it := range run.Items {
-		if it.Status == process.ItemDone {
-			fmt.Fprintf(&b, "- %s %s: %s\n", it.ID, run.Pack.KindLabel(it.Kind), it.Title)
+		if it.Status != process.ItemDone {
+			continue
 		}
+		if n++; n > 50 {
+			b.WriteString("- … more in the delivery dossier below\n")
+			break
+		}
+		fmt.Fprintf(&b, "- %s %s: %s\n", it.ID, run.Pack.KindLabel(it.Kind), process.ClipRunes(it.Title, 200))
 	}
+	// The dossier of this delivery (MarkDelivered stores the same projection
+	// once the PR exists; this one counts the delivery about to happen),
+	// shortened to the space left.
+	d := process.BuildDossier(run, time.Now())
+	d.Delivery = run.Deliveries + 1
+	b.WriteString(process.DossierMarkdownLimit(d, codeRunPRBodyMax-b.Len()))
 	return b.String()
 }
 
@@ -814,6 +889,9 @@ func codeBoardText(run *process.Run) string {
 		if it.Parent != "" {
 			fmt.Fprintf(&b, " · parent %s", it.Parent)
 		}
+		if it.Work != "" {
+			fmt.Fprintf(&b, " · work %s", it.Work)
+		}
 		if it.Loops > 0 {
 			fmt.Fprintf(&b, " · sent back %d×", it.Loops)
 		}
@@ -847,6 +925,12 @@ func codeOrchestratorMessage(run *process.Run) string {
 	var b strings.Builder
 	if run.OrchPending {
 		fmt.Fprintf(&b, "**New request** · %s\n\n%s\n", run.Track, strings.TrimSpace(run.Request))
+		if conv := strings.TrimSpace(run.Conversation); conv != "" {
+			b.WriteString("\n**Conversation so far** — the user worked on this with an assistant in this session and handed it to you (\"Take it from here\"). " +
+				"The workspace already holds that work: build on it, do not start over. " +
+				"The agents do not see this conversation; put what they need into the items and handoffs.\n\n")
+			b.WriteString(conv + "\n")
+		}
 	} else {
 		b.WriteString("**Reports**\n")
 	}

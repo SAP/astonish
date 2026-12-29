@@ -36,9 +36,20 @@ Querying MCP servers for their tool definitions involves starting the server pro
 - Refreshes in the background so the agent always has a warm cache.
 - Allows the agent to know what MCP tools are available without waiting for server startup.
 
-### Why a MCP Store
+### Why Agent Plugins Instead of a Built-in Catalog
 
-The MCP Store provides a curated catalog of MCP servers with pre-built configurations. Users can browse available servers, install them with one click, and the correct command, args, and environment variables are configured automatically. The store data is embedded in the binary as JSON.
+The former tool catalog (an embedded JSON list plus tap `mcps:` entries that wrote raw server configs into the MCP tables) has been removed. Curated, packaged MCP servers now come from **Agent Plugins** marketplaces. See [plugins.md](./plugins.md).
+
+- Admins make plugins available at platform or org scope, and each user enables the ones they want.
+- Plugin MCP servers are never written to the MCP server tables. They are merged into the requesting user's runtime config as `plg_<plugin>_<server>`.
+- Remote plugin servers use `streamableHTTP` or `sse`.
+- Stdio plugin servers run only inside the sandbox, with the plugin package unpacked at `/opt/astonish/plugins/<digest>` and `PLUGIN_ROOT`/`PLUGIN_DATA` set.
+
+**Plugin OAuth servers.** A remote plugin server that declares OAuth (and no other headers) is mounted only for users who have signed in to it from Settings ▸ Personal ▸ Plugins. The sign-in (discovery, admin or dynamically registered client, PKCE) stores the tokens as an `oauth_authorization_code` credential in the user's personal store, and the server is mounted with `Env["Authorization"] = "Bearer {{CREDENTIAL:<cred>:token}}"`. As with other remote servers, the placeholder is expanded only inside the sandbox node. Before each call `refreshPlaceholderCredentials` (`pkg/agent/lazy_mcp_toolset.go`) refreshes an expired access token on the daemon and persists the rotated tokens before the credential vault is synced to the sandbox. Users who have not connected the server do not get it. See [plugins.md § Sign-in](./plugins.md#sign-in).
+
+**Remote discovery.** `discoverMCPToolsForPlatform` accepts every remote spelling (`sse`, `streamable-http`, `streamableHTTP`). With a sandbox, servers in the canonical `streamableHTTP` form (plugin servers) and remote servers whose headers carry `{{CREDENTIAL:…}}` placeholders are discovered through the sandbox node (`discoverRemoteMCPTools`), never by expanding credentials on the daemon. Other remote servers keep the direct daemon connection; credentialed ones are skipped when no sandbox exists. The host MCP manager also understands `streamableHTTP`.
+
+Servers that were installed from the former catalog are ordinary MCP server rows and keep working.
 
 ## Architecture
 
@@ -285,7 +296,7 @@ Studio provides an MCP Inspector that allows:
 
 For stdio servers, the inspector uses the same sandbox rule as chat and app data: the server process never runs on the Astonish host. Tool listing uses a disposable `mcp-discover-*` sandbox; tool invocation uses the per-user app sandbox. Before a stdio package manager such as `npx` or `uvx` starts, persisted Astonish Network Policy allow rules are pre-seeded into the OpenShell sandbox policy.
 
-The same pre-seeding requirement applies to background MCP discovery after install, refresh, standard-server install, and MCP Store install. Those jobs intentionally detach from the HTTP request context so they can continue after the response, but they must carry a detached runtime context containing the Network Policy stores and OpenShell gateway config. Without that detached runtime context, a Settings allow rule can exist in the database but never reach the disposable `mcp-discover-*` sandbox.
+The same pre-seeding requirement applies to background MCP discovery after install, refresh, and standard-server install. Those jobs intentionally detach from the HTTP request context so they can continue after the response, but they must carry a detached runtime context containing the Network Policy stores and OpenShell gateway config. Without that detached runtime context, a Settings allow rule can exist in the database but never reach the disposable `mcp-discover-*` sandbox.
 
 If sandboxed MCP startup fails with network-looking diagnostics, the inspector response includes `network_authorization`. The payload contains parsed denied endpoints from the MCP process output and package-manager preflight hints such as `registry.npmjs.org:443` for npm-based servers. The Studio UI shows these endpoints and lets an admin explicitly approve a durable network policy rule for the selected MCP scope. The retry then creates or reuses a fresh sandbox with the persisted allow rule pre-seeded. Astonish does not silently whitelist hosts.
 
@@ -299,7 +310,8 @@ If sandboxed MCP startup fails with network-looking diagnostics, the inspector r
 | `pkg/cache/tools_cache.go` | Persistent tool definition cache |
 | `pkg/config/mcp_config.go` | MCP server configuration |
 | `pkg/config/standard_servers.go` | Standard MCP server definitions |
-| `pkg/mcpstore/` | MCP server catalog with embedded data |
+| `pkg/plugins/service/runtime.go` | Plugin MCP contributions (`plg_*` servers, sandbox bundle); see [plugins.md](./plugins.md) |
+| `pkg/sandbox/plugin_bundle.go` | Unpacks plugin packages in the sandbox before a stdio plugin server starts |
 | `pkg/api/mcp_handlers.go` | MCP management API endpoints |
 | `pkg/api/mcp_inspector.go` | Studio MCP Inspector tool-list and run handlers |
 | `pkg/api/mcp_network_grants.go` | Durable MCP network allow-rule approval endpoint |

@@ -689,8 +689,8 @@ export default function ConnectedChannelsSettings({ isAdmin = false }: { isAdmin
               <button
                 onClick={handleEmailVerifyCode}
                 disabled={emailLinkLoading || !validEmailLinkCode(emailCodeInput)}
-                className="flex items-center gap-2 px-4 py-2 rounded-lg text-white text-sm font-medium transition-all disabled:opacity-50"
-                style={{ background: 'var(--brand)', border: 'none' }}
+                className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all disabled:opacity-50"
+                style={{ background: 'var(--brand)', color: 'var(--brand-foreground)', border: 'none' }}
               >
                 {emailLinkLoading ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
                 Verify
@@ -746,8 +746,8 @@ export default function ConnectedChannelsSettings({ isAdmin = false }: { isAdmin
             <button
               onClick={handleEmailSendCode}
               disabled={emailLinkLoading || !emailInput.includes('@')}
-              className="flex items-center gap-2 px-4 py-2 rounded-lg text-white text-sm font-medium transition-all disabled:opacity-50"
-              style={{ background: 'var(--brand)', border: 'none' }}
+              className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all disabled:opacity-50"
+              style={{ background: 'var(--brand)', color: 'var(--brand-foreground)', border: 'none' }}
             >
               {emailLinkLoading ? <Loader2 size={14} className="animate-spin" /> : null}
               Send Code

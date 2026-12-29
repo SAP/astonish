@@ -114,25 +114,25 @@ export default function SetupProfileDialog({
       >
         <div
           className="px-6 py-5"
-          style={{ background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)' }}
+          style={{ background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)', color: 'var(--brand-foreground)' }}
         >
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center">
-                <SubmitIcon size={20} className="text-white" />
+              <div className="w-10 h-10 rounded-xl bg-current/20 flex items-center justify-center">
+                <SubmitIcon size={20} className="text-current" />
               </div>
               <div>
-                <h2 className="text-lg font-semibold text-white">{title}</h2>
-                <p className="text-sm text-white/70">{subtitle}</p>
+                <h2 className="text-lg font-semibold">{title}</h2>
+                <p className="text-sm opacity-70">{subtitle}</p>
               </div>
             </div>
             <button
               type="button"
               onClick={onClose}
               disabled={submitting}
-              className="p-2 rounded-lg hover:bg-white/10 transition-colors disabled:opacity-50"
+              className="p-2 rounded-lg hover:bg-current/10 transition-colors disabled:opacity-50"
             >
-              <X size={20} className="text-white" />
+              <X size={20} className="text-current" />
             </button>
           </div>
         </div>
@@ -200,8 +200,8 @@ export default function SetupProfileDialog({
             <button
               type="submit"
               disabled={submitting}
-              className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium text-white transition-colors disabled:opacity-50"
-              style={{ background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)' }}
+              className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-medium transition-colors disabled:opacity-50"
+              style={{ background: 'linear-gradient(135deg, var(--brand) 0%, var(--brand-strong) 100%)', color: 'var(--brand-foreground)' }}
             >
               {submitting ? <Loader size={18} className="animate-spin" /> : <SubmitIcon size={18} />}
               {submitting ? 'Working…' : submitLabel}

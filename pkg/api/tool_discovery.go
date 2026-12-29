@@ -11,7 +11,6 @@ import (
 
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/mcp"
-	"github.com/SAP/astonish/pkg/mcpstore"
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/store"
 	"google.golang.org/adk/agent"
@@ -70,232 +69,20 @@ func (m *minimalToolContext) SearchMemory(ctx context.Context, query string) (*m
 func (m *minimalToolContext) RequestConfirmation(hint string, payload any) error   { return nil }
 func (m *minimalToolContext) ToolConfirmation() *toolconfirmation.ToolConfirmation { return nil }
 
-// normalizeToolName normalizes a tool name for fuzzy matching
-// Removes spaces, hyphens, underscores. Converts to lowercase.
-func normalizeToolName(name string) string {
-	normalized := strings.ToLower(name)
-	normalized = strings.ReplaceAll(normalized, " ", "")
-	normalized = strings.ReplaceAll(normalized, "-", "")
-	normalized = strings.ReplaceAll(normalized, "_", "")
-	return normalized
-}
-
-// AIToolSearchHandler handles POST /api/ai/tool-search
-// Uses AI to semantically evaluate which store tools can fulfill the requirement
+// AIToolSearchHandler handles POST /api/ai/tool-search.
+//
+// It used to search the MCP Store catalog. The MCP Store was removed in favour
+// of Agent Plugins, so there is no installable catalog to search anymore; the
+// endpoint is kept for API compatibility and always returns no results.
 func AIToolSearchHandler(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
 	var req ToolSearchRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
 
-	// If no requirement, return empty
-	if req.Requirement == "" {
-		json.NewEncoder(w).Encode(ToolSearchResponse{Results: []ToolSearchResult{}, Total: 0})
-		return
-	}
-
-	// Load all servers from taps (only installable ones)
-	servers, err := loadAllServersFromTaps()
-	if err != nil {
-		respondError(w, http.StatusInternalServerError, "Failed to load servers: "+err.Error())
-		return
-	}
-
-	// Filter to only installable servers and build a summary
-	var toolSummaries []string
-	var installableServers []mcpstore.Server
-	for _, srv := range servers {
-		if srv.Config != nil {
-			installableServers = append(installableServers, srv)
-			tags := ""
-			if len(srv.Tags) > 0 {
-				tags = " [tags: " + strings.Join(srv.Tags, ", ") + "]"
-			}
-			toolSummaries = append(toolSummaries, fmt.Sprintf("- %s: %s%s", srv.Name, srv.Description, tags))
-		}
-	}
-
-	// If no tools available, return empty
-	if len(installableServers) == 0 {
-		json.NewEncoder(w).Encode(ToolSearchResponse{Results: []ToolSearchResult{}, Total: 0})
-		return
-	}
-
-	// Use AI to find matching tools
-	matchingTools := findToolsWithAI(ctx, req.Requirement, toolSummaries, installableServers, effectiveAppConfig(r))
-
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(ToolSearchResponse{
-		Results: matchingTools,
-		Total:   len(matchingTools),
-	})
-}
-
-// findToolsWithAI uses the LLM to semantically match tools to requirements
-func findToolsWithAI(ctx context.Context, requirement string, toolSummaries []string, servers []mcpstore.Server, appCfg *config.AppConfig) []ToolSearchResult {
-	if appCfg == nil {
-		return nil
-	}
-	injectProviderSecrets(appCfg)
-
-	providerName := appCfg.General.DefaultProvider
-	modelName := appCfg.General.DefaultModel
-	if providerName == "" {
-		providerName = "gemini"
-	}
-	if modelName == "" {
-		modelName = "gemini-2.0-flash"
-	}
-
-	llm, err := provider.GetProvider(ctx, providerName, modelName, appCfg)
-	if err != nil {
-		return nil
-	}
-
-	// Build prompt for tool matching
-	toolList := strings.Join(toolSummaries, "\n")
-	prompt := fmt.Sprintf(`You are searching for MCP tools that match a user's request.
-
-USER REQUEST: %s
-
-AVAILABLE TOOLS:
-%s
-
-TASK: Find ALL tools that could match this request. Be FLEXIBLE and GENEROUS.
-
-MATCHING RULES:
-1. PARTIAL NAME: Match if the request contains part of a tool's name
-2. SYNONYMS: Match related concepts (e.g., "code" ↔ "programming", "files" ↔ "filesystem")
-3. PURPOSE: Match if the tool can accomplish the user's stated goal
-4. TAGS: Consider the tool's tags, not just its name
-5. WHEN IN DOUBT, INCLUDE IT - better to show more options
-
-Respond in JSON format:
-{"matches": [{"name": "EXACT Tool Name From Above List", "reason": "Why this matches"}]}
-
-If absolutely NO tools match, respond: {"matches": []}
-
-CRITICAL: The "name" field MUST be copied EXACTLY from the AVAILABLE TOOLS list.`, requirement, toolList)
-
-	// Call LLM
-	llmReq := &model.LLMRequest{
-		Contents: []*genai.Content{
-			{
-				Role: "user",
-				Parts: []*genai.Part{
-					genai.NewPartFromText(prompt),
-				},
-			},
-		},
-		Config: &genai.GenerateContentConfig{
-			Temperature: genai.Ptr(float32(0.1)), // Low temperature for consistent results
-		},
-	}
-
-	var responseText strings.Builder
-	for resp, err := range llm.GenerateContent(ctx, llmReq, true) {
-		if err != nil {
-			return nil
-		}
-		if resp != nil && resp.Content != nil {
-			for _, part := range resp.Content.Parts {
-				if part.Text != "" {
-					responseText.WriteString(part.Text)
-				}
-			}
-		}
-	}
-
-	// Parse the JSON response
-	response := responseText.String()
-
-	// Extract JSON from response (may be wrapped in markdown code blocks)
-	jsonStart := strings.Index(response, "{")
-	jsonEnd := strings.LastIndex(response, "}")
-	if jsonStart == -1 || jsonEnd == -1 || jsonEnd <= jsonStart {
-		return nil
-	}
-	jsonStr := response[jsonStart : jsonEnd+1]
-
-	var parsed struct {
-		Matches []struct {
-			Name   string `json:"name"`
-			Reason string `json:"reason"`
-		} `json:"matches"`
-	}
-	if err := json.Unmarshal([]byte(jsonStr), &parsed); err != nil {
-		return nil
-	}
-
-	// Build results by matching names back to servers
-	// Use fuzzy matching to handle LLM returning slightly different names
-	var results []ToolSearchResult
-	for _, match := range parsed.Matches {
-		matchNameLower := strings.ToLower(match.Name)
-		matchNameNormalized := normalizeToolName(match.Name)
-
-		var bestMatch *mcpstore.Server
-		for i := range servers {
-			srv := &servers[i]
-			srvNameLower := strings.ToLower(srv.Name)
-			srvNameNormalized := normalizeToolName(srv.Name)
-
-			// Exact match
-			if srvNameLower == matchNameLower {
-				bestMatch = srv
-				break
-			}
-
-			// Normalized match (removes spaces, hyphens, underscores)
-			if srvNameNormalized == matchNameNormalized {
-				bestMatch = srv
-				break
-			}
-
-			// Contains match (for partial matches)
-			if strings.Contains(srvNameLower, matchNameLower) || strings.Contains(matchNameLower, srvNameLower) {
-				bestMatch = srv
-				// Don't break - keep looking for better match
-			}
-		}
-
-		if bestMatch != nil {
-			// Check if already added (avoid duplicates)
-			alreadyAdded := false
-			for _, r := range results {
-				if r.ID == bestMatch.McpId {
-					alreadyAdded = true
-					break
-				}
-			}
-			if alreadyAdded {
-				continue
-			}
-
-			// Extract env vars from config if present
-			var envVars map[string]string
-			if bestMatch.Config != nil && len(bestMatch.Config.Env) > 0 {
-				envVars = bestMatch.Config.Env
-			}
-
-			results = append(results, ToolSearchResult{
-				ID:             bestMatch.McpId,
-				Name:           bestMatch.Name,
-				Description:    bestMatch.Description,
-				Source:         bestMatch.Source,
-				Tags:           bestMatch.Tags,
-				Installable:    true,
-				Reason:         match.Reason,
-				RequiresApiKey: bestMatch.RequiresApiKey,
-				EnvVars:        envVars,
-			})
-		}
-	}
-
-	return results
+	json.NewEncoder(w).Encode(ToolSearchResponse{Results: []ToolSearchResult{}, Total: 0})
 }
 
 // ExtractMissingToolsFromResponse parses the AI response to detect missing tools

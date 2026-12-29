@@ -8,18 +8,9 @@ import MCPServersSettings from '../settings/MCPServersSettings'
  *
  * These tests verify that:
  * 1. The trash button on standard servers sends DELETE with the correct ?scope= param
- * 2. The MCPStoreModal receives the scope prop
- * 3. The MCPInspector receives the scope prop
+ * 2. The MCPInspector receives the scope prop
+ * 3. "Browse plugins" navigates to the Plugins page
  */
-
-// Mock MCPStoreModal to capture props
-let capturedStoreModalProps: Record<string, any> = {}
-vi.mock('../MCPStoreModal', () => ({
-  default: (props: any) => {
-    capturedStoreModalProps = props
-    return props.isOpen ? <div data-testid="mcp-store-modal" data-scope={props.scope} data-team={props.teamSlug}>MockStoreModal</div> : null
-  }
-}))
 
 // Mock MCPInspector to capture props
 let capturedInspectorProps: Record<string, any> = {}
@@ -36,7 +27,6 @@ describe('MCPServersSettings scope forwarding', () => {
 
   beforeEach(() => {
     fetchCalls = []
-    capturedStoreModalProps = {}
     capturedInspectorProps = {}
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -84,8 +74,9 @@ describe('MCPServersSettings scope forwarding', () => {
     globalThis.fetch = originalFetch
   })
 
-  it('passes scope="platform" to MCPStoreModal when opened from platform tab', async () => {
+  it('Browse plugins navigates to Settings ▸ Plugins', async () => {
     const user = userEvent.setup()
+    window.location.hash = ''
 
     render(
       <MCPServersSettings
@@ -108,13 +99,9 @@ describe('MCPServersSettings scope forwarding', () => {
       />
     )
 
-    // Find and click the "Browse Store" button to open the modal
-    const browseButton = await screen.findByText(/Browse Store/i)
-    await user.click(browseButton)
-
-    // Verify MCPStoreModal was rendered with scope="platform"
-    expect(capturedStoreModalProps.scope).toBe('platform')
-    expect(capturedStoreModalProps.teamSlug).toBeUndefined()
+    expect(screen.queryByText(/Browse Store/i)).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: /Browse plugins/i }))
+    expect(window.location.hash).toBe('#/settings/plugins')
   })
 
   it('passes scope="platform" to MCPInspector when Test is clicked from platform tab', async () => {

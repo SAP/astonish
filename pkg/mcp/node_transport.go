@@ -22,10 +22,12 @@ const (
 // NodeRequest contains symbolic owner configuration, not resolved credentials.
 // For remote transports Env carries HTTP headers, not process environment.
 type NodeRequest struct {
-	Action    NodeAction             `json:"action"`
-	Config    config.MCPServerConfig `json:"config"`
-	Tool      string                 `json:"tool,omitempty"`
-	Arguments map[string]any         `json:"arguments,omitempty"`
+	Action NodeAction             `json:"action"`
+	Config config.MCPServerConfig `json:"config"`
+	Tool   string                 `json:"tool,omitempty"`
+	// Arguments is never omitted: an empty object must reach the node (and
+	// the MCP server) as {} rather than null, which servers reject.
+	Arguments map[string]any `json:"arguments"`
 }
 
 // NewNodeTransport must only be called inside the sandbox node. The supplied

@@ -29,6 +29,7 @@ Before changing a subsystem, read the nearest nested `AGENTS.md`; those files co
 - `pkg/sandbox/` — backend-neutral sandbox contracts plus Docker OverlayFS / Kubernetes / OpenShell implementations. `Backend` implementations must be concurrency-safe and lifecycle methods are intentionally idempotent.
 - `ent/{platform,org,team,personal}/` — four persistence scopes. Only `schema/*.go` and `generate.go` are normally hand-edited; the remaining Ent files are generated.
 - `web/src/` — Studio SPA. Entry points are `main.tsx` and `App.tsx`; `api/` contains REST/SSE clients and `components/` contains UI.
+- `desktop/`, `pkg/desktop/`, `web/src/desktop/` — Tauri v2 local-first desktop app: Rust shell that supervises the `astonish desktop-engine` sidecar (`pkg/desktop/engine`, loopback `/local/v1/*` API) and its separate UI entry (`web/desktop.html` → `web/dist-desktop`). Read `docs/architecture/desktop-app.md` first.
 - `tests/e2e/`, `tests/e2eboot/`, `tests/scenarios/` — tagged E2E suites, shared bootstrap harness, and scenario catalogs/reporters.
 - `docs/architecture/` — authoritative design documents. Update the relevant document when changing a documented protocol or invariant.
 - `proto/`, `deploy/`, `docker/` — protocol definitions, deployment assets (Helm chart under `deploy/helm/astonish`, local-dev PostgreSQL under `deploy/local`), and container images.

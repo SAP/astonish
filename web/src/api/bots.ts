@@ -1,12 +1,12 @@
 /**
  * Bots API client.
  *
- * A Bot is an Employee (the lead agent of an agent-team run) living in a
+ * A Bot is a Lead (the agent leading an agent-team run) living in a
  * retained sandbox session, plus a team pack of specialists that grows from
- * the conversation. Chat with the Employee uses ordinary Studio chat turns
+ * the conversation. Chat with the Lead uses ordinary Studio chat turns
  * with app `astonish_bot` and the Bot's `sessionId`.
  */
-import type { CodeFileEntry, CodeFileListing, CodeProcessRun, CodeSession } from './code'
+import { saveWorkspaceBlob, type CodeBrowserStatus, type CodeFileEntry, type CodeFileListing, type CodeProcessRun, type CodeSession } from './code'
 import { teamFetch } from './teamContext'
 
 /** Studio chat app name of every Bot turn and history read. */
@@ -171,6 +171,8 @@ function normalizeTeam(view: Partial<BotTeamView> | null | undefined): BotTeamVi
       roles: run.roles ?? {},
       handoffs: run.handoffs ?? [],
       refusals: run.refusals ?? [],
+      works: run.works ?? [],
+      workCleanups: run.workCleanups ?? [],
     } : null,
     history: Array.isArray(view?.history) ? view.history : [],
     proposals: Array.isArray(view?.proposals) ? view.proposals : [],
@@ -212,6 +214,19 @@ export async function resumeBot(id: string): Promise<BotView> {
   return json<BotView>(await teamFetch(botPath(id, '/resume'), post))
 }
 
+/**
+ * Deletes one work of a Bot for good: its tasks, the agents' conversations for
+ * it and its outputs/<work>/ folder. Refused (409) while an agent works on it.
+ */
+export async function deleteBotWork(id: string, work: string): Promise<BotTeamView> {
+  return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, `/works/${encodeURIComponent(work)}`), { method: 'DELETE' })))
+}
+
+/** Stops waiting for a deleted work's file removal (the work id is released). */
+export async function dismissBotWorkCleanup(id: string, work: string): Promise<BotTeamView> {
+  return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, `/works/${encodeURIComponent(work)}/cleanup`), { method: 'DELETE' })))
+}
+
 export async function getBotTeam(id: string): Promise<BotTeamView> {
   return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, '/team'))))
 }
@@ -243,6 +258,12 @@ export const testBotRoutine = (id: string, rid: string) => routineAction(id, rid
 export const pauseBotRoutine = (id: string, rid: string) => routineAction(id, rid, 'pause')
 export const resumeBotRoutine = (id: string, rid: string) => routineAction(id, rid, 'resume')
 
+/** Deletes a routine for good: it no longer runs. */
+export async function deleteBotRoutine(id: string, rid: string): Promise<void> {
+  const response = await teamFetch(botPath(id, `/routines/${encodeURIComponent(rid)}`), { method: 'DELETE' })
+  if (!response.ok) throw await errorFrom(response)
+}
+
 /** Sets whether a routine's result is also sent to the owner's linked channels. */
 export async function setBotRoutineNotify(id: string, rid: string, notify: boolean, channels: string[] = []): Promise<BotRoutine> {
   const path = botPath(id, `/routines/${encodeURIComponent(rid)}/notify`)
@@ -258,10 +279,23 @@ export async function listBotFiles(id: string, path = ''): Promise<CodeFileListi
 
 /** Reads a Bot workspace file as text. */
 export async function readBotFile(id: string, path: string): Promise<string> {
+  return (await readBotFileContent(id, path)).content
+}
+
+/** Reads a Bot workspace file as text; `truncated` when only its start was sent. */
+export async function readBotFileContent(id: string, path: string): Promise<{ content: string; truncated: boolean }> {
   const query = new URLSearchParams({ path }).toString()
   const response = await teamFetch(`${botPath(id, '/files/content')}?${query}`)
   if (!response.ok) throw await errorFrom(response)
-  return response.text()
+  return { content: await response.text(), truncated: response.headers.get('X-Astonish-Truncated') === '1' }
+}
+
+/** Downloads a Bot workspace file (any type) and saves it in the browser. */
+export async function downloadBotFile(id: string, path: string): Promise<void> {
+  const query = new URLSearchParams({ path }).toString()
+  const response = await teamFetch(`${botPath(id, '/files/download')}?${query}`)
+  if (!response.ok) throw await errorFrom(response)
+  await saveWorkspaceBlob(await response.blob(), path)
 }
 
 export type BotDotState = 'working' | 'waiting' | 'interrupted' | 'idle' | 'paused' | 'starting'
@@ -300,6 +334,10 @@ export interface BotUploadResult {
   extractedRelPath?: string
   extractedFiles?: number
   extractError?: string
+  /** Bot skills installed from the zip (skills/<name>): only new names. */
+  skills?: string[]
+  /** Skills in the zip the Bot already has: not installed (an upload never replaces a Bot skill). */
+  pendingSkills?: Array<{ name: string; path: string; relPath: string }>
 }
 
 /** Largest file the Bot upload accepts (matches the server cap). */
@@ -309,6 +347,50 @@ export const BOT_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
  * Uploads one file into the Bot's computer (`uploads/` in its workspace).
  * A .zip is also extracted into a folder next to it unless extract is false.
  */
+/** Starts (or reuses) the Bot computer's browser for the Computer view (Code Cloud's implementation). */
+export async function startBotBrowser(id: string): Promise<CodeBrowserStatus> {
+  return json<CodeBrowserStatus>(await teamFetch(botPath(id, '/browser'), post))
+}
+
+/** A live browser handoff (browser_request_human) of one of the Bot's agents. */
+export interface BotHandoff {
+  /** This registration: a replacement handoff in the same session has a new id. */
+  id: string
+  /** The session of the agent that opened it. */
+  sessionId: string
+  reason: string
+  created: string
+}
+
+/** The Bot's live browser handoffs, newest first. */
+export async function listBotHandoffs(id: string): Promise<BotHandoff[]> {
+  return (await listBotHandoffsState(id)).handoffs
+}
+
+export interface BotHandoffsState {
+  handoffs: BotHandoff[]
+  /**
+   * The server keeps handoffs per API process and several replicas serve
+   * requests: a human step may not show here (or Done may not find it).
+   */
+  processLocal: boolean
+}
+
+export async function listBotHandoffsState(id: string, opts: { signal?: AbortSignal } = {}): Promise<BotHandoffsState> {
+  const data = await json<{ handoffs?: BotHandoff[]; processLocal?: boolean }>(await teamFetch(botPath(id, '/handoffs'), { signal: opts.signal }))
+  return { handoffs: Array.isArray(data?.handoffs) ? data.handoffs : [], processLocal: data?.processLocal === true }
+}
+
+/**
+ * Ends exactly one handoff: the registration the card showed. Rejects when
+ * the server does not acknowledge it, e.g. it was replaced (the list then
+ * shows the current one).
+ */
+export async function finishBotHandoff(id: string, handoff: Pick<BotHandoff, 'id' | 'sessionId'>, opts: { signal?: AbortSignal } = {}): Promise<void> {
+  const response = await teamFetch(`${botPath(id, '/handoffs/done')}?${new URLSearchParams({ session_id: handoff.sessionId, handoff_id: handoff.id }).toString()}`, { ...post, signal: opts.signal })
+  if (!response.ok) throw await errorFrom(response)
+}
+
 export async function uploadBotFile(id: string, file: File, opts: { extract?: boolean; signal?: AbortSignal } = {}): Promise<BotUploadResult> {
   const query = new URLSearchParams({ name: file.name || 'pasted-file' })
   if (opts.extract === false) query.set('extract', '0')
@@ -322,7 +404,7 @@ export async function uploadBotFile(id: string, file: File, opts: { extract?: bo
 }
 
 /**
- * The message sent to the Employee for attached files: the user's text plus
+ * The message sent to the Lead for attached files: the user's text plus
  * the paths of the files in the Bot's computer.
  */
 export function botAttachmentMessage(text: string, uploads: BotUploadResult[]): string {
@@ -331,7 +413,11 @@ export function botAttachmentMessage(text: string, uploads: BotUploadResult[]): 
   const lines = uploads.map(u => {
     let line = `- ${u.path}`
     if (u.extractedTo) line += ` (zip extracted to ${u.extractedTo}, ${u.extractedFiles ?? 0} files)`
+    if (u.skills?.length) line += `; saved as the Bot's own skill${u.skills.length > 1 ? 's' : ''} (used instead of any platform skill with the same name): ${u.skills.join(', ')}`
     else if (u.extractError) line += ` (zip kept packed: ${u.extractError})`
+    for (const p of u.pendingSkills ?? []) {
+      line += `; contains a new version of your existing skill ${p.name} at ${p.path} — not installed (your skills/${p.name} is unchanged); replace it only if I ask you to`
+    }
     return line
   })
   const head = uploads.length === 1 ? 'I attached a file. It is saved in your computer at:' : `I attached ${uploads.length} files. They are saved in your computer at:`

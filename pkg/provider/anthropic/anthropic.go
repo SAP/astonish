@@ -546,10 +546,26 @@ func (p *Provider) toAnthropicRequest(req *model.LLMRequest, streaming bool) (*R
 					resBytes = []byte(fmt.Sprintf("%v", part.FunctionResponse.Response))
 				}
 
+				var resultContent any = string(resBytes)
+				if images := functionResponseImages(part.FunctionResponse); len(images) > 0 {
+					blocks := []Content{{Type: "text", Text: string(resBytes)}}
+					for _, img := range images {
+						blocks = append(blocks, Content{
+							Type: "image",
+							Source: &ContentSource{
+								Type:      "base64",
+								MediaType: img.MIMEType,
+								Data:      base64.StdEncoding.EncodeToString(img.Data),
+							},
+						})
+					}
+					resultContent = blocks
+				}
+
 				content = append(content, Content{
 					Type:      "tool_result",
 					ToolUseID: part.FunctionResponse.ID,
-					Content:   string(resBytes),
+					Content:   resultContent,
 				})
 			}
 		}
@@ -643,9 +659,27 @@ type Content struct {
 	Name      string          `json:"name,omitempty"`        // For tool_use
 	Input     json.RawMessage `json:"input,omitempty"`       // For tool_use
 	ToolUseID string          `json:"tool_use_id,omitempty"` // For tool_result
-	Content   string          `json:"content,omitempty"`     // For tool_result (can be string or list of content blocks)
+	Content   any             `json:"content,omitempty"`     // For tool_result: string, or []Content when images are attached
 	IsError   bool            `json:"is_error,omitempty"`    // For tool_result
 	Source    *ContentSource  `json:"source,omitempty"`      // For image/document attachments
+}
+
+// functionResponseImages returns the image parts attached to a tool result
+// (genai FunctionResponse.Parts). Non-image and empty parts are ignored.
+func functionResponseImages(fr *genai.FunctionResponse) []*genai.FunctionResponseBlob {
+	if fr == nil {
+		return nil
+	}
+	var images []*genai.FunctionResponseBlob
+	for _, p := range fr.Parts {
+		if p == nil || p.InlineData == nil {
+			continue
+		}
+		if strings.HasPrefix(p.InlineData.MIMEType, "image/") && len(p.InlineData.Data) > 0 {
+			images = append(images, p.InlineData)
+		}
+	}
+	return images
 }
 
 // ContentSource represents the source data for image/document content blocks.

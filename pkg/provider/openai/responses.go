@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 
 	"github.com/SAP/astonish/pkg/provider/llmerror"
@@ -141,7 +142,9 @@ func (p *Provider) generateResponsesStream(ctx context.Context, req openai.Creat
 		streaming.ReportUpstreamActivity(ctx)
 		switch event.Type {
 		case openai.ResponseStreamEventOutputTextDelta:
-			outputSeen = outputSeen || event.Delta != ""
+			// Retry is suppressed only once output actually reached the
+			// caller; an internal delta (partials off) keeps it retryable.
+			outputSeen = outputSeen || (emitPartials && event.Delta != "")
 			if emitPartials && event.Delta != "" && !yield(&model.LLMResponse{
 				Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: event.Delta}}},
 				Partial: true,
@@ -158,7 +161,7 @@ func (p *Provider) generateResponsesStream(ctx context.Context, req openai.Creat
 				thinkingReported = true
 				streaming.Report(ctx, streaming.Progress{Phase: streaming.PhaseThinking})
 			}
-			outputSeen = outputSeen || event.Delta != ""
+			outputSeen = outputSeen || (emitPartials && event.Delta != "")
 			if emitPartials && event.Delta != "" && !yield(&model.LLMResponse{
 				Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: event.Delta, Thought: true}}},
 				Partial: true,
@@ -178,17 +181,57 @@ func (p *Provider) generateResponsesStream(ctx context.Context, req openai.Creat
 			yield(llmResp, nil)
 			return // completed is terminal; the server need not close the socket.
 		case openai.ResponseStreamEventFailed, openai.ResponseStreamEventIncomplete, openai.ResponseStreamEventError:
-			message := event.Message
-			if event.Error != nil && event.Error.Message != "" {
-				message = event.Error.Message
-			}
-			if message == "" {
-				message = string(event.Type)
-			}
-			fail(fmt.Errorf("OpenAI Responses stream failed: %s", message))
+			fail(responsesTerminalError(event))
 			return
 		}
 	}
+}
+
+// responsesTerminalError reports why a Responses stream failed. The reason
+// usually sits in response.error or response.incomplete_details, not on the
+// event itself. Server-side failures (server_error, rate_limit_exceeded,
+// overloaded) are retryable; refusals, content filters, invalid requests and
+// token limits are not, so they never replay.
+func responsesTerminalError(event openai.ResponseStreamEvent) error {
+	message, code := event.Message, event.Code
+	if event.Error != nil {
+		message, code = firstNonEmpty(event.Error.Message, message), firstNonEmpty(event.Error.Code, code)
+	}
+	if resp := event.Response; resp != nil {
+		if resp.Error != nil {
+			message, code = firstNonEmpty(message, resp.Error.Message), firstNonEmpty(code, resp.Error.Code)
+		}
+		if resp.IncompleteDetails != nil && resp.IncompleteDetails.Reason != "" {
+			message = firstNonEmpty(message, "incomplete: "+resp.IncompleteDetails.Reason)
+		}
+	}
+	text := string(event.Type)
+	if code != "" {
+		text += " (" + code + ")"
+	}
+	if message != "" {
+		text += ": " + message
+	}
+	status := 0
+	switch strings.ToLower(code) {
+	case "server_error", "internal_error", "overloaded", "overloaded_error", "service_unavailable", "timeout":
+		status = http.StatusServiceUnavailable
+	case "rate_limit_exceeded", "rate_limit_error":
+		status = http.StatusTooManyRequests
+	}
+	if status != 0 {
+		return llmerror.NewLLMError("openai", status, "OpenAI Responses stream failed: "+text, "")
+	}
+	return fmt.Errorf("OpenAI Responses stream failed: %s", text)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // Preserve request-local health cancellation causes through SDK wrapping.

@@ -118,6 +118,33 @@ describe('teamFetch auth refresh', () => {
     expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 
+  it('a caller whose signal aborts stops waiting for a stalled refresh; the shared refresh goes on', async () => {
+    let resolveRefresh!: (value: unknown) => void
+    const stalled = new Promise((resolve) => { resolveRefresh = resolve })
+    vi.mocked(refreshToken).mockReturnValueOnce(stalled as ReturnType<typeof refreshToken>)
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ error: 'unauthorized' }, 401))
+      .mockResolvedValueOnce(jsonResponse({ error: 'unauthorized' }, 401))
+      .mockResolvedValueOnce(jsonResponse({ b: 2 }, 200))
+    const abort = new AbortController()
+    const p1 = teamFetch('/api/studio/bots/b1/handoffs/done', { method: 'POST', signal: abort.signal })
+    const p2 = teamFetch('/api/studio/sessions')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(refreshToken).toHaveBeenCalledTimes(1)
+    abort.abort()
+    await expect(p1).rejects.toBeTruthy()
+    // The other caller still gets the refreshed retry.
+    resolveRefresh({
+      user: { id: 'u1', email: 'a@b.com', display_name: 'A', role: 'member' },
+      org: { id: 'o1', name: 'Org', slug: 'org' },
+      expires_in: 900,
+    })
+    const r2 = await p2
+    expect(r2.status).toBe(200)
+    expect(refreshToken).toHaveBeenCalledTimes(1)
+  })
+
   it('fires onAuthExpired and does not retry when refresh fails', async () => {
     const expired = vi.fn()
     onAuthExpired(expired)

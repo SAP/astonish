@@ -298,7 +298,7 @@ export default function TeamContainerTab({ teamSlug, theme, canManage }: TeamCon
                 onClick={handleSaveImage}
                 disabled={savingImage || imageInput === (status.sandboxImage || '')}
                 className={btnBase}
-                style={{ background: 'var(--brand)', color: '#fff', opacity: (savingImage || imageInput === (status.sandboxImage || '')) ? 0.5 : 1 }}
+                style={{ background: 'var(--brand)', color: 'var(--brand-foreground)', opacity: (savingImage || imageInput === (status.sandboxImage || '')) ? 0.5 : 1 }}
               >
                 {savingImage ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
                 Save Image
@@ -437,7 +437,7 @@ export default function TeamContainerTab({ teamSlug, theme, canManage }: TeamCon
                 }}
                 disabled={buildingImage || !dockerfileBody.trim()}
                 className={btnBase}
-                style={{ background: 'var(--brand)', color: '#fff', opacity: (buildingImage || !dockerfileBody.trim()) ? 0.5 : 1 }}
+                style={{ background: 'var(--brand)', color: 'var(--brand-foreground)', opacity: (buildingImage || !dockerfileBody.trim()) ? 0.5 : 1 }}
               >
                 {buildingImage ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
                 {buildingImage ? 'Building...' : 'Build Image'}
@@ -528,7 +528,7 @@ export default function TeamContainerTab({ teamSlug, theme, canManage }: TeamCon
               onClick={handleCreate}
               disabled={!!actionLoading}
               className={btnBase}
-              style={{ background: 'var(--brand)', color: '#fff' }}
+              style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}
             >
               {actionLoading === 'create' ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
               Create & Start
@@ -540,7 +540,7 @@ export default function TeamContainerTab({ teamSlug, theme, canManage }: TeamCon
               onClick={handleStart}
               disabled={!!actionLoading}
               className={btnBase}
-              style={{ background: 'var(--brand)', color: '#fff' }}
+              style={{ background: 'var(--brand)', color: 'var(--brand-foreground)' }}
             >
               {actionLoading === 'start' ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
               Start

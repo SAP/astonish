@@ -88,7 +88,7 @@ func newCodeHostsTestEnv(t *testing.T) *codeHostsTestEnv {
 	t.Cleanup(env.ghe.Close)
 	old := codeGitHubConfig
 	codeGitHubConfig = func() githubclient.Config {
-		return githubclient.Config{WebURL: def.URL, APIURL: def.URL, ClientID: "cid", HTTP: def.Client()}
+		return githubclient.Config{WebURL: def.URL, APIURL: def.URL, HTTP: def.Client()}
 	}
 	t.Cleanup(func() { codeGitHubConfig = old })
 	registerCodeGitHubRoutes(env.router)
@@ -140,11 +140,11 @@ func TestCodeNormalizeGitHost(t *testing.T) {
 func TestCodeGitHostConfigDerivesEnterpriseAPI(t *testing.T) {
 	newCodeHostsTestEnv(t)
 	cfg := codeGitHostConfig("https://github.example.com")
-	if cfg.APIURL != "https://github.example.com/api/v3" || cfg.WebURL != "https://github.example.com" || cfg.Configured() {
-		t.Fatalf("enterprise config %+v (must have no OAuth client)", cfg)
+	if cfg.APIURL != "https://github.example.com/api/v3" || cfg.WebURL != "https://github.example.com" {
+		t.Fatalf("enterprise config %+v", cfg)
 	}
-	if def := codeGitHostConfig(""); !def.Configured() {
-		t.Fatalf("default host lost its OAuth client: %+v", def)
+	if def := codeGitHostConfig(""); def.WebURL == "" || def.WebURL == cfg.WebURL {
+		t.Fatalf("default host config %+v", def)
 	}
 }
 
@@ -172,7 +172,7 @@ func TestCodeGitHubPATConnectsEnterpriseHost(t *testing.T) {
 		t.Fatalf("stored credential %+v under %q", cred, codeGitHubCredName(host))
 	}
 	// The default host is still not connected; status per host.
-	if m := decodeMap(t, env.do(t, http.MethodGet, "/api/code/github/status", nil)); m["connected"] != false || m["configured"] != true {
+	if m := decodeMap(t, env.do(t, http.MethodGet, "/api/code/github/status", nil)); m["connected"] != false || m["configured"] != false {
 		t.Fatalf("default status = %v", m)
 	}
 	m := decodeMap(t, env.do(t, http.MethodGet, "/api/code/github/status?host="+host, nil))
@@ -196,7 +196,7 @@ func TestCodeGitHubPATConnectsEnterpriseHost(t *testing.T) {
 		Connections []CodeGitHubConnection `json:"connections"`
 	}
 	_ = json.Unmarshal(env.do(t, http.MethodGet, "/api/code/github/connections", nil).Body.Bytes(), &list)
-	if !list.OAuth || len(list.Connections) != 2 || !list.Connections[0].Default || list.Connections[0].Kind != "pat" || list.Connections[1].Host != host {
+	if list.OAuth || len(list.Connections) != 2 || !list.Connections[0].Default || list.Connections[0].Kind != "pat" || list.Connections[1].Host != host {
 		t.Fatalf("connections = %+v", list)
 	}
 	// Disconnect one host keeps the other.
@@ -216,11 +216,11 @@ func TestCodeGitHubPATConnectsEnterpriseHost(t *testing.T) {
 	}
 }
 
-func TestCodeGitHubDeviceFlowOnlyOnDefaultHost(t *testing.T) {
+func TestCodeGitHubSignInOnlyOnDefaultHost(t *testing.T) {
 	env := newCodeHostsTestEnv(t)
 	m := decodeMap(t, env.do(t, http.MethodGet, "/api/code/github/status?host=https://github.example.com", nil))
 	if m["configured"] != false || m["default"] != false || m["label"] != "github.example.com" {
-		t.Fatalf("enterprise host must not offer the device flow: %v", m)
+		t.Fatalf("enterprise host must not offer sign-in: %v", m)
 	}
 	if rec := env.do(t, http.MethodGet, "/api/code/github/status?host=ftp://x", nil); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad host = %d", rec.Code)

@@ -37,6 +37,9 @@ type CodeProcessItemArg struct {
 	Detail string `json:"detail,omitempty" jsonschema:"What exactly is needed."`
 	Owner  string `json:"owner,omitempty" jsonschema:"Role id; required only for clarification kinds (whoever must answer)."`
 	Parent string `json:"parent,omitempty" jsonschema:"Id of a related item (e.g. the work item a review checks)."`
+	Work   string `json:"work,omitempty" jsonschema:"Bots: the work this task belongs to (a short slug such as market-report); required unless parent is set. Reuse an active work for a follow-up or change; use a new slug for a new request. A task with a parent inherits its work."`
+	// WorkTitle names a new work (Bots).
+	WorkTitle string `json:"work_title,omitempty" jsonschema:"Bots: a readable title when this task starts a new work (e.g. 'Q3 market report')."`
 }
 
 type CodeProcessCreateArgs struct {
@@ -68,18 +71,21 @@ type CodeProcessDeliverArgs struct {
 
 // CodeRoleReportArgs is the body of role_report.
 type CodeRoleReportArgs struct {
-	Status    string             `json:"status" jsonschema:"done, blocked or findings."`
-	Summary   string             `json:"summary" jsonschema:"What you did or found, for the Orchestrator. For a question you were asked: the answer."`
-	Questions []process.Question `json:"questions,omitempty" jsonschema:"When blocked: one question per topic, each with the role id that can answer it."`
-	Findings  []process.Finding  `json:"findings,omitempty" jsonschema:"When reviewing: one finding per problem."`
-	Verdict   string             `json:"verdict,omitempty" jsonschema:"When reviewing: approved or changes_requested."`
-	Docs      []string           `json:"docs,omitempty" jsonschema:"Bare file names of the feature documents you wrote."`
-	Risk      string             `json:"risk,omitempty" jsonschema:"Optional: low, medium or high — the risk of the change you assessed (e.g. migrations, authentication)."`
+	Status    string                `json:"status" jsonschema:"done, blocked or findings."`
+	Summary   string                `json:"summary" jsonschema:"What you did or found, for the Orchestrator. For a question you were asked: the answer."`
+	Questions []process.Question    `json:"questions,omitempty" jsonschema:"When blocked: one question per topic, each with the role id that can answer it."`
+	Findings  []process.Finding     `json:"findings,omitempty" jsonschema:"When reviewing: one finding per problem."`
+	Verdict   string                `json:"verdict,omitempty" jsonschema:"When reviewing: approved or changes_requested."`
+	Docs      []string              `json:"docs,omitempty" jsonschema:"Working documents you wrote (paths relative to the feature or outputs folder): records, ledgers, notes. Kept in the workspace, not sent to the user."`
+	Risk      string                `json:"risk,omitempty" jsonschema:"Optional: low, medium or high — the risk of the change you assessed (e.g. migrations, authentication)."`
+	Artifacts []process.ArtifactRef `json:"artifacts,omitempty" jsonschema:"Only the files the user should receive from this step (at an approval gate: the single review document); name is the path relative to the outputs folder (e.g. gpt-ada/GPT-Ada.review.md)."`
+	Unmet     []string              `json:"unmet,omitempty" jsonschema:"Requirements of the request or of the user's process that you could not meet, one per entry. Empty when everything was met."`
 }
 
 func (a CodeRoleReportArgs) report() process.Report {
 	return process.Report{Status: process.ReportStatus(a.Status), Summary: a.Summary, Questions: a.Questions,
-		Findings: a.Findings, Verdict: process.Verdict(a.Verdict), Docs: a.Docs, Risk: process.RiskLevel(a.Risk)}
+		Findings: a.Findings, Verdict: process.Verdict(a.Verdict), Docs: a.Docs, Risk: process.RiskLevel(a.Risk),
+		Artifacts: a.Artifacts, Unmet: a.Unmet}
 }
 
 // --- shared operations (tools and the scripted Orchestrator) -----------------
@@ -89,7 +95,7 @@ var errCodeNoOpenRun = agentteam.ErrNoOpenRun
 func codeItemArgs(items []CodeProcessItemArg) []agentteam.ItemArg {
 	out := make([]agentteam.ItemArg, len(items))
 	for i, a := range items {
-		out[i] = agentteam.ItemArg{Kind: a.Kind, Title: a.Title, Detail: a.Detail, Owner: a.Owner, Parent: a.Parent}
+		out[i] = agentteam.ItemArg{Kind: a.Kind, Title: a.Title, Detail: a.Detail, Owner: a.Owner, Parent: a.Parent, Work: a.Work, WorkTitle: a.WorkTitle}
 	}
 	return out
 }
@@ -228,7 +234,8 @@ func codePackKindList(p *process.Pack) string {
 }
 
 func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.Pack) []tool.Tool {
-	return teamOrchestratorTools(codeRunStore{ps: ps}, mainID, p,
+	// Code roles keep one session for the run: work labels are dropped.
+	return teamOrchestratorTools(codeRunStore{ps: ps}, mainID, p, false,
 		"Deliver the work (commit and open the pull request for project sessions). Refused until the pack's delivery rule passes.",
 		func(ctx context.Context) map[string]any {
 			run, rec, err := codeLoadRun(ctx, ps, mainID)
@@ -240,7 +247,8 @@ func codeOrchestratorTools(ps store.CodeProjectStore, mainID string, p *process.
 }
 
 // teamOrchestratorTools builds the Orchestrator tools over any run store.
-func teamOrchestratorTools(rs agentteam.RunStore, mainID string, p *process.Pack, deliverDesc string, status func(context.Context) map[string]any) []tool.Tool {
+// works keeps the items' work labels (Bots); without it they are dropped.
+func teamOrchestratorTools(rs agentteam.RunStore, mainID string, p *process.Pack, works bool, deliverDesc string, status func(context.Context) map[string]any) []tool.Tool {
 	var out []tool.Tool
 	add := func(t tool.Tool, err error) {
 		if err != nil {
@@ -253,7 +261,7 @@ func teamOrchestratorTools(rs agentteam.RunStore, mainID string, p *process.Pack
 		Name:        "process_create_items",
 		Description: "Add work items to the process board. Kinds: " + codePackKindList(p) + ". Returns the new item ids.",
 	}, func(ctx tool.Context, args CodeProcessCreateArgs) (map[string]any, error) {
-		created, err := agentteam.CreateItems(ctx, rs, mainID, codeItemArgs(args.Items))
+		created, err := agentteam.CreateItemsWithWork(ctx, rs, mainID, codeItemArgs(args.Items), works)
 		if err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}, nil
 		}
@@ -380,15 +388,27 @@ type codeScriptStep struct {
 	// (Bots); Text is the request.
 	Bot     string `json:"bot,omitempty"`
 	Project string `json:"project,omitempty"`
-	// Writes are extra feature documents (bare name → content) the scripted
-	// role writes after its turn.
+	// Target, Mode and Process are a code_request step's choices (Bots):
+	// "new" or a project, normal or factory, and the Factory process.
+	Target  string `json:"target,omitempty"`
+	Mode    string `json:"mode,omitempty"`
+	Process string `json:"process,omitempty"`
+	// Writes are extra feature documents (relative path → content) the
+	// scripted role writes after its turn.
 	Writes map[string]string `json:"writes,omitempty"`
+	// Work and WorkTitle label a create step's item (Bots).
+	Work      string `json:"work,omitempty"`
+	WorkTitle string `json:"workTitle,omitempty"`
 }
+
+// codeScriptDefaultWork is the work of a scripted Bot create step that names
+// none (and has no parent): Bot tasks always need a work.
+const codeScriptDefaultWork = "general"
 
 // codeScriptOps: wait_gates ends the turn while a gate is pending (the
 // step is retried next turn); on_changes is the scripted owner's report for
 // a "request changes" re-run of its item (never played by the Orchestrator).
-var codeScriptOps = map[string]bool{"create": true, "assign": true, "expect_refusal": true, "deliver": true, "expect_deliver_refused": true, "wait": true,
+var codeScriptOps = map[string]bool{"library_add": true, "create": true, "assign": true, "expect_refusal": true, "deliver": true, "expect_deliver_refused": true, "wait": true,
 	"wait_gates": true, "on_changes": true, "propose_role": true, "reply": true, "bot_handoff": true, "code_request": true}
 
 func codeParseScript(raw json.RawMessage) ([]codeScriptStep, error) {
@@ -410,8 +430,8 @@ func codeParseScript(raw json.RawMessage) ([]codeScriptStep, error) {
 			return nil, fmt.Errorf("steps[%d]: on_changes needs one item and a report", i)
 		}
 		for name := range s.Writes {
-			if name == "" || name == ".." || strings.Contains(name, "/") {
-				return nil, fmt.Errorf("steps[%d]: writes: %q is not a bare file name", i, name)
+			if !process.ValidArtifactPath(name) {
+				return nil, fmt.Errorf("steps[%d]: writes: %q is not a relative file path", i, name)
 			}
 		}
 	}
@@ -522,7 +542,11 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 			if s.Parent != "" {
 				parent = codeScriptRef(cur, s.Parent)
 			}
-			created, err := agentteam.CreateItems(ctx, e.store(), e.sessionID, []agentteam.ItemArg{{Kind: s.Kind, Title: s.Title, Detail: s.Detail, Owner: s.Owner, Parent: parent}})
+			work := s.Work
+			if e.sessionPerWork && work == "" && parent == "" {
+				work = codeScriptDefaultWork
+			}
+			created, err := agentteam.CreateItemsWithWork(ctx, e.store(), e.sessionID, []agentteam.ItemArg{{Kind: s.Kind, Title: s.Title, Detail: s.Detail, Owner: s.Owner, Parent: parent, Work: work, WorkTitle: s.WorkTitle}}, e.sessionPerWork)
 			if stopped(err) {
 				return codeTurnResult{Err: err}
 			}
@@ -592,6 +616,14 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 				e.persist(ctx, e.sessionID, "model", s.Text)
 			}
 			log = append(log, "reply")
+		case "library_add":
+			if e.libraryAdd == nil {
+				return fail(fmt.Errorf("step %d: library_add is not available here", pos))
+			}
+			if err := e.libraryAdd(ctx, s.Text, s.Title, s.Detail); err != nil {
+				return fail(fmt.Errorf("step %d library_add: %w", pos, err))
+			}
+			log = append(log, "library_add → "+BotLibraryDir+"/"+s.Title)
 		case "propose_role":
 			if e.propose == nil || s.RoleSpec == nil {
 				return fail(fmt.Errorf("step %d: propose_role is not available here", pos))
@@ -612,10 +644,10 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 			if e.codeRequest == nil {
 				return fail(fmt.Errorf("step %d: code_request is not available here", pos))
 			}
-			if err := e.codeRequest(ctx, s.Project, s.Text); err != nil {
+			if err := e.codeRequest(ctx, s); err != nil {
 				return fail(fmt.Errorf("step %d code_request: %w", pos, err))
 			}
-			log = append(log, "code_request → "+s.Project)
+			log = append(log, "code_request → "+strings.TrimSpace(s.Target+" "+s.Project))
 		}
 		pos++
 		advance(pos)

@@ -956,6 +956,35 @@ func (p *lazyProxyTool) Run(ctx tool.Context, args any) (map[string]any, error) 
 	return result, err
 }
 
+// syncSessionCredentialVault is a test seam around
+// sandbox.SyncSessionCredentialVault.
+var syncSessionCredentialVault = sandbox.SyncSessionCredentialVault
+
+// refreshPlaceholderCredentials resolves every credential referenced as a
+// {{CREDENTIAL:<name>:token}} placeholder in env through the request's
+// credential store. For oauth_authorization_code credentials this refreshes
+// an expiring access token and persists the rotated tokens before the vault
+// is synced to the sandbox. Failures are logged (never with token values)
+// and do not abort the call: the sandbox node reports the upstream error.
+func refreshPlaceholderCredentials(ctx context.Context, serverName string, env map[string]string) {
+	names := credentials.TokenPlaceholderCredentialNames(env)
+	if len(names) == 0 {
+		return
+	}
+	cs := store.CredentialStoreFromContext(ctx)
+	if cs == nil {
+		return
+	}
+	for _, name := range names {
+		if store.IsInternalCredential(name) {
+			continue
+		}
+		if _, _, err := cs.Resolve(ctx, name); err != nil {
+			slog.Warn("mcp: refresh placeholder credential failed", "server", serverName, "credential", name, "error", err)
+		}
+	}
+}
+
 // runRemoteInSandbox sends symbolic configuration to the existing node handler.
 // Each call owns its connection there; neither an uncertain call nor a denied
 // node request may be replayed on the daemon host.
@@ -969,8 +998,14 @@ func (p *lazyProxyTool) runRemoteInSandbox(ctx tool.Context, args any) (map[stri
 		return nil, fmt.Errorf("invalid or disabled remote MCP server %q", l.serverName)
 	}
 	values, ok := args.(map[string]any)
+	if args == nil {
+		ok = true
+	}
 	if !ok {
 		return nil, fmt.Errorf("MCP tool %q requires object arguments", p.Name())
+	}
+	if values == nil {
+		values = map[string]any{}
 	}
 	var client sandbox.ToolNodeClient
 	if l.sandboxClient != nil {
@@ -1008,7 +1043,20 @@ func (p *lazyProxyTool) runRemoteInSandbox(ctx tool.Context, args any) (map[stri
 	if sandbox.NetworkPolicyPreSeeder != nil {
 		sandbox.NetworkPolicyPreSeeder(ctx, owner)
 	}
-	if err := sandbox.SyncSessionCredentialVault(ctx, l.sandboxBackend, nil, owner); err != nil {
+	// Refresh (and persist) OAuth tokens referenced by this server's
+	// placeholders on the daemon, so the vault synced below carries the
+	// current access token. Placeholders stay symbolic: expansion happens
+	// only inside the sandbox node.
+	refreshPlaceholderCredentials(ctx, l.serverName, l.serverCfg.Env)
+	// Managed (admitted) Chat compute only accepts backend operations that
+	// carry the run's dispatch token; bind the vault push to that run.
+	vaultCtx, finishVault, err := sandbox.ClientRunContext(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	err = syncSessionCredentialVault(vaultCtx, l.sandboxBackend, nil, owner)
+	finishVault()
+	if err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {

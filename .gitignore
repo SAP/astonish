@@ -51,6 +51,8 @@ astonish-sandbox-entrypoint
 
 # MCP config (may contain API tokens)
 .mcp.json
+# Plugin test fixtures ship Codex/Claude .mcp.json files (no secrets).
+!pkg/plugins/testdata/**/.mcp.json
 
 # Node modules (for docs)
 node_modules/
@@ -60,6 +62,14 @@ extension/dist/
 
 # Local agent reports (not product documentation)
 docs/reports/
+
+# Keep the repository root free of ad-hoc analysis/report Markdown.
+# Only the canonical root docs are tracked; put design docs in docs/architecture/.
+/*.md
+!/AGENTS.md
+!/CONTRIBUTING.md
+!/PARAMETER_PASSING.md
+!/README.md
 
 # MCP server directories (runtime)
 mcp_servers/
@@ -111,3 +121,10 @@ graphify-out/
 
 # Leftover t.TempDir-style directories from tests run with a relative TMPDIR
 pkg/**/Test*[0-9]/
+
+# Astonish desktop app (Tauri) build output and generated sidecars
+/desktop/node_modules/
+/desktop/src-tauri/target/
+/desktop/src-tauri/binaries/
+/desktop/src-tauri/gen/
+/web/dist-desktop/

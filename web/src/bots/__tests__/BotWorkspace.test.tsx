@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import type { ChatMsg } from '@/components/chat/chatTypes'
-import { makeBot, makeRun, makeTeam } from './fixtures'
+import { makeBot, makeRun, makeTeam, makeWorksRun } from './fixtures'
 
 const chat = {
   messages: [] as ChatMsg[], isStreaming: false, loading: false, error: null, lastUserText: null,
@@ -22,15 +22,18 @@ const getBotTeam = vi.fn()
 const getBot = vi.fn()
 const resumeBot = vi.fn()
 const uploadBotFile = vi.fn()
+const deleteBotWork = vi.fn()
 vi.mock('@/api/bots', async (orig) => ({
   ...(await orig<typeof import('@/api/bots')>()),
   getBotTeam: (...a: unknown[]) => getBotTeam(...a),
   getBot: (...a: unknown[]) => getBot(...a),
   resumeBot: (...a: unknown[]) => resumeBot(...a),
   uploadBotFile: (...a: unknown[]) => uploadBotFile(...a),
+  deleteBotWork: (...a: unknown[]) => deleteBotWork(...a),
   listBotRoutines: vi.fn().mockResolvedValue([]),
   listBotFiles: vi.fn().mockResolvedValue({ path: '', entries: [] }),
   readBotFile: vi.fn().mockRejectedValue(new Error('not found')),
+  readBotFileContent: vi.fn().mockRejectedValue(new Error('not found')),
 }))
 
 import BotWorkspace from '../BotWorkspace'
@@ -48,7 +51,7 @@ describe('BotWorkspace', () => {
     uploadBotFile.mockReset()
   })
 
-  it('pasted and attached files are uploaded to the Bot, then the Employee gets their paths', async () => {
+  it('pasted and attached files are uploaded to the Bot, then the Lead gets their paths', async () => {
     uploadBotFile
       .mockResolvedValueOnce({ name: 'shot.png', path: '/root/workspace/uploads/shot.png', relPath: 'uploads/shot.png', size: 3 })
       .mockResolvedValueOnce({ name: 'data.zip', path: '/root/workspace/uploads/data.zip', relPath: 'uploads/data.zip', size: 4,
@@ -97,7 +100,7 @@ describe('BotWorkspace', () => {
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
   })
 
-  it('sends Employee messages with appName astonish_bot', async () => {
+  it('sends Lead messages with appName astonish_bot', async () => {
     renderWs()
     const box = screen.getByPlaceholderText('Message Scout…')
     await userEvent.type(box, 'hello{Enter}')
@@ -110,11 +113,78 @@ describe('BotWorkspace', () => {
     getBotTeam.mockResolvedValue(makeTeam({ run: makeRun() }))
     renderWs()
     await userEvent.click(await screen.findByRole('tab', { name: /Researcher/ }))
-    expect(screen.getByText('Talk to the Employee to give this agent instructions')).toBeInTheDocument()
+    expect(screen.getByText('Talk to the Lead to give this agent instructions')).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'Message Scout' })).toBeNull()
     const role = chatCalls.filter(c => c.opts.readOnly).pop()
     expect(role).toMatchObject({ sessionId: 'role-sess', opts: { appName: 'astonish_bot', readOnly: true } })
     expect(window.sessionStorage.getItem('astonish-bot-tab:b1')).toBe('researcher')
+  })
+
+  it('opens the role session of its current work and shows the work', async () => {
+    const run = makeRun({ roles: { researcher: {
+      sessionId: 'role-sess', sessions: { trip: 'role-trip' }, work: 'trip',
+      status: 'idle', usage: { inputTokens: 10, outputTokens: 5, seconds: 1 }, turns: 1,
+    } } })
+    getBotTeam.mockResolvedValue(makeTeam({ run }))
+    renderWs()
+    await userEvent.click(await screen.findByRole('tab', { name: /^Team/ }))
+    expect(await screen.findByTestId('bot-team-role-status-researcher')).toHaveTextContent(/work trip/)
+    await userEvent.click(await screen.findByRole('tab', { name: /Researcher/ }))
+    const role = chatCalls.filter(c => c.opts.readOnly).pop()
+    expect(role).toMatchObject({ sessionId: 'role-trip', opts: { appName: 'astonish_bot', readOnly: true } })
+  })
+
+  it("opens a work's own specialist conversation from the works board", async () => {
+    const run = makeWorksRun({ roles: { researcher: {
+      sessionId: '', sessions: { lisbon: 'role-lisbon', porto: 'role-porto' }, work: 'porto',
+      status: 'idle', usage: { inputTokens: 1, outputTokens: 1, seconds: 1 }, turns: 2,
+    } } })
+    getBotTeam.mockResolvedValue(makeTeam({ run }))
+    renderWs()
+    const lisbon = await screen.findByTestId('bot-work-lisbon')
+    await userEvent.click(within(lisbon).getByRole('button', { name: 'Open Researcher conversation' }))
+    await waitFor(() => expect(chatCalls.filter(c => c.opts.readOnly).pop()).toMatchObject({ sessionId: 'role-lisbon' }))
+    expect(screen.getByTestId('bot-role-work')).toHaveTextContent('Lisbon trip')
+    // Choosing the tab directly goes back to the role's current work.
+    await userEvent.click(screen.getByRole('tab', { name: /Lead/ }))
+    await userEvent.click(screen.getByRole('tab', { name: /Researcher/ }))
+    await waitFor(() => expect(chatCalls.filter(c => c.opts.readOnly).pop()).toMatchObject({ sessionId: 'role-porto' }))
+    expect(screen.queryByTestId('bot-role-work')).toBeNull()
+  })
+
+  it('goes back to the role\'s current conversation when the opened work is deleted', async () => {
+    const roles = { researcher: {
+      sessionId: '', sessions: { lisbon: 'role-lisbon', porto: 'role-porto' }, work: 'porto',
+      status: 'idle' as const, usage: { inputTokens: 1, outputTokens: 1, seconds: 1 }, turns: 2,
+    } }
+    const run = makeWorksRun({ roles })
+    getBotTeam.mockResolvedValue(makeTeam({ run }))
+    renderWs()
+    const lisbon = await screen.findByTestId('bot-work-lisbon')
+    await userEvent.click(within(lisbon).getByRole('button', { name: 'Open Researcher conversation' }))
+    await waitFor(() => expect(screen.getByTestId('bot-role-work')).toHaveTextContent('Lisbon trip'))
+    // lisbon is deleted from the Activity panel: the team view no longer lists it.
+    const after = makeWorksRun({ roles: { researcher: { ...roles.researcher, sessions: { porto: 'role-porto' } } }, updatedAt: '2026-12-28T00:00:00Z' })
+    after.works = (after.works ?? []).filter(w => w.id !== 'lisbon')
+    after.items = after.items.filter(it => it.work !== 'lisbon')
+    deleteBotWork.mockResolvedValue(makeTeam({ run: after }))
+    getBotTeam.mockResolvedValue(makeTeam({ run: after }))
+    await userEvent.click(within(screen.getByTestId('bot-work-lisbon')).getByTestId('bot-work-delete-lisbon'))
+    await userEvent.click(within(screen.getByTestId('bot-work-confirm-lisbon')).getByRole('button', { name: /Delete work/ }))
+    await waitFor(() => expect(screen.queryByTestId('bot-role-work')).toBeNull())
+    await waitFor(() => expect(chatCalls.filter(c => c.opts.readOnly).pop()).toMatchObject({ sessionId: 'role-porto' }))
+  })
+
+  it("shows the agent's brief above its conversation", async () => {
+    const run = makeRun()
+    run.pack.roles = [{ id: 'researcher', name: 'Researcher', description: 'Finds sources', instructions: 'Search primary sources first.' }]
+    getBotTeam.mockResolvedValue(makeTeam({ run }))
+    renderWs()
+    await userEvent.click(await screen.findByRole('tab', { name: /Researcher/ }))
+    const header = await screen.findByTestId('bot-role-header')
+    expect(header).toHaveTextContent('Finds sources')
+    await userEvent.click(within(header).getByRole('button', { name: /How it works/ }))
+    expect(within(header).getByText('Search primary sources first.')).toBeInTheDocument()
   })
 
   it('shows Paused with Resume when the Bot is paused', async () => {
@@ -123,6 +193,23 @@ describe('BotWorkspace', () => {
     const buttons = screen.getAllByRole('button', { name: /Resume/ })
     await userEvent.click(buttons[buttons.length - 1])
     expect(resumeBot).toHaveBeenCalledWith('b1')
+  })
+
+  it('a working specialist that does not use the browser leaves the panel on Activity', async () => {
+    const run = (actions: string[]) => makeRun({ handoffs: [{ id: 'H-1', role: 'researcher', items: ['T-1'], status: 'running', attempt: 1, progress: { actions, updatedAt: '' } }] as never })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      getBotTeam.mockResolvedValue(makeTeam({ run: run(['shell_command: ls']) }))
+      renderWs()
+      await screen.findByRole('tab', { name: /Activity/ })
+      getBotTeam.mockResolvedValue(makeTeam({ run: run(['shell_command: ls', 'edit_file: notes.md']) }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(3500) })
+      await waitFor(() => expect(getBotTeam.mock.calls.length).toBeGreaterThan(1))
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(screen.getByRole('tab', { name: /Activity/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /Computer/ })).toHaveAttribute('aria-selected', 'false')
   })
 
   it('Activity: empty state', async () => {
@@ -160,8 +247,10 @@ describe('BotWorkspace', () => {
     const bot = await screen.findByTestId('process-item-external-TK-1')
     expect(bot.querySelector('a')).toHaveAttribute('href', '#/bots/team/b2')
     expect(bot).toHaveTextContent('Expenses')
-    const code = screen.getByTestId('process-item-external-TK-2')
+    // The Code Cloud request is listed on top and in its work card.
+    const code = within(screen.getByTestId('bot-code-requests')).getByTestId('process-item-external-TK-2')
     expect(code.querySelector('a')).toHaveAttribute('href', '#/code/s/cs1')
-    expect(screen.getByTestId('process-item-external-url-TK-2')).toHaveAttribute('href', 'https://gh.example/t/shop/pull/7')
+    expect(within(screen.getByTestId('bot-code-requests')).getByTestId('process-item-external-url-TK-2')).toHaveAttribute('href', 'https://gh.example/t/shop/pull/7')
+    expect(screen.getAllByTestId('process-item-TK-2')).toHaveLength(2)
   })
 })

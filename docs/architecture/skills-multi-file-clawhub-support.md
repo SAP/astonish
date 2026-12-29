@@ -31,7 +31,7 @@ The implementation provides:
 2. **Progressive disclosure** — Keep the main prompt small and load supporting files through `skill_lookup` only when needed.
 3. **Mode isolation** — Code sessions use filesystem skills and built-ins only; they never query database-backed skill stores.
 4. **Deterministic precedence** — Resolve same-named skills case-insensitively according to the active mode.
-5. **Safe filesystem access** — Reject traversal and symlink escapes and enforce a 256 KiB per-file read limit.
+5. **Safe filesystem access** — Reject traversal and symlink escapes and enforce a 512 KiB per-file read limit.
 6. **Safe local creation** — Let the agent scaffold a local skill without overwriting existing content.
 
 Pre-compiled skill binaries and automatic dependency installation remain unsupported. A skill may provide a script as text, but executing it is a separate, explicit agent action subject to the normal tool and sandbox controls.
@@ -137,9 +137,9 @@ Individual reads enforce all of the following:
 - The candidate path must be contained within the skill root before resolution.
 - Symlinks are resolved before reading, and the resolved target must still be within the resolved skill root.
 - The target must be a regular file.
-- At most **256 KiB** is read; larger files return an error and no partial content.
+- At most **512 KiB** is read; larger files return an error and no partial content.
 
-These checks prevent a skill from exposing arbitrary host files through crafted paths or symlinks. Database auxiliary-file reads enforce the same 256 KiB limit.
+These checks prevent a skill from exposing arbitrary host files through crafted paths or symlinks. Database auxiliary-file reads enforce the same 512 KiB limit.
 
 **Threat-model boundary:** The traversal and resolved-root/symlink containment checks protect a filesystem skill tree that remains stable during each lookup. The tree is expected not to be concurrently and adversarially mutated while validation and reading are in progress. Because lookup uses pathname-based filesystem APIs rather than descriptor-relative `openat`-style operations, it does not provide race hardening against an attacker who can rename or replace path components between checks and use. This concurrency assumption does not relax any of the traversal, symlink-resolution, containment, regular-file, or size checks above.
 

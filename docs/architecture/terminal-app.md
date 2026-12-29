@@ -437,7 +437,14 @@ When the user answers, `submitApproval` (`pkg/tui/approval.go`) calls `backend.R
 
 The local backend forwards `SubTaskProgressEvent` metadata through the existing terminal event bridge; this is intentionally a terminal-local contract and does not change Studio/API behavior. The transcript reducer preserves each task's `queued`, `running`, `waiting_on_model`, `retrying`, `complete`, or `failed` state together with elapsed duration, last-activity age, attempt count, retry/failure reason, and the inactivity-watchdog flag. The delegation card renders those states directly, shows explicit waiting/retry/no-activity text instead of a perpetual generic “Thinking…”, and keeps tool/text activity available in the task detail overlay.
 
-The agent emits heartbeat metadata while blocked on provider output, but only tool calls/results and visible non-thought text reset meaningful activity. After the default two-minute inactivity window, cancellation interrupts the child runner, releases its semaphore slot, and returns a reason in the final `delegate_tasks` result. The existing outer retry occurs once only if the failed attempt had meaningful progress.
+The agent emits heartbeat metadata while blocked on provider output. Tool calls/results, visible non-thought text and **a tool call that is still running** (tests, builds) count as activity; the `task_state` heartbeat carries the running tool in `tool_name`. Delegated tasks (Studio, channels and the Code TUI share `pkg/agent/sub_agent.go`) have **no short per-task or per-batch timeout** (the former 10-minute task and 25-minute fan-out deadlines are removed; `sub_agents.task_timeout_sec` is ignored and logs a deprecation warning). These rules stop a child instead:
+
+- **Inactivity**: no activity of any kind for the inactivity window (default two minutes), e.g. a stalled provider call.
+- **Progress check** every `progress_check_interval_sec` (default 10 minutes, `SubAgentConfig.ProgressCheckInterval`): the tool calls started since the previous check are compared; when one identical call (same tool and arguments) was repeated at least `LoopRepeatThreshold` times (default 15) and makes up nearly all of them, the child is stopped as a loop. Otherwise it continues and is checked again at the next interval.
+- **Tool time limit** (`tool_timeout_sec`, default 30 minutes, `SubAgentConfig.ToolTimeout`): a running tool call counts as activity only up to this limit; a call running longer (a hung tool) stops the child. Stopping cancels the child's context: a local `shell_command` then kills its process group (`waitForShellSession` → `ProcessManager.Kill`), but a call already dispatched to a sandbox node is not interrupted and ends at its own `timeout` (at most 3600 s).
+- **Maximum task duration** (`max_task_duration_sec`, default 90 minutes, `SubAgentConfig.MaxTaskDuration`): an absolute backstop per attempt for a child that keeps varying its calls without finishing. A child stopped by it is not retried.
+
+Either stop interrupts the child runner, releases its semaphore slot, and returns the reason in the final `delegate_tasks` result; the existing outer retry occurs once only if the failed attempt had meaningful progress. Parent cancellation (Stop) always ends children immediately, and fleet agents keep their explicit execution timeout (`TimeoutOverride`).
 
 ### Sessions
 
@@ -447,6 +454,7 @@ The agent emits heartbeat metadata while blocked on provider output, but only to
 - Click a generated file row to open it in the terminal file viewer; `Esc` returns to the chat thread
 - Drag across transcript text to select it; releasing the mouse automatically copies the selected plain text to the system clipboard
 - `astonish chat --resume <id>` — loads history via `GET /api/studio/sessions/{id}` on open
+- In code mode, resuming a session that is open in another Astonish process (another `astonish code` or Astonish Desktop) fails with "session is open in another Astonish window — close it there first": `/sessions` shows it as an error line and keeps the current session, and `astonish code --resume <id>` fails at startup. See the session lock in [code-workspaces.md](code-workspaces.md).
 
 ### Paste handling
 
@@ -554,9 +562,9 @@ If the Studio SSE connection returns a read error after a session id is known, t
 | `astonish chat` | TUI against platform |
 | `astonish chat --resume ID` | Resume session |
 | `astonish chat model provider:model` | Pin model via platform API |
-| `astonish bots` | Lists your Bots with their team line, e.g. `Employee · Researcher working 3m · 2 open · 1 waiting for you` (`tui.BotTeamStatusLine`); remote only |
+| `astonish bots` | Lists your Bots with their team line, e.g. `Lead · Researcher working 3m · 2 open · 1 waiting for you` (`tui.BotTeamStatusLine`); remote only |
 | `astonish bots team NAME` | The Bot's board (items, status, owner) |
-| `astonish bots chat NAME [message]` | Sends a message to the Bot's Employee (an ordinary `/api/studio/chat` turn with app `astonish_bot` on the Bot session) and prints the reply; without a message reads lines from stdin |
+| `astonish bots chat NAME [message]` | Sends a message to the Bot's Lead (an ordinary `/api/studio/chat` turn with app `astonish_bot` on the Bot session) and prints the reply; without a message reads lines from stdin |
 | `astonish code` | Local in-process coding TUI (no login, sandbox forced off, host CWD) |
 | `astonish code --theme blue-gray` | Explicit launch-only Code palette; default is blue-gray, unsupported names fail; no persisted preference |
 | `astonish code -m provider:model` | Local TUI with a pinned provider/model |

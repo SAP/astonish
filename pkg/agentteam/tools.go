@@ -25,10 +25,36 @@ type ItemArg struct {
 	Detail string
 	Owner  string
 	Parent string
+	// Work groups related items (Bots); dropped unless works is set.
+	Work string
+	// WorkTitle is a readable title when the item starts a new work (Bots).
+	WorkTitle string
 }
 
-// CreateItems adds items to the board.
+// activeWorksHint names the run's active works for a refusal, so the
+// Orchestrator can pick one or start a new one.
+func activeWorksHint(run *process.Run) string {
+	var names []string
+	for _, w := range run.WorkSummaries() {
+		if w.Status == process.WorkActive {
+			names = append(names, fmt.Sprintf("%s (%s)", w.ID, w.Title))
+		}
+	}
+	const fresh = "a new short slug such as market-report"
+	if len(names) == 0 {
+		return fresh
+	}
+	return "an active work: " + strings.Join(names, ", ") + "; or " + fresh
+}
+
+// CreateItems adds items to the board, ignoring their work labels.
 func CreateItems(ctx context.Context, s RunStore, mainID string, items []ItemArg) ([]process.Item, error) {
+	return CreateItemsWithWork(ctx, s, mainID, items, false)
+}
+
+// CreateItemsWithWork adds items to the board. With works set, an item's
+// Work label is recorded; an item without one inherits its parent's work.
+func CreateItemsWithWork(ctx context.Context, s RunStore, mainID string, items []ItemArg, works bool) ([]process.Item, error) {
 	if len(items) == 0 {
 		return nil, errors.New("no items")
 	}
@@ -40,9 +66,43 @@ func CreateItems(ctx context.Context, s RunStore, mainID string, items []ItemArg
 		}
 		now := time.Now()
 		for i, a := range items {
+			if works && run.WorksRequired && strings.TrimSpace(a.Work) == "" && strings.TrimSpace(a.Parent) == "" {
+				return false, fmt.Errorf("items[%d]: every task needs a work: set work to %s, or give a parent task", i, activeWorksHint(run))
+			}
 			it, err := run.CreateItem(process.KindID(a.Kind), a.Title, a.Detail, process.RoleID(a.Owner), a.Parent, now)
 			if err != nil {
 				return false, fmt.Errorf("items[%d]: %w", i, err)
+			}
+			if works {
+				w := a.Work
+				if a.Parent != "" {
+					if p := run.Item(a.Parent); p != nil {
+						pw := p.Work
+						if w == "" {
+							w = pw
+						} else if nw, err := process.NormalizeWork(w); err != nil {
+							return false, fmt.Errorf("items[%d]: %w", i, err)
+						} else if pw != "" && nw != pw {
+							// A task stays in its parent's work, so deleting one work
+							// never leaves another work's tasks with a missing parent.
+							return false, fmt.Errorf("items[%d]: its parent %s belongs to the work %s; leave work empty or give no parent", i, p.ID, pw)
+						}
+					}
+				}
+				if w == "" && run.WorksRequired {
+					return false, fmt.Errorf("items[%d]: every task needs a work: its parent has none; set work to %s", i, activeWorksHint(run))
+				}
+				if w != "" {
+					if err := run.SetItemWork(it.ID, w); err != nil {
+						return false, fmt.Errorf("items[%d]: %w", i, err)
+					}
+					if cur := run.Item(it.ID); cur != nil {
+						it = cur
+					}
+					if _, err := run.EnsureWork(it.Work, a.WorkTitle, now); err != nil {
+						return false, fmt.Errorf("items[%d]: %w", i, err)
+					}
+				}
 			}
 			created = append(created, *it)
 		}
@@ -158,6 +218,9 @@ func StatusResult(run *process.Run, leaseLive *bool) map[string]any {
 		if it.Parent != "" {
 			m["parent"] = it.Parent
 		}
+		if it.Work != "" {
+			m["work"] = it.Work
+		}
 		if it.Answer != "" {
 			m["answer"] = it.Answer
 		}
@@ -169,7 +232,11 @@ func StatusResult(run *process.Run, leaseLive *bool) map[string]any {
 	roles := map[string]any{}
 	for id, rs := range run.Roles {
 		if rs != nil {
-			roles[string(id)] = map[string]any{"status": rs.Status, "turns": rs.Turns}
+			rm := map[string]any{"status": rs.Status, "turns": rs.Turns}
+			if rs.Work != "" {
+				rm["work"] = rs.Work
+			}
+			roles[string(id)] = rm
 		}
 	}
 	// Handoffs not finished yet: their state, attempt and whether a restart
@@ -180,6 +247,9 @@ func StatusResult(run *process.Run, leaseLive *bool) map[string]any {
 			continue
 		}
 		m := map[string]any{"handoff": h.ID, "role": h.Role, "items": h.Items, "status": h.Status, "attempt": h.Attempt}
+		if h.Work != "" {
+			m["work"] = h.Work
+		}
 		if h.StartedAt != nil {
 			m["startedAt"] = h.StartedAt
 		}
@@ -224,6 +294,13 @@ func StatusResult(run *process.Run, leaseLive *bool) map[string]any {
 		reports = reports[len(reports)-10:]
 	}
 	out := map[string]any{"ok": true, "status": run.Status, "items": items, "roles": roles, "handoffs": open, "reports": reports, "delivered": run.Delivered}
+	if len(run.Works) > 0 {
+		var works []map[string]any
+		for _, w := range run.WorkSummaries() {
+			works = append(works, map[string]any{"id": w.ID, "title": w.Title, "status": w.Status, "open": w.Open, "done": w.Done, "total": w.Total})
+		}
+		out["works"] = works
+	}
 	if leaseLive != nil {
 		out["leaseLive"] = *leaseLive
 	}

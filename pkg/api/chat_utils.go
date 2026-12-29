@@ -55,6 +55,14 @@ type pendingDelegation struct {
 	tasks        []SubTaskInfoMsg // task plan from the call args
 }
 
+// SessionHistoryMessages returns the StudioMessage projection of a session's
+// transcript, with the session plan overlaid. It is the same projection
+// StudioSessionHandler serves for session detail, exported for local hosts
+// (the desktop session child) that serve history without the Studio API.
+func SessionHistoryMessages(s session.Session, redactor *credentials.Redactor) []StudioMessage {
+	return overlaySessionPlan(eventsToMessages(s.Events(), redactor), s, redactor)
+}
+
 // eventsToMessages transforms ADK session events into a flat message list for the frontend.
 // An optional redactor is applied to all text parts and tool args/results to prevent
 // credential exposure. This is the defense-in-depth layer: even if retroactive transcript

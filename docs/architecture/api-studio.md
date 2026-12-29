@@ -8,7 +8,7 @@ Astonish provides a comprehensive REST API (51 files in `pkg/api/`) that powers 
 
 **Code Cloud** (`feature_flags.code_cloud`) is a real switch. It resolves from `ASTONISH_CODE_CLOUD` (`1`/`true` or `0`/`false`,
 when parsable) first, then the YAML override, then
-`config.DefaultCodeCloudEnabled` (currently `false`). It is read when the
+`config.DefaultCodeCloudEnabled` (currently `true`). It is read when the
 daemon starts, so changing it needs a restart. While it is off:
 - `/api/code/*` is not registered and returns 404;
 - the Code Cloud daemon loops (refresh, idle pause) do not start;
@@ -22,7 +22,7 @@ flag is turned back on.
 
 ```yaml
 feature_flags:
-  code_cloud: true
+  code_cloud: false   # opt out (on by default)
 ```
 
 ## Artifact access boundary
@@ -83,6 +83,7 @@ The API is organized by domain:
 | **Fleet** | `POST /fleet/sessions`, `GET /fleet/sessions/:id/stream`, `POST /fleet/sessions/:id/message` | `fleet_handlers.go` |
 | **Drills** | `GET /drills/suites`, `POST /drills/run`, `GET /drills/results` | `drill_handlers.go` |
 | **MCP** | `GET /mcp/servers`, `POST /mcp/servers`, `GET /mcp/inspector` | `mcp_handlers.go` |
+| **Plugins** | `GET /api/plugins`, `GET /api/plugins/skills`, `GET /api/plugins/{key}`, `POST /api/plugins/{key}/enable\|disable`, `/api/plugins/admin/{marketplaces,catalog,overrides}*`; sign-in: `GET /api/plugins/admin/catalog/{key}/oauth`, `PUT\|DELETE /api/plugins/admin/catalog/{key}/oauth/{server}`, `POST /api/plugins/{key}/oauth/start\|complete`, `DELETE /api/plugins/{key}/oauth/{server}`, public `GET /api/plugins/oauth/callback` (relay page) | `plugins_handlers.go`, `plugins_oauth_admin.go`, `plugins_oauth_connect.go` (see [plugins.md](./plugins.md); the former `/api/mcp-store*` routes are removed) |
 | **Sandbox** | `POST /sandbox/init`, `GET /sandbox/templates`, `POST /sandbox/proxy` | `sandbox_handlers.go` |
 | **Scheduler** | `GET /scheduler/jobs`, `POST /scheduler/jobs`, `POST /scheduler/jobs/:id/run` | `scheduler_handlers.go` |
 | **Credentials** | `GET /credentials`, `POST /credentials`, `DELETE /credentials/:name` | `credential_handlers.go` |
@@ -90,7 +91,7 @@ The API is organized by domain:
 | **Tools** | `GET /tools`, `GET /tools/cache`, `GET /tools/web-capable` | `tools_handlers.go`, `tools_api.go` |
 | **AI Chat** | `POST /ai-chat`, `GET /ai-chat/stream` | `ai_chat_handlers.go` |
 | **Code Cloud** | `GET/POST /code/sessions`, `GET/DELETE /code/sessions/:id`, `POST /code/sessions/:id/pause|resume`, `GET /code/sessions/:id/ports`, `GET /code/sessions/:id/files[/content]`, `GET /code/sessions/:id/terminal` (WebSocket) | `code_sessions.go`, `code_preview.go` (see `code-cloud.md`) |
-| **Code Cloud projects** | `GET /code/github/status`, `POST /code/github/device/start|poll`, `GET /code/github/owners`, `DELETE /code/github`, `POST /code/sessions/:id/publish`, `GET /code/projects`, `GET/DELETE /code/projects/:id`, `POST /code/projects/:id/retry`, `POST /code/projects/:id/sessions` | `code_github.go`, `code_projects.go`, `code_git.go` (see `code-cloud.md`) |
+| **Code Cloud projects** | `GET /code/github/status`, `POST /code/github/oauth/start|complete`, `GET /code/github/owners`, `DELETE /code/github`, `POST /code/sessions/:id/publish`, `GET /code/projects`, `GET/DELETE /code/projects/:id`, `POST /code/projects/:id/retry`, `POST /code/projects/:id/sessions` | `code_github.go`, `code_projects.go`, `code_git.go` (see `code-cloud.md`) |
 | **Memory health** | `GET /memories/health`, `GET /memories/map`, `POST /memories/consolidate/preview`, `POST /memories/consolidate/apply` | `memory_health.go`, `memory_map.go`, `memory_consolidation.go` |
 
 The memory health and consolidation endpoints are platform-only and tenant-scoped. `GET /memories/health` evaluates recommendations lazily when the UI is opened and reuses fresh results for five days; it does not run on a scheduler. Consolidation drafts and upserts structured scenario cards through the existing memory stores; it does not connect directly to tenant databases. After successful card processing, incorporated raw source memories are deleted or discarded so cards remain the durable memory format.
@@ -146,7 +147,7 @@ The Studio UI is built with React 19, Vite 7, and Tailwind CSS 4. Key components
 | `SetupWizard` | First-run setup flow |
 | `MCPInspector` | MCP server debugging and testing |
 | `FlowStorePanel` | Flow marketplace browser |
-| `MCPStoreModal` | MCP server catalog browser |
+| `PluginsView`, `OrgPluginsAdmin`, `PlatformPluginsAdmin` (`components/plugins/`) | Agent Plugins in Settings ▸ Personal / Organization / Platform ▸ Plugins (catalog, org management with inherited platform plugins, platform management, sign-in settings and per-user Connect), backed by `/api/plugins*`; legacy `#/plugins` links redirect to Settings; see [plugins.md](./plugins.md) |
 | `AIChatPanel` | AI-powered UI assistant |
 | `ProviderModelSelector` | Provider and model picker with validation |
 

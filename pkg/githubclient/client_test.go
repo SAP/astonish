@@ -6,66 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
 
 func testConfig(srv *httptest.Server) Config {
-	return Config{WebURL: srv.URL, APIURL: srv.URL, ClientID: "cid", HTTP: srv.Client()}
-}
-
-func TestStartDeviceAndPoll(t *testing.T) {
-	var polls int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
-		if r.Header.Get("Accept") != "application/json" {
-			t.Errorf("missing Accept header")
-		}
-		switch r.URL.Path {
-		case "/login/device/code":
-			if r.Form.Get("client_id") != "cid" || r.Form.Get("scope") != DefaultScopes {
-				t.Errorf("bad form %v", r.Form)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"device_code": "dc", "user_code": "ABCD-1234", "verification_uri": "https://x/login/device", "expires_in": 900, "interval": 5})
-		case "/login/oauth/access_token":
-			if r.Form.Get("device_code") != "dc" || r.Form.Get("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" {
-				t.Errorf("bad poll form %v", r.Form)
-			}
-			if atomic.AddInt32(&polls, 1) == 1 {
-				_ = json.NewEncoder(w).Encode(map[string]string{"error": "authorization_pending"})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "tok"})
-		}
-	}))
-	defer srv.Close()
-	cfg := testConfig(srv)
-	dc, err := cfg.StartDevice(context.Background())
-	if err != nil || dc.UserCode != "ABCD-1234" || dc.DeviceCode != "dc" || dc.Interval != 5 {
-		t.Fatalf("start: %+v %v", dc, err)
-	}
-	tok, res, err := cfg.PollDevice(context.Background(), "dc")
-	if err != nil || res != PollPending || tok != "" {
-		t.Fatalf("poll1: %q %q %v", tok, res, err)
-	}
-	tok, res, err = cfg.PollDevice(context.Background(), "dc")
-	if err != nil || res != PollOK || tok != "tok" {
-		t.Fatalf("poll2: %q %q %v", tok, res, err)
-	}
-}
-
-func TestPollDeniedExpired(t *testing.T) {
-	for _, want := range []PollResult{PollDenied, PollExpired, PollSlowDown} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": string(want)})
-		}))
-		_, res, err := testConfig(srv).PollDevice(context.Background(), "dc")
-		srv.Close()
-		if err != nil || res != want {
-			t.Fatalf("want %s got %s %v", want, res, err)
-		}
-	}
+	return Config{WebURL: srv.URL, APIURL: srv.URL, HTTP: srv.Client()}
 }
 
 func TestCreateRepoUserAndOrgPaths(t *testing.T) {
@@ -140,52 +87,59 @@ func TestUnauthorizedMapped(t *testing.T) {
 func TestConfigFromEnvDefaults(t *testing.T) {
 	t.Setenv("ASTONISH_GITHUB_URL", "")
 	t.Setenv("ASTONISH_GITHUB_API_URL", "")
-	t.Setenv("ASTONISH_GITHUB_CLIENT_ID", "")
 	c := ConfigFromEnv()
-	if c.WebURL != "https://github.com" || c.APIURL != "https://api.github.com" || c.ClientID != DefaultClientID || !c.Configured() {
+	if c.WebURL != "https://github.com" || c.APIURL != "https://api.github.com" {
 		t.Fatalf("defaults %+v", c)
 	}
 	if c.HTTP == nil || c.HTTP.Timeout == 0 || c.HTTP.CheckRedirect == nil {
 		t.Fatal("http client not hardened")
 	}
-	// GitHub Enterprise without its own app: the github.com app does not
-	// exist there, so the server stays unconfigured.
 	t.Setenv("ASTONISH_GITHUB_URL", "http://ghe/")
 	t.Setenv("ASTONISH_GITHUB_API_URL", "http://ghe/api/v3")
-	if c := ConfigFromEnv(); c.Configured() {
-		t.Fatalf("GHE must not inherit the github.com client ID: %+v", c)
-	}
-	t.Setenv("ASTONISH_GITHUB_CLIENT_ID", "abc")
-	c = ConfigFromEnv()
-	if c.WebURL != "http://ghe" || c.APIURL != "http://ghe/api/v3" || !c.Configured() {
+	if c := ConfigFromEnv(); c.WebURL != "http://ghe" || c.APIURL != "http://ghe/api/v3" {
 		t.Fatalf("env %+v", c)
 	}
 }
 
-func TestPollDeviceParses400OAuthErrors(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "authorization_pending"})
-	}))
-	defer srv.Close()
-	_, res, err := testConfig(srv).PollDevice(context.Background(), "dc")
-	if err != nil || res != PollPending {
-		t.Fatalf("RFC 8628 400 pending = %s %v", res, err)
+func TestAuthorizeURL(t *testing.T) {
+	u, err := url.Parse(Config{WebURL: "https://github.com/"}.AuthorizeURL("cid", "https://a.example/api/plugins/oauth/callback", "st", "ch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	if u.Host != "github.com" || u.Path != "/login/oauth/authorize" || q.Get("client_id") != "cid" || q.Get("redirect_uri") != "https://a.example/api/plugins/oauth/callback" ||
+		q.Get("scope") != DefaultScopes || q.Get("state") != "st" || q.Get("code_challenge") != "ch" || q.Get("code_challenge_method") != "S256" {
+		t.Fatalf("authorize url %s", u)
 	}
 }
 
-func TestPollDeviceTerminalErrorIsFailed(t *testing.T) {
-	for _, status := range []int{http.StatusOK, http.StatusBadRequest} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(status)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "device_flow_disabled", "error_description": "Device Flow must be explicitly enabled"})
-		}))
-		_, res, err := testConfig(srv).PollDevice(context.Background(), "dc")
-		srv.Close()
-		if res != PollFailed || err == nil || !strings.Contains(err.Error(), "device_flow_disabled: Device Flow must be explicitly enabled") {
-			t.Fatalf("status %d: res=%s err=%v", status, res, err)
+func TestExchangeCode(t *testing.T) {
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.URL.Path != "/login/oauth/access_token" || r.Header.Get("Accept") != "application/json" {
+			t.Errorf("bad request %s", r.URL.Path)
 		}
+		if r.Form.Get("client_id") != "cid" || r.Form.Get("client_secret") != "sec" || r.Form.Get("code") != "c1" ||
+			r.Form.Get("redirect_uri") != "https://cb" || r.Form.Get("code_verifier") != "ver" {
+			t.Errorf("bad form %v", r.Form)
+		}
+		if fail {
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "bad_verification_code", "error_description": "The code passed is incorrect"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "tok"})
+	}))
+	defer srv.Close()
+	cfg := testConfig(srv)
+	tok, err := cfg.ExchangeCode(context.Background(), "cid", "sec", "c1", "https://cb", "ver")
+	if err != nil || tok != "tok" {
+		t.Fatalf("exchange %q %v", tok, err)
+	}
+	fail = true
+	_, err = cfg.ExchangeCode(context.Background(), "cid", "sec", "c1", "https://cb", "ver")
+	if err == nil || !strings.Contains(err.Error(), "bad_verification_code: The code passed is incorrect") || strings.Contains(err.Error(), "sec") || strings.Contains(err.Error(), "c1") {
+		t.Fatalf("exchange error %v", err)
 	}
 }
 

@@ -198,3 +198,14 @@ func parseKeyFile(data []byte) (key []byte, migrated bool, err error) {
 func storeFilePath(configDir string) string {
 	return filepath.Join(configDir, storeFileName)
 }
+
+// KeyAvailable reports whether the credential store key already exists (the
+// ASTONISH_MASTER_KEY env var or the key file), so Open would only read it.
+// Read-only callers use it to avoid creating a key as a side effect.
+func KeyAvailable(configDir string) bool {
+	if os.Getenv("ASTONISH_MASTER_KEY") != "" {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(configDir, keyFileName))
+	return err == nil
+}

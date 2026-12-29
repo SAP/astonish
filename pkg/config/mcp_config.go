@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,6 +17,24 @@ type MCPServerConfig struct {
 	Transport string            `json:"transport" yaml:"transport,omitempty"`       // "stdio" or "sse"
 	URL       string            `json:"url,omitempty" yaml:"url,omitempty"`         // For SSE transport
 	Enabled   *bool             `json:"enabled,omitempty" yaml:"enabled,omitempty"` // nil defaults to true
+	// Bundle is set only for runtime-contributed plugin stdio servers. It is
+	// never persisted: the sandbox transport materialises the package before
+	// starting the command.
+	Bundle *PluginBundle `json:"-" yaml:"-"`
+}
+
+// PluginBundle describes the package a plugin stdio MCP server runs from.
+type PluginBundle struct {
+	// Digest is the package digest ("sha256:<hex>").
+	Digest string
+	// Root is the in-sandbox directory the package is unpacked into.
+	Root string
+	// DataDir is the per-user writable plugin data directory.
+	DataDir string
+	// Cwd is the working directory of the server process.
+	Cwd string
+	// Load returns the package archive bytes (tar.gz).
+	Load func(ctx context.Context) ([]byte, error)
 }
 
 // IsEnabled returns true if the server is enabled (defaults to true if not set)

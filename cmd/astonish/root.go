@@ -17,6 +17,13 @@ import (
 )
 
 // Execute is the main entry point for the CLI
+// noUpdateCheckCommands are subcommands whose stdout is a protocol channel or
+// that print their own output, so the update check must not write to it.
+var noUpdateCheckCommands = map[string]bool{
+	"version": true, "node": true, "file-service": true, "run-supervisor": true,
+	"desktop-engine": true, "desktop-session": true,
+}
+
 func Execute() error {
 	if len(os.Args) < 2 {
 		stdinTTY, stdoutTTY := bareCodeTTYStatus()
@@ -44,7 +51,7 @@ func Execute() error {
 	// Check for updates — skip for non-interactive / structured-stdout
 	// subcommands where stdout is a protocol channel (e.g. "node" emits
 	// NDJSON) or already handles its own output ("version").
-	if os.Args[1] != "version" && os.Args[1] != "node" && os.Args[1] != "file-service" && os.Args[1] != "run-supervisor" {
+	if !noUpdateCheckCommands[os.Args[1]] {
 		checkForUpdates()
 	}
 
@@ -67,6 +74,14 @@ func Execute() error {
 		// against the host filesystem and never contacts a platform, so it
 		// works whether or not the user is logged in.
 		return handleCodeCommand(os.Args[2:])
+	case "desktop-engine":
+		// Local engine supervised by the Astonish desktop app. Ungated like
+		// code: local only, never contacts a platform.
+		return handleDesktopEngineCommand(os.Args[2:])
+	case "desktop-session":
+		// One local Code session supervised by the desktop engine. Ungated
+		// like code: local only, never contacts a platform.
+		return handleDesktopSessionCommand(os.Args[2:])
 	case "sessions":
 		return handleSessionsCommand(os.Args[2:])
 	case "flows", "agents": // "agents" is a hidden alias for backwards compatibility
@@ -156,7 +171,7 @@ func printUsage() {
 	fmt.Println("    org                 Manage organizations (remote mode)")
 	fmt.Println("    team                Manage teams (remote mode)")
 	fmt.Println("    sessions            Manage persistent sessions")
-	fmt.Println("    bots                List Bots and talk to their Employee")
+	fmt.Println("    bots                List Bots and talk to their Lead")
 	fmt.Println("    flows               Design and run AI flows")
 	fmt.Println("    tap                 Manage extension repositories")
 	fmt.Println("    daemon              Manage the background daemon service")

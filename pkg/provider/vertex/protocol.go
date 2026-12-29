@@ -142,6 +142,19 @@ func ConvertRequest(req *model.LLMRequest, maxOutputTokens int) (*Request, error
 				continue
 			}
 			parts = append(parts, part)
+			// Images attached to a tool result follow its functionResponse
+			// part as inlineData parts so the model sees the pixels.
+			if p.FunctionResponse != nil {
+				for _, frp := range p.FunctionResponse.Parts {
+					if frp == nil || frp.InlineData == nil || !strings.HasPrefix(frp.InlineData.MIMEType, "image/") || len(frp.InlineData.Data) == 0 {
+						continue
+					}
+					parts = append(parts, Part{InlineData: &InlineData{
+						MimeType: frp.InlineData.MIMEType,
+						Data:     base64.StdEncoding.EncodeToString(frp.InlineData.Data),
+					}})
+				}
+			}
 		}
 		if len(parts) == 0 {
 			continue

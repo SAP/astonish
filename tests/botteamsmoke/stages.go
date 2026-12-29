@@ -16,7 +16,7 @@ func init() {
 	register("idle", idleStage)
 }
 
-// teamScript: the Employee replies and proposes a Researcher; after the
+// teamScript: the Lead replies and proposes a Researcher; after the
 // user approves, it hands the Researcher a task (4 s, so the user can write
 // meanwhile) and delivers.
 var teamScript = json.RawMessage(`[
@@ -24,13 +24,13 @@ var teamScript = json.RawMessage(`[
   {"op":"propose_role","roleSpec":{"id":"researcher","name":"Researcher","description":"Researches the web.","instructions":"Research carefully and save what you find in outputs.","toolGroups":["browser","web","files"]}},
   {"op":"wait"},
   {"op":"create","label":"t","kind":"TASK","title":"Find flights to Lisbon","owner":"researcher"},
-  {"op":"assign","role":"researcher","items":["t"],"text":"Find cheap flights to Lisbon.","delay":"6s","report":{"status":"done","summary":"Three options under 200 EUR.","artifacts":[{"name":"flights.md"}]}},
+  {"op":"assign","role":"researcher","items":["t"],"text":"Find cheap flights to Lisbon.","delay":"6s","report":{"status":"done","summary":"Three options under 200 EUR.","artifacts":[{"name":"trip/Flights.md"}],"docs":["trip/flight-notes.md"],"unmet":["no prices for May 3"]}},
   {"op":"wait"},
   {"op":"deliver","text":"Here are three flights to Lisbon under 200 EUR."}
 ]`)
 
 // teamStage proves a new Bot answers at once, proposes a specialist, the
-// approved specialist gets work, the Employee answers a message while the
+// approved specialist gets work, the Lead answers a message while the
 // specialist works, and delivery posts the final message.
 func teamStage(h *harness) error {
 	b, err := h.createBot("Travel "+randToken(), "Find me cheap flights to Lisbon in May", teamScript)
@@ -55,14 +55,14 @@ func teamStage(h *harness) error {
 		return false
 	})
 	if err != nil {
-		return h.fail("employee-proposes-role", err)
+		return h.fail("lead-proposes-role", err)
 	}
 	msgs, _ := h.messages(b.SessionID)
 	if !strings.Contains(msgs, "I suggest adding a Researcher") {
-		return h.fail("employee-replies", fmt.Errorf("main transcript: %s", msgs))
+		return h.fail("lead-replies", fmt.Errorf("main transcript: %s", msgs))
 	}
-	h.pass("employee-replies")
-	h.pass("employee-proposes-role")
+	h.pass("lead-replies")
+	h.pass("lead-proposes-role")
 	if err := h.decide(b.ID, v.Proposals[len(v.Proposals)-1].ID, "approve"); err != nil {
 		return h.fail("approve-role", err)
 	}
@@ -84,7 +84,7 @@ func teamStage(h *harness) error {
 	}
 	h.pass("approve-role")
 	h.pass("researcher-works")
-	// While the Researcher works, the user writes; the Employee answers.
+	// While the Researcher works, the user writes; the Lead answers.
 	if err := h.input(b.ID, "How is it going?"); err != nil {
 		return h.fail("chat-while-working", err)
 	}
@@ -111,19 +111,24 @@ func teamStage(h *harness) error {
 		return h.fail("delivers", err)
 	}
 	msgs, _ = h.messages(b.SessionID)
-	if !strings.Contains(msgs, "Here are three flights to Lisbon") || !strings.Contains(msgs, "outputs/flights.md") {
+	if !strings.Contains(msgs, "Here are three flights to Lisbon") || !strings.Contains(msgs, "outputs/trip/Flights.md") || !strings.Contains(msgs, "unmet: no prices for May 3") {
 		return h.fail("delivers", fmt.Errorf("final message missing: %s", msgs))
 	}
+	// The user receives the deliverable once; working docs are not linked.
+	if strings.Count(msgs, "workspace:outputs/trip/Flights.md") != 1 || strings.Contains(msgs, "workspace:outputs/trip/flight-notes.md") {
+		return h.fail("delivers", fmt.Errorf("delivery must link only the deliverable, once: %s", msgs))
+	}
 	rs := v.Run.Roles["researcher"]
-	role, _ := h.messages(rs.SessionID)
+	sid := rs.current()
+	role, _ := h.messages(sid)
 	if !strings.Contains(role, "Find cheap flights to Lisbon") || strings.Contains(role, "Find me cheap flights to Lisbon in May") {
 		return h.fail("role-session-holds-handoff", fmt.Errorf("researcher transcript: %s", role))
 	}
 	h.pass("delivers")
 	h.pass("role-session-holds-handoff")
 	// A browser post into the role session is refused.
-	code, data, _ := h.request(http.MethodPost, "/api/studio/chat", map[string]any{"sessionId": rs.SessionID, "message": "hi", "appName": "astonish_bot"})
-	if code != http.StatusForbidden || !strings.Contains(string(data), "talk to the Employee") {
+	code, data, _ := h.request(http.MethodPost, "/api/studio/chat", map[string]any{"sessionId": sid, "message": "hi", "appName": "astonish_bot"})
+	if code != http.StatusForbidden || !strings.Contains(string(data), "talk to the Lead") {
 		return h.fail("role-session-forbidden", fmt.Errorf("HTTP %d %s", code, data))
 	}
 	h.pass("role-session-forbidden")
@@ -176,7 +181,7 @@ func restartStage(h *harness) error {
 		return h.fail("kill9-mid-handoff-recovers", fmt.Errorf("H-1 %+v recoveredAt %v", h1, v.Run.RecoveredAt))
 	}
 	h.pass("kill9-mid-handoff-recovers")
-	role, _ := h.messages(v.Run.Roles["generalist"].SessionID)
+	role, _ := h.messages(v.Run.Roles["generalist"].current())
 	if !strings.Contains(role, "interrupted by a server restart") {
 		return h.fail("restart-note", fmt.Errorf("generalist transcript: %s", role))
 	}
@@ -195,7 +200,7 @@ var quickScript = json.RawMessage(`[
   {"op":"deliver","text":"All done."}
 ]`)
 
-// routineStage proves a routine's Test runs it once (the Employee is woken
+// routineStage proves a routine's Test runs it once (the Lead is woken
 // with the instruction) and its run history shows it succeeded.
 func routineStage(h *harness) error {
 	b, err := h.createBot("Scout "+randToken(), "Keep an eye on competitors", quickScript)
@@ -229,7 +234,7 @@ func routineStage(h *harness) error {
 	}
 	if err := waitFor(60*time.Second, func() (bool, error) {
 		msgs, err := h.messages(b.SessionID)
-		return err == nil && strings.Contains(msgs, "**Routine** Weekly scan: Scan competitors"), fmt.Errorf("the Employee did not get the routine")
+		return err == nil && strings.Contains(msgs, "**Routine** Weekly scan: Scan competitors"), fmt.Errorf("the Lead did not get the routine")
 	}); err != nil {
 		return h.fail("routine-test", err)
 	}
@@ -250,11 +255,23 @@ func routineStage(h *harness) error {
 		return h.fail("routine-pause", fmt.Errorf("HTTP %d %s", code, data))
 	}
 	h.pass("routine-pause")
+	code, data, _ = h.request(http.MethodDelete, "/api/studio/bots/"+b.ID+"/routines/"+rt.ID, nil)
+	if code != http.StatusNoContent {
+		return h.fail("routine-delete", fmt.Errorf("HTTP %d %s", code, data))
+	}
+	code, data, _ = h.request(http.MethodGet, "/api/studio/bots/"+b.ID+"/routines", nil)
+	if code != http.StatusOK || strings.TrimSpace(string(data)) != "[]" {
+		return h.fail("routine-delete", fmt.Errorf("after delete: HTTP %d %s", code, data))
+	}
+	if code, _, _ = h.request(http.MethodDelete, "/api/studio/bots/"+b.ID+"/routines/"+rt.ID, nil); code != http.StatusNotFound {
+		return h.fail("routine-delete", fmt.Errorf("second delete HTTP %d", code))
+	}
+	h.pass("routine-delete")
 	return nil
 }
 
 // idleStage proves an idle Bot's computer pauses (data kept) and the next
-// message starts it again and the Employee answers.
+// message starts it again and the Lead answers.
 func idleStage(h *harness) error {
 	raw := os.Getenv("ASTONISH_CC_IDLE_PAUSE")
 	if raw == "" {
@@ -294,7 +311,7 @@ func idleStage(h *harness) error {
 	}
 	if err := waitFor(60*time.Second, func() (bool, error) {
 		msgs, err := h.messages(b.SessionID)
-		return err == nil && strings.Contains(msgs, "Are you there?"), fmt.Errorf("the Employee did not get the message")
+		return err == nil && strings.Contains(msgs, "Are you there?"), fmt.Errorf("the Lead did not get the message")
 	}); err != nil {
 		return h.fail("message-resumes", err)
 	}

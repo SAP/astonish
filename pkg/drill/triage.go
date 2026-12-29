@@ -14,8 +14,8 @@ import (
 	"google.golang.org/adk/runner"
 	"google.golang.org/adk/session"
 
-	"github.com/google/uuid"
 	"github.com/SAP/astonish/pkg/common"
+	"github.com/google/uuid"
 	"google.golang.org/genai"
 )
 

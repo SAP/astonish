@@ -56,10 +56,10 @@ type InspectorState struct {
 	PID        int    `json:"pid"`
 	Port       int    `json:"port"`
 	Hostname   string `json:"hostname"`
-	BaseURL    string `json:"base_url"`     // http://localhost:9394
-	Suffix     string `json:"suffix"`       // e2einspect
-	BaseDSN    string `json:"base_dsn"`     // ASTONISH_TEST_DSN at startup
-	StartedAt  string `json:"started_at"`   // RFC3339
+	BaseURL    string `json:"base_url"`   // http://localhost:9394
+	Suffix     string `json:"suffix"`     // e2einspect
+	BaseDSN    string `json:"base_dsn"`   // ASTONISH_TEST_DSN at startup
+	StartedAt  string `json:"started_at"` // RFC3339
 	UserEmail  string `json:"user_email"`
 	UserPasswd string `json:"user_passwd"`
 }

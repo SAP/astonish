@@ -9,7 +9,7 @@ import {
   type ConnectChatParams,
 } from '@/api/studioChat'
 import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage, PlanSnapshot } from '@/components/chat/chatTypes'
-import { isPlanEvent, normalizePlanHistory, planFromSnapshot, reducePlanProgress } from '@/components/chat/planState'
+import { isPlanEvent, normalizePlanHistory, planFromSnapshot, reducePlanProgress, upsertPlanSnapshot } from '@/components/chat/planState'
 import { interruptActiveDelegations, normalizeDelegationHistory, reduceDelegationProgress } from '@/components/chat/toolActivity'
 
 /** Transcript-producing events that close a streaming text segment (mirrors Studio chat). */
@@ -57,7 +57,14 @@ export function applyAgentEvent(messages: ChatMsg[], type: string, data: Record<
     case 'tool_result':
       return [...base, { type: 'tool_result', toolName: data.name, toolResult: data.result }]
     case 'approval':
-      return [...base, { type: 'approval', toolName: data.tool ?? data.name, options: data.options }]
+      return [...base, {
+        type: 'approval',
+        toolName: data.tool ?? data.name,
+        options: data.options,
+        ...(typeof data.kind === 'string' ? { kind: data.kind } : {}),
+        ...(Array.isArray(data.paths) ? { paths: (data.paths as unknown[]).map(String) } : {}),
+        ...(data.sub_agent === true ? { subAgent: true } : {}),
+      }]
     case 'auto_approved':
       return [...base, { type: 'auto_approved', toolName: data.tool ?? data.name }]
     case 'retry':
@@ -72,6 +79,11 @@ export function applyAgentEvent(messages: ChatMsg[], type: string, data: Record<
       return [...base, toQuestion(data)]
     case 'subtask_progress':
       return isPlanEvent(data.event_type) ? reducePlanProgress(base, data) : reduceDelegationProgress(base, data)
+    case 'plan':
+    case 'plan_snapshot':
+      // The local Code engine (desktop) emits plan snapshots as their own
+      // events; Studio wraps them in subtask_progress. Same upsert either way.
+      return data.snapshot ? upsertPlanSnapshot(base, data.snapshot as PlanSnapshot) : base
     case 'done':
       return interruptActiveDelegations(base)
     default:
@@ -143,6 +155,25 @@ export interface UseAgentChatOptions<O> {
    * live runner, like a delivery summary).
    */
   reloadKey?: string
+  /** Where turns, streams, status, stop and history go (defaults to the Studio APIs). */
+  transport?: AgentChatTransport
+}
+
+/** Callbacks of a re-attached stream. */
+export interface AgentChatAttachParams {
+  sessionId: string
+  onEvent: (type: string, data: Record<string, unknown>) => void
+  onError?: (err: Error) => void
+  onDone?: () => void
+}
+
+/** The session API the chat drives: Studio's by default, the desktop engine's locally. */
+export interface AgentChatTransport {
+  connect: (p: ConnectChatParams) => AbortController
+  attach: (p: AgentChatAttachParams) => AbortController
+  status: (sessionId: string) => Promise<{ running: boolean }>
+  stop: (sessionId: string) => Promise<void>
+  history: (sessionId: string, appName: string) => Promise<Array<Record<string, unknown>>>
 }
 
 export interface AgentChat<O> {
@@ -159,6 +190,17 @@ export interface AgentChat<O> {
 
 const defaultHistory = async (sessionId: string, appName: string) =>
   ((await fetchSessionHistory(sessionId, appName)).messages || []) as unknown as Array<Record<string, unknown>>
+
+/** The Studio sessions API (Studio, Bots and Code Cloud). */
+export const studioTransport: AgentChatTransport = {
+  connect: p => connectChat(p),
+  attach: p => connectChatStream(p),
+  status: id => fetchSessionStatus(id),
+  stop: id => stopChat(id),
+  history: defaultHistory,
+}
+
+const transportOf = (o: { transport?: AgentChatTransport }): AgentChatTransport => o.transport ?? studioTransport
 
 /**
  * One agent session's transcript: history restore, live SSE, re-attach to an
@@ -184,7 +226,7 @@ export default function useAgentChat<O>(sessionId: string, options: UseAgentChat
   // Hooks are read through a ref so callers may pass inline functions.
   const optsRef = useRef(options)
   useEffect(() => { optsRef.current = options })
-  const loadHistory = useCallback((id: string) => (optsRef.current.historyFetcher ?? defaultHistory)(id, appName), [appName])
+  const loadHistory = useCallback((id: string) => (optsRef.current.historyFetcher ?? transportOf(optsRef.current).history)(id, appName), [appName])
 
   const onEvent = useCallback((type: string, data: Record<string, unknown>) => {
     setMessages(prev => applyAgentEvent(prev, type, data))
@@ -230,7 +272,7 @@ export default function useAgentChat<O>(sessionId: string, options: UseAgentChat
     setMessages(prev => [...finalizeStreaming(prev), { type: 'user', content: message }])
     setIsStreaming(true)
     const cb = nextStream()
-    controllerRef.current = connectChat({
+    controllerRef.current = transportOf(optsRef.current).connect({
       sessionId,
       message,
       appName,
@@ -265,11 +307,12 @@ export default function useAgentChat<O>(sessionId: string, options: UseAgentChat
         // A brand-new session has no history yet.
       }
       try {
-        const status = await fetchSessionStatus(sessionId)
+        const t = transportOf(optsRef.current)
+        const status = await t.status(sessionId)
         if (cancelled || !status.running) return
         setIsStreaming(true)
         const cb = nextStream()
-        controllerRef.current = connectChatStream({ sessionId, onEvent, onError: cb.onError, onDone: cb.onDone })
+        controllerRef.current = t.attach({ sessionId, onEvent, onError: cb.onError, onDone: cb.onDone })
       } catch {
         // Status is best-effort.
       } finally {
@@ -279,6 +322,9 @@ export default function useAgentChat<O>(sessionId: string, options: UseAgentChat
     void run()
     return () => {
       cancelled = true
+      // A generation counter, not a DOM ref: bumping it invalidates this
+      // session's stream callbacks.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
       genRef.current++
       controllerRef.current?.abort()
       controllerRef.current = null
@@ -319,13 +365,14 @@ export default function useAgentChat<O>(sessionId: string, options: UseAgentChat
     const tick = async () => {
       if (streamingRef.current || controllerRef.current) return
       try {
-        const status = await fetchSessionStatus(sessionId)
+        const t = transportOf(optsRef.current)
+        const status = await t.status(sessionId)
         if (cancelled || !status.running || streamingRef.current || controllerRef.current) return
         watchedRef.current = true
         streamingRef.current = true
         setIsStreaming(true)
         const cb = nextStream()
-        controllerRef.current = connectChatStream({ sessionId, onEvent, onError: cb.onError, onDone: cb.onDone })
+        controllerRef.current = t.attach({ sessionId, onEvent, onError: cb.onError, onDone: cb.onDone })
       } catch {
         // Best-effort: the next tick retries.
       }
@@ -343,7 +390,7 @@ export default function useAgentChat<O>(sessionId: string, options: UseAgentChat
 
   const stop = useCallback(() => {
     if (readOnly) return
-    void stopChat(sessionId)
+    void transportOf(optsRef.current).stop(sessionId)
     controllerRef.current?.abort()
     finish()
     // The aborted stream's own onDone (if it still fires) is now stale.

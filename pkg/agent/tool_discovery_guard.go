@@ -28,6 +28,13 @@ var discoveryToolNames = map[string]struct{}{
 	"skill_lookup":   {},
 }
 
+// discoveryBudgetExempt are discovery tools whose distinct calls are real
+// work, not a search for a capability: reading a skill and each of its files
+// (skill_lookup(name, file)) loads the process an agent must follow, and a
+// multi-file skill legitimately takes many reads. They never count toward
+// the per-turn budget; repeating an identical call is still stopped.
+var discoveryBudgetExempt = map[string]bool{"skill_lookup": true}
+
 type toolDiscoveryGuard struct {
 	mu                 sync.Mutex
 	historyInitialized bool
@@ -63,7 +70,9 @@ func (g *toolDiscoveryGuard) beforeCall(name string, args map[string]any) map[st
 	attempt := discoveryCallFingerprint(transport, args)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.totalAttempts++
+	if !discoveryBudgetExempt[name] {
+		g.totalAttempts++
+	}
 	g.attempts[attempt]++
 	if g.totalAttempts >= maxDiscoveryCallsPerTurn || g.attempts[attempt] >= maxIdenticalDiscoveryCalls {
 		g.terminal = fmt.Errorf("%w: discovery feedback was disregarded or the per-turn discovery budget was exhausted", errToolDiscoveryLoop)
@@ -90,7 +99,7 @@ func (g *toolDiscoveryGuard) recordResult(name string, args, output map[string]a
 }
 
 func (g *toolDiscoveryGuard) validateHistory(contents []*genai.Content) error {
-	counts := discoveryHistoryCounts(contents)
+	counts, budgetExemptFingerprints := discoveryHistoryCounts(contents)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -111,7 +120,9 @@ func (g *toolDiscoveryGuard) validateHistory(contents []*genai.Content) error {
 		if turnCount <= 0 {
 			continue
 		}
-		total += turnCount
+		if !budgetExemptFingerprints[fingerprint] {
+			total += turnCount
+		}
 		if turnCount >= maxIdenticalDiscoveryCalls {
 			return fmt.Errorf("%w: an identical discovery call occurred %d times in this turn; stop retrying discovery and answer with the capabilities already found", errToolDiscoveryLoop, turnCount)
 		}
@@ -122,8 +133,11 @@ func (g *toolDiscoveryGuard) validateHistory(contents []*genai.Content) error {
 	return nil
 }
 
-func discoveryHistoryCounts(contents []*genai.Content) map[string]int {
+// discoveryHistoryCounts counts discovery calls by fingerprint, and reports
+// which fingerprints are budget-exempt (discoveryBudgetExempt).
+func discoveryHistoryCounts(contents []*genai.Content) (map[string]int, map[string]bool) {
 	counts := make(map[string]int)
+	exempt := make(map[string]bool)
 	for _, content := range contents {
 		if content == nil {
 			continue
@@ -141,13 +155,18 @@ func discoveryHistoryCounts(contents []*genai.Content) map[string]int {
 			// execute_tool bridge is one recovery attempt, not two identical
 			// discovery calls. Keep the transport in history fingerprints while
 			// still counting both calls toward the overall discovery budget.
+			underlying := name
 			if originalName == executeToolName {
 				name = executeToolName + ":" + name
 			}
-			counts[discoveryCallFingerprint(name, args)]++
+			fp := discoveryCallFingerprint(name, args)
+			counts[fp]++
+			if discoveryBudgetExempt[underlying] {
+				exempt[fp] = true
+			}
 		}
 	}
-	return counts
+	return counts, exempt
 }
 
 func effectiveDiscoveryCall(name string, args map[string]any) (string, map[string]any) {

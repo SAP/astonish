@@ -4,16 +4,11 @@ import { AlertCircle, Check, Circle, Loader2, RotateCcw, X } from 'lucide-react'
 import type { CodeSession, CodeStartupStep } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { startupVisible } from './sessionStartup'
 
 export interface SessionStartupOverlayProps {
   session: CodeSession
   onRetry: () => Promise<void>
-}
-
-/** True while the session view should show the startup overlay. */
-export function startupVisible(session: CodeSession): boolean {
-  if (session.status === 'starting') return true
-  return session.status === 'error' && !!session.startup && !session.startup.done
 }
 
 function StepIcon({ step }: { step: CodeStartupStep }) {

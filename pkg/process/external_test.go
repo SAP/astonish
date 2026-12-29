@@ -51,3 +51,40 @@ func TestExternalItemCancellable(t *testing.T) {
 		t.Fatal("not cancelled")
 	}
 }
+
+func TestExternalCodeState(t *testing.T) {
+	p, err := Builtin("assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	run := NewRun(p, "r1", "x", "", nil, "f", now)
+	run.Status = RunRunning
+	it, err := run.TrackExternal("TASK", "Code Cloud · new session: x", ExternalRef{Type: ExternalCode, SessionID: "s1", Mode: ExternalModeFactory, Process: "software-dev", State: ExternalStarting}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := func(e ExternalRef) bool { return e.Type == ExternalCode && e.SessionID == "s1" }
+	if !run.SetExternalState(match, ExternalNeedsApproval, "Requirements", now) {
+		t.Fatal("state not set")
+	}
+	if run.SetExternalState(match, ExternalNeedsApproval, "Requirements", now) {
+		t.Fatal("unchanged state reported as a change")
+	}
+	if got := run.Item(it.ID).External; got.State != ExternalNeedsApproval || got.Note != "Requirements" || got.Mode != ExternalModeFactory {
+		t.Fatalf("ext %+v", got)
+	}
+	run.CloseExternal(match, "delivered", "https://x/pull/1", now)
+	if got := run.Item(it.ID).External; got.State != ExternalDelivered || got.URL == "" {
+		t.Fatalf("closed %+v", got)
+	}
+	if run.SetExternalState(match, ExternalWorking, "", now) {
+		t.Fatal("a closed item changed")
+	}
+	// A done Normal request keeps its done state when closed.
+	it2, _ := run.TrackExternal("TASK", "Code Cloud · new session: y", ExternalRef{Type: ExternalCode, SessionID: "s2", State: ExternalDone}, now)
+	run.CloseExternal(func(e ExternalRef) bool { return e.SessionID == "s2" }, "ok", "", now)
+	if run.Item(it2.ID).External.State != ExternalDone {
+		t.Fatal("done overwritten")
+	}
+}

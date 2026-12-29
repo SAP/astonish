@@ -14,6 +14,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,7 +43,9 @@ func (h *harness) pass(step string) { fmt.Printf("PASS %s/%s\n", h.stage, step) 
 func (h *harness) skip(step, why string) {
 	fmt.Printf("SKIP %s/%s (%s)\n", h.stage, step, why)
 }
-func (h *harness) fail(step string, err error) error { return fmt.Errorf("%s/%s: %w", h.stage, step, err) }
+func (h *harness) fail(step string, err error) error {
+	return fmt.Errorf("%s/%s: %w", h.stage, step, err)
+}
 
 func (h *harness) ensureLogin() error {
 	if h.email == "" || time.Since(h.loggedInAt) < 10*time.Minute {
@@ -130,6 +133,7 @@ type botView struct {
 type teamHandoff struct {
 	ID         string `json:"id"`
 	Role       string `json:"role"`
+	Work       string `json:"work"`
 	Status     string `json:"status"`
 	Attempt    int    `json:"attempt"`
 	Recoveries int    `json:"recoveries"`
@@ -143,7 +147,13 @@ type teamRun struct {
 	RecoveredAt *time.Time             `json:"recoveredAt"`
 	Handoffs    []teamHandoff          `json:"handoffs"`
 	Roles       map[string]teamRoleRef `json:"roles"`
-	Pack        struct {
+	Items       []teamItem             `json:"items"`
+	Works       []teamWork             `json:"works"`
+	// WorkCleanups: deleted works whose files are not removed yet.
+	WorkCleanups []struct {
+		Work string `json:"work"`
+	} `json:"workCleanups"`
+	Pack struct {
 		Roles []struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
@@ -151,10 +161,19 @@ type teamRun struct {
 	} `json:"pack"`
 }
 
+type teamWork struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+	Total  int    `json:"total"`
+}
+
 type teamRoleRef struct {
-	SessionID string `json:"sessionId"`
-	Status    string `json:"status"`
-	Turns     int    `json:"turns"`
+	SessionID string            `json:"sessionId"`
+	Sessions  map[string]string `json:"sessions"`
+	Work      string            `json:"work"`
+	Status    string            `json:"status"`
+	Turns     int               `json:"turns"`
 }
 
 type teamView struct {
@@ -354,4 +373,45 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Println("RESULT: all stages passed")
+}
+
+// files lists one folder of a Bot's workspace (entry names; folders end in /).
+func (h *harness) files(id, path string) ([]string, error) {
+	code, data, err := h.request(http.MethodGet, "/api/studio/bots/"+id+"/files?path="+url.QueryEscape(path), nil)
+	if err != nil || code != http.StatusOK {
+		return nil, fmt.Errorf("files %s: HTTP %d %s %v", path, code, data, err)
+	}
+	var out struct {
+		Entries []struct {
+			Name  string `json:"name"`
+			IsDir bool   `json:"isDir"`
+			Dir   bool   `json:"dir"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(out.Entries))
+	for _, e := range out.Entries {
+		n := e.Name
+		if e.IsDir || e.Dir {
+			n += "/"
+		}
+		names = append(names, n)
+	}
+	return names, nil
+}
+
+// deleteWork deletes one work of a Bot.
+func (h *harness) deleteWork(id, work string) (int, []byte, error) {
+	return h.request(http.MethodDelete, "/api/studio/bots/"+id+"/works/"+url.PathEscape(work), nil)
+}
+
+// current is the role's conversation for its current work: Bot tasks always
+// have a work (the single session only for runs before works).
+func (r teamRoleRef) current() string {
+	if sid := r.Sessions[r.Work]; sid != "" {
+		return sid
+	}
+	return r.SessionID
 }

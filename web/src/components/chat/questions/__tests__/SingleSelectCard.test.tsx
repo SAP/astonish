@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup, act } from '@testing-library/react'
 
-import SingleSelectCard, { selectCardLayout } from '../SingleSelectCard'
+import SingleSelectCard from '../SingleSelectCard'
+import { selectCardLayout } from '../selectCardLayout'
 
 const options = [
   { id: 'a', label: 'Option A', description: 'First option' },

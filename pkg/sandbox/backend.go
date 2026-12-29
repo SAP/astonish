@@ -72,6 +72,7 @@ var DefaultSnapshotExcludes = []string{
 	"root/.node_repl_history", "root/.lesshst", "root/.wget-hsts",
 	"sandbox/.bash_history",
 	"etc/profile.d/zz-astonish-secrets.sh",
+	"opt/astonish/plugins",
 }
 
 var snapshotExcludeRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)

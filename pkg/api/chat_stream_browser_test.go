@@ -694,7 +694,7 @@ func TestChatDelegationRegressionBrowser(t *testing.T) {
 	child := &delegationBrowserLLM{child: true, release: make(chan struct{})}
 	env := setupMemoryHTTPAcceptance(t, &MockLLM{funcLLM: parent}, []tool.Tool{delegator})
 	env.Router.HandleFunc("/api/studio/sessions/{id}/subtask-events", StudioSubtaskEventsHandler).Methods(http.MethodGet)
-	mgr := agent.NewSubAgentManager(agent.SubAgentConfig{TaskTimeout: 8 * time.Second, InactivityTimeout: 20 * time.Second, DelegationTimeout: time.Minute, MaxRetries: 1})
+	mgr := agent.NewSubAgentManager(agent.SubAgentConfig{InactivityTimeout: 20 * time.Second, MaxRetries: 1})
 	mgr.LLM, mgr.SessionService, mgr.AppName, mgr.UserID = child, env.Services.PersonalSessions, studioChatAppName, env.UserID
 	probe, err := functiontool.New(functiontool.Config{Name: "delegation_progress", Description: "Record local progress"}, func(_ tool.Context, _ struct{}) (mockToolResult, error) {
 		return mockToolResult{Output: map[string]any{"ok": true}}, nil

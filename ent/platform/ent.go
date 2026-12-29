@@ -26,6 +26,10 @@ import (
 	"github.com/SAP/astonish/ent/platform/pendinglinkcode"
 	"github.com/SAP/astonish/ent/platform/platformmcpserver"
 	"github.com/SAP/astonish/ent/platform/platformnetworkpolicy"
+	"github.com/SAP/astonish/ent/platform/platformplugin"
+	"github.com/SAP/astonish/ent/platform/platformpluginmarketplace"
+	"github.com/SAP/astonish/ent/platform/platformpluginoauthclient"
+	"github.com/SAP/astonish/ent/platform/platformpluginpackage"
 	"github.com/SAP/astonish/ent/platform/platformsecret"
 	"github.com/SAP/astonish/ent/platform/platformsetting"
 	"github.com/SAP/astonish/ent/platform/platformskill"
@@ -96,30 +100,34 @@ var (
 func checkColumn(t, c string) error {
 	initCheck.Do(func() {
 		columnCheck = sql.NewColumnCheck(map[string]func(string) bool{
-			devicesession.Table:         devicesession.ValidColumn,
-			emailthreadindex.Table:      emailthreadindex.ValidColumn,
-			loginsession.Table:          loginsession.ValidColumn,
-			oauthauthorization.Table:    oauthauthorization.ValidColumn,
-			oauthclient.Table:           oauthclient.ValidColumn,
-			oauthconsent.Table:          oauthconsent.ValidColumn,
-			oauthsigningkey.Table:       oauthsigningkey.ValidColumn,
-			oauthtoken.Table:            oauthtoken.ValidColumn,
-			oidcprovider.Table:          oidcprovider.ValidColumn,
-			orgmembership.Table:         orgmembership.ValidColumn,
-			organization.Table:          organization.ValidColumn,
-			pendinglinkcode.Table:       pendinglinkcode.ValidColumn,
-			platformmcpserver.Table:     platformmcpserver.ValidColumn,
-			platformnetworkpolicy.Table: platformnetworkpolicy.ValidColumn,
-			platformsecret.Table:        platformsecret.ValidColumn,
-			platformsetting.Table:       platformsetting.ValidColumn,
-			platformskill.Table:         platformskill.ValidColumn,
-			platformskillfile.Table:     platformskillfile.ValidColumn,
-			platformslidetemplate.Table: platformslidetemplate.ValidColumn,
-			sandboxlayer.Table:          sandboxlayer.ValidColumn,
-			sandboxtemplate.Table:       sandboxtemplate.ValidColumn,
-			toolindex.Table:             toolindex.ValidColumn,
-			user.Table:                  user.ValidColumn,
-			userchannel.Table:           userchannel.ValidColumn,
+			devicesession.Table:             devicesession.ValidColumn,
+			emailthreadindex.Table:          emailthreadindex.ValidColumn,
+			loginsession.Table:              loginsession.ValidColumn,
+			oauthauthorization.Table:        oauthauthorization.ValidColumn,
+			oauthclient.Table:               oauthclient.ValidColumn,
+			oauthconsent.Table:              oauthconsent.ValidColumn,
+			oauthsigningkey.Table:           oauthsigningkey.ValidColumn,
+			oauthtoken.Table:                oauthtoken.ValidColumn,
+			oidcprovider.Table:              oidcprovider.ValidColumn,
+			orgmembership.Table:             orgmembership.ValidColumn,
+			organization.Table:              organization.ValidColumn,
+			pendinglinkcode.Table:           pendinglinkcode.ValidColumn,
+			platformmcpserver.Table:         platformmcpserver.ValidColumn,
+			platformnetworkpolicy.Table:     platformnetworkpolicy.ValidColumn,
+			platformplugin.Table:            platformplugin.ValidColumn,
+			platformpluginmarketplace.Table: platformpluginmarketplace.ValidColumn,
+			platformpluginoauthclient.Table: platformpluginoauthclient.ValidColumn,
+			platformpluginpackage.Table:     platformpluginpackage.ValidColumn,
+			platformsecret.Table:            platformsecret.ValidColumn,
+			platformsetting.Table:           platformsetting.ValidColumn,
+			platformskill.Table:             platformskill.ValidColumn,
+			platformskillfile.Table:         platformskillfile.ValidColumn,
+			platformslidetemplate.Table:     platformslidetemplate.ValidColumn,
+			sandboxlayer.Table:              sandboxlayer.ValidColumn,
+			sandboxtemplate.Table:           sandboxtemplate.ValidColumn,
+			toolindex.Table:                 toolindex.ValidColumn,
+			user.Table:                      user.ValidColumn,
+			userchannel.Table:               userchannel.ValidColumn,
 		})
 	})
 	return columnCheck(t, c)

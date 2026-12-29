@@ -11,8 +11,8 @@ vi.mock('@/api/code', async (orig) => ({
   createCodeSessionPR: vi.fn(),
   fetchCodeGitLog: vi.fn(),
   fetchGitHubStatus: vi.fn(),
-  startGitHubDevice: vi.fn(),
-  pollGitHubDevice: vi.fn(),
+  startGitHubSignIn: vi.fn(),
+  completeGitHubSignIn: vi.fn(),
   disconnectGitHub: vi.fn(),
 }))
 

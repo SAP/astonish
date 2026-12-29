@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -28,11 +29,29 @@ type GitHubFile struct {
 	Encoding    string `json:"encoding"`
 }
 
+// legacyMCPWarned records taps already warned about a deprecated `mcps:`
+// manifest section, so the warning is emitted once per tap per process.
+var legacyMCPWarned sync.Map
+
+// warnLegacyMCPs logs a one-time warning when a tap manifest still declares
+// the removed MCP Store `mcps:` section. The section is ignored.
+func warnLegacyMCPs(tap *Tap, manifest *Manifest) {
+	if tap == nil || manifest == nil || len(manifest.LegacyMCPs) == 0 {
+		return
+	}
+	if _, already := legacyMCPWarned.LoadOrStore(tap.Name, struct{}{}); already {
+		return
+	}
+	slog.Warn("tap manifest declares a deprecated 'mcps' section; it is ignored (the MCP Store was removed, use Agent Plugins)",
+		"tap", tap.Name, "mcps", len(manifest.LegacyMCPs))
+}
+
 // FetchManifest fetches the manifest.yaml from a tap's GitHub repository
 func (s *Store) FetchManifest(tap *Tap) (*Manifest, error) {
 	// Try to get manifest from cache first
 	cached, err := s.loadCachedManifest(tap)
 	if err == nil && cached != nil {
+		warnLegacyMCPs(tap, cached)
 		tap.Manifest = cached
 		return cached, nil
 	}
@@ -59,6 +78,7 @@ func (s *Store) FetchManifest(tap *Tap) (*Manifest, error) {
 		fmt.Fprintf(os.Stderr, "Warning: failed to cache manifest: %v\n", err)
 	}
 
+	warnLegacyMCPs(tap, manifest)
 	tap.Manifest = manifest
 	return manifest, nil
 }
@@ -87,6 +107,7 @@ func (s *Store) FetchManifestForceRefresh(tap *Tap) (*Manifest, error) {
 		if err := s.cacheManifest(tap, manifest); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to cache manifest: %v\n", err)
 		}
+		warnLegacyMCPs(tap, manifest)
 		tap.Manifest = manifest
 		return manifest, nil
 	}
@@ -118,6 +139,7 @@ func (s *Store) FetchManifestForceRefresh(tap *Tap) (*Manifest, error) {
 		fmt.Fprintf(os.Stderr, "Warning: failed to cache manifest: %v\n", err)
 	}
 
+	warnLegacyMCPs(tap, manifest)
 	tap.Manifest = manifest
 	return manifest, nil
 }

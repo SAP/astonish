@@ -340,6 +340,10 @@ func saveCredential(ctx tool.Context, args SaveCredentialArgs) (SaveCredentialRe
 		}, nil
 	}
 
+	if existing := cs.Get(ctx, args.Name); existing != nil && (existing.ClientSecretRef != "" || existing.PluginServerURL != "") {
+		return SaveCredentialResult{ToolResult: toolError("Credential %q is managed by a plugin sign-in and cannot be overwritten", args.Name)}, nil
+	}
+
 	if err := cs.Set(ctx, args.Name, storeCred); err != nil {
 		return SaveCredentialResult{
 			ToolResult: toolError("Failed to save: %v", err),

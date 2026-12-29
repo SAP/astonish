@@ -71,15 +71,53 @@ type smokeProcessRun struct {
 		Rule   string `json:"rule"`
 		Reason string `json:"reason"`
 	} `json:"refusals"`
-	PRURL           string      `json:"prUrl"`
-	Error           string      `json:"error"`
-	Delivered       bool        `json:"delivered"`
-	Standalone      bool        `json:"standalone"`
-	RecoveredAt     *time.Time  `json:"recoveredAt"`
-	Recoveries      int         `json:"recoveries"`
-	InterruptReason string      `json:"interruptReason"`
-	Gates           []smokeGate `json:"gates"`
-	PendingGates    int         `json:"pendingGates"`
+	PRURL            string        `json:"prUrl"`
+	Error            string        `json:"error"`
+	Delivered        bool          `json:"delivered"`
+	Standalone       bool          `json:"standalone"`
+	RecoveredAt      *time.Time    `json:"recoveredAt"`
+	Recoveries       int           `json:"recoveries"`
+	InterruptReason  string        `json:"interruptReason"`
+	Gates            []smokeGate   `json:"gates"`
+	PendingGates     int           `json:"pendingGates"`
+	Request          string        `json:"request"`
+	FromConversation bool          `json:"fromConversation"`
+	Dossier          *smokeDossier `json:"dossier"`
+}
+
+// smokeDossier is the delivery dossier of a run (P4c).
+type smokeDossier struct {
+	Delivery    int    `json:"delivery"`
+	Outcome     string `json:"outcome"`
+	PRURL       string `json:"prUrl"`
+	LeadSeconds int64  `json:"leadSeconds"`
+	Request     string `json:"request"`
+	Usage       struct {
+		InputTokens  int64 `json:"inputTokens"`
+		OutputTokens int64 `json:"outputTokens"`
+	} `json:"usage"`
+	Items []struct {
+		ID        string `json:"id"`
+		Kind      string `json:"kind"`
+		OwnerName string `json:"ownerName"`
+		Verdict   string `json:"verdict"`
+		Loops     int    `json:"loops"`
+	} `json:"items"`
+	Roles []struct {
+		Role  string `json:"role"`
+		Turns int    `json:"turns"`
+	} `json:"roles"`
+	Documents []string `json:"documents"`
+	Gates     []struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	} `json:"gates"`
+}
+
+// seedMessage appends a chat message to a session (test routes only).
+func (h *harness) seedMessage(sid, role, text string) (int, error) {
+	code, _, err := h.request(http.MethodPost, "/api/code/sessions/"+sid+"/_message", map[string]string{"role": role, "text": text})
+	return code, err
 }
 
 type smokeGate struct {
@@ -152,8 +190,9 @@ func (h *harness) autoApprove(ctx context.Context, sid string) {
 type smokeProcessView struct {
 	Run     *smokeProcessRun `json:"run"`
 	History []struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
+		ID      string        `json:"id"`
+		Status  string        `json:"status"`
+		Dossier *smokeDossier `json:"dossier"`
 	} `json:"history"`
 }
 

@@ -796,7 +796,12 @@ func codeResolvePack(r *http.Request, reqID string, project *store.CodeProject) 
 	if project != nil && !project.Process.Offers(id) {
 		return nil, fmt.Errorf("process %q is %w", id, errCodePackNotOffered)
 	}
-	return codePackSourceFor(r).Pack(r.Context(), id)
+	p, err := codePackSourceFor(r).Pack(r.Context(), id)
+	if errors.Is(err, process.ErrUnknownPack) && project != nil && strings.TrimSpace(reqID) == "" {
+		// The project names a process that was deleted (or no longer loads).
+		return nil, fmt.Errorf("this project's default process %q no longer exists; choose another on the project page: %w", id, err)
+	}
+	return p, err
 }
 
 // CodeProcessStartHandler handles POST /api/code/sessions/{id}/process.

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -78,8 +77,9 @@ var (
 	codeRunTurn func(codeTurnContext, codeTurnSpec) codeTurnResult
 	// codeClassifyRequest classifies a request against a pack (tests swap it).
 	codeClassifyRequest = classifyCodeRequest
-	// codePackSource resolves pack ids (tests swap it).
-	codePackSource = defaultCodePackSource
+	// codePackSourceOverride replaces every pack source in tests (nil in
+	// production: packs resolve per request through codePackSourceFor).
+	codePackSourceOverride process.PackSource
 )
 
 func init() {
@@ -205,20 +205,14 @@ func codeLibrarySource(r *http.Request) process.PackSource {
 	return process.StoreSource{Store: st, ScopeKey: codeLibraryScope}
 }
 
-// codePackSourceFor resolves pack ids for a request: the request-less
-// source (tests swap codePackSource) with the team library in front of the
-// built-in packs.
+// codePackSourceFor resolves pack ids for a request: the test-only extra
+// packs, the team library, then the built-ins (codePackSourceOverride
+// replaces all of it in tests).
 func codePackSourceFor(r *http.Request) process.PackSource {
-	if !codePackSourceDefault() {
-		return codePackSource()
+	if codePackSourceOverride != nil {
+		return codePackSourceOverride
 	}
 	return codeChainPackSource(codeLibrarySource(r))
-}
-
-// codePackSourceDefault reports whether codePackSource is the default (a
-// test may have swapped it for a fixed source).
-func codePackSourceDefault() bool {
-	return reflect.ValueOf(codePackSource).Pointer() == reflect.ValueOf(defaultCodePackSource).Pointer()
 }
 
 var codePackIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)

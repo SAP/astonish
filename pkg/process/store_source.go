@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 
@@ -73,7 +74,10 @@ func (s StoreSource) List(ctx context.Context) ([]PackInfo, error) {
 	for _, id := range ids {
 		p, err := s.Pack(ctx, id)
 		if err != nil {
-			return nil, err
+			// One stored pack that no longer parses (a stricter validator,
+			// a hand-edited row) must not hide every other pack.
+			slog.Warn("process: skipping a stored pack that does not load", "scope", s.ScopeKey, "id", id, "error", err)
+			continue
 		}
 		out = append(out, InfoOf(p))
 	}

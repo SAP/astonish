@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -251,5 +252,135 @@ func TestCodeProjectProcessesAvailableDefault(t *testing.T) {
 	}
 	if rec := env.do(t, http.MethodDelete, "/api/code/processes/copy?digest="+d.View.Digest, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCodeLibraryDeleteFailsClosedWhenProjectsCannotBeListed(t *testing.T) {
+	env, _, _ := newCodeLibraryEnv(t)
+	d := forkSoftwareDev(t, env, "copy")
+	env.projects.mu.Lock()
+	env.projects.failListProjects = true
+	env.projects.mu.Unlock()
+	if rec := env.do(t, http.MethodDelete, "/api/code/processes/copy?digest="+d.View.Digest, nil); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("delete with a failing project list = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do(t, http.MethodGet, "/api/code/processes", nil); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("list with a failing project list = %d", rec.Code)
+	}
+	env.projects.mu.Lock()
+	env.projects.failListProjects = false
+	env.projects.mu.Unlock()
+	if rec := env.do(t, http.MethodGet, "/api/code/processes/copy", nil); rec.Code != http.StatusOK {
+		t.Fatalf("still stored = %d", rec.Code)
+	}
+}
+
+// rawPackStore serves one stored row the current validator rejects (written
+// by hand or by an older release) next to the packs of a MemPackStore.
+type rawPackStore struct {
+	*process.MemPackStore
+	id  string
+	raw []byte
+}
+
+func (s rawPackStore) GetPack(ctx context.Context, scope, id string) ([]byte, error) {
+	if id == s.id {
+		return s.raw, nil
+	}
+	return s.MemPackStore.GetPack(ctx, scope, id)
+}
+
+func (s rawPackStore) ListPacks(ctx context.Context, scope string) ([]string, error) {
+	ids, err := s.MemPackStore.ListPacks(ctx, scope)
+	return append(ids, s.id), err
+}
+
+func TestCodeProcessPacksSkipsAStoredPackThatDoesNotLoad(t *testing.T) {
+	env, _, mem := newCodeLibraryEnv(t)
+	forkSoftwareDev(t, env, "good")
+	codeLibraryStore = func(*http.Request) process.PackStore {
+		return rawPackStore{MemPackStore: mem, id: "broken", raw: []byte("schema: 2\nid: broken\nname: x\n")}
+	}
+	rec := env.do(t, http.MethodGet, "/api/code/process/packs", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"id":"software-dev"`) || !strings.Contains(rec.Body.String(), `"id":"good"`) || strings.Contains(rec.Body.String(), `"id":"broken"`) {
+		t.Fatalf("packs = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do(t, http.MethodGet, "/api/code/processes", nil); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"id":"broken"`) {
+		t.Fatalf("library = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCodeLibraryUnchangedSaveKeepsTheDigest(t *testing.T) {
+	env, _, _ := newCodeLibraryEnv(t)
+	d := forkSoftwareDev(t, env, "copy")
+	// An admin opens and saves without a change: other editors keep a valid digest.
+	rec := env.do(t, http.MethodPut, "/api/code/processes/copy", map[string]any{"yaml": d.YAML, "digest": d.View.Digest})
+	same := decodeLibraryDetail(t, rec)
+	if rec.Code != http.StatusOK || same.View.Digest != d.View.Digest || same.View.Version != "1.0.0" {
+		t.Fatalf("no-op save = %d %+v", rec.Code, same.View)
+	}
+	if rec := env.do(t, http.MethodPut, "/api/code/processes/copy", map[string]any{"yaml": d.YAML, "digest": "stale"}); rec.Code != http.StatusConflict {
+		t.Fatalf("no-op save with a stale digest = %d", rec.Code)
+	}
+}
+
+func TestCodeProjectProcessesDeletedDefault(t *testing.T) {
+	env, p, mem := newCodeLibraryEnv(t)
+	d := forkSoftwareDev(t, env, "copy")
+	if rec := env.do(t, http.MethodPut, "/api/code/projects/"+p.ID+"/process", map[string]any{"packIds": []string{"copy", "software-dev"}, "packId": "copy"}); rec.Code != http.StatusOK {
+		t.Fatalf("put = %d %s", rec.Code, rec.Body.String())
+	}
+	// The process disappears behind the API's back (a race with the delete).
+	if err := mem.DeletePack(t.Context(), codeLibraryScope, "copy", d.View.Digest); err != nil {
+		t.Fatal(err)
+	}
+	rec := env.do(t, http.MethodGet, "/api/code/process/packs?projectId="+p.ID, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"defaultPackId":"software-dev"`) {
+		t.Fatalf("packs fall back = %d %s", rec.Code, rec.Body.String())
+	}
+	proj, _ := env.projects.GetProject(t.Context(), p.ID)
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	if _, err := codeResolvePack(req, "", proj); err == nil || !strings.Contains(err.Error(), "no longer exists") {
+		t.Fatalf("start = %v", err)
+	}
+	if v := codeProjectProcessView(&store.CodeProject{Process: store.CodeProcessConfig{PackID: "gone", PackIDs: []string{"software-dev"}}}); v.EffectivePackID != "software-dev" {
+		t.Fatalf("effective default not offered = %q", v.EffectivePackID)
+	}
+	if v := codeProjectProcessView(&store.CodeProject{Process: store.CodeProcessConfig{PackIDs: []string{"copy"}}}); v.EffectivePackID != "copy" {
+		t.Fatalf("first offered = %q", v.EffectivePackID)
+	}
+}
+
+func TestCodeProjectProcessRequestLimits(t *testing.T) {
+	env, p, _ := newCodeLibraryEnv(t)
+	ids := make([]string, 51)
+	for i := range ids {
+		ids[i] = "software-dev"
+	}
+	// Duplicates collapse, so 51 copies of one id are fine…
+	if rec := env.do(t, http.MethodPut, "/api/code/projects/"+p.ID+"/process", map[string]any{"packIds": ids}); rec.Code != http.StatusOK {
+		t.Fatalf("duplicates = %d %s", rec.Code, rec.Body.String())
+	}
+	// …and an unknown id anywhere in the list is refused.
+	if rec := env.do(t, http.MethodPut, "/api/code/projects/"+p.ID+"/process", map[string]any{"packIds": []string{"software-dev", "Bad Id"}}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad id = %d", rec.Code)
+	}
+}
+
+func TestCodeProcessStartRefusesAProcessTheProjectDoesNotOffer(t *testing.T) {
+	env, p, _ := newCodeLibraryEnv(t)
+	forkSoftwareDev(t, env, "copy")
+	if rec := env.do(t, http.MethodPut, "/api/code/projects/"+p.ID+"/process", map[string]any{"packIds": []string{"copy"}, "packId": "copy"}); rec.Code != http.StatusOK {
+		t.Fatalf("put = %d", rec.Code)
+	}
+	rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("session = %d %s", rec.Code, rec.Body.String())
+	}
+	s := decodeCodeSession(t, rec)
+	waitCodeSessionReady(t, env, s.ID)
+	rec = env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/process", map[string]any{"request": "Add coupons", "packId": "software-dev"})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "not available in this project") {
+		t.Fatalf("start = %d %s", rec.Code, rec.Body.String())
 	}
 }

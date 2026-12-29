@@ -157,19 +157,20 @@ func codeLibraryEditable(r *http.Request, p *process.Pack, builtin bool) bool {
 }
 
 // codeLibraryUsage returns, per process id, the projects that offer it
-// explicitly and the projects that default to it.
-func codeLibraryUsage(r *http.Request) (map[string][]CodeLibraryProjectRef, map[string][]CodeLibraryProjectRef) {
+// explicitly and the projects that default to it. An error means the
+// projects could not be listed (never "used nowhere").
+func codeLibraryUsage(r *http.Request) (map[string][]CodeLibraryProjectRef, map[string][]CodeLibraryProjectRef, error) {
 	avail, def := map[string][]CodeLibraryProjectRef{}, map[string][]CodeLibraryProjectRef{}
 	ps := codeProjectStore(r)
 	if ps == nil {
-		return avail, def
+		return avail, def, nil
 	}
 	projects, err := ps.ListProjects(r.Context())
 	if err != nil {
-		return avail, def
+		return nil, nil, fmt.Errorf("list projects: %w", err)
 	}
 	for _, p := range projects {
-		ref := CodeLibraryProjectRef{ID: p.ID, Name: p.Name}
+		ref := CodeLibraryProjectRef{ID: p.ID, Name: codeProjectDisplayName(p)}
 		for _, id := range p.Process.PackIDs {
 			avail[id] = append(avail[id], ref)
 		}
@@ -179,7 +180,7 @@ func codeLibraryUsage(r *http.Request) (map[string][]CodeLibraryProjectRef, map[
 		}
 		def[d] = append(def[d], ref)
 	}
-	return avail, def
+	return avail, def, nil
 }
 
 func codeLibraryView(r *http.Request, p *process.Pack, builtin bool, digest string, avail, def map[string][]CodeLibraryProjectRef) CodeLibraryPackView {
@@ -206,7 +207,10 @@ func codeLibraryDetail(r *http.Request, st process.PackStore, p *process.Pack, b
 	if !builtin {
 		digest = codeLibraryStoredDigest(r, st, p.ID)
 	}
-	avail, def := codeLibraryUsage(r)
+	avail, def, err := codeLibraryUsage(r)
+	if err != nil {
+		return CodeLibraryDetail{}, err
+	}
 	return CodeLibraryDetail{Pack: p, YAML: string(data), View: codeLibraryView(r, p, builtin, digest, avail, def), Rules: process.RulesSummary(p)}, nil
 }
 
@@ -225,7 +229,11 @@ func CodeLibraryListHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	avail, def := codeLibraryUsage(r)
+	avail, def, err := codeLibraryUsage(r)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	out := []CodeLibraryPackView{}
 	for _, id := range codeStudioBuiltinIDs() {
 		p, err := process.Builtin(id)
@@ -394,21 +402,32 @@ func CodeLibraryCreateHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // codeLibraryParseSubmitted parses a submitted pack (JSON or YAML) and
-// validates it like a stored pack.
-func codeLibraryParseSubmitted(raw json.RawMessage, yamlText string) (*process.Pack, error) {
+// validates it like a stored pack. Any client library block is dropped (the
+// server owns it); a non-empty id replaces the submitted one before
+// validation so error paths name the stored process.
+func codeLibraryParseSubmitted(raw json.RawMessage, yamlText, id string) (*process.Pack, error) {
 	hasJSON := len(raw) > 0 && string(raw) != "null"
 	if hasJSON == (strings.TrimSpace(yamlText) != "") {
 		return nil, errors.New("give either pack or yaml")
 	}
-	if !hasJSON {
-		return process.ParsePack([]byte(yamlText))
-	}
 	var p process.Pack
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil {
-		return nil, fmt.Errorf("pack: %v", err)
+	if hasJSON {
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&p); err != nil {
+			return nil, fmt.Errorf("pack: %v", err)
+		}
+	} else {
+		parsed, err := process.ParsePack([]byte(yamlText))
+		if err != nil {
+			return nil, err
+		}
+		p = *parsed
 	}
+	if id != "" {
+		p.ID = id
+	}
+	p.Library = nil
 	data, err := process.PackYAML(&p)
 	if err != nil {
 		return nil, err
@@ -444,7 +463,7 @@ func CodeLibraryUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The submitted id is ignored; the library metadata is the server's.
-	next, err := codeLibraryParseSubmittedAs(req.Pack, req.YAML, stored.ID)
+	next, err := codeLibraryParseSubmitted(req.Pack, req.YAML, stored.ID)
 	if err != nil {
 		respondError(w, http.StatusBadRequest, err.Error())
 		return
@@ -459,7 +478,18 @@ func CodeLibraryUpdateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	lib.UpdatedBy = effectiveUserID(r)
 	next.Library = &lib
-	if process.ContentDigest(next) != process.ContentDigest(stored) && next.Version == stored.Version {
+	changed := process.ContentDigest(next) != process.ContentDigest(stored)
+	if !changed && next.Version == stored.Version {
+		// Nothing to save: keep the stored pack (and its digest) so other
+		// open editors are not sent a needless conflict.
+		if req.Digest != codeLibraryStoredDigest(r, st, stored.ID) {
+			respondError(w, http.StatusConflict, "This process was changed by someone else; reload it")
+			return
+		}
+		respondCodeLibraryDetail(w, r, st, stored, false, http.StatusOK)
+		return
+	}
+	if changed && next.Version == stored.Version {
 		next.Version = process.BumpVersion(stored.Version)
 	}
 	if err := process.SavePack(r.Context(), st, codeLibraryScope, next, req.Digest); err != nil {
@@ -478,36 +508,6 @@ func CodeLibraryUpdateHandler(w http.ResponseWriter, r *http.Request) {
 	respondCodeLibraryDetail(w, r, st, saved, false, http.StatusOK)
 }
 
-// codeLibraryParseSubmittedAs parses a submitted pack under id: the id is
-// forced before validation so error paths name the stored process.
-func codeLibraryParseSubmittedAs(raw json.RawMessage, yamlText, id string) (*process.Pack, error) {
-	hasJSON := len(raw) > 0 && string(raw) != "null"
-	if hasJSON == (strings.TrimSpace(yamlText) != "") {
-		return nil, errors.New("give either pack or yaml")
-	}
-	var p process.Pack
-	if hasJSON {
-		dec := json.NewDecoder(strings.NewReader(string(raw)))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&p); err != nil {
-			return nil, fmt.Errorf("pack: %v", err)
-		}
-	} else {
-		parsed, err := process.ParsePack([]byte(yamlText))
-		if err != nil {
-			return nil, err
-		}
-		p = *parsed
-	}
-	p.ID = id
-	p.Library = nil
-	data, err := process.PackYAML(&p)
-	if err != nil {
-		return nil, err
-	}
-	return process.ParsePack(data)
-}
-
 // CodeLibraryValidateHandler handles POST /api/code/processes/_validate: a
 // dry run that parses and validates a pack without saving it.
 func CodeLibraryValidateHandler(w http.ResponseWriter, r *http.Request) {
@@ -519,7 +519,7 @@ func CodeLibraryValidateHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	p, err := codeLibraryParseSubmitted(req.Pack, req.YAML)
+	p, err := codeLibraryParseSubmitted(req.Pack, req.YAML, "")
 	if err != nil {
 		respondJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -555,7 +555,13 @@ func CodeLibraryDeleteHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "digest is required")
 		return
 	}
-	if names := codeLibraryUsers(r, stored.ID); len(names) > 0 {
+	names, err := codeLibraryUsers(r, stored.ID)
+	if err != nil {
+		// Fail closed: a process is deleted only when it is known to be unused.
+		respondError(w, http.StatusServiceUnavailable, "Could not check which projects use this process; try again")
+		return
+	}
+	if len(names) > 0 {
 		respondError(w, http.StatusConflict, "Used by "+strings.Join(names, ", ")+"; change those projects first")
 		return
 	}
@@ -577,29 +583,21 @@ func CodeLibraryDeleteHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // codeLibraryUsers names the projects that offer (explicitly) or default to
-// the process id.
-func codeLibraryUsers(r *http.Request, id string) []string {
-	ps := codeProjectStore(r)
-	if ps == nil {
-		return nil
-	}
-	projects, err := ps.ListProjects(r.Context())
+// the process id. An error means the projects could not be listed.
+func codeLibraryUsers(r *http.Request, id string) ([]string, error) {
+	avail, def, err := codeLibraryUsage(r)
 	if err != nil {
-		return nil
+		return nil, err
 	}
+	seen := map[string]bool{}
 	var names []string
-	for _, p := range projects {
-		uses := strings.TrimSpace(p.Process.PackID) == id
-		for _, pid := range p.Process.PackIDs {
-			if pid == id {
-				uses = true
-			}
-		}
-		if uses {
-			names = append(names, codeProjectDisplayName(p))
+	for _, ref := range append(append([]CodeLibraryProjectRef{}, avail[id]...), def[id]...) {
+		if !seen[ref.ID] {
+			seen[ref.ID] = true
+			names = append(names, ref.Name)
 		}
 	}
-	return names
+	return names, nil
 }
 
 func codeProjectDisplayName(p *store.CodeProject) string {

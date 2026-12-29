@@ -30,22 +30,28 @@ type CodeProjectProcessView struct {
 }
 
 func codeProjectProcessView(p *store.CodeProject) CodeProjectProcessView {
-	ids := append([]string{}, p.Process.PackIDs...)
-	eff := strings.TrimSpace(p.Process.PackID)
-	if eff == "" {
-		eff = process.DefaultPackID
-		if len(ids) > 0 && !p.Process.Offers(eff) {
-			eff = ids[0]
-		}
-	}
 	return CodeProjectProcessView{
 		ArtifactsBase:   p.Process.ArtifactsBase,
 		EffectiveBase:   p.Process.Base(),
 		DefaultBase:     store.CodeProcessDefaultBase,
-		PackIDs:         ids,
+		PackIDs:         append([]string{}, p.Process.PackIDs...),
 		PackID:          p.Process.PackID,
-		EffectivePackID: eff,
+		EffectivePackID: codeEffectivePackID(p.Process),
 	}
+}
+
+// codeEffectivePackID is the process runs use when none is chosen: the
+// configured default when the project offers it, else the built-in default
+// when offered, else the first offered process. The packs listing applies
+// the same order to the processes that still resolve.
+func codeEffectivePackID(c store.CodeProcessConfig) string {
+	if id := strings.TrimSpace(c.PackID); id != "" && c.Offers(id) {
+		return id
+	}
+	if c.Offers(process.DefaultPackID) || len(c.PackIDs) == 0 {
+		return process.DefaultPackID
+	}
+	return c.PackIDs[0]
 }
 
 // CodeProjectProcessRequest is the body of PUT /api/code/projects/{id}/process.

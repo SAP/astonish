@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/adk/model"
@@ -24,7 +25,51 @@ const (
 	codeAssistRequestMax = 4000
 	codeAssistAttempts   = 2
 	codeAssistTimeout    = 90 * time.Second
+	// codeAssistPackMax bounds the draft sent to the model (a large pack is
+	// a large prompt).
+	codeAssistPackMax = 128 << 10
+	// codeAssistPerHour bounds proposals per user and hour; each one is one
+	// or two model calls.
+	codeAssistPerHour = 30
 )
+
+// codeAssistLimiter allows one proposal at a time and codeAssistPerHour
+// per hour for each user.
+type codeAssistLimiter struct {
+	mu       sync.Mutex
+	inFlight map[string]bool
+	recent   map[string][]time.Time
+}
+
+var codeAssistLimits = &codeAssistLimiter{inFlight: map[string]bool{}, recent: map[string][]time.Time{}}
+
+// acquire reserves a proposal for user; the reason is "" when allowed.
+func (l *codeAssistLimiter) acquire(user string, now time.Time) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.inFlight[user] {
+		return "A change is already being proposed; wait for it to finish"
+	}
+	var kept []time.Time
+	for _, t := range l.recent[user] {
+		if now.Sub(t) < time.Hour {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= codeAssistPerHour {
+		l.recent[user] = kept
+		return fmt.Sprintf("At most %d proposals per hour; try again later", codeAssistPerHour)
+	}
+	l.recent[user] = append(kept, now)
+	l.inFlight[user] = true
+	return ""
+}
+
+func (l *codeAssistLimiter) release(user string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.inFlight, user)
+}
 
 // codeAssistModel returns the model that proposes changes (tests swap it).
 var codeAssistModel = func() model.LLM {
@@ -60,7 +105,8 @@ type CodeAssistResponse struct {
 
 // CodeLibraryAssistHandler handles POST /api/code/processes/_assist.
 func CodeLibraryAssistHandler(w http.ResponseWriter, r *http.Request) {
-	if _, ok := codeLibraryRequire(w, r); !ok {
+	st, ok := codeLibraryRequire(w, r)
+	if !ok {
 		return
 	}
 	var req codeAssistRequest
@@ -73,9 +119,30 @@ func CodeLibraryAssistHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, fmt.Sprintf("describe the change (at most %d characters)", codeAssistRequestMax))
 		return
 	}
-	draft, err := codeLibraryParseSubmitted(req.Pack, req.YAML)
+	if len(req.Pack)+len(req.YAML) > codeAssistPackMax {
+		respondError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("the process is too large for a proposal (at most %d KiB)", codeAssistPackMax>>10))
+		return
+	}
+	draft, err := codeLibraryParseSubmitted(req.Pack, req.YAML, "")
 	if err != nil {
 		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Proposals are for processes the caller may change: a stored library
+	// process they can edit (built-ins are read-only; fork first).
+	stored, builtin, err := codeLibraryLoad(r, st, draft.ID)
+	switch {
+	case builtin:
+		respondError(w, http.StatusForbidden, codeLibraryReadOnly)
+		return
+	case errors.Is(err, process.ErrUnknownPack):
+		respondError(w, http.StatusNotFound, "This process does not exist")
+		return
+	case err != nil:
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	case !codeLibraryEditable(r, stored, false):
+		respondError(w, http.StatusForbidden, codeLibraryNoEdit)
 		return
 	}
 	if req.Scripted != nil {
@@ -91,6 +158,12 @@ func CodeLibraryAssistHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusServiceUnavailable, "No model is configured for this workspace")
 		return
 	}
+	user := effectiveUserID(r)
+	if reason := codeAssistLimits.acquire(user, time.Now()); reason != "" {
+		respondError(w, http.StatusTooManyRequests, reason)
+		return
+	}
+	defer codeAssistLimits.release(user)
 	respondJSON(w, http.StatusOK, codeAssistPropose(r.Context(), llm, draft, req.Request))
 }
 
@@ -123,6 +196,10 @@ func codeAssistPropose(ctx context.Context, llm model.LLM, draft *process.Pack, 
 			return CodeAssistResponse{Error: "the model failed: " + err.Error()}
 		}
 		prop, perr := codeParseAssist(text)
+		if errors.Is(perr, errCodeAssistRefused) {
+			// A deliberate "cannot do this" is the answer, not a mistake to retry.
+			return CodeAssistResponse{Error: prop.Summary, Summary: prop.Summary}
+		}
 		if perr == nil {
 			last = codeAssistApply(draft, prop)
 			if last.OK {
@@ -160,6 +237,10 @@ func codeAssistGenerate(ctx context.Context, llm model.LLM, contents []*genai.Co
 	return text.String(), nil
 }
 
+// errCodeAssistRefused means the model declined the change (no changes,
+// with its reason as the summary).
+var errCodeAssistRefused = errors.New("the model declined the change")
+
 func codeParseAssist(text string) (*codeAssistProposal, error) {
 	s := text
 	if i, j := strings.Index(s, "{"), strings.LastIndex(s, "}"); i >= 0 && j > i {
@@ -172,8 +253,8 @@ func codeParseAssist(text string) (*codeAssistProposal, error) {
 		return nil, fmt.Errorf("the reply is not a proposal: %v", err)
 	}
 	if len(p.Changes) == 0 {
-		if p.Summary != "" {
-			return nil, errors.New(p.Summary)
+		if strings.TrimSpace(p.Summary) != "" {
+			return &p, errCodeAssistRefused
 		}
 		return nil, errors.New("the proposal has no changes")
 	}

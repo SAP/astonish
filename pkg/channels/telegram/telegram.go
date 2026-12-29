@@ -746,7 +746,10 @@ func MarkdownToHTML(text string) string {
 	// Actually, html.EscapeString doesn't escape * or _, so patterns still match.
 	text = boldRe.ReplaceAllString(text, "<b>$1</b>")
 
-	// Step 7: Convert italic (*text*). Need to be careful not to match inside bold tags.
+	// Step 7: Convert list markers before paired asterisks can match as italics.
+	text = regexp.MustCompile(`(?m)^[-*][ \t]+`).ReplaceAllString(text, "• ")
+
+	// Step 8: Convert italic (*text*). Need to be careful not to match inside bold tags.
 	// Simple approach: convert remaining single * pairs.
 	text = regexp.MustCompile(`(?:^|[^*<])\*([^*<>]+?)\*`).ReplaceAllStringFunc(text, func(match string) string {
 		// Preserve leading character if present
@@ -756,7 +759,7 @@ func MarkdownToHTML(text string) string {
 		return prefix + "<i>" + inner + "</i>"
 	})
 
-	// Step 8: Convert _italic_ (only at word boundaries, not inside HTML attributes).
+	// Step 9: Convert _italic_ (only at word boundaries, not inside HTML attributes).
 	text = underscoreItalicRe.ReplaceAllStringFunc(text, func(match string) string {
 		idx := strings.Index(match, "_")
 		lastIdx := strings.LastIndex(match, "_")
@@ -768,9 +771,6 @@ func MarkdownToHTML(text string) string {
 		suffix := match[lastIdx+1:]
 		return prefix + "<i>" + inner + "</i>" + suffix
 	})
-
-	// Step 9: Convert list items (- item or * item) to bullet points.
-	text = regexp.MustCompile(`(?m)^[\-\*]\s+`).ReplaceAllString(text, "• ")
 
 	// Step 10: Restore inline code placeholders.
 	for i, code := range inlineCodes {

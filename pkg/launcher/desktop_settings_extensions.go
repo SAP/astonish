@@ -377,7 +377,7 @@ func (s *DesktopSettings) WebSearch(ctx context.Context) (engine.WebSearchState,
 		installed := p.Installed
 		if p.RequiresKey {
 			ws, ok := a.cfg.WebServers[p.ID]
-			installed = a.store.GetSecret("web_servers."+p.ID+".api_key") != "" || (ok && ws.APIKey != "")
+			installed = a.secret("web_servers."+p.ID+".api_key") != "" || (ok && ws.APIKey != "")
 		}
 		st.Providers = append(st.Providers, engine.WebSearchProvider{
 			ID: p.ID, DisplayName: p.DisplayName, Description: p.Description, Kind: p.Kind,
@@ -407,12 +407,15 @@ func (s *DesktopSettings) InstallWebSearch(ctx context.Context, id, apiKey strin
 	if strings.TrimSpace(apiKey) == "" {
 		// Re-select an installed provider without replacing its key.
 		ws, ok := a.cfg.WebServers[id]
-		if a.store.GetSecret("web_servers."+id+".api_key") == "" && (!ok || ws.APIKey == "") {
+		if a.secret("web_servers."+id+".api_key") == "" && (!ok || ws.APIKey == "") {
 			return fmt.Errorf("%w: an API key is required", engine.ErrInvalidSetting)
 		}
 		a.cfg.General.WebSearchTool = srv.WebSearchTool
 		a.cfg.General.WebExtractTool = srv.WebExtractTool
 		return a.b.saveAppConfig()
+	}
+	if err := a.requireStore(); err != nil {
+		return err
 	}
 	if err := a.b.InstallWebSearch(ctx, id, apiKey); err != nil {
 		return invalidSetting(err)

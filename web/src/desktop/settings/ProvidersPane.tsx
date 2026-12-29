@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ConfigSummary } from '../localEngine'
 import {
-  deleteProvider, listProviders, ProviderAuth, providerTypes, testProvider,
+  deleteProvider, listProvidersWithStatus, ProviderAuth, providerTypes, testProvider,
   type ProviderEntry, type ProviderTestResult, type ProviderType,
 } from '../localSettings'
 import DefaultModelCard from './DefaultModelCard'
@@ -27,6 +27,7 @@ export default function ProvidersPane({ config, onConfigChanged }: ProvidersPane
   const [types, setTypes] = useState<ProviderType[]>([])
   const [providers, setProviders] = useState<ProviderEntry[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [storeError, setStoreError] = useState<string | null>(null)
   const [form, setForm] = useState<FormState>(null)
   const [results, setResults] = useState<Record<string, ProviderTestResult | 'testing'>>({})
   const [confirm, setConfirm] = useState<ProviderEntry | null>(null)
@@ -36,9 +37,10 @@ export default function ProvidersPane({ config, onConfigChanged }: ProvidersPane
   const load = useCallback(async () => {
     setError(null)
     try {
-      const [t, p] = await Promise.all([providerTypes(), listProviders()])
+      const [t, p] = await Promise.all([providerTypes(), listProvidersWithStatus()])
       setTypes(t)
-      setProviders(p)
+      setProviders(p.providers)
+      setStoreError(p.credentialStoreError ?? null)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -85,6 +87,11 @@ export default function ProvidersPane({ config, onConfigChanged }: ProvidersPane
         <div role="alert" className="space-y-2 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
           <p>{error}</p>
           <Button size="sm" variant="outline" onClick={() => { void load() }}><RotateCcw className="size-3.5" aria-hidden /> Retry</Button>
+        </div>
+      )}
+      {storeError && (
+        <div role="alert" className="rounded-xl border border-[color:var(--warning,#b45309)]/40 bg-[color:var(--warning,#b45309)]/10 p-3 text-sm text-foreground">
+          {storeError}
         </div>
       )}
       {!providers && !error && <div aria-label="Loading" className="space-y-2"><Skeleton className="h-16" /><Skeleton className="h-16" /></div>}

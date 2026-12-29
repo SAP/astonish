@@ -65,7 +65,29 @@ func providerAuthKind(typeID string) engine.ProviderAuthKind {
 type desktopAdmin struct {
 	cfg   *config.AppConfig
 	store *credentials.Store
-	b     *localAgentBackend
+	// storeErr is set when the credential store exists but cannot be opened
+	// (for example it was encrypted with another key). Reads then continue
+	// without stored secrets; writes that need the store are refused, so the
+	// unreadable file is never overwritten and no key falls back to
+	// config.yaml.
+	storeErr error
+	b        *localAgentBackend
+}
+
+// secret returns a stored secret, or "" when the store is unavailable.
+func (a *desktopAdmin) secret(key string) string {
+	if a.store == nil {
+		return ""
+	}
+	return a.store.GetSecret(key)
+}
+
+// requireStore refuses a write that needs the credential store.
+func (a *desktopAdmin) requireStore() error {
+	if a.store != nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %v", engine.ErrCredentialStoreUnavailable, a.storeErr)
 }
 
 // load reloads config and the credential store. Callers hold s.mu.
@@ -81,16 +103,18 @@ func (s *DesktopSettings) load() (*desktopAdmin, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, err := credentials.Open(dir)
-	if err != nil {
-		return nil, fmt.Errorf("open credential store: %w", err)
+	// Like astonish code (chat_factory), an unreadable store does not stop
+	// the configuration from loading.
+	store, storeErr := credentials.Open(dir)
+	if storeErr != nil {
+		store = nil
 	}
 	b := &localAgentBackend{
 		appConfig:              cfg,
 		originalSandboxEnabled: cfg.Sandbox.Enabled,
 		result:                 &ChatFactoryResult{CredentialStore: store},
 	}
-	return &desktopAdmin{cfg: cfg, store: store, b: b}, nil
+	return &desktopAdmin{cfg: cfg, store: store, storeErr: storeErr, b: b}, nil
 }
 
 func catalogType(typeID string) *backend.ProviderTypeInfo {
@@ -179,7 +203,7 @@ func (s *DesktopSettings) ListProviders(context.Context) ([]engine.ProviderEntry
 			e.Fields[k] = v
 		}
 		for k := range secret {
-			if inst[k] != "" || a.store.GetSecret("provider."+name+"."+k) != "" {
+			if inst[k] != "" || a.secret("provider."+name+"."+k) != "" {
 				e.SecretsSet[k] = true
 			}
 		}
@@ -218,6 +242,11 @@ func (s *DesktopSettings) SaveProvider(ctx context.Context, name, typeID string,
 	if !create && !exists {
 		return engine.ErrProviderNotFound
 	}
+	if len(secretKeys(typeID)) > 0 {
+		if err := a.requireStore(); err != nil {
+			return err
+		}
+	}
 	in := make(map[string]string, len(fields))
 	for k, v := range fields {
 		in[k] = v
@@ -232,7 +261,7 @@ func (s *DesktopSettings) SaveProvider(ctx context.Context, name, typeID string,
 			if strings.TrimSpace(in[k]) != "" {
 				continue
 			}
-			if v := a.store.GetSecret("provider." + name + "." + k); v != "" {
+			if v := a.secret("provider." + name + "." + k); v != "" {
 				in[k] = v
 			} else if v := cur[k]; v != "" {
 				in[k] = v
@@ -267,6 +296,10 @@ func (s *DesktopSettings) DeleteProvider(ctx context.Context, name string) error
 	if err != nil {
 		return err
 	}
+	if err := a.requireStore(); err != nil {
+		// Removing would leave the provider's secrets behind in the store.
+		return err
+	}
 	if err := a.b.RemoveProvider(ctx, name); err != nil {
 		if strings.Contains(err.Error(), "is not configured") {
 			return engine.ErrProviderNotFound
@@ -288,12 +321,12 @@ func (a *desktopAdmin) resolved() *config.AppConfig {
 		}
 		tmp.Providers[name] = cp
 	}
-	config.InjectProviderSecretsToConfig(&tmp, a.store.GetSecret)
+	config.InjectProviderSecretsToConfig(&tmp, a.secret)
 	// OAuth tokens are not in providerSecretKeys for every type.
 	for name, inst := range tmp.Providers {
 		for k := range secretKeys(config.GetProviderType(name, inst)) {
 			if inst[k] == "" {
-				if v := a.store.GetSecret("provider." + name + "." + k); v != "" {
+				if v := a.secret("provider." + name + "." + k); v != "" {
 					inst[k] = v
 				}
 			}
@@ -400,6 +433,18 @@ func (s *DesktopSettings) SetDefault(_ context.Context, providerName, model stri
 	a.cfg.General.DefaultProvider = providerName
 	a.cfg.General.DefaultModel = model
 	return a.b.saveAppConfig()
+}
+
+// CredentialStoreError reports why the credential store cannot be used (nil
+// when it opens or does not exist yet).
+func (s *DesktopSettings) CredentialStoreError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, err := s.load()
+	if err != nil {
+		return nil
+	}
+	return a.storeErr
 }
 
 func (s *DesktopSettings) StartDeviceAuth(ctx context.Context, kind engine.DeviceAuthKind, clientID string) (engine.DevicePending, error) {

@@ -626,6 +626,13 @@ folder as the session children.
 - The credential store format and master-key source are unchanged. A later
   phase may add other master-key sources (macOS Keychain locally,
   Vault/OpenBao Transit or a KMS in the cloud) behind the same store.
+- If the store exists but cannot be decrypted (it was encrypted with another
+  key), Settings still loads: providers list without stored secrets,
+  `GET providers` carries `credentialStoreError`, and writes that need the
+  store (keyed providers, provider delete, web search keys) answer 409
+  `credential_store_unavailable` so the unreadable file is never overwritten
+  and no key falls back to `config.yaml`. This matches `astonish code`, which
+  also continues without the store.
 
 ### Provider sign-in (device code)
 

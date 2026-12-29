@@ -95,7 +95,19 @@ export async function providerTypes(): Promise<ProviderType[]> {
 }
 
 export async function listProviders(): Promise<ProviderEntry[]> {
-  return ((await (await engineFetch(`${API}/providers`)).json()).providers ?? []) as ProviderEntry[]
+  return (await listProvidersWithStatus()).providers
+}
+
+export interface ProvidersListing {
+  providers: ProviderEntry[]
+  /** Set when the encrypted credential store cannot be opened (saved keys unreadable). */
+  credentialStoreError?: string
+}
+
+/** Providers plus the credential store status shown in Settings. */
+export async function listProvidersWithStatus(): Promise<ProvidersListing> {
+  const body = await (await engineFetch(`${API}/providers`)).json()
+  return { providers: (body.providers ?? []) as ProviderEntry[], credentialStoreError: body.credentialStoreError || undefined }
 }
 
 export async function createProvider(name: string, type: string, fields: Record<string, string>): Promise<ProviderEntry> {

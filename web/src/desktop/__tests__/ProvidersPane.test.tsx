@@ -6,7 +6,11 @@ const api = vi.hoisted(() => ({
   providerTypes: vi.fn(), listProviders: vi.fn(), createProvider: vi.fn(), updateProvider: vi.fn(),
   deleteProvider: vi.fn(), testProvider: vi.fn(), listProviderModels: vi.fn(), setDefaultModel: vi.fn(),
 }))
-vi.mock('../localSettings', async orig => ({ ...(await orig<typeof import('../localSettings')>()), ...api }))
+const storeStatus = vi.hoisted(() => ({ error: undefined as string | undefined }))
+vi.mock('../localSettings', async orig => ({
+  ...(await orig<typeof import('../localSettings')>()), ...api,
+  listProvidersWithStatus: async () => ({ providers: await api.listProviders(), credentialStoreError: storeStatus.error }),
+}))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
 
@@ -22,6 +26,7 @@ const entry = { name: 'fake', type: 'openai_compat', displayName: 'OpenAI compat
 
 describe('ProvidersPane', () => {
   beforeEach(() => {
+    storeStatus.error = undefined
     Object.values(api).forEach(f => f.mockReset())
     api.providerTypes.mockResolvedValue(types)
     api.listProviderModels.mockResolvedValue([])
@@ -91,5 +96,13 @@ describe('ProvidersPane', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('engine down')
     await userEvent.click(screen.getByRole('button', { name: /Retry/ }))
     expect(await screen.findByText(EMPTY_PROVIDERS_TEXT)).toBeInTheDocument()
+  })
+
+  it('lists providers and explains an unreadable credential store', async () => {
+    storeStatus.error = "Saved API keys can't be read"
+    api.listProviders.mockResolvedValue([{ ...entry, secretsSet: {} }])
+    render(<ProvidersPane config={null} onConfigChanged={vi.fn()} />)
+    expect(await screen.findByText("Saved API keys can't be read")).toBeInTheDocument()
+    expect(screen.getByLabelText('Provider fake')).toBeInTheDocument()
   })
 })

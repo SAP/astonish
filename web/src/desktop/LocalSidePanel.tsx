@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { FolderTree, GitBranch, Globe, ListChecks, Loader2, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
+import { Activity, FolderTree, GitBranch, Globe, ListChecks, Loader2, Server, SquareTerminal, type LucideIcon } from 'lucide-react'
 
 import type { PlanMessage } from '@/components/chat/chatTypes'
 import CodePlanPane from '@/code/CodePlanPane'
 import FilesPane from '@/code/FilesPane'
 import GitPane from '@/code/GitPane'
 import PreviewPane from '@/code/PreviewPane'
+import ServicesPane from '@/code/ServicesPane'
 import { planProgress } from '@/code/planProgress'
 import SandboxTerminal from '@/components/SandboxTerminal'
 import { cn } from '@/lib/utils'
-import { localFiles, localGitSource, localPorts, openInEngine, OpenTarget, revealLabel, terminalWsUrl } from './localWorkbench'
+import { localFiles, localGitSource, localPorts, localServices, openInEngine, OpenTarget, revealLabel, terminalWsUrl } from './localWorkbench'
 
 /** Tabs of the local session side panel. */
-export const LocalPanelTab = { Plan: 'plan', Files: 'files', Git: 'git', Terminal: 'terminal', Preview: 'preview' } as const
+export const LocalPanelTab = { Plan: 'plan', Files: 'files', Git: 'git', Terminal: 'terminal', Preview: 'preview', Services: 'services' } as const
 export type LocalPanelTabId = typeof LocalPanelTab[keyof typeof LocalPanelTab]
 
 const TABS: { id: LocalPanelTabId; label: string; Icon: LucideIcon }[] = [
@@ -21,9 +22,12 @@ const TABS: { id: LocalPanelTabId; label: string; Icon: LucideIcon }[] = [
   { id: LocalPanelTab.Git, label: 'Git', Icon: GitBranch },
   { id: LocalPanelTab.Terminal, label: 'Terminal', Icon: SquareTerminal },
   { id: LocalPanelTab.Preview, label: 'Preview', Icon: Globe },
+  { id: LocalPanelTab.Services, label: 'Services', Icon: Activity },
 ]
 
 export const LOCAL_PREVIEW_EMPTY = 'When you or the agent start a server in this folder, it appears here.'
+export const LOCAL_NO_MAKEFILE = 'Add a Makefile to this folder, or ask the agent to create one. Its targets show here and run on this Mac.'
+export const LOCAL_NO_MAKE = 'make is not installed on this Mac (run xcode-select --install); targets cannot be run.'
 export const LOCAL_PREVIEW_ERROR = 'Could not scan for running apps (lsof is required).'
 
 function currentTheme(): 'dark' | 'light' {
@@ -109,6 +113,7 @@ export default function LocalSidePanel({
   const files = useMemo(() => localFiles(repoId), [repoId])
   const git = useMemo(() => localGitSource(repoId), [repoId])
   const ports = useMemo(() => localPorts(repoId), [repoId])
+  const services = useMemo(() => localServices(repoId), [repoId])
   const progress = plan ? planProgress(plan) : null
   const [previewError, setPreviewError] = useState<string | null>(null)
 
@@ -126,6 +131,8 @@ export default function LocalSidePanel({
         return <GitPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} source={git} onChanged={onGitChanged} />
       case LocalPanelTab.Terminal:
         return <LocalTerminal repoId={repoId} sessionId={sessionId} root={root} />
+      case LocalPanelTab.Services:
+        return <ServicesPane sessionId={sessionId} visible={visible} source={services} noMakefileHint={LOCAL_NO_MAKEFILE} noMakeText={LOCAL_NO_MAKE} />
       case LocalPanelTab.Preview:
         return (
           <div className="flex h-full min-h-0 flex-col">

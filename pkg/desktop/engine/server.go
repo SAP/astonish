@@ -133,6 +133,7 @@ func Run(ctx context.Context, opts Options) error {
 		sessions:      newSessionManager(childCmd, opts.sessionIdle, opts.sessionReapEvery),
 		opener:        opts.opener,
 		terminals:     newTerminalManager(),
+		services:      newServiceManager(),
 		settings:      opts.Settings,
 		extensions:    opts.Extensions,
 		hiddenPorts:   devOriginPorts(opts.DevOrigins),
@@ -142,6 +143,7 @@ func Run(ctx context.Context, opts Options) error {
 	// Session children and terminal shells never outlive the engine.
 	defer srv.sessions.stopAll()
 	defer srv.terminals.stopAll()
+	defer srv.services.stopAll()
 	origins := append(append([]string{}, DefaultOrigins...), opts.DevOrigins...)
 	httpSrv := &http.Server{
 		Handler:           logRequests(requireLocalClient(token, origins, srv.routes())),
@@ -186,6 +188,7 @@ func Run(ctx context.Context, opts Options) error {
 	// does not wait on them.
 	srv.sessions.stopAll()
 	srv.terminals.stopAll()
+	srv.services.stopAll()
 	shutdownCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
 	defer done()
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
@@ -208,6 +211,8 @@ type server struct {
 	opener opener
 	// terminals tracks the live terminal shells.
 	terminals *terminalManager
+	// services runs the Services tab's Makefile targets.
+	services *serviceManager
 	// port is the engine's own listening port (excluded from Preview).
 	port int
 	// settings manages the shared config (nil = settings routes answer 501).

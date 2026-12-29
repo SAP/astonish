@@ -9,6 +9,7 @@ const wb = vi.hoisted(() => ({
   ports: vi.fn(),
   terminalUrl: vi.fn(),
   open: vi.fn(),
+  services: { makeTargets: vi.fn(), runTarget: vi.fn(), list: vi.fn(), control: vi.fn(), logs: vi.fn() },
   git: {
     changes: vi.fn(), diff: vi.fn(), log: vi.fn(), show: vi.fn(), branches: vi.fn(), stage: vi.fn(),
     unstage: vi.fn(), discard: vi.fn(), commit: vi.fn(), checkout: vi.fn(), init: vi.fn(), push: vi.fn(), pull: vi.fn(),
@@ -19,6 +20,7 @@ vi.mock('../localWorkbench', async orig => ({
   localFiles: () => ({ list: wb.list, read: wb.read, download: wb.download }),
   localGitSource: () => wb.git,
   localPorts: () => wb.ports,
+  localServices: () => wb.services,
   terminalWsUrl: (...a: unknown[]) => wb.terminalUrl(...a),
   openInEngine: (...a: unknown[]) => wb.open(...a),
 }))
@@ -29,7 +31,7 @@ vi.mock('@/components/SandboxTerminal', () => ({
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
 
-import LocalSidePanel, { LOCAL_PREVIEW_EMPTY, LocalPanelTab } from '../LocalSidePanel'
+import LocalSidePanel, { LOCAL_NO_MAKEFILE, LOCAL_PREVIEW_EMPTY, LocalPanelTab } from '../LocalSidePanel'
 
 if (!('ResizeObserver' in globalThis)) {
   class ResizeObserverStub { observe() {} unobserve() {} disconnect() {} }
@@ -46,13 +48,14 @@ beforeEach(() => {
   wb.ports.mockResolvedValue({ status: 'ok', ports: [] })
   wb.terminalUrl.mockResolvedValue('ws://127.0.0.1:1/local/v1/repositories/r1/sessions/s1/terminal?token=t')
   wb.open.mockResolvedValue({ opened: 'open' })
+  wb.services.list.mockResolvedValue([])
   wb.git.changes.mockResolvedValue({ repo: true, branch: 'main', changes: [{ path: 'a.go', index: ' ', worktree: 'M' }], upstream: 'origin/main', ahead: 2, behind: 0 })
 })
 
 describe('LocalSidePanel', () => {
   it('shows Plan, Files and Git tabs and the folder header', () => {
     render(<LocalSidePanel {...base} />)
-    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['Plan', 'Files', 'Git', 'Terminal', 'Preview'])
+    expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['Plan', 'Files', 'Git', 'Terminal', 'Preview', 'Services'])
     expect(screen.getByText('/src/anvil')).toBeInTheDocument()
     expect(screen.getByText('This Mac · main')).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Plan' })).toHaveAttribute('aria-selected', 'true')
@@ -116,5 +119,23 @@ describe('LocalSidePanel', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'Preview' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Open preview in new tab' }))
     expect(wb.open).toHaveBeenCalledWith('r1', 's1', { url: 'http://localhost:8765', target: 'browser' })
+  })
+
+  it('Services lists the folder Makefile targets and runs one on this Mac', async () => {
+    wb.services.makeTargets.mockResolvedValue({ hasMakefile: true, makeAvailable: true, file: 'Makefile', targets: [{ name: 'build', description: 'Build it', pinned: false }] })
+    wb.services.runTarget.mockResolvedValue({ name: 'mk-build', status: 'running', command: 'make build', target: 'build' })
+    render(<LocalSidePanel {...base} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Services' }))
+    expect(await screen.findByText('Build it')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Pin build' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Run build' }))
+    expect(wb.services.runTarget).toHaveBeenCalledWith('s1', 'build')
+  })
+
+  it('Services explains how to add a Makefile when the folder has none', async () => {
+    wb.services.makeTargets.mockResolvedValue({ hasMakefile: false, targets: [] })
+    render(<LocalSidePanel {...base} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Services' }))
+    expect(await screen.findByText(LOCAL_NO_MAKEFILE)).toBeInTheDocument()
   })
 })

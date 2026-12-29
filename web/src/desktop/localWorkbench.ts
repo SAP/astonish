@@ -2,7 +2,8 @@
 // Git and Open, served by the engine on the session's folder (the repository
 // or its workspace checkout). They plug into the shared Code Cloud panes
 // (FilesPane, GitPane) through their data-source props.
-import type { CodeFileListing, CodeGitBranch, CodeGitCommit, CodePortsResponse } from '@/api/code'
+import type { CodeFileListing, CodeGitBranch, CodeGitCommit, CodeMakeTargets, CodePortsResponse, CodeService } from '@/api/code'
+import type { ServicesDataSource } from '@/code/ServicesPane'
 import type { GitDataSource, GitSyncChanges, GitSyncResult } from '@/code/gitSource'
 import { EngineError, engineFetch, engineWsBase, sessionPath } from './localEngine'
 
@@ -142,5 +143,21 @@ export function isLocalPreviewUrl(url: string): boolean {
     return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1') && u.port !== '' && !u.username && !u.password
   } catch {
     return false
+  }
+}
+
+/** ServicesPane data source for a local session: its folder's Makefile targets, run on this Mac. */
+export function localServices(rid: string): ServicesDataSource {
+  const path = (sid: string, suffix: string) => sessionPath(rid, sid, suffix)
+  const post = (p: string) => call(p, { method: 'POST' })
+  return {
+    makeTargets: async sid => {
+      const data = (await (await call(path(sid, 'make/targets'))).json()) as CodeMakeTargets
+      return { ...data, targets: data.targets ?? [] }
+    },
+    runTarget: async (sid, target) => ((await (await post(path(sid, `make/targets/${encodeURIComponent(target)}/run`))).json()) as { service: CodeService }).service,
+    list: async sid => ((await (await call(path(sid, 'services'))).json()) as { services: CodeService[] | null }).services ?? [],
+    control: async (sid, name, action) => ((await (await post(path(sid, `services/${encodeURIComponent(name)}/${action}`))).json()) as { service: CodeService }).service,
+    logs: async (sid, name, tail = 200) => ((await (await call(withQuery(path(sid, `services/${encodeURIComponent(name)}/logs`), { tail: String(tail) }))).json()) as { log?: string }).log ?? '',
   }
 }

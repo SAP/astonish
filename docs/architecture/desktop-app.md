@@ -418,7 +418,7 @@ See "Local workbench (Phase 2)" below.
 Phase 2 turns a local session into a workbench, like VS Code or Cursor:
 everything runs on the user's own files, shell, environment and git
 credentials. The side panel reuses the Code Cloud panes (`FilesPane`,
-`GitPane`, `PreviewPane`, `SandboxTerminal`) with local data sources; without
+`GitPane`, `PreviewPane`, `ServicesPane`, `SandboxTerminal`) with local data sources; without
 the new props those panes still call `/api/code` exactly as before.
 
 ### Session root and path confinement
@@ -467,6 +467,9 @@ the Phase 0 bearer/Origin/Host guard.
 | `POST git/{push,pull}` | `{changes, message}`; push publishes with `-u origin HEAD` without an upstream; pull is `--ff-only` |
 | `GET terminal` (WebSocket) | the user's login shell on a PTY in the root; 429 over 16 shells; 501 on Windows |
 | `GET ports` | `{status: ok\|unavailable, ports[{port,url,previewUrl}]}` |
+| `GET make/targets` | `{hasMakefile, makeAvailable, file, targets[{name, description, pinned:false, service?}]}` (the Code Cloud `CodeMakeTargetsResponse`) |
+| `POST make/targets/{target}/run` | 202 `{service}`; restarts a running one; 404 unknown target, 409 no Makefile / no `make` / too many services |
+| `GET services` · `POST services/{name}/{start,stop,restart}` · `GET services/{name}/logs?tail=` | the Code Cloud `CodeService` shapes; 404 unknown service |
 | `POST open {path?, url?, target}` | `{opened}`; targets `editor`, `finder`, `default`, `browser`; 403 outside path, 400 non-local URL |
 | `POST /local/v1/repositories/{rid}/open {target}` | the repository root in the editor or Finder |
 | `PATCH` (`{title}`) | rename; 200 `{session}`, 400 invalid title, 404 unknown, 423 held elsewhere; proxied to the child's `/session/v1/title` when ours |
@@ -514,6 +517,25 @@ Preview shows `http://localhost:<port>` in an iframe; the Tauri CSP allows
 `frame-src http://localhost:* http://127.0.0.1:*`. "Open in browser" goes
 through `open` with `target: browser`, which only accepts `http(s)` URLs on
 `localhost` or `127.0.0.1`.
+
+### Services
+
+The Services tab lists the session folder's Makefile targets and runs them on
+this computer, like Code Cloud's Services tab (same `ServicesPane`, a local
+`ServicesDataSource`). Targets are parsed by `pkg/maketargets`, shared with
+`pkg/api/code_make.go`: `make -pRrq -f <file> :` plus `## description` lines,
+or the file text when `make` is not on the login `PATH` (then nothing runs).
+The Makefile is found by exact entry name (`GNUmakefile`, `makefile`,
+`Makefile`), because macOS folders are case-insensitive. Only a listed target
+can be run, as `make [-f file] <target>` with an argument vector (no shell),
+in the login environment, as the leader of its own process group, under the
+service name `mk-<slug>`. A target that exits is a task (exit code, duration,
+log); one that keeps running is a service whose port comes from
+`lsof -g <pgid> -iTCP -sTCP:LISTEN`. Output (stdout and stderr) is kept in
+memory, the last 512 KiB per service. Stop sends SIGTERM to the process group
+and SIGKILL after 3 s, so `make` and the server it started both end. At most
+64 services run; all are stopped when the engine exits. Pinning targets is a
+Code Cloud project feature and is not shown.
 
 ### Open
 

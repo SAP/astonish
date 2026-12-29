@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Live smoke test for the desktop local workbench (Astonish Desktop Phase 2):
-# Files, Git, Ports, Terminal and Open routes of `astonish desktop-engine` on
+# Files, Git, Ports, Services, Terminal and Open routes of `astonish desktop-engine` on
 # a throwaway git repository with a local bare remote. No model is needed and
 # the user's config is never touched.
 #
-# Usage: workbench.sh [files|git|ports|terminal|open|all]   (default: all)
+# Usage: workbench.sh [files|git|ports|services|terminal|open|all]   (default: all)
 set -euo pipefail
 
 MODE="${1:-all}"
 case "$MODE" in
-  files|git|ports|terminal|open|all) ;;
-  *) echo "usage: $0 [files|git|ports|terminal|open|all]"; exit 2 ;;
+  files|git|ports|services|terminal|open|all) ;;
+  *) echo "usage: $0 [files|git|ports|services|terminal|open|all]"; exit 2 ;;
 esac
 
 for cmd in go jq curl git; do
@@ -187,6 +187,45 @@ run_ports() {
   pass "stopped server disappears from the list"
 }
 
+run_services() {
+  echo "==> services"
+  command -v make >/dev/null || fail "make is required for the services smoke"
+  command -v python3 >/dev/null || fail "python3 is required for the services smoke"
+  local port=8766 body i
+  if curl -s -o /dev/null "http://127.0.0.1:$port/"; then fail "port $port is already in use"; fi
+  printf 'hello: ## Say hello\n\t@echo hello-from-make\nserve: ## Serve the folder\n\tpython3 -m http.server %s --bind 127.0.0.1\n' "$port" >"$REPO/Makefile"
+  body="$(ereq GET "$S/make/targets")"
+  [[ "$(estatus)" == "200" ]] && jq -e '.hasMakefile and .makeAvailable and .file == "Makefile" and ([.targets[].name] == ["hello","serve"]) and .targets[0].description == "Say hello"' <<<"$body" >/dev/null \
+    || fail "targets: $(estatus) $body"
+  pass "Makefile targets listed with descriptions"
+  body="$(ereq POST "$S/make/targets/hello/run")"
+  [[ "$(estatus)" == "202" ]] || fail "run hello: $(estatus) $body"
+  for i in $(seq 1 100); do
+    body="$(ereq GET "$S/make/targets")"
+    jq -e '.targets[] | select(.name=="hello") | .service.status == "exited" and .service.exitCode == 0' <<<"$body" >/dev/null && break
+    sleep 0.1
+  done
+  jq -e '.targets[] | select(.name=="hello") | .service.exitCode == 0' <<<"$body" >/dev/null || fail "hello did not finish: $body"
+  body="$(ereq GET "$S/services/mk-hello/logs?tail=20")"
+  jq -e '.log | contains("hello-from-make")' <<<"$body" >/dev/null || fail "hello log: $body"
+  pass "task target runs on this computer, exits 0 and its log is shown"
+  body="$(ereq POST "$S/make/targets/serve/run")"
+  [[ "$(estatus)" == "202" ]] || fail "run serve: $(estatus) $body"
+  for i in $(seq 1 100); do
+    body="$(ereq GET "$S/make/targets")"
+    jq -e --argjson p "$port" '.targets[] | select(.name=="serve") | .service.status == "running" and .service.port == $p' <<<"$body" >/dev/null && break
+    sleep 0.1
+  done
+  jq -e --argjson p "$port" '.targets[] | select(.name=="serve") | .service.port == $p' <<<"$body" >/dev/null || fail "serve port not shown: $body"
+  curl -fs -o /dev/null "http://127.0.0.1:$port/" || fail "served page not reachable"
+  pass "service target keeps running and shows its port $port"
+  body="$(ereq POST "$S/services/mk-serve/stop")"
+  [[ "$(estatus)" == "200" ]] && jq -e '.service.status == "stopped"' <<<"$body" >/dev/null || fail "stop: $(estatus) $body"
+  if curl -s -o /dev/null "http://127.0.0.1:$port/"; then fail "server still answers after stop"; fi
+  pass "Stop ends the whole process tree (make and the server)"
+  rm -f "$REPO/Makefile"
+}
+
 run_terminal() {
   echo "==> terminal"
   local ws="ws://127.0.0.1:$ENGINE_PORT/local/v1$S/terminal"
@@ -219,9 +258,10 @@ case "$MODE" in
   files) run_files ;;
   git) run_git ;;
   ports) run_ports ;;
+  services) run_services ;;
   terminal) run_terminal ;;
   open) run_open ;;
-  all) run_files; run_git; run_ports; run_terminal; run_open ;;
+  all) run_files; run_git; run_ports; run_services; run_terminal; run_open ;;
 esac
 
 exec 7>&-

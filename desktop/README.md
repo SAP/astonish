@@ -110,7 +110,7 @@ kept in sync with `web/package.json`.
     temp git repo (up to 180 s) and checks the file exists. Without the
     variable it prints `live: skipped (set ASTONISH_DESKTOP_SMOKE_LIVE=1)`.
 - Workbench smoke (real binary, temp config, temp git repo with a local bare
-  remote, no model): `bash tests/desktopsmoke/workbench.sh [files|git|ports|terminal|open|all]`
+  remote, no model): `bash tests/desktopsmoke/workbench.sh [files|git|ports|services|terminal|open|all]`
   (default `all`)
   - `files` — listing, text preview, `../` rejected, binary 415, no token 401
   - `git` — changes, diff, stage, commit with your identity, push publishes to

@@ -5,7 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invokeM
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
 
 import { resetEngineInfo } from '../localEngine'
-import { isLocalPreviewUrl, localFiles, localGitSource, localPorts, openInEngine, OpenTarget, terminalWsUrl, WorkbenchError } from '../localWorkbench'
+import { isLocalPreviewUrl, localFiles, localGitSource, localPorts, localServices, openInEngine, OpenTarget, terminalWsUrl, WorkbenchError } from '../localWorkbench'
 
 const BASE = 'http://127.0.0.1:4321/local/v1/repositories/r1/sessions/s1'
 
@@ -128,5 +128,26 @@ describe('localWorkbench', () => {
     expect(isLocalPreviewUrl('http://127.0.0.1:8765/x')).toBe(true)
     expect(isLocalPreviewUrl('http://u:p@localhost:1')).toBe(false)
     expect(isLocalPreviewUrl('http://localhost')).toBe(false)
+  })
+
+  it('services source maps the Makefile and service routes', async () => {
+    const svc = localServices('r1')
+    fetchMock.mockResolvedValueOnce(json(200, { hasMakefile: true, makeAvailable: true, file: 'Makefile', targets: null }))
+    expect((await svc.makeTargets('s1')).targets).toEqual([])
+    expect(lastCall().url).toBe(`${BASE}/make/targets`)
+    fetchMock.mockResolvedValueOnce(json(202, { service: { name: 'mk-build', status: 'running', command: 'make build' } }))
+    expect((await svc.runTarget('s1', 'build')).name).toBe('mk-build')
+    expect(lastCall().url).toBe(`${BASE}/make/targets/build/run`)
+    expect(lastCall().init.method).toBe('POST')
+    fetchMock.mockResolvedValueOnce(json(200, { services: null }))
+    expect(await svc.list('s1')).toEqual([])
+    expect(lastCall().url).toBe(`${BASE}/services`)
+    fetchMock.mockResolvedValueOnce(json(200, { service: { name: 'mk-build', status: 'stopped', command: 'make build' } }))
+    await svc.control('s1', 'mk-build', 'stop')
+    expect(lastCall().url).toBe(`${BASE}/services/mk-build/stop`)
+    expect(lastCall().init.method).toBe('POST')
+    fetchMock.mockResolvedValueOnce(json(200, { log: 'built-ok\n' }))
+    expect(await svc.logs('s1', 'mk-build', 50)).toBe('built-ok\n')
+    expect(lastCall().url).toBe(`${BASE}/services/mk-build/logs?tail=50`)
   })
 })

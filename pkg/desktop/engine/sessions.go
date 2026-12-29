@@ -745,6 +745,7 @@ func (s *server) registerSessionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH "+pathRepoSession, s.handleRenameSession)
 	mux.HandleFunc("DELETE "+pathRepoSession, s.handleDeleteSession)
 	mux.HandleFunc("GET "+pathSessionsActive, s.handleSessionsActive)
+	s.registerServiceRoutes(mux)
 }
 
 // repository resolves {rid}; it writes 404 and returns ok=false when unknown.

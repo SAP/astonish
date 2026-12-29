@@ -1,0 +1,2 @@
+# Icons are used only when bundling; changing them must not relaunch `tauri dev`.
+icons/

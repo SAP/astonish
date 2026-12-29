@@ -136,3 +136,14 @@ kept in sync with `web/package.json`.
 - The app offers to install the `astonish` command (a link in `/usr/local/bin`
   to the bundled binary) so `astonish code` in a terminal uses the same binary
   and configuration.
+
+## App icon
+
+`bash desktop/scripts/build-app-icon.sh` regenerates every icon from
+`images/astonish-logo-only.svg` (the robot on a white tile). macOS 26 and later
+draw `icons/Assets.car`, compiled by Xcode's `actool` (26+) from the Icon
+Composer source `icons/AppIcon.icon`; with only an `.icns`, Finder shows the
+app as a legacy icon (lighter and soft). `icon.icns`, `icon.ico` and the PNGs
+are kept for older macOS, Windows and Linux. `Assets.car` is committed, so
+builds need no Xcode. `src-tauri/.taurignore` keeps icon changes from
+relaunching `tauri dev`.

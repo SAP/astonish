@@ -73,6 +73,12 @@ export interface ApprovalMessage {
   type: 'approval'
   toolName: unknown
   options: unknown
+  /** 'folder' for an access-outside-the-project request (local Code). */
+  kind?: string
+  /** Folder approvals: the requested paths. */
+  paths?: string[]
+  /** Raised by a sub-agent; the answer resumes the running turn. */
+  subAgent?: boolean
 }
 
 export interface AutoApprovedMessage {

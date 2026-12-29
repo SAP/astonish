@@ -24,10 +24,10 @@ make desktop-smoke        # tests/desktopsmoke/engine.sh + tests/desktopsmoke/ap
 
 | Path | Purpose |
 |---|---|
-| `desktop/src-tauri/src/main.rs` | Tauri builder, commands `engine_info`, `engine_logs`, `restart_engine` |
+| `desktop/src-tauri/src/main.rs` | Tauri builder, commands `engine_info`, `engine_logs`, `restart_engine`, `quit_app`, `quit_ack`; quit confirmation via `app://quit-requested` |
 | `desktop/src-tauri/src/engine.rs` | Spawns and supervises `astonish desktop-engine` (token on stdin, ready line) |
 | `desktop/src-tauri/tauri.conf.json` | Window, CSP, sidecar (`externalBin`) |
-| `desktop/src-tauri/capabilities/default.json` | Webview permissions (folder picker only) |
+| `desktop/src-tauri/capabilities/default.json` | Webview permissions (folder picker, quit dialog, notifications) |
 | `desktop/scripts/prepare-sidecar.sh` | Builds the Go sidecar for the host triple |
 | `web/desktop.html`, `web/src/desktop/` | Local-first UI, built to `web/dist-desktop` |
 | `pkg/desktop/engine` | The Go local engine (`/local/v1/*`) |
@@ -40,6 +40,19 @@ kept in sync with `web/package.json`.
 - Architecture, protocol and security rules: [`docs/architecture/desktop-app.md`](../docs/architecture/desktop-app.md)
 - Engine smoke (real binary, temp config and CLI dir): `bash tests/desktopsmoke/engine.sh`
 - App smoke (macOS, launches the debug bundle): `bash tests/desktopsmoke/app.sh`
+- Session smoke (real binary, temp config, no model):
+  `bash tests/desktopsmoke/session.sh [child|lock|engine|live|all]` (default `all`)
+  - `child` — `astonish desktop-session` protocol over its Unix socket (ready
+    line, auth, turn SSE ends with `done`, history, exit on stdin EOF, empty
+    session removed)
+  - `lock` — a session held by one child cannot be opened by another
+  - `engine` — `astonish desktop-engine` supervising children: parallel
+    sessions, list/history, read-only 423, children exit with the engine
+  - `live` — opt-in real model turn: `ASTONISH_DESKTOP_SMOKE_LIVE=1 bash
+    tests/desktopsmoke/session.sh live` uses your real Astonish config, runs an
+    auto-approved "Create a file named desktop-hello.txt containing hello" in a
+    temp git repo (up to 180 s) and checks the file exists. Without the
+    variable it prints `live: skipped (set ASTONISH_DESKTOP_SMOKE_LIVE=1)`.
 - The app offers to install the `astonish` command (a link in `/usr/local/bin`
   to the bundled binary) so `astonish code` in a terminal uses the same binary
   and configuration.

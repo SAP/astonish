@@ -129,6 +129,32 @@ describe('CodeSessionView', () => {
     expect(chat.answerQuestion).toHaveBeenCalledWith('q-1', 'Use Publish to GitHub', expect.anything(), true)
   })
 
+  it('renders a folder approval with its paths and answers with the chosen option', async () => {
+    chat.respondApproval.mockReset()
+    chat.messages = [
+      { type: 'approval', toolName: 'read_file', options: ['Allow this folder', 'Deny'], kind: 'folder', paths: ['/Users/me/other-repo/src', '/tmp/x'], subAgent: true },
+    ] as ChatMsg[]
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const card = screen.getByRole('group', { name: 'Folder access approval' })
+    expect(within(card).getByText('Allow access outside the project')).toBeInTheDocument()
+    expect(within(card).getByText('(sub-agent)')).toBeInTheDocument()
+    const paths = within(card).getAllByRole('listitem').map(li => li.textContent)
+    expect(paths).toEqual(['/Users/me/other-repo/src', '/tmp/x'])
+    expect(within(card).getByText('/tmp/x')).toHaveClass('font-mono', 'break-all')
+    expect(within(card).queryByText('read_file')).toBeNull()
+    await userEvent.click(within(card).getByRole('button', { name: 'Allow this folder' }))
+    expect(chat.respondApproval).toHaveBeenCalledWith('Allow this folder', expect.anything())
+  })
+
+  it('renders a tool approval as before', () => {
+    chat.messages = [{ type: 'approval', toolName: 'shell_command', options: ['Yes', 'No'] }] as ChatMsg[]
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const card = screen.getByRole('group', { name: 'Tool approval' })
+    expect(card.querySelector('p')?.textContent).toBe('Approve shell_command')
+    expect(within(card).queryByRole('list')).toBeNull()
+    expect(within(card).getAllByRole('button').map(b => b.textContent)).toEqual(['Yes', 'No'])
+  })
+
   it('shows an answered question as plain text, not a picker', () => {
     chat.messages = [
       { type: 'chat_question', questionId: 'q-1', kind: 'yesno', prompt: 'Push now?', options: [] },

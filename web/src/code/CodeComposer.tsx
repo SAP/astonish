@@ -39,6 +39,8 @@ export interface CodeComposerProps {
   modeSlot?: ReactNode
   /** Overrides the mode placeholder. */
   placeholder?: string
+  /** Tooltip of the Auto-approve switch (where the tools run). */
+  autoApproveHint?: string
 }
 
 /** The processes offered for a target (the project's, or all for a standalone session). */
@@ -195,6 +197,7 @@ export default function CodeComposer({
   disabled, disabledReason, busy, onStop, variant, autoFocus,
   projects = [], projectId = '', onProjectChange,
   allowFactory, track = '', onTrackChange, pack = '', onPackChange, modeSlot, placeholder: placeholderOverride,
+  autoApproveHint = 'Tools run inside the isolated container',
 }: CodeComposerProps) {
   const factory = allowFactory && mode === CodeMode.Factory
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -275,7 +278,7 @@ export default function CodeComposer({
           ) : !modeSlot && (
             <label
               className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
-              title="Tools run inside the isolated container"
+              title={autoApproveHint}
             >
               <Switch
                 checked={autoApprove}

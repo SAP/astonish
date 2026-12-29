@@ -182,6 +182,59 @@ export async function installCli(opts: { replace?: boolean } = {}): Promise<CliS
   })).json()
 }
 
+/** A local Code session of a repository (mirrors engine SessionSummary). */
+export interface LocalSession {
+  id: string
+  title: string
+  updatedAt: string
+  messageCount: number
+  working: boolean
+  readOnly: boolean
+}
+
+/** Typed session error codes returned by the engine. */
+export const LocalSessionError = {
+  ReadOnly: 'read_only',
+} as const
+
+/** Engine path of a repository's session (or its list when sid is empty). */
+export function sessionPath(rid: string, sid = '', suffix = ''): string {
+  let p = `${API}/repositories/${encodeURIComponent(rid)}/sessions`
+  if (sid) p += `/${encodeURIComponent(sid)}`
+  if (suffix) p += `/${suffix}`
+  return p
+}
+
+export async function listSessions(rid: string): Promise<LocalSession[]> {
+  const data = await (await engineFetch(sessionPath(rid))).json()
+  return data.sessions ?? []
+}
+
+export async function createSession(rid: string): Promise<LocalSession> {
+  const data = await (await engineFetch(sessionPath(rid), { method: 'POST' })).json()
+  return data.session
+}
+
+export async function sessionHistory(rid: string, sid: string): Promise<Array<Record<string, unknown>>> {
+  const data = await (await engineFetch(sessionPath(rid, sid, 'history'))).json()
+  return Array.isArray(data.messages) ? data.messages : []
+}
+
+export async function sessionStatus(rid: string, sid: string): Promise<{ running: boolean }> {
+  const data = await (await engineFetch(sessionPath(rid, sid, 'status'))).json()
+  return { running: !!data.running }
+}
+
+export async function stopSession(rid: string, sid: string): Promise<void> {
+  await engineFetch(sessionPath(rid, sid, 'stop'), { method: 'POST' })
+}
+
+/** Number of sessions with a running turn (for the quit dialog). */
+export async function activeSessions(): Promise<number> {
+  const data = await (await engineFetch(`${API}/sessions/active`)).json()
+  return typeof data.working === 'number' ? data.working : 0
+}
+
 export async function pickFolder(): Promise<string | null> {
   const selected = await open({ directory: true, multiple: false })
   return typeof selected === 'string' ? selected : null

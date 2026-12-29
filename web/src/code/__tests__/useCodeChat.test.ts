@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 
+import type { ConnectChatParams } from '@/api/studioChat'
+import type { AgentChatAttachParams } from '@/agents/useAgentChat'
 import type { ChatMsg, PlanSnapshot } from '@/components/chat/chatTypes'
 
 const connectChat = vi.fn()
@@ -228,6 +230,23 @@ describe('useCodeChat', () => {
   it('an empty session id loads nothing', async () => {
     const { result } = renderHook(() => useCodeChat('', undefined, { watch: true, readOnly: true }))
     await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(fetchSessionHistory).not.toHaveBeenCalled()
+  })
+
+  it('passes the transport and app name through', async () => {
+    const transport = {
+      connect: vi.fn((_p: ConnectChatParams) => new AbortController()),
+      attach: vi.fn((_p: AgentChatAttachParams) => new AbortController()),
+      status: vi.fn().mockResolvedValue({ running: false }),
+      stop: vi.fn().mockResolvedValue(undefined),
+      history: vi.fn().mockResolvedValue([]),
+    }
+    const { result } = renderHook(() => useCodeChat('l1', undefined, { transport, appName: 'astonish_code' }))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(transport.history).toHaveBeenCalledWith('l1', 'astonish_code')
+    act(() => result.current.send('build it', { mode: CodeMode.Plan, autoApprove: false }))
+    expect(transport.connect.mock.calls[0][0]).toMatchObject({ sessionId: 'l1', appName: 'astonish_code', graphPlanMode: true })
+    expect(connectChat).not.toHaveBeenCalled()
     expect(fetchSessionHistory).not.toHaveBeenCalled()
   })
 })

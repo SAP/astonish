@@ -454,6 +454,7 @@ Either stop interrupts the child runner, releases its semaphore slot, and return
 - Click a generated file row to open it in the terminal file viewer; `Esc` returns to the chat thread
 - Drag across transcript text to select it; releasing the mouse automatically copies the selected plain text to the system clipboard
 - `astonish chat --resume <id>` — loads history via `GET /api/studio/sessions/{id}` on open
+- In code mode, resuming a session that is open in another Astonish process (another `astonish code` or Astonish Desktop) fails with "session is open in another Astonish window — close it there first": `/sessions` shows it as an error line and keeps the current session, and `astonish code --resume <id>` fails at startup. See the session lock in [code-workspaces.md](code-workspaces.md).
 
 ### Paste handling
 

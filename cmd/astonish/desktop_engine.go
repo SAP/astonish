@@ -14,6 +14,7 @@ import (
 
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/desktop/engine"
+	"github.com/SAP/astonish/pkg/launcher"
 	"github.com/SAP/astonish/pkg/version"
 )
 
@@ -76,5 +77,6 @@ func handleDesktopEngineCommand(args []string) error {
 		DevOrigins: flags.DevOrigins,
 		ConfigBase: flags.ConfigBase,
 		Version:    version.GetVersion(),
+		Sessions:   launcher.NewDesktopSessionStore(),
 	})
 }

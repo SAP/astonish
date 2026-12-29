@@ -17,6 +17,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -48,6 +49,16 @@ type Options struct {
 	Version    string
 	// Listen defaults to 127.0.0.1:0. Non-loopback addresses are rejected.
 	Listen string
+	// Sessions lists sessions and serves their history without a child; nil
+	// lists only the sessions this engine is running.
+	Sessions SessionStore
+	// ChildCommand builds the `desktop-session` child command for args. The
+	// default re-executes this binary (with XDG_CONFIG_HOME=ConfigBase when set).
+	ChildCommand func(args []string) *exec.Cmd
+
+	// sessionIdle and sessionReapEvery override the idle reaper (tests).
+	sessionIdle      time.Duration
+	sessionReapEvery time.Duration
 }
 
 // ReadyEvent is the single line printed on stdout once the server listens.
@@ -93,13 +104,21 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer ln.Close()
 
+	childCmd := opts.ChildCommand
+	if childCmd == nil {
+		childCmd = defaultChildCommand(opts.ConfigBase)
+	}
 	srv := &server{
 		version:    opts.Version,
 		configBase: opts.ConfigBase,
 		configDir:  configDir,
 		repos:      NewRepositoryStore(configDir),
 		cliEnv:     defaultCLIEnv,
+		store:      opts.Sessions,
+		sessions:   newSessionManager(childCmd, opts.sessionIdle, opts.sessionReapEvery),
 	}
+	// Session children never outlive the engine.
+	defer srv.sessions.stopAll()
 	origins := append(append([]string{}, DefaultOrigins...), opts.DevOrigins...)
 	httpSrv := &http.Server{
 		Handler:           logRequests(requireLocalClient(token, origins, srv.routes())),
@@ -125,6 +144,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	log.Printf("desktop-engine: listening on 127.0.0.1:%d (config %s)", port, configDir)
 
+	go srv.sessions.runReaper(ctx)
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpSrv.Serve(ln) }()
 	select {
@@ -135,6 +155,9 @@ func Run(ctx context.Context, opts Options) error {
 		}
 		return nil
 	}
+	// Stop children first so long-lived proxied streams end and Shutdown
+	// does not wait on them.
+	srv.sessions.stopAll()
 	shutdownCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
 	defer done()
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
@@ -150,6 +173,9 @@ type server struct {
 	repos      *RepositoryStore
 	// cliEnv resolves the CLI install environment; tests override it.
 	cliEnv func() (cliEnv, error)
+	// store is the injected session list/history source (may be nil).
+	store    SessionStore
+	sessions *sessionManager
 }
 
 func (s *server) routes() http.Handler {
@@ -163,6 +189,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST "+pathCLIInstall, s.handleCLIInstall)
 	mux.HandleFunc("GET "+pathSpikeSSE, handleSpikeSSE)
 	mux.HandleFunc("GET "+pathSpikeWS, handleSpikeWS())
+	s.registerSessionRoutes(mux)
 	return mux
 }
 

@@ -1,0 +1,691 @@
+package engine
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/SAP/astonish/pkg/desktop/sessionhost"
+)
+
+const (
+	envSessionChild = "GO_WANT_DESKTOP_SESSION_CHILD"
+	envSessionFail  = "GO_DESKTOP_SESSION_CHILD_FAIL"
+	// envSessionTip makes a resumed fake child report "<id>-tip" as its
+	// session id, like a real child resuming a compacted session.
+	envSessionTip = "GO_DESKTOP_SESSION_CHILD_TIP"
+	// envSessionLocked makes the fake child exit as if the session lock is
+	// held by another process.
+	envSessionLocked = "GO_DESKTOP_SESSION_CHILD_LOCKED"
+	// envSessionDelay delays the fake child's ready line.
+	envSessionDelay = "GO_DESKTOP_SESSION_CHILD_DELAY"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv(envSessionChild) == "1" {
+		os.Exit(runFakeSessionChild(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+// fakeAgent is a scripted sessionhost.Agent: "slow" emits two texts 300ms
+// apart, "block" waits until stopped, anything else echoes once.
+type fakeAgent struct{ id, dir string }
+
+func (a *fakeAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, emit func(sessionhost.Event)) error {
+	text := func(s string) {
+		raw, _ := json.Marshal(map[string]any{"text": s})
+		emit(sessionhost.Event{Type: "text", Data: raw})
+	}
+	switch req.Message {
+	case "slow":
+		text("first")
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+		text("second")
+	case "block":
+		text("blocking")
+		<-ctx.Done()
+		return ctx.Err()
+	default:
+		text("echo: " + req.Message)
+	}
+	return nil
+}
+func (a *fakeAgent) RespondSubAgent(string) bool { return false }
+func (a *fakeAgent) History(context.Context) (json.RawMessage, error) {
+	return json.RawMessage(`[{"role":"user","content":"from-child"}]`), nil
+}
+func (a *fakeAgent) Info() sessionhost.Info {
+	return sessionhost.Info{SessionID: a.id, WorkingDir: a.dir, Configured: true}
+}
+func (a *fakeAgent) Close() error { return nil }
+
+func runFakeSessionChild(args []string) int {
+	if len(args) > 0 && args[0] == "desktop-session" {
+		args = args[1:]
+	}
+	fs := flag.NewFlagSet("desktop-session", flag.ContinueOnError)
+	dir := fs.String("dir", "", "")
+	sess := fs.String("session", "", "")
+	sock := fs.String("socket", "", "")
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if os.Getenv(envSessionFail) == "1" {
+		fmt.Fprintln(os.Stderr, "boom: cannot open session store")
+		return 3
+	}
+	if os.Getenv(envSessionLocked) == "1" {
+		fmt.Fprintln(os.Stderr, "Error: something else entirely")
+		return sessionhost.ExitSessionLocked
+	}
+	if d, err := time.ParseDuration(os.Getenv(envSessionDelay)); err == nil {
+		time.Sleep(d)
+	}
+	id := *sess
+	if id == "" {
+		id = fmt.Sprintf("fake-%d", os.Getpid())
+	} else if os.Getenv(envSessionTip) == "1" {
+		id += "-tip"
+	}
+	err := sessionhost.Serve(context.Background(), sessionhost.ServeOptions{
+		Stdin: os.Stdin, Stdout: os.Stdout, Socket: *sock, Agent: &fakeAgent{id: id, dir: *dir},
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+type fakeStore struct {
+	mu      sync.Mutex
+	list    []SessionSummary
+	locked  map[string]bool
+	history map[string]json.RawMessage
+}
+
+func (f *fakeStore) List(context.Context, string) ([]SessionSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]SessionSummary(nil), f.list...), nil
+}
+func (f *fakeStore) History(_ context.Context, _, id string) (json.RawMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if h, ok := f.history[id]; ok {
+		return h, nil
+	}
+	return nil, ErrSessionNotFound
+}
+func (f *fakeStore) Locked(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.locked[id]
+}
+
+type sessionEngine struct {
+	*runningEngine
+	repoID string
+	mu     sync.Mutex
+	cmds   []*exec.Cmd
+}
+
+func (e *sessionEngine) pids() []int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []int
+	for _, c := range e.cmds {
+		if c.Process != nil {
+			out = append(out, c.Process.Pid)
+		}
+	}
+	return out
+}
+
+type sessionEngineOpts struct {
+	store     SessionStore
+	fail      bool
+	tip       bool
+	locked    bool
+	delay     time.Duration
+	idle      time.Duration
+	reapEvery time.Duration
+}
+
+func startSessionEngine(t *testing.T, o sessionEngineOpts) *sessionEngine {
+	t.Helper()
+	base := t.TempDir()
+	se := &sessionEngine{}
+	pr, pw := io.Pipe()
+	out := &lineWriter{first: make(chan string, 1)}
+	done := make(chan error, 1)
+	opts := Options{
+		Stdin: pr, Stdout: out, ConfigBase: base, Version: "test", Sessions: o.store,
+		sessionIdle: o.idle, sessionReapEvery: o.reapEvery,
+		ChildCommand: func(args []string) *exec.Cmd {
+			cmd := exec.Command(os.Args[0], args...)
+			cmd.Env = append(os.Environ(), envSessionChild+"=1")
+			if o.fail {
+				cmd.Env = append(cmd.Env, envSessionFail+"=1")
+			}
+			if o.tip {
+				cmd.Env = append(cmd.Env, envSessionTip+"=1")
+			}
+			if o.locked {
+				cmd.Env = append(cmd.Env, envSessionLocked+"=1")
+			}
+			if o.delay > 0 {
+				cmd.Env = append(cmd.Env, envSessionDelay+"="+o.delay.String())
+			}
+			se.mu.Lock()
+			se.cmds = append(se.cmds, cmd)
+			se.mu.Unlock()
+			return cmd
+		},
+	}
+	go func() { done <- Run(context.Background(), opts) }()
+	if _, err := fmt.Fprintf(pw, "%s\n", testToken); err != nil {
+		t.Fatal(err)
+	}
+	var ready ReadyEvent
+	select {
+	case line := <-out.first:
+		if err := json.Unmarshal([]byte(line), &ready); err != nil {
+			t.Fatalf("ready line %q: %v", line, err)
+		}
+	case err := <-done:
+		t.Fatalf("engine exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no ready line")
+	}
+	se.runningEngine = &runningEngine{base: fmt.Sprintf("http://127.0.0.1:%d", ready.Port), stdin: pw, done: done, config: base}
+	t.Cleanup(func() {
+		_ = pw.Close()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+		}
+	})
+	repoDir := t.TempDir()
+	resp := se.do(t, http.MethodPost, pathRepositories, strings.NewReader(fmt.Sprintf(`{"path":%q}`, repoDir)), auth())
+	var repo Repository
+	if err := json.NewDecoder(resp.Body).Decode(&repo); err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("add repo = %d %v", resp.StatusCode, err)
+	}
+	se.repoID = repo.ID
+	return se
+}
+
+func (e *sessionEngine) sessionsPath() string { return pathRepositories + "/" + e.repoID + "/sessions" }
+
+func (e *sessionEngine) create(t *testing.T) string {
+	t.Helper()
+	resp := e.do(t, http.MethodPost, e.sessionsPath(), nil, auth())
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create = %d %s", resp.StatusCode, b)
+	}
+	var body struct {
+		Session SessionSummary `json:"session"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body.Session.ID == "" {
+		t.Fatalf("create body: %v %+v", err, body)
+	}
+	return body.Session.ID
+}
+
+func (e *sessionEngine) list(t *testing.T) []SessionSummary {
+	t.Helper()
+	var body struct {
+		Sessions []SessionSummary `json:"sessions"`
+	}
+	resp := e.do(t, http.MethodGet, e.sessionsPath(), nil, auth())
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Sessions
+}
+
+func (e *sessionEngine) active(t *testing.T) int {
+	t.Helper()
+	var body struct {
+		Working int `json:"working"`
+	}
+	if err := json.NewDecoder(e.do(t, http.MethodGet, pathSessionsActive, nil, auth()).Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Working
+}
+
+// turn posts a message and returns the SSE response (status checked by caller).
+func (e *sessionEngine) turn(t *testing.T, sid, msg string) *http.Response {
+	t.Helper()
+	return e.do(t, http.MethodPost, e.sessionsPath()+"/"+sid+"/turn",
+		strings.NewReader(fmt.Sprintf(`{"message":%q}`, msg)), auth("Content-Type", "application/json"))
+}
+
+// sseEvents reads event names until EOF; onEvent is called for each.
+func sseEvents(body io.Reader, onEvent func(string)) []string {
+	var evs []string
+	sc := bufio.NewScanner(body)
+	for sc.Scan() {
+		if name, ok := strings.CutPrefix(sc.Text(), "event: "); ok {
+			evs = append(evs, name)
+			if onEvent != nil {
+				onEvent(name)
+			}
+		}
+	}
+	return evs
+}
+
+func endsWithDone(evs []string) bool {
+	n := 0
+	for _, e := range evs {
+		if e == "done" {
+			n++
+		}
+	}
+	return len(evs) > 0 && evs[len(evs)-1] == "done" && n == 1
+}
+
+func TestEngineSessionCreateListHistory(t *testing.T) {
+	store := &fakeStore{
+		list:    []SessionSummary{{ID: "stored-1", Title: "Old work", UpdatedAt: "2020-01-01T00:00:00Z", MessageCount: 3}},
+		history: map[string]json.RawMessage{"stored-1": json.RawMessage(`[{"role":"user","content":"old"}]`)},
+	}
+	e := startSessionEngine(t, sessionEngineOpts{store: store})
+	if got := e.list(t); len(got) != 1 || got[0].ID != "stored-1" || got[0].Working || got[0].ReadOnly {
+		t.Fatalf("initial list = %+v", got)
+	}
+	id := e.create(t)
+	got := e.list(t)
+	if len(got) != 2 || got[0].ID != id || got[0].Title != newSessionTitle || got[1].ID != "stored-1" {
+		t.Fatalf("list after create = %+v", got)
+	}
+	// History from the store without a child, and from the child when running.
+	h := e.do(t, http.MethodGet, e.sessionsPath()+"/stored-1/history", nil, auth())
+	b, _ := io.ReadAll(h.Body)
+	if h.StatusCode != http.StatusOK || !strings.Contains(string(b), "old") {
+		t.Fatalf("stored history = %d %s", h.StatusCode, b)
+	}
+	h = e.do(t, http.MethodGet, e.sessionsPath()+"/"+id+"/history", nil, auth())
+	b, _ = io.ReadAll(h.Body)
+	if h.StatusCode != http.StatusOK || !strings.Contains(string(b), "from-child") {
+		t.Fatalf("child history = %d %s", h.StatusCode, b)
+	}
+	if r := e.do(t, http.MethodGet, e.sessionsPath()+"/nope/history", nil, auth()); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown history = %d", r.StatusCode)
+	}
+	if r := e.do(t, http.MethodGet, pathRepositories+"/unknown/sessions", nil, auth()); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown repo = %d", r.StatusCode)
+	}
+	if r := e.do(t, http.MethodGet, e.sessionsPath(), nil, nil); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no token = %d", r.StatusCode)
+	}
+	var st map[string]any
+	if err := json.NewDecoder(e.do(t, http.MethodGet, e.sessionsPath()+"/stored-1/status", nil, auth()).Body).Decode(&st); err != nil || st["running"] != false {
+		t.Fatalf("status without child = %v %v", st, err)
+	}
+	if r := e.do(t, http.MethodPost, e.sessionsPath()+"/stored-1/stop", nil, auth()); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("stop without child = %d", r.StatusCode)
+	}
+}
+
+func TestEngineSessionTurnSSEThroughProxy(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}})
+	id := e.create(t)
+	resp := e.turn(t, id, "hello")
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("turn = %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	if evs := sseEvents(resp.Body, nil); !endsWithDone(evs) || evs[0] != "text" {
+		t.Fatalf("events = %v", evs)
+	}
+	var st map[string]any
+	if err := json.NewDecoder(e.do(t, http.MethodGet, e.sessionsPath()+"/"+id+"/status", nil, auth()).Body).Decode(&st); err != nil || st["running"] != false || st["sessionId"] != id {
+		t.Fatalf("status = %v %v", st, err)
+	}
+	// Reattach after the run replays it and ends with done.
+	if evs := sseEvents(e.do(t, http.MethodGet, e.sessionsPath()+"/"+id+"/stream", nil, auth()).Body, nil); !endsWithDone(evs) {
+		t.Fatalf("reattach events = %v", evs)
+	}
+	// Resuming a stored (not running) session starts a child on turn.
+	resp = e.turn(t, "stored-xyz", "hi")
+	if evs := sseEvents(resp.Body, nil); resp.StatusCode != http.StatusOK || !endsWithDone(evs) {
+		t.Fatalf("resume turn = %d %v", resp.StatusCode, evs)
+	}
+}
+
+func TestEngineSessionsParallelAndActive(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}})
+	a, b := e.create(t), e.create(t)
+	if a == b {
+		t.Fatal("two sessions share an id")
+	}
+	var started sync.WaitGroup
+	started.Add(2)
+	results := make(chan []string, 2)
+	for _, id := range []string{a, b} {
+		resp := e.turn(t, id, "slow")
+		go func() {
+			first := true
+			results <- sseEvents(resp.Body, func(string) {
+				if first {
+					first = false
+					started.Done()
+				}
+			})
+		}()
+	}
+	started.Wait()
+	if n := e.active(t); n != 2 {
+		t.Fatalf("active while both run = %d, want 2", n)
+	}
+	working := 0
+	for _, s := range e.list(t) {
+		if s.Working {
+			working++
+		}
+	}
+	if working != 2 {
+		t.Fatalf("list working = %d, want 2", working)
+	}
+	for range 2 {
+		if evs := <-results; !endsWithDone(evs) || len(evs) != 3 {
+			t.Fatalf("parallel events = %v", evs)
+		}
+	}
+	if n := e.active(t); n != 0 {
+		t.Fatalf("active after = %d", n)
+	}
+}
+
+func TestEngineSessionReadOnly(t *testing.T) {
+	store := &fakeStore{
+		list:   []SessionSummary{{ID: "held", Title: "Held", MessageCount: 2}},
+		locked: map[string]bool{"held": true},
+	}
+	e := startSessionEngine(t, sessionEngineOpts{store: store})
+	if got := e.list(t); len(got) != 1 || !got[0].ReadOnly {
+		t.Fatalf("list = %+v", got)
+	}
+	resp := e.turn(t, "held", "hi")
+	var body map[string]string
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if resp.StatusCode != http.StatusLocked || body["error"] != "read_only" {
+		t.Fatalf("turn on held session = %d %v", resp.StatusCode, body)
+	}
+	if len(e.pids()) != 0 {
+		t.Fatal("a child was started for a held session")
+	}
+}
+
+func TestEngineSessionStop(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}})
+	id := e.create(t)
+	resp := e.turn(t, id, "block")
+	got := make(chan []string, 1)
+	first := make(chan struct{})
+	go func() {
+		once := sync.Once{}
+		got <- sseEvents(resp.Body, func(string) { once.Do(func() { close(first) }) })
+	}()
+	<-first
+	if r := e.do(t, http.MethodPost, e.sessionsPath()+"/"+id+"/stop", nil, auth()); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("stop = %d", r.StatusCode)
+	}
+	select {
+	case evs := <-got:
+		if !endsWithDone(evs) {
+			t.Fatalf("stopped events = %v", evs)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream did not end after stop")
+	}
+}
+
+func TestEngineSessionIdleReaper(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}, idle: 50 * time.Millisecond, reapEvery: 50 * time.Millisecond})
+	e.create(t)
+	pids := e.pids()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(e.list(t)) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("idle child was not reaped")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	waitGone(t, pids)
+}
+
+func TestEngineSessionChildrenKilledOnShutdown(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}})
+	id := e.create(t)
+	e.create(t)
+	resp := e.turn(t, id, "block")
+	go func() { _, _ = io.Copy(io.Discard, resp.Body) }()
+	pids := e.pids()
+	if len(pids) != 2 {
+		t.Fatalf("pids = %v", pids)
+	}
+	start := time.Now()
+	_ = e.stdin.Close()
+	select {
+	case err := <-e.done:
+		e.done <- err // let cleanup observe the exit too
+		if err != nil {
+			t.Fatalf("Run = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("engine did not exit")
+	}
+	waitGone(t, pids)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("children took %v to exit", d)
+	}
+}
+
+func TestEngineSessionChildFailsBeforeReady(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}, fail: true})
+	resp := e.do(t, http.MethodPost, e.sessionsPath(), nil, auth())
+	var body map[string]string
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body["error"], "boom: cannot open session store") {
+		t.Fatalf("create with failing child = %d %v", resp.StatusCode, body)
+	}
+}
+
+func waitGone(t *testing.T, pids []int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for _, pid := range pids {
+		for {
+			err := syscall.Kill(pid, 0)
+			if errors.Is(err, syscall.ESRCH) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("child %d still running", pid)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// lockingStore reports a session locked while any engine child holds it, like
+// the real flock: the child the engine started for the session holds the lock.
+type lockingStore struct {
+	fakeStore
+	held func(id string) bool
+}
+
+func (l *lockingStore) Locked(id string) bool { return l.held(id) }
+
+// A resumed compacted session reports its tip id; the engine must keep
+// addressing it by the root id it asked for (issue: second turn got 423 and a
+// duplicate "New session" row appeared).
+func TestEngineResumedCompactedSessionKeepsRootID(t *testing.T) {
+	var e *sessionEngine
+	store := &lockingStore{fakeStore: fakeStore{list: []SessionSummary{{ID: "root", Title: "Long work", UpdatedAt: "2020-01-01T00:00:00Z", MessageCount: 40}}}}
+	store.held = func(id string) bool { return e != nil && len(e.pids()) > 0 && id == "root" }
+	e = startSessionEngine(t, sessionEngineOpts{store: store, tip: true})
+	for i := range 2 {
+		resp := e.turn(t, "root", "hello")
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("turn %d on resumed root = %d %s", i+1, resp.StatusCode, b)
+		}
+		if evs := sseEvents(resp.Body, nil); !endsWithDone(evs) {
+			t.Fatalf("turn %d events = %v", i+1, evs)
+		}
+	}
+	if n := len(e.pids()); n != 1 {
+		t.Fatalf("children started = %d, want 1", n)
+	}
+	got := e.list(t)
+	if len(got) != 1 || got[0].ID != "root" || got[0].ReadOnly {
+		t.Fatalf("list = %+v, want only root, not read-only", got)
+	}
+	var st map[string]any
+	if err := json.NewDecoder(e.do(t, http.MethodGet, e.sessionsPath()+"/root/status", nil, auth()).Body).Decode(&st); err != nil || st["sessionId"] != "root-tip" {
+		t.Fatalf("status for root = %v %v (must reach the live child)", st, err)
+	}
+	h := e.do(t, http.MethodGet, e.sessionsPath()+"/root/history", nil, auth())
+	if b, _ := io.ReadAll(h.Body); !strings.Contains(string(b), "from-child") {
+		t.Fatalf("history for root = %s (must come from the live child)", b)
+	}
+}
+
+// Two turns racing on an idle session share one child instead of the loser
+// failing on the lock and reporting read-only.
+func TestEngineConcurrentTurnsOnIdleSessionShareOneChild(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}, delay: 300 * time.Millisecond})
+	var wg sync.WaitGroup
+	codes := make(chan int, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp := e.turn(t, "idle-1", "hello")
+			_, _ = io.Copy(io.Discard, resp.Body)
+			codes <- resp.StatusCode
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	ok, busy := 0, 0
+	for c := range codes {
+		switch c {
+		case http.StatusOK:
+			ok++
+		case http.StatusConflict:
+			busy++ // the second turn met the first still running
+		default:
+			t.Fatalf("racing turn status = %d (want 200 or 409, never 423/502)", c)
+		}
+	}
+	if ok == 0 || ok+busy != 2 {
+		t.Fatalf("ok=%d busy=%d", ok, busy)
+	}
+	if n := len(e.pids()); n != 1 {
+		t.Fatalf("children started = %d, want 1", n)
+	}
+}
+
+// The lock is detected from the child's exit code, not its stderr wording.
+func TestEngineLockedChildExitCodeIsReadOnly(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}, locked: true})
+	resp := e.turn(t, "elsewhere", "hi")
+	var body map[string]string
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if resp.StatusCode != http.StatusLocked || body["error"] != "read_only" {
+		t.Fatalf("turn on a session locked elsewhere = %d %v", resp.StatusCode, body)
+	}
+}
+
+func TestRingBufferKeepsTail(t *testing.T) {
+	r := &ringBuffer{max: 8}
+	for _, s := range []string{"abc", "defg", "hijkl", "0123456789"} {
+		_, _ = r.Write([]byte(s))
+	}
+	if got := string(r.buf); got != "23456789" {
+		t.Fatalf("buf = %q", got)
+	}
+	_, _ = r.Write([]byte("xy"))
+	if got := string(r.buf); got != "456789xy" || cap(r.buf) > 16 {
+		t.Fatalf("buf = %q cap %d", got, cap(r.buf))
+	}
+}
+
+// While our own resume is starting, the child already holds the session lock;
+// the sidebar list must not show the session read-only in that window.
+func TestEngineListNotReadOnlyWhileOwnResumeStarts(t *testing.T) {
+	var e *sessionEngine
+	store := &lockingStore{fakeStore: fakeStore{list: []SessionSummary{{ID: "root", Title: "Work", UpdatedAt: "2020-01-01T00:00:00Z", MessageCount: 3}}}}
+	store.held = func(id string) bool { return e != nil && len(e.pids()) > 0 && id == "root" }
+	e = startSessionEngine(t, sessionEngineOpts{store: store, delay: 600 * time.Millisecond})
+	done := make(chan int, 1)
+	go func() {
+		resp := e.turn(t, "root", "hello")
+		_, _ = io.Copy(io.Discard, resp.Body)
+		done <- resp.StatusCode
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(e.pids()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("child not started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := e.list(t); len(got) != 1 || got[0].ReadOnly {
+		t.Fatalf("list during own resume = %+v, want not read-only", got)
+	}
+	if code := <-done; code != http.StatusOK {
+		t.Fatalf("turn = %d", code)
+	}
+}
+
+// A request joining an in-flight start gives up when its client goes away,
+// and never receives a child of another repository.
+func TestSessionManagerStartJoinHonorsContextAndRepo(t *testing.T) {
+	m := newSessionManager(nil, 0, 0)
+	call := &startCall{done: make(chan struct{})}
+	m.starting["s1"] = call
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := m.start(ctx, Repository{ID: "r1"}, "s1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("join with cancelled ctx = %v", err)
+	}
+	call.c = &child{id: "s1", repoID: "r2"}
+	close(call.done)
+	if _, err := m.start(context.Background(), Repository{ID: "r1"}, "s1"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("join from another repo = %v", err)
+	}
+	delete(m.starting, "s1")
+	m.children["s1"] = call.c
+	if _, err := m.start(context.Background(), Repository{ID: "r1"}, "s1"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("existing child of another repo = %v", err)
+	}
+	if c, err := m.start(context.Background(), Repository{ID: "r2"}, "s1"); err != nil || c != call.c {
+		t.Fatalf("existing child of its repo = %v %v", c, err)
+	}
+}

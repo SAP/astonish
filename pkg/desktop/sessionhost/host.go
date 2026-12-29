@@ -1,0 +1,311 @@
+// Package sessionhost runs one local Code session behind a private Unix
+// socket for the Astonish desktop app. It owns the turn runner (event log,
+// subscribers, reattach, stop, pending approval) and is independent of the
+// concrete agent: pkg/launcher plugs in the real local Code backend, tests
+// plug in a scripted fake.
+package sessionhost
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"time"
+)
+
+// Event is one raw Studio-shaped SSE payload: the event type and its JSON
+// data, exactly as the agent produced it.
+type Event struct {
+	Type string          `json:"type"`
+	Data json.RawMessage `json:"data"`
+}
+
+// TurnRequest is one user turn.
+type TurnRequest struct {
+	Message               string `json:"message"`
+	GraphPlanMode         bool   `json:"graphPlanMode"`
+	ApprovedPlanExecution bool   `json:"approvedPlanExecution"`
+	AutoApprove           bool   `json:"autoApprove"`
+	// PendingApproval is the approval the previous run ended with, if any.
+	// Set by the Host (never decoded from a client) so the agent can tell an
+	// approval reply from a fresh message.
+	PendingApproval *Approval `json:"-"`
+}
+
+// Info describes the hosted session.
+type Info struct {
+	SessionID  string `json:"sessionId"`
+	WorkingDir string `json:"workingDir"`
+	Branch     string `json:"branch"`
+	Title      string `json:"title"`
+	Provider   string `json:"provider"`
+	Model      string `json:"model"`
+	Configured bool   `json:"configured"`
+}
+
+// Approval is the approval request a run is waiting on.
+type Approval struct {
+	Kind     string   `json:"kind,omitempty"`
+	Tool     string   `json:"tool,omitempty"`
+	Paths    []string `json:"paths,omitempty"`
+	Options  []string `json:"options,omitempty"`
+	SubAgent bool     `json:"subAgent,omitempty"`
+}
+
+// Agent is the session backend driven by the Host.
+type Agent interface {
+	// Turn runs one turn, emitting raw events until it returns.
+	Turn(ctx context.Context, req TurnRequest, emit func(Event)) error
+	// RespondSubAgent answers a sub-agent approval the running turn is
+	// blocked on. It returns false when no sub-agent approval is pending.
+	RespondSubAgent(choice string) bool
+	// History returns the session transcript as a JSON array of StudioMessage.
+	History(ctx context.Context) (json.RawMessage, error)
+	Info() Info
+	Close() error
+}
+
+// ErrBusy is returned by StartTurn while another turn is running.
+var ErrBusy = errors.New("busy")
+
+// subscriberBuffer bounds each subscriber channel. A subscriber that falls
+// this far behind is dropped; the client reattaches and gets a replay.
+const subscriberBuffer = 256
+
+type run struct {
+	id       int
+	events   []Event
+	done     bool
+	doneData json.RawMessage // last agent-emitted done payload, held back
+	cancel   context.CancelFunc
+	finished chan struct{}
+	subs     map[chan Event]struct{}
+}
+
+// Host runs turns for one Agent. All methods are safe for concurrent use.
+type Host struct {
+	agent Agent
+
+	mu      sync.Mutex
+	nextID  int
+	run     *run
+	pending *Approval
+}
+
+// NewHost returns a Host driving agent.
+func NewHost(agent Agent) *Host {
+	return &Host{agent: agent}
+}
+
+// Subscription is a view of one run: the events so far plus a live channel.
+// C is nil when the run was already done at attach time. C is closed when the
+// run ends or when the subscriber is dropped for falling behind.
+type Subscription struct {
+	RunID  int
+	Replay []Event
+	C      <-chan Event
+	Done   bool
+
+	h  *Host
+	r  *run
+	ch chan Event
+}
+
+// Close detaches the subscription. Safe to call more than once.
+func (s *Subscription) Close() {
+	if s == nil || s.h == nil || s.ch == nil {
+		return
+	}
+	s.h.mu.Lock()
+	defer s.h.mu.Unlock()
+	if _, ok := s.r.subs[s.ch]; ok {
+		delete(s.r.subs, s.ch)
+		close(s.ch)
+	}
+}
+
+// subscribeLocked attaches to r. Caller holds h.mu.
+func (h *Host) subscribeLocked(r *run) *Subscription {
+	sub := &Subscription{RunID: r.id, Replay: append([]Event(nil), r.events...), Done: r.done, h: h, r: r}
+	if !r.done {
+		ch := make(chan Event, subscriberBuffer)
+		r.subs[ch] = struct{}{}
+		sub.ch, sub.C = ch, ch
+	}
+	return sub
+}
+
+// StartTurn starts a new run, or — when a run is active and the message
+// answers a pending sub-agent approval — resumes the active run. It returns a
+// subscription to the run the caller should stream.
+func (h *Host) StartTurn(req TurnRequest) (*Subscription, error) {
+	h.mu.Lock()
+	if r := h.run; r != nil && !r.done {
+		h.mu.Unlock()
+		// Never call into the agent under h.mu: RespondSubAgent may block
+		// briefly on the agent's own locks while it emits.
+		if !h.agent.RespondSubAgent(req.Message) {
+			return nil, ErrBusy
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.run != r || r.done {
+			// The run ended between the check and the answer; nothing to attach.
+			return h.subscribeLocked(r), nil
+		}
+		h.pending = nil
+		data, _ := json.Marshal(map[string]any{"content": "Approval: " + req.Message})
+		h.emitLocked(r, Event{Type: "system", Data: data})
+		return h.subscribeLocked(r), nil
+	}
+	req.PendingApproval = h.pending
+	h.pending = nil
+	h.nextID++
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &run{id: h.nextID, cancel: cancel, finished: make(chan struct{}), subs: map[chan Event]struct{}{}}
+	h.run = r
+	sub := h.subscribeLocked(r)
+	h.mu.Unlock()
+
+	go func() {
+		defer cancel()
+		err := h.agent.Turn(ctx, req, func(ev Event) { h.emit(r, ev) })
+		h.finish(r, err)
+	}()
+	return sub, nil
+}
+
+// emit appends ev to r's log and fans it out to subscribers.
+func (h *Host) emit(r *run, ev Event) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.emitLocked(r, ev)
+}
+
+func (h *Host) emitLocked(r *run, ev Event) {
+	if r.done {
+		return
+	}
+	if len(ev.Data) == 0 {
+		ev.Data = json.RawMessage("{}")
+	}
+	if ev.Type == "done" {
+		// Hold back agent-emitted done so the run ends with exactly one done,
+		// after any trailing error.
+		r.doneData = append(json.RawMessage(nil), ev.Data...)
+		return
+	}
+	if ev.Type == "approval" && h.run == r {
+		h.pending = decodeApproval(ev.Data)
+	}
+	h.broadcastLocked(r, ev)
+}
+
+func (h *Host) broadcastLocked(r *run, ev Event) {
+	r.events = append(r.events, ev)
+	for ch := range r.subs {
+		select {
+		case ch <- ev:
+		default:
+			// Slow subscriber: drop it; it reattaches for a replay.
+			delete(r.subs, ch)
+			close(ch)
+		}
+	}
+}
+
+// finish ends r: optional error, then exactly one done, then closes subscribers.
+func (h *Host) finish(r *run, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if r.done {
+		return
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
+		data, _ := json.Marshal(map[string]any{"error": err.Error()})
+		h.broadcastLocked(r, Event{Type: "error", Data: data})
+	}
+	done := r.doneData
+	if len(done) == 0 {
+		done = json.RawMessage(`{"done":true}`)
+	}
+	h.broadcastLocked(r, Event{Type: "done", Data: done})
+	r.done = true
+	for ch := range r.subs {
+		delete(r.subs, ch)
+		close(ch)
+	}
+	close(r.finished)
+}
+
+func decodeApproval(data json.RawMessage) *Approval {
+	var raw struct {
+		Kind     string   `json:"kind"`
+		Tool     string   `json:"tool"`
+		Name     string   `json:"name"`
+		Paths    []string `json:"paths"`
+		Options  []string `json:"options"`
+		SubAgent bool     `json:"sub_agent"`
+	}
+	_ = json.Unmarshal(data, &raw)
+	tool := raw.Tool
+	if tool == "" {
+		tool = raw.Name
+	}
+	return &Approval{Kind: raw.Kind, Tool: tool, Paths: raw.Paths, Options: raw.Options, SubAgent: raw.SubAgent}
+}
+
+// Attach subscribes to the current run. ok is false when no run exists.
+func (h *Host) Attach() (sub *Subscription, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.run == nil {
+		return nil, false
+	}
+	return h.subscribeLocked(h.run), true
+}
+
+// Stop cancels the active run, if any. The run still ends with done.
+func (h *Host) Stop() {
+	h.mu.Lock()
+	r := h.run
+	h.mu.Unlock()
+	if r != nil && !r.done {
+		r.cancel()
+	}
+}
+
+// Wait blocks until the active run (if any) has finished or timeout elapses.
+// It reports whether no run remains active.
+func (h *Host) Wait(timeout time.Duration) bool {
+	h.mu.Lock()
+	r := h.run
+	h.mu.Unlock()
+	if r == nil {
+		return true
+	}
+	select {
+	case <-r.finished:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+// Running reports whether a turn is in progress.
+func (h *Host) Running() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.run != nil && !h.run.done
+}
+
+// Pending returns the approval the session is waiting on, or nil.
+func (h *Host) Pending() *Approval {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.pending == nil {
+		return nil
+	}
+	cp := *h.pending
+	return &cp
+}

@@ -4,12 +4,40 @@
 
 mod engine;
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use engine::{EngineInfo, EngineSupervisor};
-use tauri::{Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent};
 
 const ENGINE_INFO_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long the UI has to answer `app://quit-requested` (by calling
+/// `quit_app`) before the shell quits anyway.
+const QUIT_FALLBACK: Duration = Duration::from_secs(5);
+
+/// Event asking the UI to confirm quitting (it checks for working sessions).
+const QUIT_REQUESTED_EVENT: &str = "app://quit-requested";
+
+/// Set once the app has decided to exit; later exit requests are let through.
+static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
+
+/// Bumped on every quit request and by `quit_ack`. A fallback thread only
+/// fires if the generation it was armed with is still current, so a UI that
+/// acknowledged the request (and may be showing the dialog, or got Cancel)
+/// is never quit from under the user.
+static QUIT_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Marks the app as exiting. Returns true only for the first caller, so the
+/// fallback thread and `quit_app` never both drive the exit.
+fn begin_exit() -> bool {
+    !ALLOW_EXIT.swap(true, Ordering::SeqCst)
+}
+
+fn exit_now(app: &tauri::AppHandle) {
+    app.state::<EngineSupervisor>().stop();
+    app.exit(0);
+}
 
 #[tauri::command]
 async fn engine_info(app: tauri::AppHandle) -> Result<EngineInfo, String> {
@@ -34,12 +62,34 @@ async fn restart_engine(app: tauri::AppHandle) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// Called by the UI once the user confirmed quitting (or nothing is working):
+/// stops the engine (and with it every session child) and exits.
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    ALLOW_EXIT.store(true, Ordering::SeqCst);
+    exit_now(&app);
+}
+
+/// Optional: the UI calls this when it handles `app://quit-requested`
+/// itself (before asking the user), which disarms the 5 s fallback.
+#[tauri::command]
+fn quit_ack() {
+    QUIT_GEN.fetch_add(1, Ordering::SeqCst);
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(EngineSupervisor::default())
-        .invoke_handler(tauri::generate_handler![engine_info, engine_logs, restart_engine])
+        .invoke_handler(tauri::generate_handler![
+            engine_info,
+            engine_logs,
+            restart_engine,
+            quit_app,
+            quit_ack
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             app.state::<EngineSupervisor>().start(&handle);
@@ -48,9 +98,28 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to build the Astonish desktop app");
 
-    app.run(|handle, event| {
-        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+    app.run(|handle, event| match event {
+        // code is None for user-initiated exits (Cmd+Q, last window closed);
+        // app.exit(n) sets it. Ask the UI to confirm while sessions may work.
+        RunEvent::ExitRequested { code, api, .. }
+            if code.is_none() && !ALLOW_EXIT.load(Ordering::SeqCst) =>
+        {
+            api.prevent_exit();
+            let generation = QUIT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = handle.emit(QUIT_REQUESTED_EVENT, ());
+            let fallback = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(QUIT_FALLBACK);
+                // Skip if the UI acknowledged or a newer request re-armed;
+                // only exit if neither quit_app nor another fallback has.
+                if QUIT_GEN.load(Ordering::SeqCst) == generation && begin_exit() {
+                    exit_now(&fallback);
+                }
+            });
+        }
+        RunEvent::ExitRequested { .. } | RunEvent::Exit => {
             handle.state::<EngineSupervisor>().stop();
         }
+        _ => {}
     });
 }

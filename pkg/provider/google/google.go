@@ -81,13 +81,29 @@ func NewProvider(ctx context.Context, modelName string, apiKey string) (model.LL
 		APIKey: apiKey,
 		// The SDK otherwise uses an unobserved default HTTP client. Observe real
 		// reads without changing its auth, endpoint or ordinary transport policy.
-		HTTPClient: &http.Client{Transport: nativeHealthTransport{base: http.DefaultTransport}},
+		HTTPClient:  &http.Client{Transport: nativeHealthTransport{base: http.DefaultTransport}},
+		HTTPOptions: genai.HTTPOptions{APIVersion: geminiAPIVersion()},
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	return &Provider{model: m}, nil
+}
+
+// geminiAPIVersion pins the Gemini Developer API to v1beta. google.golang.org/genai
+// v1.78.0 changed its default from v1beta to v1, which lacks preview models and
+// features ADK relies on. An explicit GOOGLE_GENAI_API_VERSION, or the Vertex AI
+// backend (which has its own v1beta1 default), is left to the SDK.
+func geminiAPIVersion() string {
+	if os.Getenv("GOOGLE_GENAI_API_VERSION") != "" {
+		return ""
+	}
+	switch strings.ToLower(os.Getenv("GOOGLE_GENAI_USE_VERTEXAI")) {
+	case "1", "true":
+		return ""
+	}
+	return "v1beta"
 }
 
 // ListModels fetches available models from Google GenAI API using the OpenAI-compatible endpoint.

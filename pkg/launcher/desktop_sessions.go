@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"time"
 
@@ -167,98 +166,72 @@ func desktopSessionUserID(ctx context.Context, dir string) (uid string, ok, leas
 	return codeUserIDForDir(abs), true, leased, nil
 }
 
-func (s *desktopSessionStore) List(ctx context.Context, dir string) ([]engine.SessionSummary, error) {
+// listingRows returns dir's sessions exactly as the TUI's /sessions lists
+// them (same sessions, same order), through the TUI's own listing code: a
+// backend rooted at dir in current-checkout mode, which takes no writer lease.
+func (s *desktopSessionStore) listingRows(ctx context.Context, dir string) ([]codeSessionRow, error) {
 	uid, ok, err := s.userID(ctx, dir)
-	if err != nil {
+	if err != nil || !ok {
 		return nil, err
-	}
-	if !ok {
-		return []engine.SessionSummary{}, nil
 	}
 	store, err := s.fileStore()
 	if err != nil {
 		return nil, err
 	}
-	metas, err := store.ListSessionMetas(codeAppName, uid)
-	if err != nil {
-		return nil, fmt.Errorf("list code sessions: %w", err)
-	}
-	byID := make(map[string]persistentsession.SessionMeta, len(metas))
-	for _, m := range metas {
-		byID[m.ID] = m
-	}
-	out := make([]engine.SessionSummary, 0, len(metas))
-	updated := map[string]time.Time{}
-	for _, m := range metas {
-		if m.MessageCount == 0 {
-			continue
-		}
-		if m.ParentID != "" {
-			if parent, found := byID[m.ParentID]; found && store.IsCompactionEdge(parent, m) {
-				continue
-			}
-			if parent, e := store.GetSessionMeta(m.ParentID); e == nil && parent != nil && store.IsCompactionEdge(*parent, m) {
-				continue
-			}
-		}
-		// A compacted session's activity lives on its latest descendant.
-		at := m.UpdatedAt
-		if tip := store.LatestDescendant(m.ID); tip != m.ID {
-			if tm, e := store.GetSessionMeta(tip); e == nil && tm != nil && tm.UpdatedAt.After(at) {
-				at = tm.UpdatedAt
-			}
-		}
-		updated[m.ID] = at
-		out = append(out, engine.SessionSummary{
-			ID:           m.ID,
-			Title:        m.Title,
-			UpdatedAt:    at.UTC().Format(time.RFC3339),
-			MessageCount: m.MessageCount,
-		})
-	}
-	// Sessions of the project's managed workspaces are listed under the
-	// repository too, like the TUI's /sessions.
-	ws, err := desktopWorkspaceBindings(ctx, dir)
+	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	listed := make(map[string]int, len(out))
-	for i, e := range out {
-		listed[e.ID] = i
+	w, err := resolveCodeWorkspace(ctx, &CodeConfig{WorkingDir: abs})
+	if err != nil {
+		return nil, err
 	}
-	for id, b := range ws {
-		m, err := store.GetSessionMeta(id)
-		if err != nil || m == nil || m.AppName != codeAppName || m.UserID != b.userID || m.MessageCount == 0 {
+	if w != nil {
+		defer w.close()
+	}
+	b := &localAgentBackend{fileStore: store, userID: uid, workingDir: abs, workspace: w}
+	snapshot, err := b.sessionListingSnapshot(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list code sessions: %w", err)
+	}
+	return b.metadataSessionRows(snapshot), nil
+}
+
+func (s *desktopSessionStore) List(ctx context.Context, dir string) ([]engine.SessionSummary, error) {
+	rows, err := s.listingRows(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]engine.SessionSummary, 0, len(rows))
+	for _, r := range rows {
+		// A session with no messages yet (one being created right now) is
+		// shown by the engine from its live child instead.
+		if r.summary.MessageCount == 0 {
 			continue
 		}
-		if m.ParentID != "" {
-			if parent, e := store.GetSessionMeta(m.ParentID); e == nil && parent != nil && store.IsCompactionEdge(*parent, *m) {
-				continue
+		e := engine.SessionSummary{
+			ID: r.summary.ID, Title: r.summary.Title, MessageCount: r.summary.MessageCount,
+		}
+		if e.Title == untitledCodeSession {
+			e.Title = ""
+		}
+		if !r.updated.IsZero() {
+			e.UpdatedAt = r.updated.UTC().Format(time.RFC3339)
+		}
+		if rec := r.record; rec != nil {
+			e.Workspace = &engine.SessionWorkspace{
+				ID: rec.ID, Path: rec.InvocationDir, Branch: rec.WorkspaceBranch,
+				SourceBranch: rec.SourceBranch, Retained: rec.State == gitutil.WorkspaceRetained,
 			}
 		}
-		info := &engine.SessionWorkspace{
-			ID: b.record.ID, Path: b.record.InvocationDir, Branch: b.record.WorkspaceBranch,
-			SourceBranch: b.record.SourceBranch, Retained: b.record.State == gitutil.WorkspaceRetained,
-		}
-		if i, ok := listed[id]; ok {
-			out[i].Workspace = info
-			continue
-		}
-		at := m.UpdatedAt
-		if tip := store.LatestDescendant(m.ID); tip != m.ID {
-			if tm, e := store.GetSessionMeta(tip); e == nil && tm != nil && tm.UpdatedAt.After(at) {
-				at = tm.UpdatedAt
-			}
-		}
-		updated[m.ID] = at
-		out = append(out, engine.SessionSummary{
-			ID: m.ID, Title: m.Title, UpdatedAt: at.UTC().Format(time.RFC3339),
-			MessageCount: m.MessageCount, Workspace: info,
-		})
+		out = append(out, e)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return updated[out[i].ID].After(updated[out[j].ID]) })
 	return out, nil
 }
+
+// untitledCodeSession is the placeholder /sessions shows for a session with
+// no title; the app shows its own placeholder instead.
+const untitledCodeSession = "(untitled)"
 
 func (s *desktopSessionStore) History(ctx context.Context, dir, id string) (json.RawMessage, error) {
 	store, meta, err := s.ownedMeta(ctx, dir, id)
@@ -305,56 +278,18 @@ func (s *desktopSessionStore) ownedMeta(ctx context.Context, dir, id string) (*p
 	if meta.UserID == uid {
 		return store, meta, nil
 	}
-	// A session of one of the project's managed workspaces (bound to it by
-	// the workspace registry, with the binding's own user id).
-	ws, err := desktopWorkspaceBindings(ctx, dir)
+	// A session /sessions lists for dir under another owner (one of the
+	// project's managed workspaces or another alias of the folder).
+	rows, err := s.listingRows(ctx, dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	if b, ok := ws[id]; ok && b.userID == meta.UserID {
-		return store, meta, nil
+	for _, r := range rows {
+		if r.summary.ID == id {
+			return store, meta, nil
+		}
 	}
 	return nil, nil, engine.ErrSessionNotFound
-}
-
-// desktopWorkspaceBinding is a session bound to a managed workspace.
-type desktopWorkspaceBinding struct {
-	userID string
-	record gitutil.WorkspaceRecord
-}
-
-// desktopWorkspaceBindings returns the sessions bound to the managed
-// workspaces of dir's project, by session id. Non-git folders have none.
-// It resolves the project in current-checkout mode and takes no lease.
-func desktopWorkspaceBindings(ctx context.Context, dir string) (map[string]desktopWorkspaceBinding, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, err
-	}
-	w, err := resolveCodeWorkspace(ctx, &CodeConfig{WorkingDir: abs})
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]desktopWorkspaceBinding{}
-	if w == nil {
-		return out, nil
-	}
-	defer w.close()
-	records, err := w.manager.List(ctx, w.project)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range records {
-		if r.State == gitutil.WorkspaceRemoved || r.State == gitutil.WorkspaceDeleting {
-			continue
-		}
-		for _, b := range r.Sessions {
-			if b.AppName == codeAppName && b.UserID != "" {
-				out[b.SessionID] = desktopWorkspaceBinding{userID: b.UserID, record: r}
-			}
-		}
-	}
-	return out, nil
 }
 
 // Rename sets a manual title on a stored session of dir. The session must

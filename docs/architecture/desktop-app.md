@@ -537,10 +537,13 @@ so the per-folder git lock is released.
   like `astonish code --workspace independent`. The child holds the session
   lock and the workspace writer lease; a lease held elsewhere exits with
   `ExitSessionLocked` (read-only).
-- **List.** Sessions bound to the project's managed workspaces (the workspace
-  registry's bindings) are listed under the repository with
-  `workspace{id, path, branch, sourceBranch, retained}`; history, root,
-  rename and delete accept them. Listing never takes a lease.
+- **List.** The repository's sessions come from the TUI's own `/sessions`
+  listing code (`sessionListingSnapshot` + `metadataSessionRows`), so the app
+  shows the same sessions in the same order (most recent activity first).
+  That includes sessions of the project's managed workspaces, found through
+  the workspace bindings and the project's owner registry, marked with
+  `workspace{id, path, branch, sourceBranch, retained}`. History, root,
+  rename and delete accept every listed session. Listing never takes a lease.
 - **Empty sessions.** A workspace session the child created and never used is
   deleted with its checkout and branch after the child closes — only when its
   events were read successfully and are zero, and the checkout is untouched

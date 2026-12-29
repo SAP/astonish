@@ -432,3 +432,79 @@ func TestDesktopSessionStoreListsWorkspaceSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestDesktopSessionStoreMatchesTUIListing: the app lists exactly the
+// sessions /sessions lists for the folder, in the same order.
+func TestDesktopSessionStoreMatchesTUIListing(t *testing.T) {
+	dir := workspaceLaunchRepo(t)
+	ctx := context.Background()
+	store := desktopTestStore(t)
+	m, err := newLocalCodeWorkspaceManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainOld := seedDesktopSession(t, store, dir, "plain old", nil)
+	time.Sleep(10 * time.Millisecond)
+	var wsIDs []string
+	for i := 0; i < 2; i++ {
+		r, err := m.Create(ctx, gitutil.WorkspaceCreateOptions{SourceDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := seedDesktopSession(t, store, r.InvocationDir, "workspace "+string(rune('a'+i)), nil)
+		if err := m.BindSession(ctx, r.Project, r.ID, gitutil.SessionBinding{SessionID: id, UserID: codeUserIDForDir(r.InvocationDir), AppName: codeAppName}); err != nil {
+			t.Fatal(err)
+		}
+		wsIDs = append(wsIDs, id)
+		time.Sleep(10 * time.Millisecond)
+	}
+	// A session started inside a workspace checkout before it was bound: the
+	// TUI finds it through the project's owner registry, not a binding.
+	r3, err := m.Create(ctx, gitutil.WorkspaceCreateOptions{SourceDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w3, err := resolveCodeWorkspace(ctx, &CodeConfig{WorkingDir: r3.InvocationDir}); err != nil {
+		t.Fatal(err)
+	} else {
+		w3.close()
+	}
+	unbound := seedDesktopSession(t, store, r3.InvocationDir, "unbound workspace", nil)
+	time.Sleep(10 * time.Millisecond)
+	plainNew := seedDesktopSession(t, store, dir, "plain new", nil)
+
+	w, err := resolveCodeWorkspace(ctx, &CodeConfig{WorkingDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &localAgentBackend{fileStore: store, userID: w.owner, workingDir: dir, workspace: w}
+	tui, err := b.ListSessions(ctx)
+	w.close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := NewDesktopSessionStore().List(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tuiIDs, appIDs []string
+	for _, s := range tui {
+		tuiIDs = append(tuiIDs, s.ID)
+	}
+	for _, s := range app {
+		appIDs = append(appIDs, s.ID)
+	}
+	if strings.Join(tuiIDs, ",") != strings.Join(appIDs, ",") {
+		t.Fatalf("app list %v != /sessions %v", appIDs, tuiIDs)
+	}
+	want := []string{plainNew, unbound, wsIDs[1], wsIDs[0], plainOld}
+	if strings.Join(appIDs, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want newest first %v", appIDs, want)
+	}
+	for _, s := range app {
+		isWS := s.ID == wsIDs[0] || s.ID == wsIDs[1]
+		if (s.Workspace != nil) != isWS {
+			t.Fatalf("workspace marker wrong for %s: %+v", s.Title, s.Workspace)
+		}
+	}
+}

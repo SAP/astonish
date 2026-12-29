@@ -127,7 +127,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   const [publishOpen, setPublishOpen] = useState(false)
   const [saveEnvOpen, setSaveEnvOpen] = useState(false)
   const [panelOpen, setPanelOpen] = useState(true)
-  const { width: panelWidth, bodyRef, startResize, toggleWide } = useResizablePanel(PANEL_KEY)
+  const { width: panelWidth, bodyRef, startResize, resetWidth } = useResizablePanel(PANEL_KEY)
   // The latest plan (or setup checklist) lives in the panel's Plan tab, with
   // its own scroll, instead of scrolling away in the transcript.
   const plan = useMemo(() => {
@@ -491,7 +491,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
               aria-orientation="vertical"
               aria-label="Resize sandbox panel"
               onPointerDown={startResize}
-              onDoubleClick={toggleWide}
+              onDoubleClick={resetWidth}
               className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-primary/20"
             />
             <div className="min-w-0 flex-1">

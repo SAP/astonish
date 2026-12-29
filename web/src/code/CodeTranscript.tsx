@@ -11,6 +11,8 @@ import { isChatQuestionAnswered } from '@/components/chat/chatQuestions'
 import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
 import type { AgentMessage, ApprovalMessage, ChatMsg, ChatQuestionMessage, PlanMessage, UserMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
+import FileChangeCard from './FileChangeCard'
+import { fileChangeFromStep, type FileChange } from './fileChange'
 import { fileLinkComponents, type FileLinkOptions } from './fileLinks'
 import { planAwaitingApproval, planProgress } from './planProgress'
 import { keepWorkspaceLinks } from './fileKinds'
@@ -233,14 +235,19 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
     if (activity) {
       const trailingAgent = messages.slice(activity.end + 1).some(m => m.type === 'agent')
       const streaming = isStreaming && activity.start === lastActivityStart && (activity.steps.some(s => s.status === 'running') || !trailingAgent)
+      // Like the TUI and Code Cloud: each file a write_file / edit_file wrote
+      // shows as a diff card after the activity line that produced it.
+      const changes = activity.steps.map(fileChangeFromStep).filter((c): c is FileChange => c !== null)
       return (
-        <ToolActivityBlock
-          key={`activity-${activity.start}`}
-          blockId={`code-activity-${activity.start}`}
-          entries={activity.entries}
-          streaming={streaming}
-          renderMessage={(m, i) => <AgentMarkdown key={i} content={m.content} />}
-        />
+        <div key={`activity-${activity.start}`} className="flex flex-col gap-2">
+          <ToolActivityBlock
+            blockId={`code-activity-${activity.start}`}
+            entries={activity.entries}
+            streaming={streaming}
+            renderMessage={(m, i) => <AgentMarkdown key={i} content={m.content} />}
+          />
+          {changes.map((c, i) => <FileChangeCard key={`${c.path}-${i}`} change={c} root={workspace} />)}
+        </div>
       )
     }
     if (skipIndices.has(index) || answerIndices.has(index)) return null

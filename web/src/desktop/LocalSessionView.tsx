@@ -111,7 +111,7 @@ export default function LocalSessionView({ repository, session, onChanged, trans
     setPanelOpenState(open)
     try { window.localStorage.setItem(PANEL_OPEN_KEY, open ? '1' : '0') } catch { /* storage unavailable */ }
   }, [])
-  const { width: panelWidth, bodyRef, startResize, toggleWide } = useResizablePanel(PANEL_KEY)
+  const { width: panelWidth, bodyRef, startResize, resetWidth } = useResizablePanel(PANEL_KEY)
   const [panelFocus, setPanelFocus] = useState<LocalPanelFocus | undefined>()
   // The folder the session works in: its workspace checkout, or the repository.
   const ws = session.workspace
@@ -289,7 +289,7 @@ export default function LocalSessionView({ repository, session, onChanged, trans
               aria-orientation="vertical"
               aria-label="Resize side panel"
               onPointerDown={startResize}
-              onDoubleClick={toggleWide}
+              onDoubleClick={resetWidth}
               className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-primary/20"
             />
             <div className="min-w-0 flex-1">

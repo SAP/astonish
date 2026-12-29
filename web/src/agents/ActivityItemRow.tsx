@@ -49,7 +49,7 @@ function ExternalCard({ item }: { item: AgentItemView }) {
   const href = code
     ? ext.sessionId ? `#/code/s/${encodeURIComponent(ext.sessionId)}` : undefined
     : ext.botId && ext.scope ? `#/bots/${ext.scope}/${encodeURIComponent(ext.botId)}` : undefined
-  const state = code && ext.state ? CODE_STATES[ext.state] : undefined
+  const state = code && ext.state ? CODE_STATES[ext.state] ?? { label: ext.state, className: 'bg-muted text-foreground' } : undefined
   return (
     <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid={`process-item-external-${item.id}`} data-external={ext.type}>
       {code && (

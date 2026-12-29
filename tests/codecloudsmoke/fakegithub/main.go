@@ -397,6 +397,8 @@ func (s *server) rest(w http.ResponseWriter, r *http.Request) {
 	case len(parts) >= 4 && parts[0] == "repos" && parts[3] == "pulls":
 		s.pullsAPI(parts[1], parts[2], strings.Join(parts[4:], "/"), w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/user":
+		// Like github.com for an OAuth App token: the granted scopes.
+		w.Header().Set("X-OAuth-Scopes", "repo, read:org")
 		writeJSON(w, http.StatusOK, map[string]string{"login": login, "name": "Code Cloud Tester", "avatar_url": "http://" + s.public + "/avatar.png"})
 	case r.Method == http.MethodGet && r.URL.Path == "/user/orgs":
 		writeJSON(w, http.StatusOK, []map[string]string{{"login": "cc-org", "avatar_url": ""}})

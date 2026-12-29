@@ -559,7 +559,22 @@ const botCodeCloudNote = `## Code Cloud
 - Use mode "factory" (requirements, design, code and review, with approvals) only when the user asked for it or MEMORY.md says so for this kind of work; otherwise use mode "normal".
 - If the target or the mode is unclear and MEMORY.md does not say, ask the user once, save the answer with memory_save (for example "Code Cloud: GitHub issues of acme/shop -> project shop, normal") and follow it from then on.
 - In a routine nobody can answer: follow MEMORY.md; when it has no answer, report that the choice is needed instead of guessing.
-- You are told when Code Cloud finishes, needs approval or fails; tell the user with the Code Cloud link. Approvals are made in Code Cloud through that link, never here. Send follow-ups to Code Cloud only when the user asks.`
+- You are told when Code Cloud finishes, needs approval or fails; tell the user with the Code Cloud link. Approvals are made in Code Cloud through that link, never here. Send follow-ups to Code Cloud only when the user asks.
+- If code_request is refused because Code Cloud cannot run the work right now (for example it is unavailable), tell the user why and offer to do it with your team instead.`
+
+// botCodeCloudAvailable reports whether Code Cloud can take a Bot's work:
+// the feature is on and the sandbox it runs in is set up. Only then does
+// the Lead get the Code Cloud rules and tools.
+func botCodeCloudAvailable(ctx context.Context) bool {
+	return CodeCloudEnabled() && botCodeSandboxReady(ctx)
+}
+
+// botCodeSandboxReady reports whether Code Cloud's sandbox is configured
+// (tests swap it).
+var botCodeSandboxReady = func(ctx context.Context) bool {
+	_, err := codeSandboxPoolCtx(ctx)
+	return err == nil
+}
 
 // botOrchestratorSystemContext is the Lead's per-turn contract: its
 // identity and memory, the team and the board.
@@ -586,7 +601,7 @@ func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.
 		"team_propose_role / team_update_role / team_remove_role for the team, routine_create / routine_update / routine_pause / routine_delete for schedules, " +
 		"and bot_handoff to give a request to another of the user's Bots. " +
 		"Answer the user yourself when that is enough. While agents work you keep talking to the user; you are woken with their reports.")
-	if CodeCloudEnabled() {
+	if botCodeCloudAvailable(ctx) {
 		b.WriteString("\n\n" + botCodeCloudNote)
 	}
 	b.WriteString("\n\n" + botWorksNote)

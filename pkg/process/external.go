@@ -68,6 +68,20 @@ type ExternalRef struct {
 	Process string            `json:"process,omitempty"`
 	State   ExternalCodeState `json:"state,omitempty"`
 	Note    string            `json:"note,omitempty"`
+	// Gates are the Factory gate ids already reported to the Bot.
+	Gates []string `json:"gates,omitempty"`
+	// Follower and FollowUntil are the lease of the API process that
+	// follows a Code Cloud request (runs its Normal turn or watches its
+	// Factory run). Kept on the run so several replicas agree on who
+	// follows it and when it was cut off.
+	Follower    string     `json:"follower,omitempty"`
+	FollowUntil *time.Time `json:"followUntil,omitempty"`
+}
+
+// FollowLive reports whether a process other than owner holds a live
+// follow lease at now.
+func (e ExternalRef) FollowLive(owner string, now time.Time) bool {
+	return e.Follower != "" && e.Follower != owner && e.FollowUntil != nil && e.FollowUntil.After(now)
 }
 
 func (e ExternalRef) label() string {
@@ -131,6 +145,36 @@ func (r *Run) CloseExternal(match func(ExternalRef) bool, answer, url string, no
 	if len(ids) > 0 {
 		r.UpdatedAt = now
 	}
+	return ids
+}
+
+// CancelExternal cancels the open external items that match, whatever the
+// run's status (an external item has no handoff or role turn to stop), and
+// returns their ids.
+func (r *Run) CancelExternal(match func(ExternalRef) bool, reason string, now time.Time) []string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "external work ended"
+	}
+	var ids []string
+	for i := range r.Items {
+		it := &r.Items[i]
+		if it.External == nil || it.Status.Closed() || !match(*it.External) {
+			continue
+		}
+		ids = append(ids, it.ID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if r.Status.Open() && r.CancelItems(ids, reason, now) == nil {
+		return ids
+	}
+	for _, id := range ids {
+		it := r.Item(id)
+		it.Status, it.Answer, it.UpdatedAt = ItemCancelled, "cancelled: "+reason, now
+	}
+	r.UpdatedAt = now
 	return ids
 }
 

@@ -108,7 +108,7 @@ func CodeGitHubStatusHandler(w http.ResponseWriter, r *http.Request) {
 	cfg := codeGitHostConfig(host)
 	var si *codeGitHubSignIn
 	if isDefault {
-		si = codeGitHubSignInClient(r)
+		si = codeGitHubSignInCachedClient(r)
 	}
 	out := map[string]any{
 		"configured": si != nil, "connected": false,
@@ -199,6 +199,7 @@ func CodeGitHubOwnersHandler(w http.ResponseWriter, r *http.Request) {
 
 // registerCodeGitHubRoutes wires /api/code/github/*.
 func registerCodeGitHubRoutes(router *mux.Router) {
+	codeGitHubWarnLegacyEnv()
 	router.HandleFunc("/api/code/github/status", CodeGitHubStatusHandler).Methods("GET")
 	router.HandleFunc("/api/code/github/oauth/start", CodeGitHubSignInStartHandler).Methods("POST")
 	router.HandleFunc("/api/code/github/oauth/complete", CodeGitHubSignInCompleteHandler).Methods("POST")

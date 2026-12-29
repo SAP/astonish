@@ -192,6 +192,44 @@ func (c *Client) User(ctx context.Context) (*User, error) {
 	return &u, nil
 }
 
+// UserScopes returns the authenticated user and the OAuth scopes GitHub
+// reports for the token (the X-OAuth-Scopes header). reported is false
+// when GitHub sends no such header (GitHub App user tokens, which carry
+// the app's permissions instead of scopes).
+func (c *Client) UserScopes(ctx context.Context) (u *User, scopes []string, reported bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.cfg.APIURL, "/")+"/user", nil)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := c.cfg.httpClient().Do(req)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 {
+		return nil, nil, false, apiErrorFrom(resp.StatusCode, data)
+	}
+	var out User
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, nil, false, fmt.Errorf("github: decode GET /user: %w", err)
+	}
+	if vals, ok := resp.Header[http.CanonicalHeaderKey("X-OAuth-Scopes")]; ok {
+		reported = true
+		for _, v := range vals {
+			for _, s := range strings.Split(v, ",") {
+				if s = strings.TrimSpace(s); s != "" {
+					scopes = append(scopes, s)
+				}
+			}
+		}
+	}
+	return &out, scopes, reported, nil
+}
+
 // Owners returns the user followed by their organizations.
 func (c *Client) Owners(ctx context.Context) ([]Owner, error) {
 	u, err := c.User(ctx)

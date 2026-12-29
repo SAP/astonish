@@ -123,6 +123,8 @@ export interface AgentExternalRef {
   process?: string
   state?: AgentCodeState
   note?: string
+  /** Factory gate ids already reported to the Bot. */
+  gates?: string[]
 }
 
 export interface AgentItemView {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -40,7 +41,11 @@ const (
 	codeGitHubDiscoverErrTTL = time.Minute
 
 	codeGitHubSignInNotSetUp = "GitHub sign-in isn't set up on this server: an administrator configures the GitHub plugin's sign-in (Plugins ▸ GitHub ▸ Sign-in settings), or connect with a personal access token"
+	codeGitHubSignInNoOrigin = "GitHub sign-in needs this server's public address: an administrator sets the public origin (the OAuth issuer in the server configuration), or connect with a personal access token"
 	codeGitHubSignInExpired  = "Sign-in expired. Try again."
+	codeGitHubSignInNoRepo   = "GitHub did not grant the repo scope this sign-in needs (the GitHub plugin's app may be restricted, or the organization has not approved it). Connect with a personal access token, or ask an administrator to check the GitHub plugin's sign-in app"
+	// codeGitHubProviderErrMax bounds the provider error echoed back.
+	codeGitHubProviderErrMax = 200
 )
 
 // codeGitHubSignIn is the plugin OAuth client Code Cloud signs in with.
@@ -84,7 +89,15 @@ func codeGitHubAuthEndpoint(ctx context.Context, key string, spec plugins.MCPSer
 	if err != nil {
 		ttl = codeGitHubDiscoverErrTTL
 	}
-	codeGitHubDiscoverCache.Store(ck, codeGitHubDiscovered{endpoint: ep, err: err, until: time.Now().Add(ttl)})
+	now := time.Now()
+	// Drop expired entries (a rotated client leaves its old key behind).
+	codeGitHubDiscoverCache.Range(func(k, v any) bool {
+		if !now.Before(v.(codeGitHubDiscovered).until) {
+			codeGitHubDiscoverCache.Delete(k)
+		}
+		return true
+	})
+	codeGitHubDiscoverCache.Store(ck, codeGitHubDiscovered{endpoint: ep, err: err, until: now.Add(ttl)})
 	return ep, err
 }
 
@@ -137,6 +150,60 @@ func codeGitHubSignInClient(r *http.Request) *codeGitHubSignIn {
 	return nil
 }
 
+// codeGitHubSignInCacheTTL is how long the detected sign-in client is
+// reused for status pages (start and complete always look it up afresh).
+var codeGitHubSignInCacheTTL = 30 * time.Second
+
+type codeGitHubSignInCached struct {
+	si    *codeGitHubSignIn
+	until time.Time
+}
+
+// codeGitHubSignInCache caches codeGitHubSignInCachedClient per caller
+// (user, org, team) and GitHub host.
+var codeGitHubSignInCache sync.Map
+
+// codeGitHubSignInCachedClient is codeGitHubSignInClient cached for a short
+// time per caller, for status and connection listings that pages poll.
+func codeGitHubSignInCachedClient(r *http.Request) *codeGitHubSignIn {
+	u := GetPlatformUser(r)
+	if u == nil {
+		return codeGitHubSignInClient(r)
+	}
+	key := u.ID + "|" + u.OrgSlug + "|" + u.TeamSlug + "|" + codeGitHubConfig().WebURL
+	now := time.Now()
+	if v, ok := codeGitHubSignInCache.Load(key); ok {
+		if c := v.(codeGitHubSignInCached); now.Before(c.until) {
+			return c.si
+		}
+	}
+	si := codeGitHubSignInClient(r)
+	codeGitHubSignInCache.Range(func(k, v any) bool {
+		if !now.Before(v.(codeGitHubSignInCached).until) {
+			codeGitHubSignInCache.Delete(k)
+		}
+		return true
+	})
+	// Only a found client is cached, so a newly configured plugin shows up
+	// at once; a removed one disappears within the TTL (start refuses at
+	// once, it always looks the client up afresh).
+	if si != nil {
+		codeGitHubSignInCache.Store(key, codeGitHubSignInCached{si: si, until: now.Add(codeGitHubSignInCacheTTL)})
+	}
+	return si
+}
+
+// codeGitHubHasScope reports whether scopes include want (repo is also
+// granted by nothing broader on GitHub, so an exact match is required).
+func codeGitHubHasScope(scopes []string, want string) bool {
+	for _, s := range scopes {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
 // codeGitHubPending is the server-side record of one sign-in attempt. It
 // never holds the client secret.
 type codeGitHubPending struct {
@@ -162,11 +229,34 @@ func sweepExpiredCodeGitHubPending(ctx context.Context, cs store.CredentialStore
 	}
 }
 
+// codeGitHubLegacyClientEnv is the environment variable that set Code
+// Cloud's own OAuth client before sign-in moved to the GitHub plugin.
+const codeGitHubLegacyClientEnv = "ASTONISH_GITHUB_" + "CLIENT_ID"
+
+var codeGitHubWarnOnce sync.Once
+
+// codeGitHubWarnLegacyEnv logs once when the removed client variable is
+// still set, so operators learn that sign-in now uses the GitHub plugin.
+func codeGitHubWarnLegacyEnv() {
+	codeGitHubWarnOnce.Do(func() {
+		if os.Getenv(codeGitHubLegacyClientEnv) != "" {
+			slog.Warn("code cloud: " + codeGitHubLegacyClientEnv + " is no longer used; GitHub sign-in now uses the GitHub plugin's sign-in client (Plugins ▸ GitHub ▸ Sign-in settings). Existing connections keep working; personal access tokens still work.")
+		}
+	})
+}
+
 // CodeGitHubSignInStartHandler handles POST /api/code/github/oauth/start.
 func CodeGitHubSignInStartHandler(w http.ResponseWriter, r *http.Request) {
 	si := codeGitHubSignInClient(r)
 	if si == nil {
 		respondError(w, http.StatusPreconditionFailed, codeGitHubSignInNotSetUp)
+		return
+	}
+	// The callback URL comes from the Host header unless a public origin
+	// is configured; like the plugin sign-in, only trust it then (or on a
+	// loopback host) instead of relying on GitHub to reject it.
+	if !pluginOAuthRedirectTrusted(r) {
+		respondError(w, http.StatusPreconditionFailed, codeGitHubSignInNoOrigin)
 		return
 	}
 	cs := codeGitHubCredStore(r)
@@ -231,9 +321,9 @@ func CodeGitHubSignInCompleteHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Error != "" {
-		msg := "GitHub sign-in was not completed: " + req.Error
+		msg := "GitHub sign-in was not completed: " + botClip(req.Error, 64)
 		if req.ErrorDescription != "" {
-			msg += " (" + req.ErrorDescription + ")"
+			msg += " (" + botClip(req.ErrorDescription, codeGitHubProviderErrMax) + ")"
 		}
 		respondError(w, http.StatusBadRequest, msg)
 		return
@@ -260,8 +350,17 @@ func CodeGitHubSignInCompleteHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := ""
-	if u, err := cfg.WithToken(tok).User(ctx); err == nil {
+	u, scopes, reported, err := cfg.WithToken(tok).UserScopes(ctx)
+	if err == nil {
 		login = u.Login
+	}
+	// An OAuth App token reports its scopes; without repo Code Cloud
+	// cannot import, publish or open pull requests. (GitHub App user
+	// tokens report none and carry the app's permissions instead.)
+	if err == nil && reported && !codeGitHubHasScope(scopes, "repo") {
+		slog.Warn("code github: sign-in token lacks repo scope", "scopes", strings.Join(scopes, ","))
+		respondError(w, http.StatusForbidden, codeGitHubSignInNoRepo)
+		return
 	}
 	cred := &store.Credential{Type: store.CredBearer, Token: tok, AuthURL: codeDefaultGitHost(), TokenURL: cfg.APIURL, Username: login, Scope: codeGitHubKindOAuth}
 	if err := cs.Set(ctx, codeGitHubCredential, cred); err != nil {

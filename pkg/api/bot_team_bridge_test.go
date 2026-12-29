@@ -506,7 +506,7 @@ func TestCodeRequestFactoryReportsApprovalAndFailure(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("approval reported %d times: %v", n, f.run(src).Inbox)
 	}
-	if it := f.run(src).Item(item.ID); it.External.State != process.ExternalNeedsApproval || it.External.Note != "gates:G-1" {
+	if it := f.run(src).Item(item.ID); it.External.State != process.ExternalNeedsApproval || len(it.External.Gates) != 1 || it.External.Gates[0] != "G-1" || it.External.Note != label {
 		t.Fatalf("item %+v", it.External)
 	}
 	// The user approves in Code Cloud: the item goes back to working.
@@ -681,4 +681,231 @@ func TestCodeRequestFactoryFollowUpRefusedWhileRunOpen(t *testing.T) {
 	if err != nil || got != sid || next.External.ProjectID != cf.project.ID || next.External.Process != process.DefaultPackID {
 		t.Fatalf("factory follow-up %v %s %+v", err, got, next)
 	}
+}
+
+// botCodeSetFollower makes another replica (owner) follow the item of sid
+// until until.
+func botCodeSetFollower(t *testing.T, f *botFixture, b *botTeam, sid, owner string, until time.Time) {
+	t.Helper()
+	if _, err := agentteam.Update(context.Background(), b.runStore(), b.bot.SessionID, func(r *process.Run) (bool, error) {
+		it := r.ExternalItem(botCodeMatch(sid))
+		if it == nil {
+			return false, fmt.Errorf("no open item for %s", sid)
+		}
+		u := until
+		it.External.Follower, it.External.FollowUntil = owner, &u
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCodeRequestRearmLeavesTurnOfAnotherReplica(t *testing.T) {
+	botBridgeNoDrive(t)
+	f := newBotFixture(t)
+	newBotCodeFixture(t)
+	src := f.newBot(store.BotScopePersonal, "Scout", false, nil)
+	ctx := f.request(f.user).Context()
+	item, err := botTrackExternal(ctx, src, "Code Cloud · new session: x", process.ExternalRef{Type: process.ExternalCode, SessionID: "code-elsewhere", Mode: process.ExternalModeNormal, State: process.ExternalWorking})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The turn runs on another replica, which holds a live follow lease.
+	botCodeSetFollower(t, f, src, "code-elsewhere", "replica-b", time.Now().Add(time.Minute))
+	botRearmCodeWatchers(ctx, src)
+	time.Sleep(100 * time.Millisecond)
+	if it := f.run(src).Item(item.ID); it.Status.Closed() || it.External.State != process.ExternalWorking || len(f.run(src).Inbox) != 0 {
+		t.Fatalf("a turn running on another replica was reported cut off: %+v %v", it.External, f.run(src).Inbox)
+	}
+	// Once that replica's lease runs out, the turn was cut off.
+	botCodeSetFollower(t, f, src, "code-elsewhere", "replica-b", time.Now().Add(-time.Second))
+	botCodeRearmed.Delete(src.bot.SessionID)
+	botRearmCodeWatchers(ctx, src)
+	botWaitInbox(t, f, src, "cut off by a server restart")
+	if it := f.run(src).Item(item.ID); it.Status != process.ItemCancelled {
+		t.Fatalf("item %+v", it)
+	}
+}
+
+func TestCodeRequestFactoryWatchedByOneReplica(t *testing.T) {
+	botBridgeNoDrive(t)
+	botCodeFastWatch(t)
+	f := newBotFixture(t)
+	cf := newBotCodeFixture(t)
+	src := f.newBot(store.BotScopePersonal, "Scout", false, nil)
+	ctx := context.Background()
+	sid := "code-" + cf.project.ID[:8]
+	if err := cf.projects.BindSession(ctx, &store.CodeSessionBinding{SessionID: sid, ProjectID: cf.project.ID, Role: store.CodeSessionProject}); err != nil {
+		t.Fatal(err)
+	}
+	pack := softwarePack(t)
+	run := process.NewRun(pack, "r1", "x", pack.Tracks[0].ID, nil, "x", time.Now())
+	run.Gates = append(run.Gates, process.Gate{ID: "G-1", Kind: "REQ", Status: process.GatePending, RaisedAt: time.Now()})
+	rec, _ := cf.projects.GetProcess(ctx, sid)
+	if err := codeSaveRun(ctx, cf.projects, sid, rec, run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := botTrackExternal(f.request(f.user).Context(), src, "Code Cloud · shop: x", process.ExternalRef{Type: process.ExternalCode, SessionID: sid, ProjectID: cf.project.ID, Mode: process.ExternalModeFactory, State: process.ExternalWorking}); err != nil {
+		t.Fatal(err)
+	}
+	// Replica B watches the run: this process stands by and reports nothing.
+	botCodeSetFollower(t, f, src, sid, "replica-b", time.Now().Add(time.Minute))
+	wctx, cancel := context.WithCancel(f.request(f.user).Context())
+	done := make(chan struct{})
+	go func() { defer close(done); botWatchCodeRun(wctx, src, sid) }()
+	time.Sleep(150 * time.Millisecond)
+	if n := len(f.run(src).Inbox); n != 0 {
+		t.Fatalf("standby replica reported: %v", f.run(src).Inbox)
+	}
+	// B stops; this process takes over and reports the gate once.
+	botCodeSetFollower(t, f, src, sid, "replica-b", time.Now().Add(-time.Second))
+	botWaitInbox(t, f, src, "needs your approval")
+	time.Sleep(150 * time.Millisecond)
+	n := 0
+	for _, m := range f.run(src).Inbox {
+		if strings.Contains(m, "needs your approval") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("approval reported %d times", n)
+	}
+	// A watcher in another process that already saw the gate (Gates on the
+	// item) does not report it again: botCodeReportGates checks in the update.
+	botCodeReportGates(f.request(f.user).Context(), src, sid, []string{"Requirements"}, []string{"G-1"})
+	n = 0
+	for _, m := range f.run(src).Inbox {
+		if strings.Contains(m, "needs your approval") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("duplicate gate report: %d", n)
+	}
+	cancel()
+	<-done
+}
+
+func TestCodeRequestWatcherGiveUpClosesItem(t *testing.T) {
+	botBridgeNoDrive(t)
+	botCodeFastWatch(t)
+	f := newBotFixture(t)
+	newBotCodeFixture(t)
+	oldFails := botCodeWatchFails
+	botCodeWatchFails = 2
+	t.Cleanup(func() { botCodeWatchFails = oldFails })
+	src := f.newBot(store.BotScopePersonal, "Scout", false, nil)
+	ctx := f.request(f.user).Context()
+	// The Factory run of this session cannot be found.
+	item, err := botTrackExternal(ctx, src, "Code Cloud · new session: x", process.ExternalRef{Type: process.ExternalCode, SessionID: "code-gone", Mode: process.ExternalModeFactory, State: process.ExternalWorking})
+	if err != nil {
+		t.Fatal(err)
+	}
+	botWatchCodeRun(ctx, src, "code-gone")
+	botWaitInbox(t, f, src, "lost track of the Factory run")
+	if it := f.run(src).Item(item.ID); it.Status != process.ItemCancelled || it.External.State != process.ExternalFailed {
+		t.Fatalf("item after give-up %+v %+v", it, it.External)
+	}
+	// The session can be targeted again.
+	if _, err := botCodePriorSession(f.run(src), item.ID); err != nil {
+		t.Fatalf("session still blocked: %v", err)
+	}
+	// The maximum watch time also closes the item.
+	oldMax := botCodeWatchMax
+	botCodeWatchMax = time.Millisecond
+	t.Cleanup(func() { botCodeWatchMax = oldMax })
+	item2, err := botTrackExternal(ctx, src, "Code Cloud · new session: y", process.ExternalRef{Type: process.ExternalCode, SessionID: "code-slow", Mode: process.ExternalModeFactory, State: process.ExternalWorking})
+	if err != nil {
+		t.Fatal(err)
+	}
+	botWatchCodeRun(ctx, src, "code-slow")
+	botWaitInbox(t, f, src, "stopped following the Factory run")
+	if it := f.run(src).Item(item2.ID); it.Status != process.ItemCancelled {
+		t.Fatalf("item after max %+v", it)
+	}
+}
+
+func TestCodeRequestFailureClosesItemWhenRunNotOpen(t *testing.T) {
+	botBridgeNoDrive(t)
+	f := newBotFixture(t)
+	newBotCodeFixture(t)
+	src := f.newBot(store.BotScopePersonal, "Scout", false, nil)
+	ctx := f.request(f.user).Context()
+	item, err := botTrackExternal(ctx, src, "Code Cloud · new session: x", process.ExternalRef{Type: process.ExternalCode, SessionID: "code-x", Mode: process.ExternalModeNormal, State: process.ExternalWorking})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The Bot's run is paused, then the request fails.
+	if _, err := agentteam.Update(ctx, src.runStore(), src.bot.SessionID, func(r *process.Run) (bool, error) {
+		return r.Pause() == nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	botCodeReport(ctx, src, "code-x", process.ExternalFailed, "model unavailable")
+	if it := f.run(src).Item(item.ID); it.Status != process.ItemCancelled || it.External.State != process.ExternalFailed {
+		t.Fatalf("item %+v %+v (run %s)", it, it.External, f.run(src).Status)
+	}
+}
+
+func TestCodeRequestConcurrentSameSession(t *testing.T) {
+	botBridgeNoDrive(t)
+	f := newBotFixture(t)
+	newBotCodeFixture(t)
+	release := make(chan struct{})
+	codeRunTurn = func(_ codeTurnContext, spec codeTurnSpec) codeTurnResult {
+		<-release
+		return codeTurnResult{FinalText: "Done: " + spec.Message}
+	}
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	src := f.newBot(store.BotScopePersonal, "Scout", false, nil)
+	ctx := f.request(f.user).Context()
+	// A finished first request leaves a session to follow up in.
+	close(release)
+	first, sid, err := botCodeRequest(ctx, src, botCodeReq{Target: "new", Request: "Build it"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	botWaitInbox(t, f, src, "finished: Done: Build it")
+	release = make(chan struct{})
+	// Two follow-ups at once: only one is accepted.
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var ok, refused int
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, _, err := botCodeRequest(ctx, src, botCodeReq{Target: first.ID, Request: fmt.Sprintf("Change %d", i)})
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				ok++
+			} else if strings.Contains(err.Error(), "still working") {
+				refused++
+			} else {
+				t.Errorf("follow-up %d: %v", i, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if ok != 1 || refused != 3 {
+		t.Fatalf("accepted %d, refused %d", ok, refused)
+	}
+	open := 0
+	for _, it := range f.run(src).Items {
+		if it.External != nil && it.External.SessionID == sid && !it.Status.Closed() {
+			open++
+		}
+	}
+	if open != 1 {
+		t.Fatalf("%d open items for the session", open)
+	}
+	close(release)
+	botWaitInbox(t, f, src, "finished: Done: Change")
 }

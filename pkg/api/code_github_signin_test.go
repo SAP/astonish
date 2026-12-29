@@ -29,6 +29,8 @@ type signInFakeGitHub struct {
 	exchanges int
 	// challenge is the PKCE challenge the code was issued for.
 	challenge string
+	// scopes, when set, is sent as X-OAuth-Scopes on GET /user.
+	scopes string
 }
 
 type signInEnv struct {
@@ -63,6 +65,11 @@ func newSignInEnv(t *testing.T) *signInEnv {
 		}
 		switch r.URL.Path {
 		case "/user":
+			gh.mu.Lock()
+			if gh.scopes != "" {
+				w.Header().Set("X-OAuth-Scopes", gh.scopes)
+			}
+			gh.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]string{"login": "tester"})
 		case "/user/orgs":
 			_ = json.NewEncoder(w).Encode([]map[string]string{})
@@ -80,9 +87,13 @@ func newSignInEnv(t *testing.T) *signInEnv {
 		return "", nil
 	}
 	codeGitHubDiscoverCache.Range(func(k, _ any) bool { codeGitHubDiscoverCache.Delete(k); return true })
+	codeGitHubSignInCache.Range(func(k, _ any) bool { codeGitHubSignInCache.Delete(k); return true })
+	oldTTL := codeGitHubSignInCacheTTL
+	codeGitHubSignInCacheTTL = 0
 	SetPluginOAuthPublicOrigin("https://studio.example")
 	t.Cleanup(func() {
 		codeGitHubConfig, codeGitHubDiscover = old, oldDiscover
+		codeGitHubSignInCacheTTL = oldTTL
 		SetPluginOAuthPublicOrigin("")
 	})
 	env := &signInEnv{gh: gh, world: newPluginWorld(t), router: mux.NewRouter()}
@@ -269,7 +280,9 @@ func TestCodeGitHubSignInForeignAndExpiredState(t *testing.T) {
 	env := newSignInEnv(t)
 	env.addGitHubPlugin(t, "github", env.staticClient(env.gh.srv.URL+"/login/oauth/authorize"))
 	state, _ := env.start(t, org1User)
-	// Another user has no such attempt.
+	// Another user (org1User2, a separate personal credential store) has no
+	// such attempt and cannot consume it: org1User's attempt survives (the
+	// provider error below still finds it).
 	if rec := env.do(t, org1User2, http.MethodPost, "/api/code/github/oauth/complete", map[string]string{"state": state, "code": "good-code"}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("foreign = %d %s", rec.Code, rec.Body.String())
 	}
@@ -330,5 +343,60 @@ func TestCodeGitHubDeviceRoutesRemoved(t *testing.T) {
 		if rec := env.do(t, org1User, http.MethodPost, p, nil); rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("%s = %d", p, rec.Code)
 		}
+	}
+}
+
+func TestCodeGitHubSignInRefusesTokenWithoutRepoScope(t *testing.T) {
+	env := newSignInEnv(t)
+	env.addGitHubPlugin(t, "github", env.staticClient(env.gh.srv.URL+"/login/oauth/authorize"))
+	env.gh.mu.Lock()
+	env.gh.scopes = "read:org, gist"
+	env.gh.mu.Unlock()
+	state, _ := env.start(t, org1User)
+	rec := env.do(t, org1User, http.MethodPost, "/api/code/github/oauth/complete", map[string]string{"state": state, "code": "good-code"})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "repo scope") {
+		t.Fatalf("no repo scope = %d %s", rec.Code, rec.Body.String())
+	}
+	if env.world.creds[org1User.ID].Get(context.Background(), codeGitHubCredential) != nil {
+		t.Fatal("stored a token without the repo scope")
+	}
+	// With repo the same flow connects.
+	env.gh.mu.Lock()
+	env.gh.scopes = "repo, read:org"
+	env.gh.mu.Unlock()
+	state, _ = env.start(t, org1User)
+	if rec := env.do(t, org1User, http.MethodPost, "/api/code/github/oauth/complete", map[string]string{"state": state, "code": "good-code"}); rec.Code != http.StatusOK {
+		t.Fatalf("with repo = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCodeGitHubSignInNeedsTrustedRedirect(t *testing.T) {
+	env := newSignInEnv(t)
+	env.addGitHubPlugin(t, "github", env.staticClient(env.gh.srv.URL+"/login/oauth/authorize"))
+	// No public origin and a non-loopback Host: the callback URL would come
+	// from a caller-controlled header, so sign-in is refused.
+	SetPluginOAuthPublicOrigin("")
+	rec := env.do(t, org1User, http.MethodPost, "/api/code/github/oauth/start", nil)
+	if rec.Code != http.StatusPreconditionFailed || !strings.Contains(rec.Body.String(), "public address") {
+		t.Fatalf("untrusted host = %d %s", rec.Code, rec.Body.String())
+	}
+	// A loopback Studio may derive it.
+	req := httptest.NewRequest(http.MethodPost, "http://localhost:9393/api/code/github/oauth/start", nil)
+	ctx := WithPlatformUser(store.WithServices(req.Context(), env.world.services(org1User)), org1User)
+	rr := httptest.NewRecorder()
+	env.router.ServeHTTP(rr, req.WithContext(ctx))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), url.QueryEscape("http://localhost:9393/api/plugins/oauth/callback")) {
+		t.Fatalf("loopback = %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestCodeGitHubSignInClipsProviderError(t *testing.T) {
+	env := newSignInEnv(t)
+	env.addGitHubPlugin(t, "github", env.staticClient(env.gh.srv.URL+"/login/oauth/authorize"))
+	state, _ := env.start(t, org1User)
+	long := strings.Repeat("x", 5000)
+	rec := env.do(t, org1User, http.MethodPost, "/api/code/github/oauth/complete", map[string]string{"state": state, "error": "access_denied", "errorDescription": long})
+	if rec.Code != http.StatusBadRequest || len(rec.Body.String()) > 600 {
+		t.Fatalf("provider error = %d (%d bytes)", rec.Code, len(rec.Body.String()))
 	}
 }

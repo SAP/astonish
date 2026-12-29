@@ -95,11 +95,22 @@ func botTrackKind(p *process.Pack) process.KindID {
 
 // botTrackExternal adds an external item to t's open run.
 func botTrackExternal(ctx context.Context, t *botTeam, title string, ext process.ExternalRef) (*process.Item, error) {
+	return botTrackExternalIf(ctx, t, title, ext, nil)
+}
+
+// botTrackExternalIf is botTrackExternal with a check made in the same
+// update that adds the item (so concurrent callers cannot both pass it).
+func botTrackExternalIf(ctx context.Context, t *botTeam, title string, ext process.ExternalRef, check func(*process.Run) error) (*process.Item, error) {
 	var created *process.Item
 	_, err := agentteam.Update(ctx, t.runStore(), t.bot.SessionID, func(run *process.Run) (bool, error) {
 		created = nil
 		if !run.Status.Open() {
 			return false, agentteam.ErrNoOpenRun
+		}
+		if check != nil {
+			if err := check(run); err != nil {
+				return false, err
+			}
 		}
 		it, err := run.TrackExternal(botTrackKind(&run.Pack), botClip(title, 200), ext, time.Now())
 		if err != nil {
@@ -723,15 +734,22 @@ func botCodeRequest(ctx context.Context, t *botTeam, req botCodeReq) (*process.I
 		ext.Name = prior.Name
 		where = prior.Name + " (follow-up)"
 	}
+	// This process follows the request: the lease tells other replicas
+	// (and a re-arm after a restart) that it is not cut off.
+	until := time.Now().Add(botCodeFollowTTL)
+	ext.Follower, ext.FollowUntil = codeProcessOwner, &until
+	// One request at a time per session, checked in the update that adds
+	// the item so concurrent requests cannot both pass.
+	item, err := botTrackExternalIf(ctx, t, "Code Cloud · "+where+": "+request, ext, func(run *process.Run) error {
+		return botCodeCheckFree(run, sid, time.Now())
+	})
+	if err != nil {
+		return nil, "", err
+	}
 	if mode == process.ExternalModeNormal {
 		// The running turn is followed by botStartCodeNormal, not by a
-		// watcher; the entry tells a re-arm that it still runs.
-		botCodeWatchers.Store(sid, struct{}{})
-	}
-	item, err := botTrackExternal(ctx, t, "Code Cloud · "+where+": "+request, ext)
-	if err != nil {
-		botCodeWatchers.Delete(sid)
-		return nil, "", err
+		// watcher; the entry tells a re-arm in this process that it runs.
+		botCodeWatchers.Store(sid, item.ID)
 	}
 	start := botCodeStart{SessionID: sid, Request: request, Track: req.Track, PackID: packID, Mode: mode, FollowUp: prior != nil,
 		Scripted:  run != nil && run.Scripted,
@@ -769,10 +787,33 @@ func botCodePriorSession(run *process.Run, target string) (*process.ExternalRef,
 	if found == nil {
 		return nil, nil
 	}
-	if open := run.ExternalItem(botCodeMatch(found.SessionID)); open != nil {
-		return nil, fmt.Errorf("Code Cloud is still working on %s in that session (%s); wait until it finishes, or approve it in Code Cloud", open.ID, botCodeLink(found.SessionID))
+	// Early refusal before any side effect; botCodeRequest checks again in
+	// the update that adds the item.
+	if err := botCodeCheckFree(run, found.SessionID, time.Now()); err != nil {
+		return nil, err
 	}
 	return found, nil
+}
+
+// botCodeCheckFree refuses a request in sessionID while another request
+// runs there. An open Normal request whose follower is gone (its lease ran
+// out and its turn runs nowhere) was cut off: it is cancelled as failed in
+// this update and the session is free again. It runs inside the update
+// that adds the new item, so concurrent requests cannot both pass.
+func botCodeCheckFree(run *process.Run, sessionID string, now time.Time) error {
+	open := run.ExternalItem(botCodeMatch(sessionID))
+	if open == nil {
+		return nil
+	}
+	e := open.External
+	_, local := botCodeWatchers.Load(sessionID)
+	if e.Mode == process.ExternalModeNormal && !local && !codeRunnerActive(sessionID) &&
+		(e.FollowUntil == nil || !e.FollowUntil.After(now)) {
+		run.SetExternalState(botCodeMatch(sessionID), process.ExternalFailed, "cut off by a server restart", now)
+		run.CancelExternal(botCodeMatch(sessionID), "Code Cloud failed: the turn was cut off by a server restart", now)
+		return nil
+	}
+	return fmt.Errorf("Code Cloud is still working on %s in that session (%s); wait until it finishes, or approve it in Code Cloud", open.ID, botCodeLink(sessionID))
 }
 
 // botCodeSessions lists the Code Cloud sessions this Bot opened, newest
@@ -852,17 +893,13 @@ func botStartCodeWork(ctx context.Context, t *botTeam, itemID string, s botCodeS
 		}
 	}
 	if s.Mode == process.ExternalModeNormal {
-		botStartCodeNormal(ctx, t, itemID, s)
+		botStartCodeNormal(ctx, t, s)
 		return
 	}
 	if err := botStartCodeRun(ctx, s); err != nil {
 		slog.Warn("code request: start run", "bot", t.bot.ID, "session", s.SessionID, "error", err)
-		msg := "**Code Cloud** could not start: " + err.Error() + " · [Open in Code Cloud](" + botCodeLink(s.SessionID) + ")"
-		_ = botInputWith(botRequestCtx(ctx, "/internal/bots/code"), t, msg, func(r *process.Run) bool {
-			r.SetExternalState(botCodeMatch(s.SessionID), process.ExternalFailed, botClip(err.Error(), 200), time.Now())
-			_ = r.CancelItems([]string{itemID}, "the Code Cloud run did not start: "+err.Error(), time.Now())
-			return true
-		})
+		botCodeReportMsg(ctx, t, s.SessionID, process.ExternalFailed, "**Code Cloud** could not start: "+err.Error()+" · [Open in Code Cloud]("+botCodeLink(s.SessionID)+")",
+			botClip(err.Error(), 200), "the run did not start: "+err.Error())
 		return
 	}
 	botCodeState(ctx, t, s.SessionID, process.ExternalWorking, "Factory run started")
@@ -878,16 +915,82 @@ var (
 	botCodeWatchEvery = 5 * time.Second
 	// botCodeWatchMax is how long a Factory run is followed.
 	botCodeWatchMax = 7 * 24 * time.Hour
+	// botCodeWatchFails is how many polls in a row may fail to read the
+	// Factory run before the watcher gives up (and closes the item).
+	botCodeWatchFails = 10
+	// botCodeFollowTTL is the follow lease of a request (renewed every
+	// third of it while this process follows the request). A request whose
+	// lease ran out is no longer followed by any replica.
+	botCodeFollowTTL = 2 * time.Minute
+	// botCodeRearmEvery is how often a Bot's requests are checked for a
+	// lost follower (per process and Bot).
+	botCodeRearmEvery = time.Minute
 	// botCodeWatchers holds the Code Cloud sessions followed in this
 	// process: Factory watchers and running Normal turns.
 	botCodeWatchers sync.Map
-	// botCodeRearmed holds the Bot sessions whose watchers were re-armed.
+	// botCodeRearmed holds when each Bot session was last re-armed.
 	botCodeRearmed sync.Map
 	// botCodeBusyRetry and botCodeBusyMax pace the retries of a Normal turn
 	// while the user's own turn runs in the session.
 	botCodeBusyRetry = 2 * time.Second
 	botCodeBusyMax   = 60 * time.Second
 )
+
+// botCodeClaimFollow takes (or renews) the follow lease of the open item of
+// sessionID for this process. force takes it even from a live follower (the
+// process that runs the Normal turn). It reports whether this process holds
+// the lease; false also when no item is open any more.
+func botCodeClaimFollow(ctx context.Context, t *botTeam, sessionID string, force bool) bool {
+	held := false
+	_, err := agentteam.Update(ctx, t.runStore(), t.bot.SessionID, func(run *process.Run) (bool, error) {
+		held = false
+		it := run.ExternalItem(botCodeMatch(sessionID))
+		if it == nil {
+			return false, nil
+		}
+		now := time.Now()
+		if !force && it.External.FollowLive(codeProcessOwner, now) {
+			return false, nil
+		}
+		held = true
+		// Renew only when a third of the lease is used up (polls are more
+		// frequent than that), to keep writes to the run low.
+		if it.External.Follower == codeProcessOwner && it.External.FollowUntil != nil && it.External.FollowUntil.After(now.Add(botCodeFollowTTL*2/3)) {
+			return false, nil
+		}
+		until := now.Add(botCodeFollowTTL)
+		it.External.Follower, it.External.FollowUntil = codeProcessOwner, &until
+		return true, nil
+	})
+	return err == nil && held
+}
+
+// botCodeHoldFollow renews the follow lease until stop is called or the
+// lease is lost (lost is then cancelled). A Normal turn holds it with force.
+func botCodeHoldFollow(ctx context.Context, t *botTeam, sessionID string, force bool) (lost context.Context, stop func()) {
+	lostCtx, markLost := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var once sync.Once
+	stop = func() { once.Do(func() { close(done) }) }
+	go func() {
+		tk := time.NewTicker(botCodeFollowTTL / 3)
+		defer tk.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+				if !botCodeClaimFollow(ctx, t, sessionID, force) {
+					markLost()
+					return
+				}
+			}
+		}
+	}()
+	return lostCtx, stop
+}
 
 // botRunCodeNormal runs the request as one coding agent turn in the Code
 // Cloud session and returns its final text. A scripted Bot run appends a
@@ -930,10 +1033,13 @@ func botRunCodeNormal(ctx context.Context, s botCodeStart) (string, error) {
 }
 
 // botStartCodeNormal runs the request as one coding agent turn and reports
-// its result to the Bot. The session is registered in botCodeWatchers
-// (by botCodeRequest) while the turn runs.
-func botStartCodeNormal(ctx context.Context, t *botTeam, _ string, s botCodeStart) {
+// its result to the Bot. While the turn runs the session is registered in
+// botCodeWatchers (by botCodeRequest) and this process holds the item's
+// follow lease, so no replica reports it cut off.
+func botStartCodeNormal(ctx context.Context, t *botTeam, s botCodeStart) {
 	defer botCodeWatchers.Delete(s.SessionID)
+	_, stopHold := botCodeHoldFollow(ctx, t, s.SessionID, true)
+	defer stopHold()
 	if err := botWaitCodeReady(ctx, s.SessionID); err != nil {
 		botCodeReport(ctx, t, s.SessionID, process.ExternalFailed, err.Error())
 		return
@@ -962,39 +1068,79 @@ func botCodeLine(text string) string {
 // and records the state on the tracked item: done closes it, failed
 // cancels it so delivery does not wait for it.
 func botCodeReport(ctx context.Context, t *botTeam, sessionID string, state process.ExternalCodeState, text string) {
-	botCodeReportNote(ctx, t, sessionID, state, text, botCodeLine(text))
-}
-
-func botCodeReportNote(ctx context.Context, t *botTeam, sessionID string, state process.ExternalCodeState, text, note string) {
 	var msg string
 	switch state {
 	case process.ExternalDone:
 		msg = "finished: " + text
-	case process.ExternalNeedsApproval:
-		msg = "needs your approval: " + text + " — review and approve in Code Cloud"
 	case process.ExternalFailed:
 		msg = "failed: " + text
 	default:
 		msg = text
 	}
 	msg = "**Code Cloud** " + msg + " · [Open in Code Cloud](" + botCodeLink(sessionID) + ")"
+	botCodeReportMsg(ctx, t, sessionID, state, msg, botCodeLine(text), text)
+}
+
+// botCodeReportMsg queues msg for the Bot and records state and note on the
+// item of sessionID: done closes it with answer, failed cancels it with
+// answer as the reason. When the message cannot be queued (the Bot's run
+// takes no input) the item is still closed, so it never stays open.
+func botCodeReportMsg(ctx context.Context, t *botTeam, sessionID string, state process.ExternalCodeState, msg, note, answer string) {
 	match := botCodeMatch(sessionID)
-	err := botInputWith(botRequestCtx(ctx, "/internal/bots/code"), t, msg, func(r *process.Run) bool {
+	apply := func(r *process.Run) bool {
 		now := time.Now()
-		it := r.ExternalItem(match)
 		r.SetExternalState(match, state, note, now)
 		switch state {
 		case process.ExternalDone:
-			r.CloseExternal(match, text, "", now)
+			r.CloseExternal(match, answer, "", now)
 		case process.ExternalFailed:
-			if it != nil && r.Status.Open() {
-				_ = r.CancelItems([]string{it.ID}, "Code Cloud failed: "+botClip(text, 200), now)
+			r.CancelExternal(match, "Code Cloud failed: "+botClip(answer, 200), now)
+		}
+		return true
+	}
+	err := botInputWith(botRequestCtx(ctx, "/internal/bots/code"), t, msg, apply)
+	if err == nil {
+		return
+	}
+	slog.Warn("code request: report", "bot", t.bot.ID, "session", sessionID, "state", state, "error", err)
+	if state == process.ExternalDone || state == process.ExternalFailed {
+		_, _ = agentteam.Update(ctx, t.runStore(), t.bot.SessionID, func(r *process.Run) (bool, error) {
+			return r.ExternalItem(match) != nil && apply(r), nil
+		})
+	}
+}
+
+// botCodeReportGates tells the Bot that new gates wait for approval and
+// records them on the item. The gates are checked against the item in the
+// same update, so a gate is reported once even when two processes watch.
+func botCodeReportGates(ctx context.Context, t *botTeam, sessionID string, labels, ids []string) {
+	match := botCodeMatch(sessionID)
+	msg := "**Code Cloud** needs your approval: " + strings.Join(labels, ", ") + " — review and approve in Code Cloud · [Open in Code Cloud](" + botCodeLink(sessionID) + ")"
+	err := botInputWith(botRequestCtx(ctx, "/internal/bots/code"), t, msg, func(r *process.Run) bool {
+		it := r.ExternalItem(match)
+		if it == nil {
+			return false
+		}
+		known := map[string]bool{}
+		for _, id := range botItemGates(it.External) {
+			known[id] = true
+		}
+		var fresh []string
+		for _, id := range ids {
+			if !known[id] {
+				fresh = append(fresh, id)
 			}
 		}
+		if len(fresh) == 0 {
+			return false
+		}
+		now := time.Now()
+		r.SetExternalState(match, process.ExternalNeedsApproval, strings.Join(labels, ", "), now)
+		it.External.Gates = append(botItemGates(it.External), fresh...)
 		return true
 	})
 	if err != nil {
-		slog.Warn("code request: report", "bot", t.bot.ID, "session", sessionID, "state", state, "error", err)
+		slog.Warn("code request: report gates", "bot", t.bot.ID, "session", sessionID, "error", err)
 	}
 }
 
@@ -1014,11 +1160,16 @@ func botCodeItem(ctx context.Context, t *botTeam, sessionID string) *process.Ite
 	return &cp
 }
 
-const botCodeGatesNote = "gates:"
-
-// botReportedGates parses the gate ids recorded in an item note.
-func botReportedGates(note string) []string {
-	rest, ok := strings.CutPrefix(note, botCodeGatesNote)
+// botItemGates returns the gate ids already reported for an item (the
+// Gates field; items saved before it carry them in the note).
+func botItemGates(e *process.ExternalRef) []string {
+	if e == nil {
+		return nil
+	}
+	if len(e.Gates) > 0 {
+		return append([]string(nil), e.Gates...)
+	}
+	rest, ok := strings.CutPrefix(e.Note, "gates:")
 	if !ok || rest == "" {
 		return nil
 	}
@@ -1028,20 +1179,37 @@ func botReportedGates(note string) []string {
 // botWatchCodeRun follows a Factory run for the Bot that asked for it: a
 // newly raised gate is reported as needing approval (once), a failed or
 // cancelled run as failed. Delivery is reported by codeNotifyRequesters.
-// One watcher runs per session.
+// One watcher runs per session and process, and only the process holding
+// the item's follow lease reports (other replicas stand by and take over
+// when the lease runs out). When it gives up (the run cannot be read, or
+// botCodeWatchMax passed) the item is closed as failed so the session can
+// be targeted again.
 func botWatchCodeRun(ctx context.Context, t *botTeam, sessionID string) {
-	if _, busy := botCodeWatchers.LoadOrStore(sessionID, struct{}{}); busy {
+	if _, busy := botCodeWatchers.LoadOrStore(sessionID, "factory"); busy {
 		return
 	}
 	defer botCodeWatchers.Delete(sessionID)
 	ps := codeProjectStore(botRequestCtx(ctx, "/internal/bots/code"))
 	deadline := time.Now().Add(botCodeWatchMax)
 	fails := 0
-	for time.Now().Before(deadline) {
+	var lastErr error
+	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(botCodeWatchEvery):
+		}
+		// Only the follower reports; another replica that follows the
+		// same run keeps it, and this one stands by.
+		if !botCodeClaimFollow(ctx, t, sessionID, false) {
+			if botCodeItem(ctx, t, sessionID) == nil || !time.Now().Before(deadline) {
+				return
+			}
+			continue
+		}
+		if !time.Now().Before(deadline) {
+			botCodeReport(ctx, t, sessionID, process.ExternalFailed, "stopped following the Factory run after "+botCodeWatchMax.String()+"; it may still be running — check it in Code Cloud")
+			return
 		}
 		item := botCodeItem(ctx, t, sessionID)
 		if item == nil {
@@ -1049,8 +1217,13 @@ func botWatchCodeRun(ctx context.Context, t *botTeam, sessionID string) {
 		}
 		run, _, err := codeLoadRun(ctx, ps, sessionID)
 		if err != nil || (run == nil && item.External.State != process.ExternalStarting) {
-			if fails++; fails >= 10 {
+			if err == nil {
+				err = errors.New("the Factory run is gone")
+			}
+			lastErr = err
+			if fails++; fails >= botCodeWatchFails {
 				slog.Warn("code request: stop watching", "bot", t.bot.ID, "session", sessionID, "error", err)
+				botCodeReport(ctx, t, sessionID, process.ExternalFailed, "lost track of the Factory run ("+botClip(lastErr.Error(), 160)+"); check it in Code Cloud")
 				return
 			}
 			continue
@@ -1071,13 +1244,11 @@ func botWatchCodeRun(ctx context.Context, t *botTeam, sessionID string) {
 			return
 		}
 		pending := run.PendingGates()
-		reported := botReportedGates(item.External.Note)
 		seen := map[string]bool{}
-		for _, id := range reported {
+		for _, id := range botItemGates(item.External) {
 			seen[id] = true
 		}
-		var labels []string
-		ids := append([]string(nil), reported...)
+		var labels, ids []string
 		for _, g := range pending {
 			if seen[g.ID] {
 				continue
@@ -1086,24 +1257,30 @@ func botWatchCodeRun(ctx context.Context, t *botTeam, sessionID string) {
 			labels = append(labels, run.Pack.KindLabel(g.Kind))
 		}
 		switch {
-		case len(labels) > 0:
-			botCodeReportNote(ctx, t, sessionID, process.ExternalNeedsApproval, strings.Join(labels, ", "), botCodeGatesNote+strings.Join(ids, ","))
+		case len(ids) > 0:
+			botCodeReportGates(ctx, t, sessionID, labels, ids)
 		case len(pending) == 0 && item.External.State == process.ExternalNeedsApproval:
 			botCodeState(ctx, t, sessionID, process.ExternalWorking, "approved, continuing")
 		}
 	}
 }
 
-// botRearmCodeWatchers resumes following a Bot's Code Cloud requests after
-// a restart (once per process and Bot): Factory runs are watched again; a
-// Normal turn that no longer runs was cut off and is reported as failed.
+// botRearmCodeWatchers resumes following a Bot's Code Cloud requests whose
+// follower is gone (a restart, or another replica that stopped): Factory
+// runs are watched again; a Normal turn whose follow lease ran out and that
+// runs nowhere was cut off and is reported as failed. A live lease held by
+// another replica is left alone. It runs at most every botCodeRearmEvery
+// per process and Bot.
 func botRearmCodeWatchers(ctx context.Context, t *botTeam) {
 	if t == nil || t.bot.SessionID == "" || !CodeCloudEnabled() {
 		return
 	}
-	if _, done := botCodeRearmed.LoadOrStore(t.bot.SessionID, struct{}{}); done {
+	now := time.Now()
+	if v, ok := botCodeRearmed.Load(t.bot.SessionID); ok && now.Sub(v.(time.Time)) < botCodeRearmEvery {
 		return
 	}
+	botCodeRearmed.Store(t.bot.SessionID, now)
+	ctx = botCodeWorkCtx(ctx)
 	run, _, err := t.runStore().Load(ctx, t.bot.SessionID)
 	if err != nil || run == nil {
 		return
@@ -1114,18 +1291,39 @@ func botRearmCodeWatchers(ctx context.Context, t *botTeam) {
 			continue
 		}
 		sid := e.SessionID
+		if _, running := botCodeWatchers.Load(sid); running {
+			continue
+		}
+		if e.FollowLive(codeProcessOwner, now) {
+			continue
+		}
 		if e.Mode == process.ExternalModeNormal {
 			if e.State != process.ExternalStarting && e.State != process.ExternalWorking {
 				continue
 			}
-			if _, running := botCodeWatchers.Load(sid); running || codeRunnerActive(sid) {
+			if codeRunnerActive(sid) {
 				continue
 			}
-			go botCodeReport(ctx, t, sid, process.ExternalFailed, "the Code Cloud turn was cut off by a server restart; open the session to see where it stopped")
+			// Claim the lease first so only one replica reports it.
+			if !botCodeClaimFollow(ctx, t, sid, false) {
+				continue
+			}
+			botCodeGo(func() {
+				botCodeReport(ctx, t, sid, process.ExternalFailed, "the Code Cloud turn was cut off by a server restart; open the session to see where it stopped")
+			})
 			continue
 		}
-		go botWatchCodeRun(ctx, t, sid)
+		botCodeGo(func() { botWatchCodeRun(ctx, t, sid) })
 	}
+}
+
+// botCodeGo runs fn in the background, counted in botCodeWork.
+func botCodeGo(fn func()) {
+	botCodeWork.Add(1)
+	go func() {
+		defer botCodeWork.Done()
+		fn()
+	}()
 }
 
 // botCodeMatch matches the external item of a Code Cloud session.
@@ -1248,7 +1446,7 @@ func botBridgeTools(ctx context.Context, t *botTeam) []tool.Tool {
 		}
 		return res, nil
 	}))
-	if CodeCloudEnabled() {
+	if botCodeCloudAvailable(ctx) {
 		add(functiontool.New(functiontool.Config{
 			Name:        "code_options",
 			Description: "List where you can send Code Cloud work: a new session, the user's projects with the Factory processes each offers and its default, and the Code Cloud sessions you opened (for follow-ups).",

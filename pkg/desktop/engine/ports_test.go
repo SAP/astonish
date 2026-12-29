@@ -98,3 +98,39 @@ func TestPortsUnavailableWithoutLsof(t *testing.T) {
 		t.Fatal("scan without lsof reported ok")
 	}
 }
+
+func TestDevOriginPorts(t *testing.T) {
+	got := devOriginPorts([]string{"http://localhost:1420", "http://127.0.0.1:5173", "https://example.com:8443", "http://localhost", "not a url"})
+	if !got[1420] || !got[5173] || got[8443] || len(got) != 2 {
+		t.Fatalf("devOriginPorts = %v", got)
+	}
+}
+
+// The app's own UI dev server (a DevOrigins port) is not listed even when it
+// runs inside the session's folder (developing Astonish in Astonish).
+func TestPortsHidesTheAppsOwnDevServer(t *testing.T) {
+	if _, err := exec.LookPath("lsof"); err != nil {
+		t.Skip("lsof not available")
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not available")
+	}
+	dir := t.TempDir()
+	dev := startHTTPServer(t, dir)
+	other := startHTTPServer(t, dir)
+	s := &server{hiddenPorts: devOriginPorts([]string{fmt.Sprintf("http://localhost:%d", dev)})}
+	ports, ok := s.scanPorts(context.Background(), dir)
+	if !ok {
+		t.Skip("lsof scan unavailable")
+	}
+	found := map[int]bool{}
+	for _, p := range ports {
+		found[p.Port] = true
+	}
+	if found[dev] {
+		t.Fatalf("app dev server %d listed: %+v", dev, ports)
+	}
+	if !found[other] {
+		t.Fatalf("project server %d missing: %+v", other, ports)
+	}
+}

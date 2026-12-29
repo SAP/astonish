@@ -135,6 +135,7 @@ func Run(ctx context.Context, opts Options) error {
 		terminals:     newTerminalManager(),
 		settings:      opts.Settings,
 		extensions:    opts.Extensions,
+		hiddenPorts:   devOriginPorts(opts.DevOrigins),
 		authFlows:     newAuthFlows(),
 		configChanged: opts.configChanged,
 	}
@@ -210,8 +211,11 @@ type server struct {
 	// port is the engine's own listening port (excluded from Preview).
 	port int
 	// settings manages the shared config (nil = settings routes answer 501).
-	settings      SettingsService
-	extensions    ExtensionsService
+	settings   SettingsService
+	extensions ExtensionsService
+	// hiddenPorts are the app's own UI dev server ports (from DevOrigins),
+	// never offered in Preview.
+	hiddenPorts   map[int]bool
 	authFlows     *authFlows
 	configChanged func(gen uint64)
 }

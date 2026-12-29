@@ -507,7 +507,9 @@ tab to set up your credentials, then try again."
 `lsof -nP -iTCP -sTCP:LISTEN -Fpn` lists listeners on loopback or wildcard
 addresses; `lsof -a -d cwd -p <pids>` gives each process's cwd. A port is
 listed when its process works inside the session root; the engine's own
-process and port are excluded. Without `lsof` the status is `unavailable`.
+process and port are excluded, and so are the ports of the app's own UI dev
+server (the loopback `--dev-origin` URLs, e.g. Vite on `localhost:1420` under
+`tauri dev`), which would otherwise appear when developing Astonish itself. Without `lsof` the status is `unavailable`.
 Preview shows `http://localhost:<port>` in an iframe; the Tauri CSP allows
 `frame-src http://localhost:* http://127.0.0.1:*`. "Open in browser" goes
 through `open` with `target: browser`, which only accepts `http(s)` URLs on

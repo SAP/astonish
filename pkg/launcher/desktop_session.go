@@ -218,7 +218,12 @@ func (a *desktopAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, em
 		errorSeen = true
 		return seen
 	}
+	// The TUI's ANSI approval box is not forwarded (the app shows a card).
+	skip := newApprovalBoxFilter()
 	b.SetRawEventTap(func(eventType string, data map[string]any) {
+		if skip(eventType, data) {
+			return
+		}
 		ev := desktopEvent(eventType, data)
 		a.observePlan(ev.Data)
 		if eventType == "error" {
@@ -252,6 +257,37 @@ func (a *desktopAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, em
 		}
 	}
 	return nil
+}
+
+// newApprovalBoxFilter returns a per-turn filter that drops the text of an
+// approval prompt event: RunTurn emits the approval (or auto_approved) event
+// from the state delta and then that same event's text, which is the TUI's
+// pre-rendered ANSI tool box (formatToolApprovalRequest). The app shows an
+// approval card instead.
+func newApprovalBoxFilter() func(eventType string, data map[string]any) bool {
+	afterApproval := false
+	return func(eventType string, data map[string]any) bool {
+		switch eventType {
+		case "approval", "auto_approved":
+			afterApproval = true
+			return false
+		case "text":
+			drop := afterApproval && isTerminalToolBox(data["text"])
+			if !drop {
+				afterApproval = false
+			}
+			return drop
+		}
+		afterApproval = false
+		return false
+	}
+}
+
+// isTerminalToolBox reports whether v is the terminal's ANSI tool approval
+// box (it carries escape sequences; agent prose never does).
+func isTerminalToolBox(v any) bool {
+	t, _ := v.(string)
+	return strings.Contains(t, "\x1b[")
 }
 
 // desktopAttachments decodes the base64 images of a turn request.

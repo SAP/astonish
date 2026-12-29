@@ -150,3 +150,23 @@ func TestDesktopHistoryHidesApprovalPromptBox(t *testing.T) {
 		t.Fatalf("turn text lost: %s", raw)
 	}
 }
+
+func TestApprovalBoxFilterDropsTerminalBox(t *testing.T) {
+	skip := newApprovalBoxFilter()
+	box := map[string]any{"text": "\x1b[38;5;63m╭──╮\x1b[m"}
+	if skip("text", box) {
+		t.Fatal("ANSI text without an approval was dropped")
+	}
+	if skip("approval", map[string]any{"tool": "shell_command"}) {
+		t.Fatal("approval event dropped")
+	}
+	if !skip("text", box) {
+		t.Fatal("approval box text forwarded")
+	}
+	if skip("text", map[string]any{"text": "normal answer"}) {
+		t.Fatal("prose dropped")
+	}
+	if skip("auto_approved", nil) || !skip("text", box) {
+		t.Fatal("auto-approved box not dropped")
+	}
+}

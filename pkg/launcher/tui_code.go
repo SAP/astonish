@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -947,11 +948,23 @@ func (b *localAgentBackend) acquireSessionLock(id string) (*persistentsession.Co
 		return nil, nil
 	}
 	l, err := persistentsession.LockCodeSession(b.fileStore.BaseDir(), id)
+	// The desktop engine probes locks by taking them for a moment
+	// (CodeSessionLocked); retry briefly so a probe is not mistaken for a
+	// holder.
+	for i := 0; i < sessionLockRetries && errors.Is(err, persistentsession.ErrCodeSessionLocked); i++ {
+		time.Sleep(sessionLockRetryDelay)
+		l, err = persistentsession.LockCodeSession(b.fileStore.BaseDir(), id)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w — close it there first", err)
 	}
 	return l, nil
 }
+
+const (
+	sessionLockRetries    = 3
+	sessionLockRetryDelay = 50 * time.Millisecond
+)
 
 // commitSessionLock installs a lock from acquireSessionLock and releases the
 // previously held one. A nil lock (unchanged id / locking disabled) is a no-op.

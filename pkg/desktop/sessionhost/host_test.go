@@ -268,7 +268,7 @@ func TestHostStopEndsWithDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return len(sub.Replay) > 0 || h.IdleFor() == 0 })
+	waitFor(t, func() bool { return len(sub.Replay) > 0 || h.Running() })
 	h.Stop()
 	wantTypes(t, collect(t, sub), "text", "done")
 }

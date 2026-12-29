@@ -86,16 +86,15 @@ type run struct {
 type Host struct {
 	agent Agent
 
-	mu           sync.Mutex
-	nextID       int
-	run          *run
-	lastActivity time.Time
-	pending      *Approval
+	mu      sync.Mutex
+	nextID  int
+	run     *run
+	pending *Approval
 }
 
 // NewHost returns a Host driving agent.
 func NewHost(agent Agent) *Host {
-	return &Host{agent: agent, lastActivity: time.Now()}
+	return &Host{agent: agent}
 }
 
 // Subscription is a view of one run: the events so far plus a live channel.
@@ -150,7 +149,6 @@ func (h *Host) StartTurn(req TurnRequest) (*Subscription, error) {
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		h.lastActivity = time.Now()
 		if h.run != r || r.done {
 			// The run ended between the check and the answer; nothing to attach.
 			return h.subscribeLocked(r), nil
@@ -166,7 +164,6 @@ func (h *Host) StartTurn(req TurnRequest) (*Subscription, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &run{id: h.nextID, cancel: cancel, finished: make(chan struct{}), subs: map[chan Event]struct{}{}}
 	h.run = r
-	h.lastActivity = time.Now()
 	sub := h.subscribeLocked(r)
 	h.mu.Unlock()
 
@@ -192,7 +189,6 @@ func (h *Host) emitLocked(r *run, ev Event) {
 	if len(ev.Data) == 0 {
 		ev.Data = json.RawMessage("{}")
 	}
-	h.lastActivity = time.Now()
 	if ev.Type == "done" {
 		// Hold back agent-emitted done so the run ends with exactly one done,
 		// after any trailing error.
@@ -239,7 +235,6 @@ func (h *Host) finish(r *run, err error) {
 		delete(r.subs, ch)
 		close(ch)
 	}
-	h.lastActivity = time.Now()
 	close(r.finished)
 }
 
@@ -313,14 +308,4 @@ func (h *Host) Pending() *Approval {
 	}
 	cp := *h.pending
 	return &cp
-}
-
-// IdleFor is how long the host has been idle; 0 while a turn runs.
-func (h *Host) IdleFor() time.Duration {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.run != nil && !h.run.done {
-		return 0
-	}
-	return time.Since(h.lastActivity)
 }

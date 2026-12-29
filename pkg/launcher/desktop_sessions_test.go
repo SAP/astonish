@@ -11,6 +11,7 @@ import (
 
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/desktop/engine"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	adksession "google.golang.org/adk/session"
@@ -134,5 +135,75 @@ func TestDesktopSessionStoreTakesNoWriterLease(t *testing.T) {
 	}
 	if uid != codeUserIDForDir(abs) {
 		t.Fatalf("uid = %q, want the TUI id %q", uid, codeUserIDForDir(abs))
+	}
+}
+
+// History served from the store (no child running) is redacted with the
+// credential redactor, like the child's own history.
+func TestDesktopSessionStoreRedactsHistory(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ctx := context.Background()
+	sessionsDir, err := codeSessionsDir(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := persistentsession.NewFileStore(sessionsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := desktopSessionsTestRepo(t)
+	id := seedDesktopSession(t, store, d, "secret", nil)
+	const secret = "sk-desktop-history-secret-0123456789"
+	resp, err := store.Get(ctx, &adksession.GetRequest{AppName: codeAppName, UserID: codeUserIDForDir(d), SessionID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := &adksession.Event{ID: "e-model", Author: "astonish", Timestamp: time.Now()}
+	ev.Content = genai.NewContentFromText("your key is "+secret, "model")
+	if err := common.NewAutoInitService(store).AppendEvent(ctx, resp.Session, ev); err != nil {
+		t.Fatal(err)
+	}
+
+	red := credentials.NewRedactor()
+	red.AddSecret("provider/key", secret)
+	s := &desktopSessionStore{redactorFn: func() *credentials.Redactor { return red }}
+	h, err := s.History(ctx, d, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(h), secret) || !strings.Contains(string(h), "[REDACTED]") {
+		t.Fatalf("history not redacted: %s", h)
+	}
+}
+
+// Resuming a compacted session moves the backend to the compaction tip, but
+// the desktop child keeps reporting the root id (the id the engine, the
+// session list and the session lock use).
+func TestDesktopSessionResumeCompactedReportsRootID(t *testing.T) {
+	dir := t.TempDir()
+	store, err := persistentsession.NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	root := seedDesktopSession(t, store, repo, "root", nil)
+	time.Sleep(10 * time.Millisecond)
+	tip := seedDesktopSession(t, store, repo, "tip", map[string]any{persistentsession.StateKeyParentID: root})
+	if got := store.LatestDescendant(root); got != tip {
+		t.Fatalf("LatestDescendant = %q, want tip %q", got, tip)
+	}
+	b := &localAgentBackend{sessionSvc: common.NewAutoInitService(store), fileStore: store, userID: codeUserIDForDir(repo), appConfig: &config.AppConfig{}}
+	if _, err := b.ResumeSession(context.Background(), root); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	if b.sessionID != tip {
+		t.Fatalf("backend session = %q, want tip %q", b.sessionID, tip)
+	}
+	if got := newDesktopAgent(b).Info().SessionID; got != root {
+		t.Fatalf("Info().SessionID = %q, want root %q", got, root)
+	}
+	if !persistentsession.CodeSessionLocked(dir, root) {
+		t.Fatal("root is not locked")
 	}
 }

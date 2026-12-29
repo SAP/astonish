@@ -23,6 +23,14 @@ import (
 const (
 	envSessionChild = "GO_WANT_DESKTOP_SESSION_CHILD"
 	envSessionFail  = "GO_DESKTOP_SESSION_CHILD_FAIL"
+	// envSessionTip makes a resumed fake child report "<id>-tip" as its
+	// session id, like a real child resuming a compacted session.
+	envSessionTip = "GO_DESKTOP_SESSION_CHILD_TIP"
+	// envSessionLocked makes the fake child exit as if the session lock is
+	// held by another process.
+	envSessionLocked = "GO_DESKTOP_SESSION_CHILD_LOCKED"
+	// envSessionDelay delays the fake child's ready line.
+	envSessionDelay = "GO_DESKTOP_SESSION_CHILD_DELAY"
 )
 
 func TestMain(m *testing.M) {
@@ -84,9 +92,18 @@ func runFakeSessionChild(args []string) int {
 		fmt.Fprintln(os.Stderr, "boom: cannot open session store")
 		return 3
 	}
+	if os.Getenv(envSessionLocked) == "1" {
+		fmt.Fprintln(os.Stderr, "Error: something else entirely")
+		return sessionhost.ExitSessionLocked
+	}
+	if d, err := time.ParseDuration(os.Getenv(envSessionDelay)); err == nil {
+		time.Sleep(d)
+	}
 	id := *sess
 	if id == "" {
 		id = fmt.Sprintf("fake-%d", os.Getpid())
+	} else if os.Getenv(envSessionTip) == "1" {
+		id += "-tip"
 	}
 	err := sessionhost.Serve(context.Background(), sessionhost.ServeOptions{
 		Stdin: os.Stdin, Stdout: os.Stdout, Socket: *sock, Agent: &fakeAgent{id: id, dir: *dir},
@@ -146,6 +163,9 @@ func (e *sessionEngine) pids() []int {
 type sessionEngineOpts struct {
 	store     SessionStore
 	fail      bool
+	tip       bool
+	locked    bool
+	delay     time.Duration
 	idle      time.Duration
 	reapEvery time.Duration
 }
@@ -165,6 +185,15 @@ func startSessionEngine(t *testing.T, o sessionEngineOpts) *sessionEngine {
 			cmd.Env = append(os.Environ(), envSessionChild+"=1")
 			if o.fail {
 				cmd.Env = append(cmd.Env, envSessionFail+"=1")
+			}
+			if o.tip {
+				cmd.Env = append(cmd.Env, envSessionTip+"=1")
+			}
+			if o.locked {
+				cmd.Env = append(cmd.Env, envSessionLocked+"=1")
+			}
+			if o.delay > 0 {
+				cmd.Env = append(cmd.Env, envSessionDelay+"="+o.delay.String())
 			}
 			se.mu.Lock()
 			se.cmds = append(se.cmds, cmd)
@@ -499,5 +528,110 @@ func waitGone(t *testing.T, pids []int) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+	}
+}
+
+// lockingStore reports a session locked while any engine child holds it, like
+// the real flock: the child the engine started for the session holds the lock.
+type lockingStore struct {
+	fakeStore
+	held func(id string) bool
+}
+
+func (l *lockingStore) Locked(id string) bool { return l.held(id) }
+
+// A resumed compacted session reports its tip id; the engine must keep
+// addressing it by the root id it asked for (issue: second turn got 423 and a
+// duplicate "New session" row appeared).
+func TestEngineResumedCompactedSessionKeepsRootID(t *testing.T) {
+	var e *sessionEngine
+	store := &lockingStore{fakeStore: fakeStore{list: []SessionSummary{{ID: "root", Title: "Long work", UpdatedAt: "2020-01-01T00:00:00Z", MessageCount: 40}}}}
+	store.held = func(id string) bool { return e != nil && len(e.pids()) > 0 && id == "root" }
+	e = startSessionEngine(t, sessionEngineOpts{store: store, tip: true})
+	for i := range 2 {
+		resp := e.turn(t, "root", "hello")
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("turn %d on resumed root = %d %s", i+1, resp.StatusCode, b)
+		}
+		if evs := sseEvents(resp.Body, nil); !endsWithDone(evs) {
+			t.Fatalf("turn %d events = %v", i+1, evs)
+		}
+	}
+	if n := len(e.pids()); n != 1 {
+		t.Fatalf("children started = %d, want 1", n)
+	}
+	got := e.list(t)
+	if len(got) != 1 || got[0].ID != "root" || got[0].ReadOnly {
+		t.Fatalf("list = %+v, want only root, not read-only", got)
+	}
+	var st map[string]any
+	if err := json.NewDecoder(e.do(t, http.MethodGet, e.sessionsPath()+"/root/status", nil, auth()).Body).Decode(&st); err != nil || st["sessionId"] != "root-tip" {
+		t.Fatalf("status for root = %v %v (must reach the live child)", st, err)
+	}
+	h := e.do(t, http.MethodGet, e.sessionsPath()+"/root/history", nil, auth())
+	if b, _ := io.ReadAll(h.Body); !strings.Contains(string(b), "from-child") {
+		t.Fatalf("history for root = %s (must come from the live child)", b)
+	}
+}
+
+// Two turns racing on an idle session share one child instead of the loser
+// failing on the lock and reporting read-only.
+func TestEngineConcurrentTurnsOnIdleSessionShareOneChild(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}, delay: 300 * time.Millisecond})
+	var wg sync.WaitGroup
+	codes := make(chan int, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp := e.turn(t, "idle-1", "hello")
+			_, _ = io.Copy(io.Discard, resp.Body)
+			codes <- resp.StatusCode
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	ok, busy := 0, 0
+	for c := range codes {
+		switch c {
+		case http.StatusOK:
+			ok++
+		case http.StatusConflict:
+			busy++ // the second turn met the first still running
+		default:
+			t.Fatalf("racing turn status = %d (want 200 or 409, never 423/502)", c)
+		}
+	}
+	if ok == 0 || ok+busy != 2 {
+		t.Fatalf("ok=%d busy=%d", ok, busy)
+	}
+	if n := len(e.pids()); n != 1 {
+		t.Fatalf("children started = %d, want 1", n)
+	}
+}
+
+// The lock is detected from the child's exit code, not its stderr wording.
+func TestEngineLockedChildExitCodeIsReadOnly(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}, locked: true})
+	resp := e.turn(t, "elsewhere", "hi")
+	var body map[string]string
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if resp.StatusCode != http.StatusLocked || body["error"] != "read_only" {
+		t.Fatalf("turn on a session locked elsewhere = %d %v", resp.StatusCode, body)
+	}
+}
+
+func TestRingBufferKeepsTail(t *testing.T) {
+	r := &ringBuffer{max: 8}
+	for _, s := range []string{"abc", "defg", "hijkl", "0123456789"} {
+		_, _ = r.Write([]byte(s))
+	}
+	if got := string(r.buf); got != "23456789" {
+		t.Fatalf("buf = %q", got)
+	}
+	_, _ = r.Write([]byte("xy"))
+	if got := string(r.buf); got != "456789xy" || cap(r.buf) > 16 {
+		t.Fatalf("buf = %q cap %d", got, cap(r.buf))
 	}
 }

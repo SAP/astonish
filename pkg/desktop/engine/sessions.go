@@ -22,6 +22,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/SAP/astonish/pkg/desktop/sessionhost"
 )
 
 // ErrSessionNotFound is returned by SessionStore.History for an id that does
@@ -54,9 +56,13 @@ const (
 	defaultSessionReapEvery = 30 * time.Second
 	childReadyTimeout       = 15 * time.Second
 	childStopTimeout        = 5 * time.Second
+	childStatusTimeout      = time.Second
 	newSessionTitle         = "New session"
-	lockedChildMessage      = "open in another Astonish window"
 )
+
+// errSessionLocked reports that a session child exited because another
+// process holds the session lock (exit code sessionhost.ExitSessionLocked).
+var errSessionLocked = errors.New("session is open in another Astonish window")
 
 // ringBuffer keeps the last bytes written (a child's stderr).
 type ringBuffer struct {
@@ -68,10 +74,15 @@ type ringBuffer struct {
 func (r *ringBuffer) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.buf = append(r.buf, p...)
-	if over := len(r.buf) - r.max; over > 0 {
-		r.buf = append([]byte(nil), r.buf[over:]...)
+	if len(p) >= r.max {
+		r.buf = append(r.buf[:0], p[len(p)-r.max:]...)
+		return len(p), nil
 	}
+	if over := len(r.buf) + len(p) - r.max; over > 0 {
+		n := copy(r.buf, r.buf[over:])
+		r.buf = r.buf[:n]
+	}
+	r.buf = append(r.buf, p...)
 	return len(p), nil
 }
 
@@ -128,7 +139,7 @@ type childStatus struct {
 }
 
 func (c *child) status(ctx context.Context) (childStatus, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, childStatusTimeout)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://session/session/v1/status", nil)
 	req.Header.Set("Authorization", "Bearer "+c.token)
@@ -167,7 +178,16 @@ type sessionManager struct {
 
 	mu       sync.Mutex
 	children map[string]*child
+	// starting holds in-flight resumes by session id, so concurrent requests
+	// for an idle session share one child instead of racing for its lock.
+	starting map[string]*startCall
 	closed   bool
+}
+
+type startCall struct {
+	done chan struct{}
+	c    *child
+	err  error
 }
 
 func newSessionManager(command func(args []string) *exec.Cmd, idle, reapEvery time.Duration) *sessionManager {
@@ -177,7 +197,7 @@ func newSessionManager(command func(args []string) *exec.Cmd, idle, reapEvery ti
 	if reapEvery <= 0 {
 		reapEvery = defaultSessionReapEvery
 	}
-	return &sessionManager{command: command, idle: idle, reapEvery: reapEvery, children: map[string]*child{}}
+	return &sessionManager{command: command, idle: idle, reapEvery: reapEvery, children: map[string]*child{}, starting: map[string]*startCall{}}
 }
 
 func defaultChildCommand(configBase string) func(args []string) *exec.Cmd {
@@ -198,6 +218,13 @@ func (m *sessionManager) get(id string) *child {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.children[id]
+}
+
+// startingNow reports whether a resume of id is in flight in this engine.
+func (m *sessionManager) startingNow(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.starting[id] != nil
 }
 
 func (m *sessionManager) forRepo(repoID string) []*child {
@@ -239,13 +266,37 @@ func newToken() (string, error) {
 }
 
 // start spawns a child for repo (resuming sid when non-empty) and waits for
-// its ready line. An existing child for sid is returned as is.
+// its ready line. An existing child for sid is returned as is, and concurrent
+// starts of the same sid share one child (single flight).
 func (m *sessionManager) start(repo Repository, sid string) (*child, error) {
-	if sid != "" {
-		if c := m.get(sid); c != nil {
-			return c, nil
-		}
+	if sid == "" {
+		return m.spawn(repo, "")
 	}
+	m.mu.Lock()
+	if c := m.children[sid]; c != nil {
+		m.mu.Unlock()
+		return c, nil
+	}
+	if call := m.starting[sid]; call != nil {
+		m.mu.Unlock()
+		<-call.done
+		return call.c, call.err
+	}
+	call := &startCall{done: make(chan struct{})}
+	m.starting[sid] = call
+	m.mu.Unlock()
+	call.c, call.err = m.spawn(repo, sid)
+	m.mu.Lock()
+	delete(m.starting, sid)
+	m.mu.Unlock()
+	close(call.done)
+	return call.c, call.err
+}
+
+// spawn starts one child and registers it. A resumed child is filed under
+// the requested sid (the root id the UI and the session lock use), never
+// under whatever id the child reports, which may be a compaction tip.
+func (m *sessionManager) spawn(repo Repository, sid string) (*child, error) {
 	m.mu.Lock()
 	closed := m.closed
 	m.mu.Unlock()
@@ -310,6 +361,9 @@ func (m *sessionManager) start(repo Repository, sid string) (*child, error) {
 			<-exited
 		}
 		_ = os.RemoveAll(sockDir)
+		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == sessionhost.ExitSessionLocked {
+			return errSessionLocked
+		}
 		if tail := stderr.Tail(5); tail != "" {
 			return fmt.Errorf("%s: %s", msg, tail)
 		}
@@ -336,8 +390,12 @@ func (m *sessionManager) start(repo Repository, sid string) (*child, error) {
 		return nil, fail("session did not become ready")
 	}
 
+	id := sid
+	if id == "" {
+		id = ready.SessionID
+	}
 	c := &child{
-		id: ready.SessionID, repoID: repo.ID, cmd: cmd, stdin: stdin, sockDir: sockDir,
+		id: id, repoID: repo.ID, cmd: cmd, stdin: stdin, sockDir: sockDir,
 		token: token, stderr: stderr, exited: exited, started: time.Now(), lastUsed: time.Now(),
 	}
 	transport := &http.Transport{
@@ -477,10 +535,31 @@ func (m *sessionManager) runReaper(ctx context.Context) {
 	}
 }
 
+// statuses queries the children's status in parallel (a hung child costs at
+// most childStatusTimeout, not one timeout per child).
+func statuses(ctx context.Context, list []*child) map[*child]childStatus {
+	out := make(map[*child]childStatus, len(list))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, c := range list {
+		wg.Add(1)
+		go func(c *child) {
+			defer wg.Done()
+			if st, err := c.status(ctx); err == nil {
+				mu.Lock()
+				out[c] = st
+				mu.Unlock()
+			}
+		}(c)
+	}
+	wg.Wait()
+	return out
+}
+
 func (m *sessionManager) working(ctx context.Context) int {
 	n := 0
-	for _, c := range m.all() {
-		if st, err := c.status(ctx); err == nil && st.Running {
+	for _, st := range statuses(ctx, m.all()) {
+		if st.Running {
 			n++
 		}
 	}
@@ -507,6 +586,8 @@ func (s *server) registerSessionRoutes(mux *http.ServeMux) {
 }
 
 // repository resolves {rid}; it writes 404 and returns ok=false when unknown.
+// Session routes only need the id and path, so it does not run git (enrich):
+// these routes are polled and proxied constantly.
 func (s *server) repository(w http.ResponseWriter, r *http.Request) (Repository, bool) {
 	id := r.PathValue("rid")
 	s.repos.mu.Lock()
@@ -518,7 +599,7 @@ func (s *server) repository(w http.ResponseWriter, r *http.Request) (Repository,
 	}
 	for _, st := range f.Repositories {
 		if st.ID == id {
-			return enrich(r.Context(), st), true
+			return Repository{ID: st.ID, Name: filepath.Base(st.Path), Path: st.Path, AddedAt: st.AddedAt}, true
 		}
 	}
 	writeError(w, http.StatusNotFound, ErrRepoNotFound.Error())
@@ -549,16 +630,18 @@ func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		list = append(list, stored...)
 	}
 	ours := map[string]*child{}
+	var mine []*child
 	for _, c := range s.sessions.forRepo(repo.ID) {
 		ours[c.id] = c
+		mine = append(mine, c)
 	}
+	st := statuses(r.Context(), mine)
 	seen := map[string]bool{}
 	for i := range list {
 		seen[list[i].ID] = true
 		if c := ours[list[i].ID]; c != nil {
-			if st, err := c.status(r.Context()); err == nil {
-				list[i].Working = st.Running
-			}
+			// Held by our own child: never read-only.
+			list[i].Working = st[c].Running
 			continue
 		}
 		list[i].ReadOnly = s.store != nil && s.store.Locked(list[i].ID)
@@ -568,11 +651,7 @@ func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		if seen[id] {
 			continue
 		}
-		sum := SessionSummary{ID: id, Title: newSessionTitle, UpdatedAt: c.started.UTC().Format(time.RFC3339)}
-		if st, err := c.status(r.Context()); err == nil {
-			sum.Working = st.Running
-		}
-		fresh = append(fresh, sum)
+		fresh = append(fresh, SessionSummary{ID: id, Title: newSessionTitle, UpdatedAt: c.started.UTC().Format(time.RFC3339), Working: st[c].Running})
 	}
 	sort.SliceStable(fresh, func(i, j int) bool { return fresh[i].UpdatedAt > fresh[j].UpdatedAt })
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": append(fresh, list...)})
@@ -638,14 +717,20 @@ func (s *server) handleSessionTurn(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, ErrSessionNotFound.Error())
 			return
 		}
-		if s.store != nil && s.store.Locked(sid) {
+		// A lock held while our own resume is starting is ours: wait for it.
+		if s.store != nil && !s.sessions.startingNow(sid) && s.store.Locked(sid) {
 			writeReadOnly(w)
 			return
 		}
 		var err error
 		c, err = s.sessions.start(repo, sid)
 		if err != nil {
-			if strings.Contains(err.Error(), lockedChildMessage) {
+			if errors.Is(err, errSessionLocked) {
+				// A concurrent request may have started our own child.
+				if c = s.repoChild(repo, sid); c != nil {
+					c.serve(w, r, "turn")
+					return
+				}
 				writeReadOnly(w)
 				return
 			}

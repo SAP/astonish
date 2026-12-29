@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/desktop/engine"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	"google.golang.org/adk/session"
@@ -19,10 +22,31 @@ import (
 // straight from the Code session FileStore, without a session child. It is
 // read-only: it never creates, locks or deletes sessions, and never takes a
 // workspace writer lease.
+//
+// The engine polls List every few seconds per repository, so the FileStore,
+// the credential redactor and each directory's session user id are resolved
+// once and reused.
 type desktopSessionStore struct {
 	// sessionsDir overrides the Code sessions directory (tests).
 	sessionsDir string
+	// redactorFn overrides the credential redactor source (tests).
+	redactorFn func() *credentials.Redactor
+
+	mu       sync.Mutex
+	store    *persistentsession.FileStore
+	redactor *credentials.Redactor
+	uids     map[string]desktopUID
 }
+
+type desktopUID struct {
+	uid string
+	ok  bool
+	at  time.Time
+}
+
+// desktopUIDTTL bounds how long a directory's resolved session owner is
+// reused (a folder can become a managed workspace while the app runs).
+const desktopUIDTTL = 30 * time.Second
 
 // NewDesktopSessionStore returns the engine.SessionStore backed by the same
 // session files `astonish code` uses.
@@ -31,6 +55,11 @@ func NewDesktopSessionStore() engine.SessionStore { return &desktopSessionStore{
 var _ engine.SessionStore = (*desktopSessionStore)(nil)
 
 func (s *desktopSessionStore) fileStore() (*persistentsession.FileStore, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.store != nil {
+		return s.store, nil
+	}
 	dir := s.sessionsDir
 	if dir == "" {
 		app, err := config.LoadAppConfig()
@@ -41,7 +70,58 @@ func (s *desktopSessionStore) fileStore() (*persistentsession.FileStore, error) 
 			return nil, err
 		}
 	}
-	return persistentsession.NewFileStore(dir)
+	st, err := persistentsession.NewFileStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	s.store = st
+	return st, nil
+}
+
+// historyRedactor is the credential redactor applied to store-served
+// history, the same one a session child uses (the credential store's). A
+// missing store yields an empty redactor, never nil.
+func (s *desktopSessionStore) historyRedactor() *credentials.Redactor {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.redactor != nil {
+		return s.redactor
+	}
+	if s.redactorFn != nil {
+		s.redactor = s.redactorFn()
+	} else if dir, err := config.GetConfigDir(); err == nil {
+		if cs, err := credentials.Open(dir); err == nil {
+			s.redactor = cs.Redactor()
+		}
+	}
+	if s.redactor == nil {
+		s.redactor = credentials.NewRedactor()
+	}
+	return s.redactor
+}
+
+// userID caches desktopSessionUserID per directory for desktopUIDTTL.
+func (s *desktopSessionStore) userID(ctx context.Context, dir string) (string, bool, error) {
+	s.mu.Lock()
+	if e, hit := s.uids[dir]; hit && time.Since(e.at) < desktopUIDTTL {
+		s.mu.Unlock()
+		return e.uid, e.ok, nil
+	}
+	s.mu.Unlock()
+	uid, ok, leased, err := desktopSessionUserID(ctx, dir)
+	if err != nil {
+		return "", false, err
+	}
+	if leased {
+		log.Printf("desktop-engine: resolving the session owner of %s took a workspace lease (released)", dir)
+	}
+	s.mu.Lock()
+	if s.uids == nil {
+		s.uids = map[string]desktopUID{}
+	}
+	s.uids[dir] = desktopUID{uid: uid, ok: ok, at: time.Now()}
+	s.mu.Unlock()
+	return uid, ok, nil
 }
 
 // desktopSessionUserID returns the session user id the TUI uses for dir.
@@ -74,7 +154,7 @@ func desktopSessionUserID(ctx context.Context, dir string) (uid string, ok, leas
 }
 
 func (s *desktopSessionStore) List(ctx context.Context, dir string) ([]engine.SessionSummary, error) {
-	uid, ok, _, err := desktopSessionUserID(ctx, dir)
+	uid, ok, err := s.userID(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +207,7 @@ func (s *desktopSessionStore) List(ctx context.Context, dir string) ([]engine.Se
 }
 
 func (s *desktopSessionStore) History(ctx context.Context, dir, id string) (json.RawMessage, error) {
-	uid, ok, _, err := desktopSessionUserID(ctx, dir)
+	uid, ok, err := s.userID(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +227,7 @@ func (s *desktopSessionStore) History(ctx context.Context, dir, id string) (json
 	if err != nil || resp == nil || resp.Session == nil {
 		return nil, engine.ErrSessionNotFound
 	}
-	msgs := api.SessionHistoryMessages(resp.Session, nil)
+	msgs := api.SessionHistoryMessages(resp.Session, s.historyRedactor())
 	if msgs == nil {
 		msgs = []api.StudioMessage{}
 	}

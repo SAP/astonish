@@ -21,6 +21,11 @@ import (
 // APIVersion is the route prefix version advertised in the ready line.
 const APIVersion = "session/v1"
 
+// ExitSessionLocked is the exit code of a `desktop-session` child that could
+// not open its session because another Astonish process holds the session
+// lock. The engine maps it to 423 read_only without parsing stderr.
+const ExitSessionLocked = 75
+
 const (
 	pathTurn       = "/session/v1/turn"
 	pathStream     = "/session/v1/stream"

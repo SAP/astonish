@@ -236,7 +236,7 @@ Webview --Bearer--> engine /local/v1/repositories/{rid}/sessions/{sid}/...
 |---|---|---|
 | POST | `/session/v1/turn` | Body `{message, graphPlanMode, approvedPlanExecution, autoApprove}` (max 4 MiB, message required). SSE `event: <type>` / `data: <json>` frames, flushed per event, ending with one `done`. 409 `busy` while a run is active (unless the message answers a sub-agent approval, see below). |
 | GET | `/session/v1/stream` | Reattach: replay of the current/last run, then live events until `done`; 204 when the child has never run a turn. |
-| GET | `/session/v1/status` | `{running, sessionId, pendingApproval}` |
+| GET | `/session/v1/status` | `{running, sessionId, pendingApproval}`. `sessionId` here (and in the ready line and `/info`) is the session's **root** id, the lock key, even after resuming a compacted session (the backend itself then runs on the compaction tip). |
 | POST | `/session/v1/stop` | Cancels the active run (it still ends with `done`); 204. |
 | GET | `/session/v1/history` | `{messages: StudioMessage[]}` |
 | GET | `/session/v1/info` | `{sessionId, workingDir, branch, title, provider, model, configured}` |
@@ -248,10 +248,22 @@ Webview --Bearer--> engine /local/v1/repositories/{rid}/sessions/{sid}/...
 | GET | `/repositories/{rid}/sessions` | Stored sessions (via the injected `engine.SessionStore`, no child) plus sessions of live children not yet on disk, newest first. Each `{id, title, updatedAt, messageCount, working, readOnly}`: `working` from the child's status, `readOnly` when another process holds the session lock. |
 | POST | `/repositories/{rid}/sessions` | Starts a child for a new session; 201 `{session}` (title "New session"). 502 with the child's stderr tail when it fails to start. |
 | GET | `.../sessions/{sid}/history` | Proxied to the child when one runs, otherwise read from the store (404 for unknown ids). |
-| POST | `.../sessions/{sid}/turn` | Starts (resumes) the child on demand, then proxies. 423 `{"error":"read_only"}` when the session is locked by another process (pre-checked, or the child exits with the lock error). |
+| POST | `.../sessions/{sid}/turn` | Starts (resumes) the child on demand, then proxies. Concurrent turns for an idle session share one start (single flight). 423 `{"error":"read_only"}` when the session is locked by another process: pre-checked, or the child exits with code `sessionhost.ExitSessionLocked` (75). |
 | GET | `.../sessions/{sid}/stream` | Proxied; 204 without a child. |
 | GET | `.../sessions/{sid}/status` | Proxied; `{running:false}` without a child. |
 | POST | `.../sessions/{sid}/stop` | Proxied; 204 without a child. |
+
+Without a child, `stream`, `status` and `stop` answer as for an idle session
+(204 / `running:false`) for **any** `sid`, including a mistyped one; only
+`history` and `turn` validate the id (history 404s on unknown ids).
+
+A resumed child is filed under the `sid` the engine asked for, never under the
+id the child reports, so a compacted session keeps one stable public id (its
+root). Session routes resolve `{rid}` from `repositories.json` without running
+git, the session store caches its `FileStore`, the credential redactor and each
+folder's session owner (30 s), and child status calls run in parallel with a
+1 s timeout, so the 3 s sidebar poll stays cheap. History read from the store
+is redacted with the credential store's redactor, the same as a child's.
 | GET | `/sessions/active` | `{working: n}` — sessions with a running turn, for the quit dialog. |
 
 `pkg/desktop/engine/sessions.go` reverse-proxies over the child's Unix socket

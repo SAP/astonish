@@ -206,6 +206,9 @@ func (a *desktopAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, em
 	})
 	defer b.SetRawEventTap(nil)
 
+	// Sticky, like the TUI's auto-approve toggle: each turn request carries
+	// the composer's current value, and it stays in effect for approvals that
+	// happen later in this turn (and until the next request changes it).
 	b.mu.Lock()
 	b.autoApprove = req.AutoApprove
 	b.mu.Unlock()
@@ -253,12 +256,23 @@ func (a *desktopAgent) History(ctx context.Context) (json.RawMessage, error) {
 	return json.Marshal(msgs)
 }
 
+// publicSessionID is the session's stable id for the desktop engine: the root
+// id, which is also the session lock key. b.sessionID moves to the compaction
+// tip on resume and after auto-compaction; the engine, the session list and
+// the UI keep addressing the root. Callers hold b.mu.
+func (b *localAgentBackend) publicSessionID() string {
+	if b.sessionLockID != "" {
+		return b.sessionLockID
+	}
+	return b.sessionID
+}
+
 func (a *desktopAgent) Info() sessionhost.Info {
 	b := a.b
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return sessionhost.Info{
-		SessionID:  b.sessionID,
+		SessionID:  b.publicSessionID(),
 		WorkingDir: b.workingDir,
 		Branch:     b.gitBranch,
 		Title:      b.title,

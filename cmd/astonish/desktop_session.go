@@ -13,7 +13,9 @@ import (
 	"syscall"
 
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/desktop/sessionhost"
 	"github.com/SAP/astonish/pkg/launcher"
+	persistentsession "github.com/SAP/astonish/pkg/session"
 )
 
 type desktopSessionFlags struct {
@@ -68,11 +70,19 @@ func handleDesktopSessionCommand(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return launcher.RunDesktopSession(ctx, launcher.DesktopSessionOptions{
+	err = launcher.RunDesktopSession(ctx, launcher.DesktopSessionOptions{
 		Stdin:      os.Stdin,
 		Stdout:     os.Stdout,
 		WorkingDir: flags.Dir,
 		SessionID:  flags.Session,
 		Socket:     flags.Socket,
 	})
+	if errors.Is(err, persistentsession.ErrCodeSessionLocked) {
+		// A distinct exit code tells the engine "held elsewhere" (423)
+		// without depending on the wording of the message.
+		log.Printf("desktop-session: %v", err)
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(sessionhost.ExitSessionLocked)
+	}
+	return err
 }

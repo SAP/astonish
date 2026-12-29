@@ -4,19 +4,19 @@ Code Cloud is the browser counterpart of `astonish code`: the same code-mode age
 
 ## Feature flag
 
-Code Cloud is off by default (`config.DefaultCodeCloudEnabled = false`). Enable it per installation with:
+Code Cloud is on by default (`config.DefaultCodeCloudEnabled = true`). Disable it per installation with:
 
 ```yaml
 feature_flags:
-  code_cloud: true
+  code_cloud: false
 ```
 
-or `ASTONISH_CODE_CLOUD=1`, then restart the daemon. While the flag is off:
+or `ASTONISH_CODE_CLOUD=0`, then restart the daemon. While the flag is off:
 - `/api/code/*` returns 404;
 - the refresh and idle-pause loops do not run;
 - the Code tab is hidden.
 
-See api-studio.md for the full resolution order. The smoke harness (`tests/codecloudsmoke/run.sh`) enables it for the throwaway daemon.
+See api-studio.md for the full resolution order. The smoke harness (`tests/codecloudsmoke/run.sh`) also enables it explicitly for the throwaway daemon.
 
 ## Scope (P1–P5a)
 

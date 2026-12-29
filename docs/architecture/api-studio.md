@@ -8,7 +8,7 @@ Astonish provides a comprehensive REST API (51 files in `pkg/api/`) that powers 
 
 **Code Cloud** (`feature_flags.code_cloud`) is a real switch. It resolves from `ASTONISH_CODE_CLOUD` (`1`/`true` or `0`/`false`,
 when parsable) first, then the YAML override, then
-`config.DefaultCodeCloudEnabled` (currently `false`). It is read when the
+`config.DefaultCodeCloudEnabled` (currently `true`). It is read when the
 daemon starts, so changing it needs a restart. While it is off:
 - `/api/code/*` is not registered and returns 404;
 - the Code Cloud daemon loops (refresh, idle pause) do not start;
@@ -22,7 +22,7 @@ flag is turned back on.
 
 ```yaml
 feature_flags:
-  code_cloud: true
+  code_cloud: false   # opt out (on by default)
 ```
 
 ## Artifact access boundary

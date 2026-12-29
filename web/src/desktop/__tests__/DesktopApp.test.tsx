@@ -1,8 +1,8 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { ConfigSummary, Repository } from '../localEngine'
+import type { ConfigSummary, LocalSession, Repository } from '../localEngine'
 
 const engine = vi.hoisted(() => ({
   getEngineInfo: vi.fn(),
@@ -18,6 +18,27 @@ const engine = vi.hoisted(() => ({
   onEngineTerminated: vi.fn(),
   fetchCliStatus: vi.fn(),
   installCli: vi.fn(),
+  listSessions: vi.fn(),
+  createSession: vi.fn(),
+  activeSessions: vi.fn(),
+  sessionHistory: vi.fn(),
+  sessionStatus: vi.fn(),
+  stopSession: vi.fn(),
+  engineFetch: vi.fn(),
+}))
+
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  ask: vi.fn(),
+  listeners: new Map<string, () => void>(),
+}))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: tauri.invoke }))
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(async (name: string, cb: () => void) => { tauri.listeners.set(name, cb); return () => tauri.listeners.delete(name) }),
+}))
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(), ask: tauri.ask }))
+vi.mock('@tauri-apps/plugin-notification', () => ({
+  isPermissionGranted: vi.fn().mockResolvedValue(true), requestPermission: vi.fn(), sendNotification: vi.fn(),
 }))
 
 vi.mock('../localEngine', async importOriginal => {
@@ -36,8 +57,19 @@ const configured: ConfigSummary = {
   defaultProvider: 'openai', defaultModel: 'gpt-4o', configured: true, providers: ['openai'],
 }
 
+const session = (over: Partial<LocalSession> = {}): LocalSession => ({
+  id: 's1', title: 'Fix the build', updatedAt: new Date().toISOString(), messageCount: 2, working: false, readOnly: false, ...over,
+})
+
 beforeEach(() => {
   Object.values(engine).forEach(fn => fn.mockReset())
+  tauri.invoke.mockReset()
+  tauri.ask.mockReset()
+  tauri.listeners.clear()
+  engine.listSessions.mockResolvedValue([])
+  engine.sessionHistory.mockResolvedValue([])
+  engine.sessionStatus.mockResolvedValue({ running: false })
+  engine.activeSessions.mockResolvedValue(0)
   engine.getEngineInfo.mockResolvedValue({ baseUrl: 'http://127.0.0.1:1', token: 't' })
   engine.fetchHealth.mockResolvedValue({ status: 'ok', version: 'v', configDir: '/c' })
   engine.fetchConfigSummary.mockResolvedValue(configured)
@@ -88,7 +120,7 @@ describe('DesktopApp', () => {
     expect(within(nav).getByText('not a git repository')).toBeInTheDocument()
     expect(within(nav).getByText('Missing')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'anvil' })).toBeInTheDocument()
-    expect(screen.getByText('Sessions arrive in the next phase.')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Message Astonish' })).toHaveAttribute('placeholder', 'Describe what you want to change in anvil…')
   })
 
   it('add flow: cancel is a no-op, added selects, duplicate shows notice', async () => {
@@ -176,5 +208,122 @@ describe('DesktopApp', () => {
     render(<DesktopApp />)
     expect(await screen.findByText('Local engine failed to start')).toBeInTheDocument()
     expect(screen.getByText('The local engine stopped responding.')).toBeInTheDocument()
+  })
+
+  it('lists sessions in the sidebar under their repository, with working spinner and read-only icon', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    engine.listSessions.mockResolvedValue([
+      session(),
+      session({ id: 's2', title: '', working: true }),
+      session({ id: 's3', title: 'Locked one', readOnly: true }),
+    ])
+    render(<DesktopApp />)
+    const list = await screen.findByRole('list', { name: 'anvil sessions' })
+    expect(within(list).getByText('Fix the build')).toBeInTheDocument()
+    expect(within(list).getByText('New session')).toBeInTheDocument()
+    expect(within(list).getByLabelText('Working')).toBeInTheDocument()
+    expect(within(list).getByLabelText('Read-only')).toBeInTheDocument()
+    expect(within(list).getAllByText('just now').length).toBe(3)
+    expect(screen.getByLabelText('anvil working')).toBeInTheDocument()
+    expect(engine.listSessions).toHaveBeenCalledWith('r1')
+  })
+
+  it('opens a session from the sidebar and returns to the start page via the repository row', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    engine.listSessions.mockResolvedValue([session()])
+    render(<DesktopApp />)
+    await userEvent.click(await screen.findByRole('button', { name: 'session Fix the build' }))
+    expect(await screen.findByText('This Mac · anvil · main')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'session Fix the build' })).toHaveAttribute('aria-current', 'page')
+    await waitFor(() => expect(engine.sessionHistory).toHaveBeenCalledWith('r1', 's1'))
+    await userEvent.click(screen.getByRole('button', { name: /^anvil/ }))
+    expect(await screen.findByRole('heading', { name: 'anvil' })).toBeInTheDocument()
+  })
+
+  it('a missing folder shows no New session button', async () => {
+    engine.listRepositories.mockResolvedValue([repo({ missing: true })])
+    render(<DesktopApp />)
+    expect(await screen.findByText('This folder no longer exists.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /New session/ })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: 'Message Astonish' })).toBeNull()
+  })
+
+  it('the sidebar + starts an empty session and opens it', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    let resolveCreate: (s: LocalSession) => void = () => {}
+    engine.createSession.mockReturnValue(new Promise(r => { resolveCreate = r }))
+    render(<DesktopApp />)
+    const plus = await screen.findByRole('button', { name: 'New session in anvil' })
+    await userEvent.click(plus)
+    expect(screen.getByRole('button', { name: 'New session in anvil' })).toBeDisabled()
+    resolveCreate(session({ id: 'new1', title: '', messageCount: 0 }))
+    expect(await screen.findByText('This Mac · anvil · main')).toBeInTheDocument()
+    expect(engine.createSession).toHaveBeenCalledWith('r1')
+    const list = await screen.findByRole('list', { name: 'anvil sessions' })
+    expect(within(list).getByRole('button', { name: 'session New session' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('a prompt on the start page creates a session and sends it as the first turn', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    engine.createSession.mockResolvedValue(session({ id: 'new2', title: '', messageCount: 0 }))
+    engine.engineFetch.mockResolvedValue(new Response(null, { status: 204 }))
+    render(<DesktopApp />)
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Message Astonish' }), 'Add a README')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('This Mac · anvil · main')).toBeInTheDocument()
+    await waitFor(() => expect(engine.engineFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/sessions/new2/turn'),
+      expect.objectContaining({ method: 'POST', body: expect.stringContaining('Add a README') }),
+    ))
+  })
+
+  it('shows a New session failure inline on the start page', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    engine.createSession.mockRejectedValue(new Error('session child failed to start'))
+    render(<DesktopApp />)
+    await userEvent.click(await screen.findByRole('button', { name: 'New session in anvil' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('session child failed to start')
+  })
+
+  describe('quit requested', () => {
+    beforeEach(() => { (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {} })
+    afterEach(() => { delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ })
+
+    const requestQuit = async () => {
+      render(<DesktopApp />)
+      await screen.findByRole('heading', { name: 'Add a folder to start' })
+      await waitFor(() => expect(tauri.listeners.has('app://quit-requested')).toBe(true))
+      tauri.listeners.get('app://quit-requested')!()
+    }
+
+    it('quits at once with no working sessions', async () => {
+      await requestQuit()
+      await waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith('quit_app'))
+      expect(tauri.ask).not.toHaveBeenCalled()
+    })
+
+    it('asks with working sessions and quits when confirmed', async () => {
+      engine.activeSessions.mockResolvedValue(2)
+      tauri.ask.mockResolvedValue(true)
+      await requestQuit()
+      await waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith('quit_app'))
+      expect(tauri.ask).toHaveBeenCalledWith('2 session(s) working. Quit anyway?', expect.objectContaining({ kind: 'warning', okLabel: 'Quit', cancelLabel: 'Cancel' }))
+    })
+
+    it('stays open when the user cancels', async () => {
+      engine.activeSessions.mockResolvedValue(2)
+      tauri.ask.mockResolvedValue(false)
+      await requestQuit()
+      await waitFor(() => expect(tauri.ask).toHaveBeenCalled())
+      await new Promise(r => setTimeout(r, 0))
+      expect(tauri.invoke).toHaveBeenCalledWith('quit_ack')
+      expect(tauri.invoke).not.toHaveBeenCalledWith('quit_app')
+    })
+
+    it('quits when the engine cannot be asked', async () => {
+      engine.activeSessions.mockRejectedValue(new TypeError('Failed to fetch'))
+      await requestQuit()
+      await waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith('quit_app'))
+    })
   })
 })

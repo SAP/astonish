@@ -475,7 +475,16 @@ type localAgentBackend struct {
 	closeErr          error
 	ownedWork         map[chan struct{}]context.CancelFunc
 	sessionGeneration uint64
-	title             string
+	// sessionLock is the advisory cross-process lock on the active root
+	// session (shared with Astonish Desktop); sessionLockID is its key.
+	// Both are guarded by mu. Nil when fileStore is nil.
+	sessionLock   *persistentsession.CodeSessionLock
+	sessionLockID string
+	title         string
+	// rawEventTap, when non-nil, receives every raw Studio-shaped (type, data)
+	// payload RunTurn emits, before translation into TUI events. Used by the
+	// desktop session child; always nil in the TUI. Guarded by mu.
+	rawEventTap func(string, map[string]any)
 	// needsRebuild is set when web search configuration changes. The next
 	// NewSession() call will rebuild the agent so new tools are loaded.
 	needsRebuild bool
@@ -920,7 +929,76 @@ func (b *localAgentBackend) Close() error {
 		_ = b.workspace.manager.SetState(context.Background(), b.workspace.project, b.workspace.record.ID, gitutil.WorkspaceRetained, "")
 	}
 	b.workspace.close()
+	b.releaseSessionLock()
 	return finish(nil)
+}
+
+// acquireSessionLock takes the cross-process lock for root session id without
+// installing it. It returns (nil, nil) when locking is disabled (no fileStore)
+// or id is already the held key.
+func (b *localAgentBackend) acquireSessionLock(id string) (*persistentsession.CodeSessionLock, error) {
+	if b.fileStore == nil || id == "" {
+		return nil, nil
+	}
+	b.mu.Lock()
+	same := b.sessionLock != nil && b.sessionLockID == id
+	b.mu.Unlock()
+	if same {
+		return nil, nil
+	}
+	l, err := persistentsession.LockCodeSession(b.fileStore.BaseDir(), id)
+	if err != nil {
+		return nil, fmt.Errorf("%w — close it there first", err)
+	}
+	return l, nil
+}
+
+// commitSessionLock installs a lock from acquireSessionLock and releases the
+// previously held one. A nil lock (unchanged id / locking disabled) is a no-op.
+func (b *localAgentBackend) commitSessionLock(id string, l *persistentsession.CodeSessionLock) {
+	if l == nil {
+		return
+	}
+	b.mu.Lock()
+	old := b.sessionLock
+	b.sessionLock, b.sessionLockID = l, id
+	b.mu.Unlock()
+	_ = old.Close()
+}
+
+// bindSessionLock makes root session id the held session lock: it acquires the
+// new lock, then releases the old one. No-op when fileStore is nil or id is
+// unchanged. The error wraps persistentsession.ErrCodeSessionLocked.
+func (b *localAgentBackend) bindSessionLock(id string) error {
+	l, err := b.acquireSessionLock(id)
+	if err != nil {
+		return err
+	}
+	b.commitSessionLock(id, l)
+	return nil
+}
+
+// releaseSessionLock drops the held session lock, if any.
+func (b *localAgentBackend) releaseSessionLock() {
+	b.mu.Lock()
+	l := b.sessionLock
+	b.sessionLock, b.sessionLockID = nil, ""
+	b.mu.Unlock()
+	_ = l.Close()
+}
+
+// releaseDeletedSessionLock drops the held lock and removes its file when the
+// locked session id was just deleted.
+func (b *localAgentBackend) releaseDeletedSessionLock(id string) {
+	b.mu.Lock()
+	l := b.sessionLock
+	if l == nil || b.sessionLockID != id {
+		b.mu.Unlock()
+		return
+	}
+	b.sessionLock, b.sessionLockID = nil, ""
+	b.mu.Unlock()
+	_ = l.CloseAndRemove()
 }
 
 // ensureClassifier lazily initialises the MLP classifier (Hugot embedder +
@@ -1209,6 +1287,26 @@ func isGrantChoice(choice string) bool {
 	return norm != "deny"
 }
 
+// SetRawEventTap installs (or clears, with nil) a hook that receives every raw
+// Studio-shaped (type, data) payload RunTurn emits, before it is translated
+// into TUI events. The desktop session child uses it to forward the exact
+// Studio event JSON; the TUI never sets it.
+func (b *localAgentBackend) SetRawEventTap(tap func(string, map[string]any)) {
+	b.mu.Lock()
+	b.rawEventTap = tap
+	b.mu.Unlock()
+}
+
+// callRawEventTap reads the tap under mu and calls it outside the lock.
+func (b *localAgentBackend) callRawEventTap(eventType string, data map[string]any) {
+	b.mu.Lock()
+	tap := b.rawEventTap
+	b.mu.Unlock()
+	if tap != nil {
+		tap(eventType, data)
+	}
+}
+
 // effectiveUserID returns the per-directory session user ID, falling back to
 // the base codeUserID when unset (e.g. tests that construct the backend
 // directly). All session service calls route through this.
@@ -1331,6 +1429,10 @@ func (b *localAgentBackend) ensureSession(ctx context.Context) (string, bool, er
 		return "", false, fmt.Errorf("failed to create session: %w", err)
 	}
 	newID := resp.Session.ID()
+	if err := b.bindSessionLock(newID); err != nil {
+		_ = b.sessionSvc.Delete(ctx, &session.DeleteRequest{AppName: codeAppName, UserID: b.effectiveUserID(), SessionID: newID})
+		return "", false, err
+	}
 	if err := b.bindCodeWorkspaceSession(ctx, newID); err != nil {
 		return "", false, err
 	}
@@ -1430,6 +1532,7 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 		if outClosed.Load() {
 			return
 		}
+		b.callRawEventTap(eventType, data)
 		raw, mErr := json.Marshal(data)
 		if mErr != nil {
 			return
@@ -3309,6 +3412,17 @@ func (b *localAgentBackend) ResumeSession(ctx context.Context, sessionID string)
 			}
 		}
 	}
+	// The lock key is the root id the user asked for, never the compaction tip.
+	newLock, err := b.acquireSessionLock(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	lockCommitted := false
+	defer func() {
+		if !lockCommitted {
+			_ = newLock.Close()
+		}
+	}()
 	if err := b.hydrateCodeFolders(ctx, activeID); err != nil {
 		return nil, err
 	}
@@ -3319,6 +3433,8 @@ func (b *localAgentBackend) ResumeSession(ctx context.Context, sessionID string)
 	if err := b.bindCodeWorkspaceSession(ctx, activeID); err != nil {
 		return nil, fmt.Errorf("record resumed workspace session: %w", err)
 	}
+	b.commitSessionLock(sessionID, newLock)
+	lockCommitted = true
 	// Estimate the resumed session's context occupancy so the header shows real
 	// utilization immediately, instead of "Context 0" until the next turn.
 	// Use the active (tip) session — that is the model-facing context size.
@@ -3927,6 +4043,7 @@ func (b *localAgentBackend) NewSession() {
 	rebuild := b.needsRebuild
 	b.needsRebuild = false
 	b.mu.Unlock()
+	b.releaseSessionLock()
 
 	// Reset session notes for a fresh session.
 	b.sessionNotes = persistentsession.NewSessionNotes()

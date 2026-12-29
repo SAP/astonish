@@ -22,6 +22,7 @@ import SessionStartupOverlay from './SessionStartupOverlay'
 import { startupVisible } from './sessionStartup'
 import { CodeMode, loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 import useCodeChat from './useCodeChat'
+import useResizablePanel from './useResizablePanel'
 import useSetupStep from './useSetupStep'
 import { takePendingProcess, type PendingProcess } from './pendingTurn'
 
@@ -33,17 +34,6 @@ export interface CodeSessionViewProps {
 }
 
 const PANEL_KEY = 'astonish-code-panel-width'
-const PANEL_DEFAULT = 420
-const PANEL_MIN = 320
-
-function loadPanelWidth(): number {
-  try {
-    const n = Number(window.localStorage.getItem(PANEL_KEY))
-    return Number.isFinite(n) && n >= PANEL_MIN ? n : PANEL_DEFAULT
-  } catch {
-    return PANEL_DEFAULT
-  }
-}
 
 const STATUS_PILL: Record<CodeSessionStatus, { label: string; className: string }> = {
   starting: { label: 'Starting', className: 'bg-primary/15 text-primary animate-pulse' },
@@ -137,8 +127,7 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
   const [publishOpen, setPublishOpen] = useState(false)
   const [saveEnvOpen, setSaveEnvOpen] = useState(false)
   const [panelOpen, setPanelOpen] = useState(true)
-  const [panelWidth, setPanelWidth] = useState(loadPanelWidth)
-  const bodyRef = useRef<HTMLDivElement>(null)
+  const { width: panelWidth, bodyRef, startResize, toggleWide } = useResizablePanel(PANEL_KEY)
   // The latest plan (or setup checklist) lives in the panel's Plan tab, with
   // its own scroll, instead of scrolling away in the transcript.
   const plan = useMemo(() => {
@@ -243,9 +232,6 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     const pending = takePendingProcess(session.id)
     if (pending) void startProcess(pending)
   }, [session.id, sessionRunning, startProcess])
-  useEffect(() => {
-    try { window.localStorage.setItem(PANEL_KEY, String(Math.round(panelWidth))) } catch { /* storage unavailable */ }
-  }, [panelWidth])
 
   const paused = session.status === 'paused' || session.status === 'gone'
   const starting = startupVisible(session)
@@ -286,27 +272,6 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     // gets a Normal turn, whatever mode was last picked.
     chat.send(input, runActive ? { mode: CodeMode.Normal, autoApprove: true } : { mode, autoApprove })
     setInput('')
-  }
-
-  const startResize = (e: React.PointerEvent) => {
-    e.preventDefault()
-    const body = bodyRef.current
-    if (!body) return
-    const move = (ev: PointerEvent) => {
-      const rect = body.getBoundingClientRect()
-      const width = Math.min(rect.width * 0.7, Math.max(PANEL_MIN, rect.right - ev.clientX))
-      setPanelWidth(width)
-    }
-    const up = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-  }
-  const toggleWide = () => {
-    const width = bodyRef.current?.getBoundingClientRect().width ?? 1200
-    setPanelWidth(w => (w > width * 0.5 ? PANEL_DEFAULT : width * 0.55))
   }
 
   return (

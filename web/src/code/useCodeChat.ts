@@ -5,6 +5,7 @@ import useAgentChat, {
   AGENT_WATCH_POLL_MS,
   applyAgentEvent,
   historyToAgentMessages,
+  type AgentChatTransport,
   type AgentRequestFlags,
 } from '@/agents/useAgentChat'
 import type { ChatMsg } from '@/components/chat/chatTypes'
@@ -52,6 +53,10 @@ export interface UseCodeChatOptions {
   readOnly?: boolean
   /** Reloads the history when it changes (e.g. the delivery summary the server posts). */
   reloadKey?: string
+  /** Where the session's turns go (defaults to the Studio APIs). */
+  transport?: AgentChatTransport
+  /** Session app name (defaults to Code Cloud's). */
+  appName?: string
 }
 
 /** Status poll interval while watching for server-started turns. */
@@ -74,7 +79,8 @@ function takeCodePendingTurn(sessionId: string) {
 /** A Code Cloud session transcript: the shared agent chat with Code modes. */
 export default function useCodeChat(sessionId: string, onTurnDone?: () => void, opts?: UseCodeChatOptions): CodeChat {
   const chat = useAgentChat<SendOptions>(sessionId, {
-    appName: CODE_CLOUD_APP,
+    appName: opts?.appName ?? CODE_CLOUD_APP,
+    transport: opts?.transport,
     ready: opts?.ready,
     watch: opts?.watch,
     readOnly: opts?.readOnly,

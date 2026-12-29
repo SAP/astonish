@@ -191,6 +191,195 @@ make desktop-smoke        # tests/desktopsmoke/engine.sh + tests/desktopsmoke/ap
 - Tauri build output, generated schemas, sidecar binaries and
   `web/dist-desktop` are git-ignored.
 
+## Local Code sessions (Phase 1)
+
+The app runs the same local agent as `astonish code`. Each open session is a
+separate `astonish desktop-session` child process supervised by the engine; the
+engine itself never runs an agent and no `localAgentBackend` is shared between
+sessions.
+
+### Process model
+
+```
+Webview --Bearer--> engine /local/v1/repositories/{rid}/sessions/{sid}/...
+                      | list/history: launcher.DesktopSessionStore (no child)
+                      +- turn/stream/stop/status --unix socket--> astonish desktop-session (one per session)
+                                                                   +- sessionhost.Host -> localAgentBackend (rawEventTap) -> model + host tools
+```
+
+- `astonish desktop-session --dir <repo> [--session <id>] --socket <path>`
+  (`cmd/astonish/desktop_session.go` → `launcher.RunDesktopSession`,
+  `pkg/launcher/desktop_session.go`) builds the backend with
+  `buildCodeBackend`, exactly like the TUI, so tools, config, credentials and
+  session files are shared. Without `--session` it creates a session up front
+  so the ready line carries its id. A session that belongs to a managed
+  workspace is refused ("open it with astonish code").
+- Handshake (same as the engine): the parent writes a per-launch token (≥ 32
+  chars) as the first stdin line and keeps stdin open; the child prints one
+  JSON ready line `{"event":"ready","socket":…,"sessionId":…,"api":"session/v1"}`;
+  stdin EOF stops any run (5 s grace), closes the agent and removes the socket.
+- The socket lives in a fresh `asde-*` directory with mode 0700 (the child
+  refuses any other mode) and the socket itself is chmod 0600. Every request
+  needs `Authorization: Bearer <token>`; any request with an `Origin` header
+  is rejected with 403, so no browser can reach a child. Children are never on
+  TCP.
+- `pkg/desktop/sessionhost` is backend-neutral (unit-tested with a scripted
+  fake agent). `Host` owns one run at a time: the event log, fan-out to
+  subscribers (256-event buffer; a slow subscriber is dropped and reattaches
+  for a replay), reattach, stop and the pending approval. The agent's own
+  `done` is held back so every run ends with exactly one `done`, after any
+  trailing `error`.
+
+### Child API `session/v1` (Unix socket)
+
+| Method | Path | Response |
+|---|---|---|
+| POST | `/session/v1/turn` | Body `{message, graphPlanMode, approvedPlanExecution, autoApprove}` (max 4 MiB, message required). SSE `event: <type>` / `data: <json>` frames, flushed per event, ending with one `done`. 409 `busy` while a run is active (unless the message answers a sub-agent approval, see below). |
+| GET | `/session/v1/stream` | Reattach: replay of the current/last run, then live events until `done`; 204 when the child has never run a turn. |
+| GET | `/session/v1/status` | `{running, sessionId, pendingApproval}` |
+| POST | `/session/v1/stop` | Cancels the active run (it still ends with `done`); 204. |
+| GET | `/session/v1/history` | `{messages: StudioMessage[]}` |
+| GET | `/session/v1/info` | `{sessionId, workingDir, branch, title, provider, model, configured}` |
+
+### Engine routes (`/local/v1`, Phase 0 bearer/Origin/Host guard)
+
+| Method | Path | Behavior |
+|---|---|---|
+| GET | `/repositories/{rid}/sessions` | Stored sessions (via the injected `engine.SessionStore`, no child) plus sessions of live children not yet on disk, newest first. Each `{id, title, updatedAt, messageCount, working, readOnly}`: `working` from the child's status, `readOnly` when another process holds the session lock. |
+| POST | `/repositories/{rid}/sessions` | Starts a child for a new session; 201 `{session}` (title "New session"). 502 with the child's stderr tail when it fails to start. |
+| GET | `.../sessions/{sid}/history` | Proxied to the child when one runs, otherwise read from the store (404 for unknown ids). |
+| POST | `.../sessions/{sid}/turn` | Starts (resumes) the child on demand, then proxies. 423 `{"error":"read_only"}` when the session is locked by another process (pre-checked, or the child exits with the lock error). |
+| GET | `.../sessions/{sid}/stream` | Proxied; 204 without a child. |
+| GET | `.../sessions/{sid}/status` | Proxied; `{running:false}` without a child. |
+| POST | `.../sessions/{sid}/stop` | Proxied; 204 without a child. |
+| GET | `/sessions/active` | `{working: n}` — sessions with a running turn, for the quit dialog. |
+
+`pkg/desktop/engine/sessions.go` reverse-proxies over the child's Unix socket
+with `FlushInterval: -1` so SSE frames reach the webview immediately; a child
+that dies mid-request yields 502 "session exited: <stderr tail>".
+
+### Events and history
+
+- `localAgentBackend` has an optional `rawEventTap`
+  (`SetRawEventTap`, `pkg/launcher/tui_code.go`), called inside `RunTurn`'s
+  `emit` before `mapSSEToEvents` translation. The child forwards exactly those
+  raw Studio-shaped `(type, data)` payloads — the same SSE vocabulary Studio and
+  Code Cloud use; no event types are added. The tap is nil in the TUI. A
+  `KindError` that `RunTurn` sends straight to its channel is surfaced once as
+  an `error` event.
+- With no model configured a turn emits a `system` event "No AI model is
+  configured. Run `astonish setup` in a terminal, then try again." and `done`.
+- History has a single projection: `api.SessionHistoryMessages`
+  (`pkg/api/chat_utils.go`) = `eventsToMessages` + `overlaySessionPlan`, the
+  same one `StudioSessionHandler` serves, with the session's redactor. Both the
+  child and the engine's store use it, so a restored transcript renders the same
+  messages as the live stream (`historyToAgentMessages` in the web UI).
+
+### Approval mapping (mirrors the TUI)
+
+The Host remembers the approval a run ended with (`kind`, `tool`, `paths`,
+`options`, `subAgent`); `desktopAgent.turnPlan` maps the next request:
+
+- **Reply:** a message equal to one of the pending options is sent as the next
+  `RunTurn` with no extra TurnOptions, exactly like `pkg/tui/approval.go`.
+- **All folders:** for a `folder` approval with four options, choosing the
+  third ("all folders") first calls `PrepareCodeFolderApproval(sessionID, tool,
+  paths, choice)`; a failure ends the turn with "<error>. Retry or deny this
+  folder request."
+- **Sub-agent:** while a run is active, a turn whose message answers a pending
+  sub-agent approval goes to `RespondSubAgentAuth`; the Host emits
+  `system` "Approval: <choice>" and the caller is attached to the same run
+  (no 409). Otherwise a turn during a run is 409 `busy`.
+- **Plan approval:** `approvedPlanExecution` sends the TUI's plan approval
+  message with `ApprovedPlanExecution`, `CodePlanExecutionMode =
+  CodePlanRunToCompletion` (continue through verified phases),
+  `CodePlanPermissionMode = CodePlanCurrentApprovals`, the plan execution system
+  context and the last plan ID/revision seen in a `snapshot` payload.
+- **Graph plan:** `graphPlanMode` uses the TUI's plan prompt
+  (`tui.GraphPlanModeSystemContext()`) with `GraphPlanMode`.
+- `autoApprove` sets the backend's auto-approve for that turn (tools run on this
+  computer with the user's permissions).
+
+### Session lock and read-only
+
+`pkg/session/code_session_lock.go` provides an advisory, process-exclusive
+`flock` per session at `<sessions>/code/.locks/<id>.lock` (dir 0700, file
+0600). `localAgentBackend` takes it on create and resume and releases it on
+switch or close — in the TUI and in desktop children alike. A second holder
+gets `ErrCodeSessionLocked` ("session is open in another Astonish window"):
+
+- the TUI refuses to resume a session the app holds ("… — close it there
+  first");
+- a desktop child exits non-zero with that error; the engine lists such a
+  session as `readOnly` and answers turns with 423, and the UI shows "This
+  session is open in another Astonish window. Close it there to continue here."
+  with the composer disabled.
+
+Listing (`launcher.NewDesktopSessionStore`, `pkg/launcher/desktop_sessions.go`)
+is read-only: it uses the TUI's per-directory user id, only checks locks
+(`CodeSessionLocked` never creates a lock file), never creates or deletes
+sessions and never takes a workspace writer lease.
+
+### Lifecycle, quit and notifications
+
+- **Idle reaper:** every 30 s the engine stops children that have no proxied
+  request in flight, no running turn and were unused for 10 minutes. The next
+  turn restarts the child on demand.
+- **Engine exit:** closing the engine's stdin stops every child (stdin EOF).
+- **Empty-session cleanup:** when a child that *created* its session exits and
+  the session has zero events, it deletes the session and its lock file.
+  Sessions with events, and sessions it only resumed, are never deleted.
+- **Quit flow:** Tauri's `RunEvent::ExitRequested` with no exit code (Cmd+Q,
+  last window closed) is prevented and `app://quit-requested` is emitted. The
+  UI calls `GET /sessions/active`: with 0 working it invokes `quit_app`
+  immediately; otherwise it asks "N session(s) working. Quit anyway?" (Quit /
+  Cancel) via the dialog plugin and invokes `quit_app` only on Quit. `quit_app`
+  sets `ALLOW_EXIT`, stops the engine (and so all children) and calls
+  `app.exit(0)`. If the UI has not answered within 5 s, a fallback thread does
+  the same — guarded by the `ALLOW_EXIT` AtomicBool so it only exits if the app
+  has not already decided to quit. A UI that handles the event calls
+  `quit_ack` first, which disarms the fallback (a generation counter), so an
+  open dialog or a Cancel is never overridden; without the ack, an unresponsive
+  UI cannot block quitting for more than 5 s.
+- **Notifications:** `tauri-plugin-notification` (`notification:default`
+  capability). While the window is not focused the UI posts "<title>: needs your
+  approval" on an `approval` event and "<title>: finished" on `done`.
+
+### UI
+
+The layout follows Astonish Code Cloud:
+
+- **Left sidebar** (same row styles as `web/src/code/CodeSidebar.tsx`): each
+  repository row lists its sessions nested below it, newest first, with
+  title (or "New session"), relative time, a spinner while working and a lock
+  icon when read-only. The row's **+** starts an empty session; a
+  just-created session is listed at once, before its first turn is stored.
+  `useLocalSessions` polls every repository's sessions every 3 s and is the
+  single source for the rows, the spinners and the session title.
+- **Repository start page** (`LocalHome`, like the Code Cloud home): selecting
+  a repository shows its name, path, `This Mac` / branch pills and a composer.
+  Sending creates a session and hands the prompt over as its first turn
+  (`setPendingTurn`, the same hand-off Code Cloud uses).
+- **Session view** reuses Code's `CodeTranscript` and `CodeComposer` through
+  `useAgentChat`'s injectable transport (defaulting to the Studio transport, so
+  Code Cloud is unchanged). The header shows the title, `This Mac · <repo> ·
+  <branch>` and a panel toggle; Stop is in the composer. Folder approvals show
+  "Allow access outside the project" with the paths.
+- **Right side panel** (`LocalSidePanel`, resizable and toggleable like Code
+  Cloud's sandbox panel, sharing `useResizablePanel`): the Plan tab shows the
+  latest plan as a live checklist with Approve plan, while the transcript keeps
+  a compact summary card with Approve / View plan. A newly announced plan opens
+  the panel once. The local engine emits plans as top-level `plan` /
+  `plan_snapshot` events (Studio wraps them in `subtask_progress`);
+  `applyAgentEvent` upserts both into the same plan message, so the plan shows
+  live without reopening the session.
+
+### What Phase 2 adds
+
+Sessions inside managed workspaces and worktrees (not listed in Phase 1),
+the local workbench (Files, Git, Terminal, Preview), and session
+rename/delete/search.
+
 ## Spike findings (Phase 0)
 
 Observed:
@@ -204,6 +393,28 @@ Observed:
 - The window must load `desktop.html` explicitly (`app.windows[].url`):
   Tauri's default `index.html` does not exist in `web/dist-desktop`.
 - SSE (`spike/sse`) and WebSocket (`spike/ws`) were verified against the real
+  engine with Go tests and `curl`, not yet from inside the WKWebView.
+- The Go sidecar builds natively on macOS arm64 with CGO (tree-sitter) via
+  `go build`; the unsigned debug bundle is ~250 MB because it is a debug build
+  with an unstripped sidecar.
+
+Not verified in Phase 0:
+
+- SSE/WebSocket consumption from inside WKWebView, WebView2 (Windows) and
+  WebKitGTK (Linux).
+- Windows and Linux builds, per-OS/arch CGO cross builds, code signing and
+  notarization, release bundle size.
+
+## Later phases
+
+1. Local Code sessions in the app — done, see "Local Code sessions (Phase 1)".
+2. Local workbench: files, git, terminal, preview, workspaces; sessions shared
+   with `astonish code`.
+3. Local provider/model setup in the UI.
+4. Connect to a platform (gateway, OAuth PKCE, keychain, version handshake).
+5. Code "Run on: This Mac / Cloud", then full platform parity.
+6. Distribution: signing, notarization, auto-update, Windows and Linux.
+l
   engine with Go tests and `curl`, not yet from inside the WKWebView.
 - The Go sidecar builds natively on macOS arm64 with CGO (tree-sitter) via
   `go build`; the unsigned debug bundle is ~250 MB because it is a debug build

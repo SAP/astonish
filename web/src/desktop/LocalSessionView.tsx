@@ -1,0 +1,182 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Lock, PanelRight } from 'lucide-react'
+
+import type { AgentChatTransport } from '@/agents/useAgentChat'
+import { Button } from '@/components/ui/button'
+import type { PlanMessage } from '@/components/chat/chatTypes'
+import CodeComposer from '@/code/CodeComposer'
+import CodeTranscript from '@/code/CodeTranscript'
+import { loadCodeMode, saveCodeMode, type CodeModeId } from '@/code/codeModes'
+import { planKey } from '@/code/planProgress'
+import useCodeChat from '@/code/useCodeChat'
+import useResizablePanel from '@/code/useResizablePanel'
+import LocalSidePanel from './LocalSidePanel'
+import type { LocalSession, Repository } from './localEngine'
+import { makeLocalTransport, READ_ONLY_TEXT } from './localTransport'
+import { notify } from './useDesktopLifecycle'
+
+/** Session app name of local Code sessions (same as `astonish code`). */
+export const LOCAL_CODE_APP = 'astonish_code'
+export const LOCAL_EMPTY_TEXT = 'Describe what you want to change in this folder.'
+export const LOCAL_AUTO_APPROVE_HINT = 'Tools run on this computer with your permissions'
+const PANEL_KEY = 'astonish-desktop-panel-width'
+const PANEL_OPEN_KEY = 'astonish-desktop-panel-open'
+
+export interface LocalSessionViewProps {
+  repository: Repository
+  session: LocalSession
+  /** Called after each turn ends (the sessions list refreshes). */
+  onChanged?: () => void
+  /** Overrides the engine transport (tests). */
+  transport?: AgentChatTransport
+  /** Reports whether a turn is streaming (sidebar spinner). */
+  onStreamingChange?: (streaming: boolean) => void
+}
+
+type OnEvent = (type: string, data: Record<string, unknown>) => void
+
+/** Wraps a transport so approval and done events raise background notifications. */
+function withNotifications(base: AgentChatTransport, title: () => string): AgentChatTransport {
+  const tap = (onEvent: OnEvent): OnEvent => (type, data) => {
+    if (type === 'approval') void notify(`${title()}: needs your approval`)
+    else if (type === 'done') void notify(`${title()}: finished`)
+    onEvent(type, data)
+  }
+  return {
+    ...base,
+    connect: p => base.connect({ ...p, onEvent: tap(p.onEvent) }),
+    attach: p => base.attach({ ...p, onEvent: tap(p.onEvent) }),
+  }
+}
+
+function loadPanelOpen(): boolean {
+  try { return window.localStorage.getItem(PANEL_OPEN_KEY) !== '0' } catch { return true }
+}
+
+export default function LocalSessionView({ repository, session, onChanged, transport: override, onStreamingChange }: LocalSessionViewProps) {
+  const title = session.title || 'New session'
+  const titleRef = useRef(title)
+  useEffect(() => { titleRef.current = title }, [title])
+  const transport = useMemo(
+    () => withNotifications(override ?? makeLocalTransport(repository.id), () => titleRef.current),
+    [override, repository.id],
+  )
+  const [lockedByOther, setLockedByOther] = useState(false)
+  const readOnly = session.readOnly || lockedByOther
+  const chat = useCodeChat(session.id, onChanged, { transport, appName: LOCAL_CODE_APP, readOnly })
+  useEffect(() => { if (chat.error === READ_ONLY_TEXT) setLockedByOther(true) }, [chat.error])
+  useEffect(() => { onStreamingChange?.(chat.isStreaming) }, [chat.isStreaming, onStreamingChange])
+
+  const [input, setInput] = useState('')
+  const [mode, setModeState] = useState<CodeModeId>(() => loadCodeMode())
+  const [autoApprove, setAutoApprove] = useState(false)
+  const setMode = useCallback((m: CodeModeId) => { setModeState(m); saveCodeMode(m) }, [])
+
+  const [panelOpen, setPanelOpenState] = useState(loadPanelOpen)
+  const setPanelOpen = useCallback((open: boolean) => {
+    setPanelOpenState(open)
+    try { window.localStorage.setItem(PANEL_OPEN_KEY, open ? '1' : '0') } catch { /* storage unavailable */ }
+  }, [])
+  const { width: panelWidth, bodyRef, startResize, toggleWide } = useResizablePanel(PANEL_KEY)
+
+  // The latest plan lives in the panel's Plan tab (its own scroll); the
+  // transcript keeps a compact summary card with Approve / View plan.
+  const plan = useMemo(() => {
+    for (let i = chat.messages.length - 1; i >= 0; i--) {
+      if (chat.messages[i].type === 'plan') return chat.messages[i] as PlanMessage
+    }
+    return null
+  }, [chat.messages])
+  const showPlan = useCallback(() => setPanelOpen(true), [setPanelOpen])
+  // A newly proposed plan opens the panel once (not on every progress update).
+  const shownPlan = useRef<string | null>(null)
+  const currentKey = plan ? planKey(plan) : null
+  useEffect(() => {
+    if (!currentKey) return
+    if (shownPlan.current === null && chat.loading) return
+    if (shownPlan.current !== currentKey) {
+      shownPlan.current = currentKey
+      showPlan()
+    }
+  }, [currentKey, chat.loading, showPlan])
+
+  const submit = useCallback(() => {
+    if (!input.trim()) return
+    chat.send(input, { mode, autoApprove })
+    setInput('')
+  }, [chat, input, mode, autoApprove])
+
+  const actions = !readOnly
+  const approvePlan = actions ? () => chat.approvePlan(autoApprove) : undefined
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4">
+        <h1 className="min-w-0 truncate text-sm font-semibold text-foreground" title={title}>{title}</h1>
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[color:var(--border-soft)] px-2 py-0.5 text-[10px] font-medium text-muted-foreground" data-testid="session-context">
+          {`This Mac · ${repository.name} · ${repository.branch || 'no branch'}`}
+        </span>
+        {chat.isStreaming && (
+          <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-medium text-primary">Working</span>
+        )}
+        <div className="flex-1" />
+        <Button size="sm" variant="ghost" aria-label="Toggle side panel" aria-pressed={panelOpen} onClick={() => setPanelOpen(!panelOpen)}>
+          <PanelRight className="size-3.5" aria-hidden />
+        </Button>
+      </header>
+      {readOnly && (
+        <div role="status" className="flex items-center gap-2 border-b border-border bg-muted/50 px-4 py-2 text-xs text-muted-foreground">
+          <Lock className="size-3.5 shrink-0" aria-hidden /> {READ_ONLY_TEXT}
+        </div>
+      )}
+      <div ref={bodyRef} className="flex min-h-0 flex-1">
+        <section className="relative flex min-w-0 flex-1 flex-col">
+          <CodeTranscript
+            messages={chat.messages}
+            isStreaming={chat.isStreaming}
+            loading={chat.loading}
+            emptyText={LOCAL_EMPTY_TEXT}
+            onApprovePlan={approvePlan}
+            onShowPlan={showPlan}
+            onApproval={actions ? opt => chat.respondApproval(opt, autoApprove) : undefined}
+            onAnswerQuestion={actions ? (id, answer) => chat.answerQuestion(id, answer, mode, autoApprove) : undefined}
+            onRetry={actions && chat.lastUserText ? () => chat.send(chat.lastUserText!, { mode, autoApprove }) : undefined}
+          />
+          <div className="mx-auto w-full max-w-3xl px-6 pb-5">
+            <CodeComposer
+              variant="docked"
+              value={input}
+              onChange={setInput}
+              onSubmit={submit}
+              mode={mode}
+              onModeChange={setMode}
+              autoApprove={autoApprove}
+              onAutoApproveChange={setAutoApprove}
+              allowFactory={false}
+              autoApproveHint={LOCAL_AUTO_APPROVE_HINT}
+              disabled={readOnly}
+              disabledReason={READ_ONLY_TEXT}
+              busy={chat.isStreaming}
+              onStop={chat.stop}
+              autoFocus
+            />
+          </div>
+        </section>
+        {panelOpen && (
+          <div className="relative flex shrink-0" style={{ width: panelWidth }}>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize side panel"
+              onPointerDown={startResize}
+              onDoubleClick={toggleWide}
+              className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-primary/20"
+            />
+            <div className="min-w-0 flex-1">
+              <LocalSidePanel path={repository.path} branch={repository.branch} plan={plan} onApprovePlan={approvePlan} streaming={chat.isStreaming} />
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

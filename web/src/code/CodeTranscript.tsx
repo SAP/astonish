@@ -179,12 +179,20 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
         )
       case 'approval': {
         const options = Array.isArray(msg.options) ? (msg.options as unknown[]).map(String) : []
+        const folder = msg.kind === 'folder'
+        const paths = folder && Array.isArray(msg.paths) ? msg.paths : []
         return (
-          <div key={index} className="rounded-xl border border-[color:var(--border-soft)] bg-[color:var(--warning-soft,var(--item-hover))] p-3" role="group" aria-label="Tool approval">
+          <div key={index} className="rounded-xl border border-[color:var(--border-soft)] bg-[color:var(--warning-soft,var(--item-hover))] p-3" role="group" aria-label={folder ? 'Folder access approval' : 'Tool approval'}>
             <p className="mb-2 flex items-center gap-2 text-sm font-medium text-foreground">
               <ShieldQuestion className="size-4 text-primary" aria-hidden />
-              Approve <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{String(msg.toolName)}</code>
+              {folder ? 'Allow access outside the project' : <>Approve <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{String(msg.toolName)}</code></>}
+              {msg.subAgent && <span className="font-normal text-muted-foreground"> (sub-agent)</span>}
             </p>
+            {paths.length > 0 && (
+              <ul className="mb-2 space-y-0.5" aria-label="Requested paths">
+                {paths.map(p => <li key={p} className="font-mono text-xs break-all text-foreground">{p}</li>)}
+              </ul>
+            )}
             <div className="flex flex-wrap gap-2">
               {options.map(opt => (
                 <Button key={opt} size="sm" variant={/^(yes|approve|allow)/i.test(opt) ? 'default' : 'outline'} onClick={() => onApproval?.(opt)} disabled={isStreaming || !onApproval}>

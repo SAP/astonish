@@ -1,16 +1,49 @@
-import { FolderPlus, GitBranch, Link2 } from 'lucide-react'
+import { FolderPlus } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
-import type { Repository } from './localEngine'
+import LocalHome, { type LocalStartRequest } from './LocalHome'
+import LocalSessionView from './LocalSessionView'
+import type { LocalSession, Repository } from './localEngine'
+
+export const DesktopView = {
+  Repository: 'repository',
+  Session: 'session',
+} as const
+export type DesktopViewId = typeof DesktopView[keyof typeof DesktopView]
+
+export interface DesktopSelection {
+  repoId: string
+  sessionId: string | null
+}
+
+export function viewOf(selection: DesktopSelection | null): DesktopViewId {
+  return selection?.sessionId ? DesktopView.Session : DesktopView.Repository
+}
 
 export interface DesktopHomeProps {
   repositories: Repository[]
   loading: boolean
   selected: Repository | null
+  sessionId: string | null
+  /** Sessions of the selected repository (title, read-only). */
+  sessions: LocalSession[]
   onAdd: () => void
+  onStart: (request: LocalStartRequest) => void
+  starting?: boolean
+  startError?: string | null
+  /** Called after each turn ends (the sessions list refreshes). */
+  onChanged?: () => void
+  onStreamingChange?: (streaming: boolean) => void
 }
 
-export default function DesktopHome({ repositories, loading, selected, onAdd }: DesktopHomeProps) {
+function placeholder(id: string): LocalSession {
+  return { id, title: '', updatedAt: '', messageCount: 0, working: false, readOnly: false }
+}
+
+/** Main area: the repository start page or an open session (sessions are listed in the sidebar). */
+export default function DesktopHome({
+  repositories, loading, selected, sessionId, sessions, onAdd, onStart, starting, startError, onChanged, onStreamingChange,
+}: DesktopHomeProps) {
   if (loading && repositories.length === 0) {
     return (
       <div className="flex h-full items-center justify-center" aria-label="Loading">
@@ -42,19 +75,18 @@ export default function DesktopHome({ repositories, loading, selected, onAdd }: 
     )
   }
 
-  return (
-    <div className="mx-auto flex h-full max-w-2xl flex-col justify-center gap-3 px-8">
-      <h1 className="text-xl font-semibold text-foreground">{selected.name}</h1>
-      <p className="break-all font-mono text-xs text-muted-foreground">{selected.path}</p>
-      {selected.missing ? (
-        <p className="text-sm text-destructive">This folder no longer exists. Remove it from the list or restore it.</p>
-      ) : (
-        <div className="space-y-1 text-sm text-muted-foreground">
-          <p className="flex items-center gap-2"><GitBranch className="size-4" />{selected.isGit ? (selected.branch || 'detached HEAD') : 'not a git repository'}</p>
-          {selected.remote && <p className="flex items-center gap-2 break-all"><Link2 className="size-4 shrink-0" />{selected.remote}</p>}
-        </div>
-      )}
-      <p className="pt-4 text-xs text-muted-foreground">Sessions arrive in the next phase.</p>
-    </div>
-  )
+  if (sessionId) {
+    const session = sessions.find(s => s.id === sessionId) ?? placeholder(sessionId)
+    return (
+      <LocalSessionView
+        key={session.id}
+        repository={selected}
+        session={session}
+        onChanged={onChanged}
+        onStreamingChange={onStreamingChange}
+      />
+    )
+  }
+
+  return <LocalHome key={selected.id} repository={selected} onStart={onStart} starting={starting} error={startError} />
 }

@@ -3,13 +3,17 @@ import { Loader2, RefreshCw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import CliInstallBanner from './CliInstallBanner'
-import DesktopHome from './DesktopHome'
+import { setPendingTurn } from '@/code/pendingTurn'
+import DesktopHome, { type DesktopSelection } from './DesktopHome'
+import type { LocalStartRequest } from './LocalHome'
 import RepositoriesSidebar from './RepositoriesSidebar'
 import {
-  addRepository, engineLogs, fetchConfigSummary, fetchHealth, getEngineInfo, isEngineLost, listRepositories,
+  addRepository, createSession, engineLogs, fetchConfigSummary, fetchHealth, getEngineInfo, isEngineLost, listRepositories,
   onEngineTerminated, pickFolder, removeRepository, resetEngineInfo, restartEngine,
   type ConfigSummary, type Repository,
 } from './localEngine'
+import useDesktopLifecycle from './useDesktopLifecycle'
+import useLocalSessions from './useLocalSessions'
 
 export const EngineStatus = {
   Connecting: 'connecting',
@@ -32,11 +36,20 @@ export default function DesktopApp() {
   const [loadingRepos, setLoadingRepos] = useState(true)
   const [config, setConfig] = useState<ConfigSummary | null>(null)
   const [configError, setConfigError] = useState<string | null>(null)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selection, setSelection] = useState<DesktopSelection | null>(null)
+  const selectedId = selection?.repoId ?? null
+  const [streamingSessionId, setStreamingSessionId] = useState<string | null>(null)
+  const [creatingRepoId, setCreatingRepoId] = useState<string | null>(null)
+  const [startError, setStartError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [listError, setListError] = useState<string | null>(null)
   const noticeTimer = useRef<number | undefined>(undefined)
   const [attempt, setAttempt] = useState(0)
+  useDesktopLifecycle()
+
+  // Selecting a repository shows its start page; sessions open from the sidebar.
+  const selectRepo = useCallback((id: string) => { setStartError(null); setSelection({ repoId: id, sessionId: null }) }, [])
+  const openSession = useCallback((repoId: string, sessionId: string) => { setStartError(null); setSelection({ repoId, sessionId }) }, [])
 
   const showNotice = useCallback((text: string) => {
     setNotice(text)
@@ -78,7 +91,7 @@ export default function DesktopApp() {
       const list = await listRepositories()
       setRepositories(list)
       setListError(null)
-      setSelectedId(prev => (prev && list.some(r => r.id === prev) ? prev : list[0]?.id ?? null))
+      setSelection(prev => (prev && list.some(r => r.id === prev.repoId) ? prev : list[0] ? { repoId: list[0].id, sessionId: null } : null))
     } catch (err) {
       handleError(err)
     } finally {
@@ -135,11 +148,44 @@ export default function DesktopApp() {
       const result = await addRepository(path)
       if (result.status === 'duplicate') showNotice('Already added')
       await reload()
-      setSelectedId(result.repository.id)
+      selectRepo(result.repository.id)
     } catch (err) {
       handleError(err)
     }
-  }, [reload, showNotice, handleError])
+  }, [reload, showNotice, handleError, selectRepo])
+
+  // Session list failures: a lost engine shows the failure screen; HTTP
+  // errors stay inline in the sessions view.
+  const sessionError = useCallback((err: unknown) => {
+    if (isEngineLost(err)) void engineLost('The local engine stopped responding.')
+  }, [engineLost])
+
+  const sessions = useLocalSessions(repositories, sessionError)
+  const activeSessionId = selection?.sessionId ?? null
+  const onStreamingChange = useCallback((streaming: boolean) => {
+    setStreamingSessionId(streaming ? activeSessionId : null)
+  }, [activeSessionId])
+
+  // New session from the sidebar "+" (empty session) or from the start page
+  // (the prompt becomes the session's first turn).
+  const startSession = useCallback(async (repoId: string, first?: LocalStartRequest) => {
+    setCreatingRepoId(repoId)
+    setStartError(null)
+    try {
+      const s = await createSession(repoId)
+      if (first) setPendingTurn({ sessionId: s.id, text: first.text, mode: first.mode, autoApprove: first.autoApprove })
+      sessions.add(repoId, s)
+      setSelection({ repoId, sessionId: s.id })
+    } catch (err) {
+      if (isEngineLost(err)) void engineLost('The local engine stopped responding.')
+      else {
+        setStartError(message(err))
+        setSelection({ repoId, sessionId: null })
+      }
+    } finally {
+      setCreatingRepoId(null)
+    }
+  }, [sessions, engineLost])
 
   const remove = useCallback(async (id: string) => {
     try {
@@ -179,19 +225,38 @@ export default function DesktopApp() {
       <RepositoriesSidebar
         repositories={repositories}
         loading={loadingRepos}
+        sessions={sessions.byRepo}
+        sessionsLoaded={sessions.loaded}
         selectedId={selectedId}
+        activeSessionId={selection?.sessionId ?? null}
+        creatingRepoId={creatingRepoId}
+        streamingSessionId={streamingSessionId}
         notice={notice}
         error={listError}
         config={config}
         configError={configError}
-        onSelect={setSelectedId}
+        onSelect={selectRepo}
+        onOpenSession={openSession}
+        onNewSession={id => { void startSession(id) }}
         onAdd={add}
         onRemove={remove}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         <CliInstallBanner />
         <div className="min-h-0 flex-1">
-          <DesktopHome repositories={repositories} loading={loadingRepos} selected={selected} onAdd={add} />
+          <DesktopHome
+            repositories={repositories}
+            loading={loadingRepos}
+            selected={selected}
+            sessionId={selection?.sessionId ?? null}
+            sessions={selected ? sessions.byRepo[selected.id] ?? [] : []}
+            onAdd={add}
+            onStart={req => { if (selected) void startSession(selected.id, req) }}
+            starting={!!selected && creatingRepoId === selected.id}
+            startError={startError}
+            onChanged={() => { void sessions.refresh() }}
+            onStreamingChange={onStreamingChange}
+          />
         </div>
       </main>
     </div>

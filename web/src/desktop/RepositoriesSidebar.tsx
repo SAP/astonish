@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { AlertTriangle, Cloud, Code2, FolderGit2, FolderOpen, Loader2, Monitor, MoreHorizontal, Plus, Search, Settings, Trash2 } from 'lucide-react'
+import { Code2, FolderGit2, FolderOpen, Loader2, Monitor, MoreHorizontal, Plus, Search, Settings, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/badge'
@@ -9,7 +9,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
-import type { ConfigSummary, LocalSession, Repository } from './localEngine'
+import type { LocalSession, Repository } from './localEngine'
 import SidebarSessionRow, { UNTITLED_SESSION } from './SidebarSessionRow'
 import { revealLabel } from './localWorkbench'
 
@@ -29,9 +29,6 @@ export interface RepositoriesSidebarProps {
   creatingRepoId?: string | null
   notice: string | null
   error: string | null
-  config: ConfigSummary | null
-  /** Set when the shared configuration exists but could not be read. */
-  configError?: string | null
   /** Sessions with a running turn in this window (spinner before the list refresh). */
   streamingSessionId?: string | null
   onSelect: (id: string) => void
@@ -47,8 +44,6 @@ export interface RepositoriesSidebarProps {
   onOpenRepository?: (id: string, target: RepositoryOpenTarget) => void
   /** Opens Settings (optionally at a section). */
   onOpenSettings?: (section?: string) => void
-  /** Opens the guided setup (no model configured). */
-  onSetup?: () => void
 }
 
 // Row styles shared with the Code Cloud sidebar (web/src/code/CodeSidebar.tsx).
@@ -75,9 +70,9 @@ function SectionHeader({ label, count, action }: { label: string; count: number;
 
 export default function RepositoriesSidebar({
   repositories, loading, sessions = {}, sessionsLoaded, selectedId, activeSessionId = null, creatingRepoId = null,
-  notice, error, config, configError, streamingSessionId = null,
+  notice, error, streamingSessionId = null,
   onSelect, onOpenSession, onNewSession, onRenameSession, onDeleteSession, onAdd, onRemove, onOpenRepository,
-  onOpenSettings, onSetup,
+  onOpenSettings,
 }: RepositoriesSidebarProps) {
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -255,31 +250,9 @@ export default function RepositoriesSidebar({
         </ul>
       </nav>
 
-      <div className="space-y-2 border-t border-border px-3 py-3 text-xs">
-        {configError ? (
-          <p className="flex items-center gap-1.5 text-destructive" role="note" title={configError}>
-            <AlertTriangle className="size-3.5 shrink-0" />
-            <span>The Astonish configuration could not be read</span>
-          </p>
-        ) : !config ? (
-          <p className="text-muted-foreground">Reading configuration…</p>
-        ) : config.configured ? (
-          <button type="button" className="block w-full truncate text-left text-muted-foreground hover:text-foreground" title={config.configFile}
-            onClick={() => onOpenSettings?.('models')}>
-            Model: <span className="text-foreground">{config.defaultProvider} · {config.defaultModel || 'default'}</span>
-          </button>
-        ) : (
-          <div className="flex items-center gap-1.5 text-muted-foreground" role="note">
-            <AlertTriangle className="size-3.5 shrink-0" />
-            <span className="flex-1">No model configured</span>
-            {onSetup && <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={onSetup}>Set up</Button>}
-          </div>
-        )}
+      <div className="border-t border-border px-3 py-3 text-xs">
         <Button variant="ghost" size="sm" className="w-full justify-start" aria-label="Settings" title="Settings (⌘,)" onClick={() => onOpenSettings?.()}>
           <Settings /> Settings
-        </Button>
-        <Button variant="outline" size="sm" className="w-full" disabled title="Available in a later version">
-          <Cloud /> Connect to a platform…
         </Button>
       </div>
     </aside>

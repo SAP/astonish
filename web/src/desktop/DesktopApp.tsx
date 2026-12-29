@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Loader2, RefreshCw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -24,6 +24,7 @@ import { isTauri } from './localEngine'
 import SettingsView from './settings/SettingsView'
 import { SettingsSection, SETTINGS_SECTIONS, type SettingsSectionId } from './settings/settingsSections'
 import SetupView from './settings/SetupView'
+import TitleBar from './TitleBar'
 
 // Light/dark and brand before the first render.
 applyAppearance(loadAppearance())
@@ -314,17 +315,32 @@ export default function DesktopApp() {
     }
   }, [reload, handleError])
 
+  const titleBar = (
+    <TitleBar
+      config={status === EngineStatus.Ready ? config : null}
+      configError={status === EngineStatus.Ready ? configError : null}
+      onOpenModels={() => openSettings(SettingsSection.Models)}
+      onSetup={() => { setSetupDeferred(false); setView(AppView.Setup) }}
+    />
+  )
+  const screen = (body: ReactNode) => (
+    <div className="flex h-screen flex-col bg-background text-foreground">
+      {titleBar}
+      <div className="flex min-h-0 flex-1">{body}</div>
+    </div>
+  )
+
   if (status === EngineStatus.Connecting) {
-    return (
-      <div className="flex h-screen items-center justify-center gap-3 bg-background text-sm text-muted-foreground">
+    return screen(
+      <div className="flex flex-1 items-center justify-center gap-3 bg-background text-sm text-muted-foreground">
         <Loader2 className="size-5 animate-spin text-primary" aria-hidden /> Starting local engine…
-      </div>
+      </div>,
     )
   }
 
   if (status === EngineStatus.Failed) {
-    return (
-      <div className="flex h-screen flex-col items-center justify-center gap-4 bg-background px-8">
+    return screen(
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 overflow-y-auto bg-background px-8">
         <h1 className="text-lg font-semibold text-foreground">Local engine failed to start</h1>
         <p className="max-w-xl text-center text-sm text-muted-foreground">{failure}</p>
         {logs.length > 0 && (
@@ -333,23 +349,23 @@ export default function DesktopApp() {
           </pre>
         )}
         <Button onClick={retry}><RefreshCw /> Retry</Button>
-      </div>
+      </div>,
     )
   }
 
   const selected = repositories.find(r => r.id === selectedId) ?? null
   if (view === AppView.Setup && !setupDeferred) {
-    return (
+    return screen(
       <SetupView
         onDefer={() => { setSetupDeferred(true); setView(AppView.Home); refreshConfig() }}
         onFinish={() => { setView(AppView.Home); refreshConfig() }}
         onAdd={() => { void add() }}
-      />
+      />,
     )
   }
   if (view === AppView.Settings) {
-    return (
-      <div className="h-screen bg-background text-foreground">
+    return screen(
+      <div className="min-w-0 flex-1">
         <SettingsView
           section={settingsSection}
           onSectionChange={setSettingsSection}
@@ -359,11 +375,11 @@ export default function DesktopApp() {
           repositories={repositories}
           engineVersion={engineVersion}
         />
-      </div>
+      </div>,
     )
   }
-  return (
-    <div className="flex h-screen bg-background text-foreground">
+  return screen(
+    <>
       <RepositoriesSidebar
         repositories={repositories}
         loading={loadingRepos}
@@ -375,8 +391,6 @@ export default function DesktopApp() {
         streamingSessionId={streamingSessionId}
         notice={notice}
         error={listError}
-        config={config}
-        configError={configError}
         onSelect={selectRepo}
         onOpenSession={openSession}
         onNewSession={newSession}
@@ -386,7 +400,6 @@ export default function DesktopApp() {
         onRemove={remove}
         onOpenRepository={(id, target) => { void openRepo(id, target) }}
         onOpenSettings={openSettings}
-        onSetup={() => { setSetupDeferred(false); setView(AppView.Setup) }}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         <CliInstallBanner />
@@ -409,6 +422,6 @@ export default function DesktopApp() {
           />
         </div>
       </main>
-    </div>
+    </>,
   )
 }

@@ -277,7 +277,7 @@ export default function SetupView({ onDefer, onFinish, onAdd }: SetupViewProps) 
   }
 
   return (
-    <div className="flex h-screen items-center justify-center overflow-y-auto bg-background px-6 py-10" data-testid="setup-view">
+    <div className="flex h-full w-full items-center justify-center overflow-y-auto bg-background px-6 py-10" data-testid="setup-view">
       <div className="w-full max-w-lg">{body}</div>
     </div>
   )

@@ -81,3 +81,30 @@ describe('CodeTranscript working line', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Astonish is working in sbx-1…')
   })
 })
+
+describe('CodeTranscript scroll position', () => {
+  it('stays at the end while the opened transcript grows, until the user scrolls up', () => {
+    const callbacks: Array<() => void> = []
+    const original = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class { constructor(cb: () => void) { callbacks.push(cb) } observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
+    try {
+      render(<CodeTranscript messages={conversation(10)} isStreaming={false} loading={false} />)
+      const el = screen.getByTestId('code-transcript')
+      let height = 4000
+      Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => height })
+      Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => 600 })
+      callbacks.forEach(cb => cb())
+      expect(el.scrollTop).toBe(4000)
+      height = 6000 // code blocks, images and tool output finished laying out
+      callbacks.forEach(cb => cb())
+      expect(el.scrollTop).toBe(6000)
+      el.scrollTop = 100
+      fireEvent.scroll(el)
+      height = 7000
+      callbacks.forEach(cb => cb())
+      expect(el.scrollTop).toBe(100)
+    } finally {
+      globalThis.ResizeObserver = original
+    }
+  })
+})

@@ -64,6 +64,7 @@ vi.mock('../localEngine', async importOriginal => {
 })
 
 import DesktopApp from '../DesktopApp'
+import { CONNECT_SOON_TEXT } from '../TitleBar'
 
 const repo = (over: Partial<Repository> = {}): Repository => ({
   id: 'r1', name: 'anvil', path: '/src/anvil', branch: 'main', remote: '', isGit: true, missing: false, addedAt: '', ...over,
@@ -185,12 +186,19 @@ describe('DesktopApp', () => {
     expect(await screen.findByRole('heading', { name: 'Add a folder to start' })).toBeInTheDocument()
   })
 
-  it('shows the configured model and a disabled Connect entry', async () => {
+  it('shows the configured model in the middle of the title bar and Connect on its right', async () => {
     render(<DesktopApp />)
-    expect(await screen.findByText('openai · gpt-4o')).toBeInTheDocument()
-    const connect = screen.getByRole('button', { name: /Connect to a platform/ })
+    const bar = await screen.findByTestId('title-bar')
+    const model = await within(bar).findByRole('button', { name: 'Model: openai · gpt-4o' })
+    const connect = within(bar).getByRole('button', { name: 'Connect to a platform' })
+    expect(connect).toHaveTextContent('Connect')
     expect(connect).toBeDisabled()
-    expect(connect).toHaveAttribute('title', 'Available in a later version')
+    expect(connect).toHaveAttribute('title', CONNECT_SOON_TEXT)
+    expect(bar).toHaveAttribute('data-tauri-drag-region')
+    expect(screen.getByRole('complementary', { name: 'Local sessions' })).not.toHaveTextContent('gpt-4o')
+    await userEvent.click(model)
+    expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Models & providers/ })).toHaveAttribute('aria-current', 'page')
   })
 
   it('opens the guided setup when no model is configured; Set up later shows the banner', async () => {
@@ -198,8 +206,9 @@ describe('DesktopApp', () => {
     render(<DesktopApp />)
     expect(await screen.findByRole('heading', { name: 'Welcome to Astonish' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Set up later' }))
-    await waitFor(() => expect(screen.getByRole('note')).toHaveTextContent('No model configured'))
-    await userEvent.click(within(screen.getByRole('note')).getByRole('button', { name: 'Set up' }))
+    const bar = await screen.findByTestId('title-bar')
+    await waitFor(() => expect(bar).toHaveTextContent('No model configured'))
+    await userEvent.click(within(bar).getByRole('button', { name: /No model configured/ }))
     expect(await screen.findByRole('heading', { name: 'Welcome to Astonish' })).toBeInTheDocument()
   })
 

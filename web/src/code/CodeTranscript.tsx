@@ -195,7 +195,24 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
   useEffect(() => {
     const el = scrollRef.current
     if (el && pinned) el.scrollTop = el.scrollHeight
-  }, [messages, isStreaming, pinned])
+  }, [messages, isStreaming, pinned, loading])
+
+  // Content keeps growing after a render (markdown, code blocks, images,
+  // expanding tool activity): while pinned, stay on the latest message, so an
+  // opened session shows its end without scrolling.
+  const contentRef = useRef<HTMLDivElement>(null)
+  const pinnedRef = useRef(pinned)
+  pinnedRef.current = pinned
+  useEffect(() => {
+    const el = scrollRef.current
+    const content = contentRef.current
+    if (!el || !content || typeof ResizeObserver === 'undefined') return
+    const obs = new ResizeObserver(() => {
+      if (pinnedRef.current && anchor.current === null) el.scrollTop = el.scrollHeight
+    })
+    obs.observe(content)
+    return () => obs.disconnect()
+  }, [])
 
   const onScroll = () => {
     const el = scrollRef.current
@@ -371,7 +388,7 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
     <WorkspaceFilesContext.Provider value={files}>
     <div className="relative min-h-0 flex-1">
       <div ref={scrollRef} onScroll={onScroll} className="absolute inset-0 overflow-y-auto" data-testid="code-transcript">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-6 py-6">
+        <div ref={contentRef} className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-6 py-6">
           {loading ? (
             <div className="flex justify-center py-16"><Loader2 className="size-5 animate-spin text-primary" aria-label="Loading" /></div>
           ) : messages.length === 0 && starting ? (

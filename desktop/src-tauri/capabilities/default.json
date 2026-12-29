@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Bundled local UI only (no remote origins). The webview may open the native folder picker, show the quit confirmation (ask) and post local notifications; the engine sidecar is spawned from Rust, so no shell permission is granted to JavaScript. App commands (engine_info, engine_logs, restart_engine, quit_app, quit_ack, check_for_update, install_update) are defined in src/main.rs and src/updater.rs. The updater, process restart and window-state plugins are used from Rust; their default permissions are granted for the update dialog and saved window state.",
+  "description": "Bundled local UI only (no remote origins). The webview may open the native folder picker, show the quit confirmation (ask) and post local notifications; the engine sidecar is spawned from Rust, so no shell permission is granted to JavaScript. App commands (engine_info, engine_logs, restart_engine, quit_app, quit_ack, check_for_update, install_update) are defined in src/main.rs and src/updater.rs. The updater, process restart and window-state plugins are used from Rust; their default permissions are granted for the update dialog and saved window state. core:window:allow-start-dragging lets the custom title bar (data-tauri-drag-region) move the window.",
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:window:allow-start-dragging",
     "dialog:allow-open",
     "dialog:allow-ask",
     "notification:default",

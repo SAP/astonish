@@ -154,9 +154,20 @@ The UI's single source of truth for this contract is
 - Sidebar "Repositories": add (native folder dialog; cancel is a no-op;
   duplicates show "Already added"), branch or "not a git repository", Missing
   badge, inline remove confirmation ("Remove from list? Files are not
-  deleted."). Footer: `Model: provider · model`, "No model configured — run
-  `astonish setup`", or "The Astonish configuration could not be read" when
-  `config.yaml` exists but is invalid; and a disabled "Connect to a platform…".
+  deleted."). Footer: Settings.
+- Title bar (`TitleBar.tsx`): the window uses macOS's overlay title bar
+  (`titleBarStyle: Overlay`, `hiddenTitle`, traffic lights at 14,19), so the
+  app draws the 38 px bar itself on every screen. Middle: the default model
+  `provider · model` (opens Settings › Models & providers), "No model
+  configured · Set up" (opens the guided setup), or "The Astonish configuration
+  could not be read" when `config.yaml` exists but is invalid. Right: a
+  disabled cloud "Connect" (platform connection is Phase 4). Empty space has
+  `data-tauri-drag-region` (needs `core:window:allow-start-dragging`): it moves
+  the window and a double-click zooms it.
+- Opening a session shows its end: the transcript stays pinned to the bottom
+  while it is pinned, also when content grows after the first render
+  (markdown, code blocks, images, tool output) through a `ResizeObserver`;
+  scrolling up unpins it ("Jump to latest").
 - `CliInstallBanner`: hidden when the command already links to the bundled
   binary; "Terminal uses astonish at … (version)" when another binary is on
   PATH; "Move Astonish to the Applications folder…" for a transient bundle;

@@ -1,13 +1,20 @@
-import { useState } from 'react'
-import { AlertTriangle, Cloud, FolderGit2, Loader2, Lock, Monitor, Plus, Trash2 } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { AlertTriangle, Cloud, Code2, FolderGit2, FolderOpen, Loader2, Monitor, MoreHorizontal, Plus, Search, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatTimeAgo } from '@/components/fleet/fleetUtils'
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 import type { ConfigSummary, LocalSession, Repository } from './localEngine'
+import SidebarSessionRow, { UNTITLED_SESSION } from './SidebarSessionRow'
+import { revealLabel } from './localWorkbench'
+
+/** Where the repository menu opens a folder. */
+export type RepositoryOpenTarget = 'editor' | 'finder'
 
 export interface RepositoriesSidebarProps {
   repositories: Repository[]
@@ -30,21 +37,26 @@ export interface RepositoriesSidebarProps {
   onSelect: (id: string) => void
   onOpenSession?: (repoId: string, sessionId: string) => void
   onNewSession?: (repoId: string) => void
+  /** Renames a session; rejects to show the error inline in the row. */
+  onRenameSession?: (repoId: string, sessionId: string, title: string) => Promise<void>
+  /** Deletes a session; rejects to show the error inline in the row. */
+  onDeleteSession?: (repoId: string, sessionId: string) => Promise<void>
   onAdd: () => void
   onRemove: (id: string) => void
+  /** Opens a repository folder in the editor or Finder. */
+  onOpenRepository?: (id: string, target: RepositoryOpenTarget) => void
 }
 
 // Row styles shared with the Code Cloud sidebar (web/src/code/CodeSidebar.tsx).
-const ROW = 'group flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
 const ROW_ACTIVE = 'border-[color:var(--border-soft)] bg-[color:var(--item-active)] text-foreground'
 const ROW_IDLE = 'border-transparent text-foreground/90 hover:bg-[color:var(--item-hover)]'
-const SUCCESS_DOT = 'size-2 rounded-full bg-[color:var(--success)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--success)_18%,transparent)]'
 const ICON_BUTTON = 'inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40'
 
-function SessionStatusIcon({ session, working }: { session: LocalSession; working: boolean }) {
-  if (working) return <Loader2 className="size-3.5 animate-spin text-primary" aria-label="Working" />
-  if (session.readOnly) return <Lock className="size-3 text-muted-foreground" aria-label="Read-only" />
-  return <span className={SUCCESS_DOT} aria-hidden />
+/** Sessions whose title (or the untitled label) contains query, case-insensitively. */
+export function filterSessions(list: LocalSession[], query: string): LocalSession[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return list
+  return list.filter(s => (s.title || UNTITLED_SESSION).toLowerCase().includes(q))
 }
 
 function SectionHeader({ label, count, action }: { label: string; count: number; action?: ReactNode }) {
@@ -60,9 +72,18 @@ function SectionHeader({ label, count, action }: { label: string; count: number;
 export default function RepositoriesSidebar({
   repositories, loading, sessions = {}, sessionsLoaded, selectedId, activeSessionId = null, creatingRepoId = null,
   notice, error, config, configError, streamingSessionId = null,
-  onSelect, onOpenSession, onNewSession, onAdd, onRemove,
+  onSelect, onOpenSession, onNewSession, onRenameSession, onDeleteSession, onAdd, onRemove, onOpenRepository,
 }: RepositoriesSidebarProps) {
   const [confirmId, setConfirmId] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const searching = query.trim() !== ''
+  const hasSessions = repositories.some(r => (sessions[r.id] ?? []).length > 0)
+  const filtered = useMemo(() => {
+    const out: Record<string, LocalSession[]> = {}
+    for (const r of repositories) out[r.id] = filterSessions(sessions[r.id] ?? [], query)
+    return out
+  }, [repositories, sessions, query])
+  const visibleRepos = searching ? repositories.filter(r => filtered[r.id].length > 0) : repositories
 
   return (
     <aside
@@ -87,6 +108,23 @@ export default function RepositoriesSidebar({
             </button>
           )}
         />
+        {(hasSessions || searching) && (
+          <div className="relative px-1 pb-1.5">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-[calc(50%+3px)] text-muted-foreground" aria-hidden />
+            <input
+              type="search"
+              aria-label="Search sessions"
+              placeholder="Search sessions"
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); setQuery('') } }}
+              className="h-7 w-full rounded-md border border-[color:var(--border-soft)] bg-transparent pl-7 pr-2 text-xs text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+            />
+          </div>
+        )}
+        {searching && visibleRepos.length === 0 && (
+          <p role="status" className="mx-1 px-2 py-1.5 text-xs text-muted-foreground">No sessions match “{query.trim()}”</p>
+        )}
         {notice && <p role="status" className="px-2 pb-1.5 text-xs text-muted-foreground">{notice}</p>}
         {error && <p role="alert" className="px-2 pb-1.5 text-xs text-destructive">{error}</p>}
         {loading && repositories.length === 0 && (
@@ -105,8 +143,9 @@ export default function RepositoriesSidebar({
           </p>
         )}
         <ul className="space-y-0.5">
-          {repositories.map(repo => {
-            const nested = sessions[repo.id] ?? []
+          {visibleRepos.map(repo => {
+            const all = sessions[repo.id] ?? []
+            const nested = filtered[repo.id] ?? []
             const creating = creatingRepoId === repo.id
             const active = selectedId === repo.id && !activeSessionId
             if (confirmId === repo.id) {
@@ -120,7 +159,7 @@ export default function RepositoriesSidebar({
                 </li>
               )
             }
-            const working = nested.some(s => s.working || s.id === streamingSessionId)
+            const working = all.some(s => s.working || s.id === streamingSessionId)
             return (
               <li key={repo.id}>
                 <div className={cn('group flex items-center rounded-lg border', active ? ROW_ACTIVE : ROW_IDLE, repo.missing && 'opacity-60')}>
@@ -143,20 +182,38 @@ export default function RepositoriesSidebar({
                       <span className="rounded border border-border px-1.5 text-[10px] uppercase text-muted-foreground">Missing</span>
                     )}
                   </button>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${repo.name}`}
-                    title="Remove from list"
-                    className={cn(ICON_BUTTON, 'opacity-0 focus:opacity-100 group-hover:opacity-100')}
-                    onClick={() => setConfirmId(repo.id)}
-                  >
-                    <Trash2 className="size-3.5" aria-hidden />
-                  </button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={`Repository actions for ${repo.name}`}
+                        className={cn(ICON_BUTTON, 'opacity-0 focus:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100')}
+                      >
+                        <MoreHorizontal className="size-3.5" aria-hidden />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-48">
+                      {!repo.missing && onOpenRepository && (
+                        <>
+                          <DropdownMenuItem onSelect={() => onOpenRepository(repo.id, 'editor')}>
+                            <Code2 /> Open in editor
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => onOpenRepository(repo.id, 'finder')}>
+                            <FolderOpen /> {revealLabel()}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                        </>
+                      )}
+                      <DropdownMenuItem variant="destructive" onSelect={() => setConfirmId(repo.id)}>
+                        <Trash2 /> Remove from list
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                   {!repo.missing && onNewSession && (
                     <button
                       type="button"
                       aria-label={`New session in ${repo.name}`}
-                      title={creating ? 'Starting a session…' : `New session in ${repo.name}`}
+                      title={`New session in ${repo.name}`}
                       disabled={creating}
                       onClick={() => onNewSession(repo.id)}
                       className={cn(ICON_BUTTON, 'mr-1.5')}
@@ -165,34 +222,26 @@ export default function RepositoriesSidebar({
                     </button>
                   )}
                 </div>
-                {!repo.missing && sessionsLoaded && !sessionsLoaded.has(repo.id) && nested.length === 0 && (
+                {!searching && !repo.missing && sessionsLoaded && !sessionsLoaded.has(repo.id) && nested.length === 0 && (
                   <div className="ml-4 space-y-1 border-l border-[color:var(--border-soft)] py-1 pl-3" aria-label={`Loading ${repo.name} sessions`}>
                     <Skeleton className="h-3 w-3/4" />
                   </div>
                 )}
                 {nested.length > 0 && (
                   <ul className="ml-4 space-y-0.5 border-l border-[color:var(--border-soft)] pl-1.5" aria-label={`${repo.name} sessions`}>
-                    {nested.map(s => {
-                      const title = s.title || 'New session'
-                      const isActive = s.id === activeSessionId
-                      return (
-                        <li key={s.id}>
-                          <button
-                            type="button"
-                            onClick={() => onOpenSession?.(repo.id, s.id)}
-                            aria-current={isActive ? 'page' : undefined}
-                            aria-label={`session ${title}`}
-                            className={cn(ROW, isActive ? ROW_ACTIVE : ROW_IDLE)}
-                          >
-                            <span className="flex size-4 shrink-0 items-center justify-center">
-                              <SessionStatusIcon session={s} working={s.working || s.id === streamingSessionId} />
-                            </span>
-                            <span className="min-w-0 flex-1 truncate text-[13px] leading-5">{title}</span>
-                            <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatTimeAgo(s.updatedAt)}</span>
-                          </button>
-                        </li>
-                      )
-                    })}
+                    {nested.map(s => (
+                      <li key={s.id}>
+                        <SidebarSessionRow
+                          session={s}
+                          repoName={repo.name}
+                          active={s.id === activeSessionId}
+                          working={s.working || s.id === streamingSessionId}
+                          onOpen={() => onOpenSession?.(repo.id, s.id)}
+                          onRename={title => onRenameSession?.(repo.id, s.id, title) ?? Promise.resolve()}
+                          onDelete={() => onDeleteSession?.(repo.id, s.id) ?? Promise.resolve()}
+                        />
+                      </li>
+                    ))}
                   </ul>
                 )}
               </li>

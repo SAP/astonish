@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/SAP/astonish/pkg/desktop/sessionhost"
 )
@@ -29,6 +30,18 @@ import (
 // ErrSessionNotFound is returned by SessionStore.History for an id that does
 // not belong to the repository.
 var ErrSessionNotFound = errors.New("session not found")
+
+// ErrSessionLocked is returned by SessionStore.Delete when another process
+// (the TUI or another app window) holds the session.
+var ErrSessionLocked = errors.New("session is open in another Astonish window")
+
+// ErrSessionBusy is returned by SessionStore.Delete when the session's
+// workspace is in use elsewhere and cannot be removed right now.
+var ErrSessionBusy = errors.New("session is busy")
+
+// ErrInvalidTitle is returned by SessionStore.Rename for an empty or too
+// long title.
+var ErrInvalidTitle = errors.New("title must be 1-200 characters")
 
 // SessionStore lists persisted Code sessions and serves their history without
 // a session child. pkg/launcher implements it over the Code session files.
@@ -39,6 +52,14 @@ type SessionStore interface {
 	History(ctx context.Context, dir, id string) (json.RawMessage, error)
 	// Locked reports whether another process currently holds the session.
 	Locked(id string) bool
+	// Rename sets a manual title on a stored session of dir.
+	Rename(ctx context.Context, dir, id, title string) error
+	// Delete removes a stored session of dir (and its managed workspace,
+	// exactly like the TUI's /sessions delete).
+	Delete(ctx context.Context, dir, id string) error
+	// Root returns the folder a stored session of dir works in: its managed
+	// workspace checkout, or dir itself. It never takes a writer lease.
+	Root(ctx context.Context, dir, id string) (string, error)
 }
 
 // SessionSummary is one entry of a repository's session list.
@@ -49,6 +70,18 @@ type SessionSummary struct {
 	MessageCount int    `json:"messageCount"`
 	Working      bool   `json:"working"`
 	ReadOnly     bool   `json:"readOnly"`
+	// Workspace is set for a session that works in a managed workspace.
+	Workspace *SessionWorkspace `json:"workspace,omitempty"`
+}
+
+// SessionWorkspace describes the managed workspace a session works in.
+type SessionWorkspace struct {
+	ID           string `json:"id"`
+	Path         string `json:"path"`
+	Branch       string `json:"branch"`
+	SourceBranch string `json:"sourceBranch"`
+	// Retained is set when the workspace was kept after a failed start.
+	Retained bool `json:"retained,omitempty"`
 }
 
 const (
@@ -119,6 +152,77 @@ type child struct {
 	streams  atomic.Int32
 	mu       sync.Mutex
 	lastUsed time.Time
+	// title is a manual title set through this engine before the session
+	// is stored (fresh sessions are listed from the child, not the store).
+	title string
+	// workingDir is the child's working directory (its /session/v1/info),
+	// fetched once.
+	workingDir string
+	// workspace is the managed workspace the child works in (from info).
+	workspace *SessionWorkspace
+}
+
+// root returns the child's working directory, asking the child once.
+func (c *child) root(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	dir := c.workingDir
+	c.mu.Unlock()
+	if dir != "" {
+		return dir, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://session/session/v1/info", nil)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("child info %d", resp.StatusCode)
+	}
+	var info sessionhost.Info
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return "", err
+	}
+	if info.WorkingDir == "" {
+		return "", errors.New("child reported no working directory")
+	}
+	c.mu.Lock()
+	c.workingDir = info.WorkingDir
+	if w := info.Workspace; w != nil {
+		c.workspace = &SessionWorkspace{ID: w.ID, Path: w.Path, Branch: w.Branch, SourceBranch: w.SourceBranch}
+	}
+	c.mu.Unlock()
+	return info.WorkingDir, nil
+}
+
+// workspaceInfo returns the child's managed workspace (nil outside one).
+func (c *child) workspaceInfo() *SessionWorkspace {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.workspace == nil {
+		return nil
+	}
+	cp := *c.workspace
+	return &cp
+}
+
+func (c *child) setTitle(t string) {
+	c.mu.Lock()
+	c.title = t
+	c.mu.Unlock()
+}
+
+// freshTitle is the title of a session not yet in the store.
+func (c *child) freshTitle() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.title != "" {
+		return c.title
+	}
+	return newSessionTitle
 }
 
 func (c *child) touch() {
@@ -207,9 +311,14 @@ func defaultChildCommand(configBase string) func(args []string) *exec.Cmd {
 			exe = os.Args[0]
 		}
 		cmd := exec.Command(exe, args...)
+		// The user's login environment, so the agent's shell tools find the
+		// same commands as the user's terminal even when the app was opened
+		// from Finder.
+		env := LoginEnv(context.Background())
 		if configBase != "" {
-			cmd.Env = append(os.Environ(), "XDG_CONFIG_HOME="+configBase)
+			env = withEnv(env, "XDG_CONFIG_HOME="+configBase)
 		}
+		cmd.Env = env
 		return cmd
 	}
 }
@@ -270,7 +379,7 @@ func newToken() (string, error) {
 // starts of the same sid share one child (single flight).
 func (m *sessionManager) start(ctx context.Context, repo Repository, sid string) (*child, error) {
 	if sid == "" {
-		return m.spawn(repo, "")
+		return m.spawn(repo, "", nil)
 	}
 	m.mu.Lock()
 	if c := m.children[sid]; c != nil {
@@ -294,7 +403,7 @@ func (m *sessionManager) start(ctx context.Context, repo Repository, sid string)
 	m.mu.Unlock()
 	// The spawn itself is not tied to one request: a joined request may
 	// still want the child after the first client went away.
-	call.c, call.err = m.spawn(repo, sid)
+	call.c, call.err = m.spawn(repo, sid, nil)
 	m.mu.Lock()
 	delete(m.starting, sid)
 	m.mu.Unlock()
@@ -313,7 +422,7 @@ func checkRepo(c *child, repo Repository) (*child, error) {
 // spawn starts one child and registers it. A resumed child is filed under
 // the requested sid (the root id the UI and the session lock use), never
 // under whatever id the child reports, which may be a compaction tip.
-func (m *sessionManager) spawn(repo Repository, sid string) (*child, error) {
+func (m *sessionManager) spawn(repo Repository, sid string, ws *WorkspaceRequest) (*child, error) {
 	m.mu.Lock()
 	closed := m.closed
 	m.mu.Unlock()
@@ -337,6 +446,12 @@ func (m *sessionManager) spawn(repo Repository, sid string) (*child, error) {
 	args := []string{"desktop-session", "--dir", repo.Path, "--socket", sock}
 	if sid != "" {
 		args = append(args, "--session", sid)
+	}
+	if ws != nil {
+		args = append(args, "--workspace", "independent", "--workspace-copy", string(ws.Copy))
+		if ws.Base != "" {
+			args = append(args, "--workspace-base", ws.Base)
+		}
 	}
 	cmd := m.command(args)
 	stderr := &ringBuffer{max: 16 << 10}
@@ -599,6 +714,16 @@ func (s *server) registerSessionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+pathRepoSession+"/stream", s.handleSessionProxy("stream"))
 	mux.HandleFunc("GET "+pathRepoSession+"/status", s.handleSessionProxy("status"))
 	mux.HandleFunc("POST "+pathRepoSession+"/stop", s.handleSessionProxy("stop"))
+	mux.HandleFunc("GET "+pathRepoSession+"/files", s.withSessionRoot(handleListFiles))
+	mux.HandleFunc("GET "+pathRepoSession+"/files/content", s.withSessionRoot(handleFileContent))
+	mux.HandleFunc("POST "+pathRepoSession+"/open", s.withSessionRoot(s.handleOpen))
+	mux.HandleFunc("GET "+pathRepoSession+"/terminal", s.withSessionRoot(s.handleTerminal))
+	mux.HandleFunc("GET "+pathRepoSession+"/ports", s.withSessionRoot(s.handlePorts))
+	s.registerGitRoutes(mux)
+	mux.HandleFunc("POST "+pathRepoSession+"/reintegrate/{step}", s.handleReintegrate)
+	mux.HandleFunc("POST "+pathRepositories+"/{rid}/open", s.handleRepositoryOpen)
+	mux.HandleFunc("PATCH "+pathRepoSession, s.handleRenameSession)
+	mux.HandleFunc("DELETE "+pathRepoSession, s.handleDeleteSession)
 	mux.HandleFunc("GET "+pathSessionsActive, s.handleSessionsActive)
 }
 
@@ -659,6 +784,9 @@ func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		if c := ours[list[i].ID]; c != nil {
 			// Held by our own child: never read-only.
 			list[i].Working = st[c].Running
+			if list[i].Workspace == nil {
+				list[i].Workspace = c.workspaceInfo()
+			}
 			continue
 		}
 		// A session our own resume is starting already holds its lock.
@@ -669,10 +797,31 @@ func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		if seen[id] {
 			continue
 		}
-		fresh = append(fresh, SessionSummary{ID: id, Title: newSessionTitle, UpdatedAt: c.started.UTC().Format(time.RFC3339), Working: st[c].Running})
+		fresh = append(fresh, SessionSummary{ID: id, Title: c.freshTitle(), UpdatedAt: c.started.UTC().Format(time.RFC3339), Working: st[c].Running, Workspace: c.workspaceInfo()})
 	}
 	sort.SliceStable(fresh, func(i, j int) bool { return fresh[i].UpdatedAt > fresh[j].UpdatedAt })
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": append(fresh, list...)})
+	out := append(fresh, list...)
+	if out == nil {
+		out = []SessionSummary{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": out})
+}
+
+// WorkspaceCopy is what a new workspace starts from.
+type WorkspaceCopy string
+
+const (
+	// WorkspaceCopyCommitted starts from the last commit.
+	WorkspaceCopyCommitted WorkspaceCopy = "committed"
+	// WorkspaceCopyCurrentWork also carries the current uncommitted changes.
+	WorkspaceCopyCurrentWork WorkspaceCopy = "current-work"
+)
+
+// WorkspaceRequest asks for a new session in a managed workspace.
+type WorkspaceRequest struct {
+	Mode string        `json:"mode"`
+	Copy WorkspaceCopy `json:"copy"`
+	Base string        `json:"base,omitempty"`
 }
 
 func (s *server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
@@ -680,15 +829,42 @@ func (s *server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	c, err := s.sessions.start(r.Context(), repo, "")
+	var body struct {
+		Workspace *WorkspaceRequest `json:"workspace"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	ws := body.Workspace
+	if ws != nil {
+		if ws.Mode != "independent" {
+			writeError(w, http.StatusBadRequest, `workspace.mode must be "independent"`)
+			return
+		}
+		if ws.Copy == "" {
+			ws.Copy = WorkspaceCopyCommitted
+		}
+		if ws.Copy != WorkspaceCopyCommitted && ws.Copy != WorkspaceCopyCurrentWork {
+			writeError(w, http.StatusBadRequest, `workspace.copy must be "committed" or "current-work"`)
+			return
+		}
+		if strings.HasPrefix(ws.Base, "-") || strings.ContainsAny(ws.Base, " \t\n") {
+			writeError(w, http.StatusBadRequest, "invalid workspace.base")
+			return
+		}
+	}
+	c, err := s.sessions.spawn(repo, "", ws)
 	if err != nil {
 		log.Printf("desktop-engine: start session in %s: %v", repo.Path, err)
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"session": SessionSummary{
-		ID: c.id, Title: newSessionTitle, UpdatedAt: c.started.UTC().Format(time.RFC3339),
-	}})
+	summary := SessionSummary{ID: c.id, Title: newSessionTitle, UpdatedAt: c.started.UTC().Format(time.RFC3339)}
+	if _, err := c.root(r.Context()); err == nil {
+		summary.Workspace = c.workspaceInfo()
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"session": summary})
 }
 
 func (s *server) handleSessionHistory(w http.ResponseWriter, r *http.Request) {
@@ -789,4 +965,197 @@ func (s *server) handleSessionProxy(suffix string) http.HandlerFunc {
 
 func (s *server) handleSessionsActive(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int{"working": s.sessions.working(r.Context())})
+}
+
+// maxRenameBody bounds a rename request body.
+const maxRenameBody = 4 << 10
+
+// maxTitleRunes mirrors the launcher's manual title limit.
+const maxTitleRunes = 200
+
+// validTitle trims title and reports whether it is acceptable.
+func validTitle(title string) (string, bool) {
+	t := strings.TrimSpace(title)
+	if t == "" || utf8.RuneCountInString(t) > maxTitleRunes || strings.ContainsAny(t, "\r\n") {
+		return t, false
+	}
+	return t, true
+}
+
+// post sends a JSON POST to the child's /session/v1/<suffix> and returns the
+// status code and the decoded error message, if any.
+func (c *child) post(ctx context.Context, suffix string, body any) (int, string, error) {
+	c.touch()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return 0, "", err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://session/session/v1/"+suffix, strings.NewReader(string(raw)))
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	var e struct {
+		Error string `json:"error"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&e)
+	return resp.StatusCode, e.Error, nil
+}
+
+func (s *server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.repository(w, r)
+	if !ok {
+		return
+	}
+	sid := r.PathValue("sid")
+	var req struct {
+		Title string `json:"title"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxRenameBody)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	title, valid := validTitle(req.Title)
+	if !valid {
+		writeError(w, http.StatusBadRequest, ErrInvalidTitle.Error())
+		return
+	}
+	if c := s.repoChild(repo, sid); c != nil {
+		code, msg, err := c.post(r.Context(), "title", map[string]string{"title": title})
+		switch {
+		case err != nil:
+			writeError(w, http.StatusBadGateway, "session is not responding")
+		case code == http.StatusNoContent:
+			c.setTitle(title)
+			writeJSON(w, http.StatusOK, map[string]any{"session": map[string]string{"id": sid, "title": title}})
+		case code == http.StatusBadRequest:
+			writeError(w, http.StatusBadRequest, msg)
+		default:
+			if msg == "" {
+				msg = fmt.Sprintf("rename failed (%d)", code)
+			}
+			writeError(w, http.StatusBadGateway, msg)
+		}
+		return
+	}
+	if s.sessions.get(sid) != nil {
+		writeError(w, http.StatusNotFound, ErrSessionNotFound.Error())
+		return
+	}
+	if s.store == nil {
+		writeError(w, http.StatusNotFound, ErrSessionNotFound.Error())
+		return
+	}
+	if !s.sessions.startingNow(sid) && s.store.Locked(sid) {
+		writeReadOnly(w)
+		return
+	}
+	err := s.store.Rename(r.Context(), repo.Path, sid, title)
+	switch {
+	case errors.Is(err, ErrSessionNotFound):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrInvalidTitle):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"session": map[string]string{"id": sid, "title": title}})
+	}
+}
+
+func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.repository(w, r)
+	if !ok {
+		return
+	}
+	sid := r.PathValue("sid")
+	hadChild := false
+	if c := s.repoChild(repo, sid); c != nil {
+		st, err := c.status(r.Context())
+		if err == nil && st.Running {
+			writeError(w, http.StatusConflict, "busy")
+			return
+		}
+		// Stopping the child releases the session lock; an empty session it
+		// created is deleted by the child itself on the way out.
+		s.sessions.stop(sid)
+		hadChild = true
+	} else if s.sessions.get(sid) != nil || s.sessions.startingNow(sid) {
+		writeError(w, http.StatusNotFound, ErrSessionNotFound.Error())
+		return
+	}
+	if s.store == nil {
+		if hadChild {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeError(w, http.StatusNotFound, ErrSessionNotFound.Error())
+		return
+	}
+	if !hadChild && s.store.Locked(sid) {
+		writeReadOnly(w)
+		return
+	}
+	err := s.store.Delete(r.Context(), repo.Path, sid)
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, ErrSessionNotFound):
+		if hadChild {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrSessionLocked):
+		writeReadOnly(w)
+	case errors.Is(err, ErrSessionBusy):
+		writeError(w, http.StatusConflict, err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+// handleReintegrate runs one reintegration step in the session's child,
+// which holds the workspace lease. A stored session gets a child first,
+// like a turn.
+func (s *server) handleReintegrate(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.repository(w, r)
+	if !ok {
+		return
+	}
+	sid := r.PathValue("sid")
+	switch sessionhost.ReintegrateStep(r.PathValue("step")) {
+	case sessionhost.ReintegratePrepare, sessionhost.ReintegrateFinish, sessionhost.ReintegrateStashPop:
+	default:
+		writeError(w, http.StatusBadRequest, "unknown reintegrate step")
+		return
+	}
+	c := s.repoChild(repo, sid)
+	if c == nil {
+		if s.sessions.get(sid) != nil {
+			writeError(w, http.StatusNotFound, ErrSessionNotFound.Error())
+			return
+		}
+		if s.store != nil && !s.sessions.startingNow(sid) && s.store.Locked(sid) {
+			writeReadOnly(w)
+			return
+		}
+		var err error
+		c, err = s.sessions.start(r.Context(), repo, sid)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrSessionNotFound):
+				writeError(w, http.StatusNotFound, err.Error())
+			case errors.Is(err, errSessionLocked):
+				writeReadOnly(w)
+			default:
+				writeError(w, http.StatusBadGateway, err.Error())
+			}
+			return
+		}
+	}
+	c.serve(w, r, "reintegrate/"+r.PathValue("step"))
 }

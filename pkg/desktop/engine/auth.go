@@ -18,8 +18,9 @@ var DefaultOrigins = []string{
 // requireLocalClient guards every engine route. A request must:
 //   - carry a loopback Host header (DNS-rebinding guard),
 //   - come from an allowed Origin when an Origin header is present,
-//   - present the per-launch bearer token (or ?token= on the WebSocket spike,
-//     since browsers cannot set headers on WebSocket upgrades).
+//   - present the per-launch bearer token (or ?token= on the WebSocket routes
+//     — the spike and session terminals — since browsers cannot set headers
+//     on WebSocket upgrades).
 func requireLocalClient(token string, allowedOrigins []string, next http.Handler) http.Handler {
 	allowed := make(map[string]bool, len(allowedOrigins))
 	for _, o := range allowedOrigins {
@@ -48,13 +49,13 @@ func requireLocalClient(token string, allowedOrigins []string, next http.Handler
 			}
 			h := w.Header()
 			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-			h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE")
+			h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE")
 			h.Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		got := bearerToken(r)
-		if got == "" && r.URL.Path == pathSpikeWS {
+		if got == "" && tokenQueryAllowed(r.URL.Path) {
 			got = r.URL.Query().Get("token")
 		}
 		if got == "" || subtle.ConstantTimeCompare([]byte(got), want) != 1 {
@@ -85,4 +86,19 @@ func isLoopbackHost(hostport string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// tokenQueryAllowed reports whether path is a WebSocket route that may carry
+// the token as ?token= (browsers cannot set headers on WebSocket upgrades):
+// the spike and a session terminal (/local/v1/repositories/{rid}/sessions/{sid}/terminal).
+func tokenQueryAllowed(path string) bool {
+	if path == pathSpikeWS {
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, pathRepositories+"/")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	return len(parts) == 4 && parts[0] != "" && parts[1] == "sessions" && parts[2] != "" && parts[3] == "terminal"
 }

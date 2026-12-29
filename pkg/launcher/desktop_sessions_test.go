@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/desktop/engine"
+	"github.com/SAP/astonish/pkg/gitutil"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	adksession "google.golang.org/adk/session"
 	"google.golang.org/genai"
@@ -222,5 +224,211 @@ func TestDesktopSessionStoreRedactorRefreshes(t *testing.T) {
 	s.mu.Unlock()
 	if s.historyRedactor() == first || calls != 2 {
 		t.Fatalf("redactor not refreshed after TTL (calls=%d)", calls)
+	}
+}
+
+func desktopTestStore(t *testing.T) *persistentsession.FileStore {
+	t.Helper()
+	sessionsDir, err := codeSessionsDir(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := persistentsession.NewFileStore(sessionsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func TestDesktopSessionStoreRename(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ctx := context.Background()
+	store := desktopTestStore(t)
+	d, other := desktopSessionsTestRepo(t), desktopSessionsTestRepo(t)
+	id := seedDesktopSession(t, store, d, "before", nil)
+	foreign := seedDesktopSession(t, store, other, "elsewhere", nil)
+	s := NewDesktopSessionStore()
+	if err := s.Rename(ctx, d, id, "  After rename "); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.GetSessionTitle(ctx, id); got != "After rename" {
+		t.Fatalf("title = %q", got)
+	}
+	list, _ := s.List(ctx, d)
+	if len(list) != 1 || list[0].Title != "After rename" {
+		t.Fatalf("list = %+v", list)
+	}
+	if err := s.Rename(ctx, d, foreign, "x"); !errors.Is(err, engine.ErrSessionNotFound) {
+		t.Fatalf("foreign rename err = %v", err)
+	}
+	if err := s.Rename(ctx, d, id, "  "); !errors.Is(err, engine.ErrInvalidTitle) {
+		t.Fatalf("empty rename err = %v", err)
+	}
+}
+
+func TestDesktopSessionStoreDelete(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ctx := context.Background()
+	store := desktopTestStore(t)
+	d, other := desktopSessionsTestRepo(t), desktopSessionsTestRepo(t)
+	id := seedDesktopSession(t, store, d, "doomed", nil)
+	kept := seedDesktopSession(t, store, d, "kept", nil)
+	foreign := seedDesktopSession(t, store, other, "elsewhere", nil)
+	s := NewDesktopSessionStore()
+
+	l, err := persistentsession.LockCodeSession(store.BaseDir(), kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, d, kept); !errors.Is(err, engine.ErrSessionLocked) {
+		t.Fatalf("locked delete err = %v", err)
+	}
+	_ = l.Close()
+	if err := s.Delete(ctx, d, foreign); !errors.Is(err, engine.ErrSessionNotFound) {
+		t.Fatalf("foreign delete err = %v", err)
+	}
+	if err := s.Delete(ctx, d, id); err != nil {
+		t.Fatal(err)
+	}
+	if meta, _ := store.GetSessionMeta(id); meta != nil {
+		t.Fatalf("index entry kept: %+v", meta)
+	}
+	transcript := filepath.Join(store.BaseDir(), codeAppName, codeUserIDForDir(d), id+".jsonl")
+	if _, err := os.Stat(transcript); !os.IsNotExist(err) {
+		t.Fatalf("transcript kept: %v", err)
+	}
+	list, _ := s.List(ctx, d)
+	if len(list) != 1 || list[0].ID != kept {
+		t.Fatalf("list after delete = %+v", list)
+	}
+	if err := s.Delete(ctx, d, id); !errors.Is(err, engine.ErrSessionNotFound) {
+		t.Fatalf("second delete err = %v", err)
+	}
+}
+
+// Deleting a session that owns a managed workspace removes the checkout and
+// its astonish/ws-* branch, exactly like the TUI's /sessions delete.
+func TestDesktopSessionDeleteRemovesWorkspace(t *testing.T) {
+	dir := workspaceLaunchRepo(t)
+	ctx := context.Background()
+	store := desktopTestStore(t)
+	m, err := newLocalCodeWorkspaceManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := m.Create(ctx, gitutil.WorkspaceCreateOptions{SourceDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := seedDesktopSession(t, store, dir, "in workspace", nil)
+	if err := m.BindSession(ctx, r.Project, r.ID, gitutil.SessionBinding{SessionID: id, UserID: codeUserIDForDir(dir), AppName: codeAppName}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.InvocationDir); err != nil {
+		t.Fatalf("workspace checkout missing before delete: %v", err)
+	}
+	if out, _ := exec.Command("git", "-C", dir, "branch", "--list", "astonish/ws-*").CombinedOutput(); strings.TrimSpace(string(out)) == "" {
+		t.Fatal("no managed branch before delete")
+	}
+	if err := deleteDesktopSession(ctx, store, dir, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(r.InvocationDir); !os.IsNotExist(err) {
+		t.Fatalf("workspace checkout kept: %v", err)
+	}
+	out, err := exec.Command("git", "-C", dir, "branch", "--list", "astonish/ws-*").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("managed branch kept: %q %v", out, err)
+	}
+	if meta, _ := store.GetSessionMeta(id); meta != nil {
+		t.Fatalf("session kept: %+v", meta)
+	}
+}
+
+func TestDesktopSessionStoreRoot(t *testing.T) {
+	dir := workspaceLaunchRepo(t)
+	ctx := context.Background()
+	store := desktopTestStore(t)
+	other := desktopSessionsTestRepo(t)
+	plain := seedDesktopSession(t, store, dir, "plain", nil)
+	foreign := seedDesktopSession(t, store, other, "elsewhere", nil)
+	s := NewDesktopSessionStore()
+	root, err := s.Root(ctx, dir, plain)
+	if err != nil || root != dir {
+		t.Fatalf("plain root = %q %v, want %q", root, err, dir)
+	}
+	if _, err := s.Root(ctx, dir, foreign); !errors.Is(err, engine.ErrSessionNotFound) {
+		t.Fatalf("foreign root err = %v", err)
+	}
+	m, err := newLocalCodeWorkspaceManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := m.Create(ctx, gitutil.WorkspaceCreateOptions{SourceDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := seedDesktopSession(t, store, dir, "in workspace", nil)
+	if err := m.BindSession(ctx, r.Project, r.ID, gitutil.SessionBinding{SessionID: ws, UserID: codeUserIDForDir(dir), AppName: codeAppName}); err != nil {
+		t.Fatal(err)
+	}
+	root, err = s.Root(ctx, dir, ws)
+	if err != nil || root != r.InvocationDir {
+		t.Fatalf("workspace root = %q %v, want %q", root, err, r.InvocationDir)
+	}
+}
+
+// A session bound to a managed workspace is listed under the repository with
+// its workspace, and History and Root work for it.
+func TestDesktopSessionStoreListsWorkspaceSessions(t *testing.T) {
+	dir := workspaceLaunchRepo(t)
+	ctx := context.Background()
+	store := desktopTestStore(t)
+	m, err := newLocalCodeWorkspaceManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := m.Create(ctx, gitutil.WorkspaceCreateOptions{SourceDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Like the TUI, the workspace session is owned by the checkout's user id.
+	id := seedDesktopSession(t, store, r.InvocationDir, "workspace work", nil)
+	wsUID := codeUserIDForDir(r.InvocationDir)
+	if err := m.BindSession(ctx, r.Project, r.ID, gitutil.SessionBinding{SessionID: id, UserID: wsUID, AppName: codeAppName}); err != nil {
+		t.Fatal(err)
+	}
+	plain := seedDesktopSession(t, store, dir, "plain work", nil)
+	s := NewDesktopSessionStore()
+	list, err := s.List(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *engine.SessionSummary
+	sawPlain := false
+	for i := range list {
+		switch list[i].ID {
+		case id:
+			got = &list[i]
+		case plain:
+			sawPlain = list[i].Workspace == nil
+		}
+	}
+	if got == nil || got.Workspace == nil || got.Workspace.Branch != r.WorkspaceBranch || got.Workspace.Path != r.InvocationDir || got.Title != "workspace work" {
+		t.Fatalf("workspace session row = %+v (list %+v)", got, list)
+	}
+	if !sawPlain {
+		t.Fatalf("plain session missing or marked as workspace: %+v", list)
+	}
+	h, err := s.History(ctx, dir, id)
+	if err != nil || !strings.Contains(string(h), "workspace work") {
+		t.Fatalf("history = %s %v", h, err)
+	}
+	root, err := s.Root(ctx, dir, id)
+	if err != nil || root != r.InvocationDir {
+		t.Fatalf("root = %q %v", root, err)
+	}
+	if err := s.Rename(ctx, dir, id, "renamed ws"); err != nil {
+		t.Fatal(err)
 	}
 }

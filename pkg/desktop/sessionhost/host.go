@@ -41,7 +41,59 @@ type Info struct {
 	Provider   string `json:"provider"`
 	Model      string `json:"model"`
 	Configured bool   `json:"configured"`
+	// Workspace is set when the session works in a managed workspace (an
+	// isolated checkout on its own astonish/ws-* branch).
+	Workspace *WorkspaceInfo `json:"workspace,omitempty"`
 }
+
+// WorkspaceInfo describes the managed workspace a session works in.
+type WorkspaceInfo struct {
+	ID           string `json:"id"`
+	Path         string `json:"path"`
+	Branch       string `json:"branch"`
+	SourceBranch string `json:"sourceBranch"`
+}
+
+// ReintegrateStep is one step of bringing a workspace back into its source
+// branch (the same steps as the TUI's /reintegrate).
+type ReintegrateStep string
+
+const (
+	// ReintegratePrepare merges the source branch into the workspace and
+	// reports conflicts or readiness.
+	ReintegratePrepare ReintegrateStep = "prepare"
+	// ReintegrateFinish squashes the workspace into the source branch.
+	ReintegrateFinish ReintegrateStep = "finish"
+	// ReintegrateStashPop restores stashed changes of the original checkout
+	// after the user resolved restore conflicts.
+	ReintegrateStashPop ReintegrateStep = "stash-pop"
+)
+
+// ReintegratePhase mirrors backend.ReintegrationPhase.
+type ReintegratePhase string
+
+// Reintegration is the state after a reintegration step.
+type Reintegration struct {
+	Phase           ReintegratePhase `json:"phase"`
+	SourceBranch    string           `json:"sourceBranch"`
+	WorkspaceBranch string           `json:"workspaceBranch"`
+	SourceTip       string           `json:"sourceTip,omitempty"`
+	Conflicts       []string         `json:"conflicts,omitempty"`
+	TargetDirty     []string         `json:"targetDirty,omitempty"`
+	CommitSHA       string           `json:"commitSha,omitempty"`
+	Subject         string           `json:"subject,omitempty"`
+	NeedsStash      bool             `json:"needsStash,omitempty"`
+}
+
+// Reintegrator is optionally implemented by an Agent whose session owns a
+// managed workspace. The reintegrate route answers 501 without it.
+type Reintegrator interface {
+	Reintegrate(ctx context.Context, step ReintegrateStep, allowStash bool, expectedSourceTip string) (Reintegration, error)
+}
+
+// ErrReintegrateSourceMoved is returned by Reintegrate when the source
+// branch advanced since the prepare step (prepare again).
+var ErrReintegrateSourceMoved = errors.New("source_moved")
 
 // Approval is the approval request a run is waiting on.
 type Approval struct {
@@ -64,6 +116,17 @@ type Agent interface {
 	Info() Info
 	Close() error
 }
+
+// TitleSetter is optionally implemented by an Agent that can rename its
+// session. The title route answers 501 when the agent does not implement it.
+type TitleSetter interface {
+	// SetTitle renames the session. It returns an error wrapping
+	// ErrInvalidTitle when the title is empty or too long.
+	SetTitle(ctx context.Context, title string) error
+}
+
+// ErrInvalidTitle is wrapped by TitleSetter.SetTitle for a rejected title.
+var ErrInvalidTitle = errors.New("invalid title")
 
 // ErrBusy is returned by StartTurn while another turn is running.
 var ErrBusy = errors.New("busy")

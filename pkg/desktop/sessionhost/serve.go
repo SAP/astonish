@@ -27,14 +27,17 @@ const APIVersion = "session/v1"
 const ExitSessionLocked = 75
 
 const (
-	pathTurn       = "/session/v1/turn"
-	pathStream     = "/session/v1/stream"
-	pathStatus     = "/session/v1/status"
-	pathStop       = "/session/v1/stop"
-	pathHistory    = "/session/v1/history"
-	pathInfo       = "/session/v1/info"
-	minTokenLength = 32
-	maxTurnBody    = 4 << 20
+	pathTurn        = "/session/v1/turn"
+	pathStream      = "/session/v1/stream"
+	pathStatus      = "/session/v1/status"
+	pathStop        = "/session/v1/stop"
+	pathHistory     = "/session/v1/history"
+	pathInfo        = "/session/v1/info"
+	pathTitle       = "/session/v1/title"
+	pathReintegrate = "/session/v1/reintegrate/{step}"
+	maxTitleBody    = 4 << 10
+	minTokenLength  = 32
+	maxTurnBody     = 4 << 20
 )
 
 // ServeOptions configures Serve.
@@ -232,6 +235,69 @@ func routes(h *Host) http.Handler {
 	})
 	mux.HandleFunc("GET "+pathInfo, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, h.agent.Info())
+	})
+	mux.HandleFunc("POST "+pathTitle, func(w http.ResponseWriter, r *http.Request) {
+		ts, ok := h.agent.(TitleSetter)
+		if !ok {
+			writeError(w, http.StatusNotImplemented, "rename is not supported")
+			return
+		}
+		var req struct {
+			Title string `json:"title"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxTitleBody)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if err := ts.SetTitle(r.Context(), req.Title); err != nil {
+			if errors.Is(err, ErrInvalidTitle) {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST "+pathReintegrate, func(w http.ResponseWriter, r *http.Request) {
+		ri, ok := h.agent.(Reintegrator)
+		if !ok {
+			writeError(w, http.StatusNotImplemented, "this session has no workspace")
+			return
+		}
+		step := ReintegrateStep(r.PathValue("step"))
+		switch step {
+		case ReintegratePrepare, ReintegrateFinish, ReintegrateStashPop:
+		default:
+			writeError(w, http.StatusBadRequest, "unknown reintegrate step")
+			return
+		}
+		var req struct {
+			AllowStash        bool   `json:"allowStash"`
+			ExpectedSourceTip string `json:"expectedSourceTip"`
+		}
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(io.LimitReader(r.Body, maxTitleBody)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				writeError(w, http.StatusBadRequest, "invalid request body")
+				return
+			}
+		}
+		// Reintegration changes the checkout the agent works in: never while
+		// a turn runs.
+		if h.Running() {
+			writeError(w, http.StatusConflict, "busy")
+			return
+		}
+		st, err := ri.Reintegrate(r.Context(), step, req.AllowStash, req.ExpectedSourceTip)
+		if errors.Is(err, ErrReintegrateSourceMoved) {
+			writeError(w, http.StatusConflict, ErrReintegrateSourceMoved.Error())
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
 	})
 	return mux
 }

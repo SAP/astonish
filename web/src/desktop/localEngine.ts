@@ -123,6 +123,12 @@ export async function engineFetch(path: string, init: RequestInit = {}): Promise
 
 const API = '/local/v1'
 
+/** The engine's ws:// base URL and token (WebSocket routes take ?token=). */
+export async function engineWsBase(): Promise<{ base: string; token: string }> {
+  const info = await getEngineInfo()
+  return { base: info.baseUrl.replace(/^http(s?):\/\//, 'ws$1://'), token: info.token }
+}
+
 export async function fetchHealth(): Promise<EngineHealth> {
   return (await engineFetch(`${API}/health`)).json()
 }
@@ -190,11 +196,74 @@ export interface LocalSession {
   messageCount: number
   working: boolean
   readOnly: boolean
+  /** Set when the session works in a managed workspace. */
+  workspace?: LocalSessionWorkspace
+}
+
+/** A managed workspace: an isolated checkout on its own astonish/ws-* branch. */
+export interface LocalSessionWorkspace {
+  id: string
+  path: string
+  branch: string
+  sourceBranch: string
+  retained?: boolean
+}
+
+/** What a new workspace starts from (mirrors engine WorkspaceCopy). */
+export const WorkspaceCopy = {
+  Committed: 'committed',
+  CurrentWork: 'current-work',
+} as const
+export type WorkspaceCopyId = typeof WorkspaceCopy[keyof typeof WorkspaceCopy]
+
+/** Options of a new session. */
+export interface CreateSessionOptions {
+  /** Start in a new managed workspace. */
+  workspace?: { copy: WorkspaceCopyId }
+}
+
+/** Steps of bringing a workspace back into its branch. */
+export const ReintegrateStep = {
+  Prepare: 'prepare',
+  Finish: 'finish',
+  StashPop: 'stash-pop',
+} as const
+export type ReintegrateStepId = typeof ReintegrateStep[keyof typeof ReintegrateStep]
+
+/** Outcome phases of a reintegration step (mirrors backend.ReintegrationPhase). */
+export const ReintegratePhase = {
+  Ready: 'ready',
+  WorkspaceConflicts: 'workspace-conflicts',
+  PopConflicts: 'pop-conflicts',
+  Done: 'done',
+  NoChanges: 'no-changes',
+} as const
+export type ReintegratePhaseId = typeof ReintegratePhase[keyof typeof ReintegratePhase]
+
+export interface Reintegration {
+  phase: ReintegratePhaseId
+  sourceBranch: string
+  workspaceBranch: string
+  sourceTip?: string
+  conflicts?: string[]
+  targetDirty?: string[]
+  commitSha?: string
+  subject?: string
+  needsStash?: boolean
+}
+
+/** The source branch moved since Prepare; prepare again. */
+export class ReintegrateSourceMovedError extends Error {
+  constructor() {
+    super('source_moved')
+    this.name = 'ReintegrateSourceMovedError'
+  }
 }
 
 /** Typed session error codes returned by the engine. */
 export const LocalSessionError = {
   ReadOnly: 'read_only',
+  Busy: 'busy',
 } as const
 
 /** Engine path of a repository's session (or its list when sid is empty). */
@@ -210,9 +279,41 @@ export async function listSessions(rid: string): Promise<LocalSession[]> {
   return data.sessions ?? []
 }
 
-export async function createSession(rid: string): Promise<LocalSession> {
-  const data = await (await engineFetch(sessionPath(rid), { method: 'POST' })).json()
+export async function createSession(rid: string, opts: CreateSessionOptions = {}): Promise<LocalSession> {
+  const init: RequestInit = { method: 'POST' }
+  if (opts.workspace) init.body = JSON.stringify({ workspace: { mode: 'independent', copy: opts.workspace.copy } })
+  const data = await (await engineFetch(sessionPath(rid), init)).json()
   return data.session
+}
+
+/** Runs one reintegration step in the session's workspace. */
+export async function reintegrate(
+  rid: string, sid: string, step: ReintegrateStepId, body: { allowStash?: boolean; expectedSourceTip?: string } = {},
+): Promise<Reintegration> {
+  try {
+    return await (await engineFetch(sessionPath(rid, sid, `reintegrate/${step}`), { method: 'POST', body: JSON.stringify(body) })).json()
+  } catch (err) {
+    if (err instanceof EngineError && err.status === 409 && err.code === 'source_moved') throw new ReintegrateSourceMovedError()
+    throw err
+  }
+}
+
+/** Renames a session; the title is trimmed by the engine. */
+export async function renameSession(rid: string, sid: string, title: string): Promise<{ id: string; title: string }> {
+  const data = await (await engineFetch(sessionPath(rid, sid), {
+    method: 'PATCH',
+    body: JSON.stringify({ title }),
+  })).json()
+  return data.session
+}
+
+/**
+ * Deletes a session (and its managed workspace, like `astonish code`).
+ * Errors: busy (409, a turn is running or the workspace is in use),
+ * read_only (423, open elsewhere), 404 when unknown.
+ */
+export async function deleteSession(rid: string, sid: string): Promise<void> {
+  await engineFetch(sessionPath(rid, sid), { method: 'DELETE' })
 }
 
 export async function sessionHistory(rid: string, sid: string): Promise<Array<Record<string, unknown>>> {

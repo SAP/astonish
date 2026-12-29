@@ -13,8 +13,10 @@ import (
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/desktop/sessionhost"
+	"github.com/SAP/astonish/pkg/gitutil"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/tui"
+	"github.com/SAP/astonish/pkg/tui/backend"
 )
 
 func TestRawEventTapReceivesApprovalPayload(t *testing.T) {
@@ -248,5 +250,166 @@ func TestDesktopSessionCloseReleasesLockAndRemovesEmptySession(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".locks", id+".lock")); !os.IsNotExist(err) {
 		t.Fatalf("lock file for deleted session left behind: %v", err)
+	}
+}
+
+func TestDesktopSessionManualTitle(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	b := newLockTestBackend(t, dir)
+	defer b.Close()
+	if err := b.SetManualTitle(ctx, "x"); err == nil {
+		t.Fatal("SetManualTitle without a session should fail")
+	}
+	id, _, err := b.ensureSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	gen := b.sessionGeneration
+	b.mu.Unlock()
+	if !b.acceptCodeTitle(id, gen, "auto") {
+		t.Fatal("automatic title rejected before a rename")
+	}
+	if err := b.SetManualTitle(ctx, "  "); !errors.Is(err, errInvalidTitle) {
+		t.Fatalf("empty title err = %v", err)
+	}
+	if err := b.SetManualTitle(ctx, strings.Repeat("é", 201)); !errors.Is(err, errInvalidTitle) {
+		t.Fatalf("long title err = %v", err)
+	}
+	if err := b.SetManualTitle(ctx, "  My rename "); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := b.fileStore.GetSessionTitle(ctx, id); got != "My rename" {
+		t.Fatalf("stored title = %q", got)
+	}
+	if b.acceptCodeTitle(id, gen, "auto later") || b.autoTitleAllowed(id, gen) {
+		t.Fatal("automatic title must not replace a manual one")
+	}
+	if b.title != "My rename" {
+		t.Fatalf("backend title = %q", b.title)
+	}
+	// A refined LLM title arriving after the rename is not persisted.
+	generateCodeSessionTitleGuarded(ctx, nil, b.fileStore, id, "msg", "prov", func() bool { return b.autoTitleAllowed(id, gen) }, nil)
+	if got, _ := b.fileStore.GetSessionTitle(ctx, id); got != "My rename" {
+		t.Fatalf("stored title after refine = %q", got)
+	}
+	da := newDesktopAgent(b)
+	if err := da.SetTitle(ctx, ""); !errors.Is(err, sessionhost.ErrInvalidTitle) {
+		t.Fatalf("desktopAgent empty title err = %v", err)
+	}
+	if err := da.SetTitle(ctx, "Via host"); err != nil || da.Info().Title != "Via host" {
+		t.Fatalf("desktopAgent SetTitle = %v, info title %q", err, da.Info().Title)
+	}
+
+	b.NewSession()
+	if b.manualTitle {
+		t.Fatal("NewSession kept the manual-title flag")
+	}
+	id2, _, err := b.ensureSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	gen2 := b.sessionGeneration
+	b.mu.Unlock()
+	if !b.acceptCodeTitle(id2, gen2, "auto") {
+		t.Fatal("new session rejects automatic titles")
+	}
+}
+
+// buildDesktopWorkspaceAgent builds the real local backend in a new managed
+// workspace of dir (like `desktop-session --workspace independent`).
+func buildDesktopWorkspaceAgent(t *testing.T, dir string, copyMode backend.WorkspaceCopyMode) *desktopAgent {
+	t.Helper()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	built, err := buildCodeBackend(context.Background(), &CodeConfig{WorkingDir: dir, Workspace: backend.WorkspaceIndependent, WorkspaceCopy: copyMode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := built.(*localAgentBackend)
+	da := newDesktopAgent(b)
+	if _, _, err := b.ensureSession(context.Background()); err != nil {
+		_ = da.Close()
+		t.Fatal(err)
+	}
+	da.created = true
+	return da
+}
+
+func TestDesktopWorkspaceCreateAndEmptyCleanup(t *testing.T) {
+	dir := workspaceLaunchRepo(t)
+	da := buildDesktopWorkspaceAgent(t, dir, backend.WorkspaceCommitted)
+	info := da.Info()
+	if info.Workspace == nil || !strings.HasPrefix(info.Workspace.Branch, gitutil.WorkspaceBranchPrefix) || info.Workspace.SourceBranch == "" {
+		t.Fatalf("info workspace = %+v", info.Workspace)
+	}
+	if info.WorkingDir != info.Workspace.Path || info.WorkingDir == dir {
+		t.Fatalf("working dir %q, workspace %q", info.WorkingDir, info.Workspace.Path)
+	}
+	if _, err := os.Stat(filepath.Join(info.WorkingDir, "file")); err != nil {
+		t.Fatalf("workspace checkout lacks the committed file: %v", err)
+	}
+	branch := info.Workspace.Branch
+	if err := da.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(info.Workspace.Path); !os.IsNotExist(err) {
+		t.Fatalf("empty workspace checkout kept: %v", err)
+	}
+	if out := workspaceLaunchGit(t, dir, "branch", "--list", branch); out != "" {
+		t.Fatalf("empty workspace branch kept: %q", out)
+	}
+}
+
+func TestDesktopWorkspaceCurrentWorkAndReintegrate(t *testing.T) {
+	dir := workspaceLaunchRepo(t)
+	if err := os.WriteFile(filepath.Join(dir, "wip.txt"), []byte("in progress\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	da := buildDesktopWorkspaceAgent(t, dir, backend.WorkspaceCurrentWork)
+	defer da.Close()
+	ws := da.Info().Workspace
+	if ws == nil {
+		t.Fatal("no workspace")
+	}
+	if b, err := os.ReadFile(filepath.Join(ws.Path, "wip.txt")); err != nil || string(b) != "in progress\n" {
+		t.Fatalf("current-work did not carry the uncommitted file: %q %v", b, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "wip.txt")); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	st, err := da.Reintegrate(ctx, sessionhost.ReintegratePrepare, false, "")
+	if err != nil || st.Phase != sessionhost.ReintegratePhase(backend.ReintegrateReady) || st.SourceTip == "" {
+		t.Fatalf("prepare = %+v %v", st, err)
+	}
+	st, err = da.Reintegrate(ctx, sessionhost.ReintegrateFinish, false, st.SourceTip)
+	if err != nil || st.Phase != sessionhost.ReintegratePhase(backend.ReintegrateDone) || st.CommitSHA == "" {
+		t.Fatalf("finish = %+v %v", st, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "wip.txt")); err != nil || string(b) != "in progress\n" {
+		t.Fatalf("original branch lacks the squashed change: %q %v", b, err)
+	}
+	if log := workspaceLaunchGit(t, dir, "log", "--format=%H", "-1"); !strings.HasPrefix(log, st.CommitSHA) && !strings.HasPrefix(st.CommitSHA, log[:7]) {
+		t.Fatalf("head %s, reintegrated %s", log, st.CommitSHA)
+	}
+	st, err = da.Reintegrate(ctx, sessionhost.ReintegratePrepare, false, "")
+	if err != nil || st.Phase != sessionhost.ReintegratePhase(backend.ReintegrateNoChanges) {
+		t.Fatalf("second prepare = %+v %v", st, err)
+	}
+}
+
+func TestDesktopSessionReintegrateOutsideWorkspace(t *testing.T) {
+	da := newDesktopAgent(newTestBackend())
+	if _, err := da.Reintegrate(context.Background(), sessionhost.ReintegratePrepare, false, ""); err == nil {
+		t.Fatal("reintegrate outside a workspace must fail")
+	}
+	if da.Info().Workspace != nil {
+		t.Fatal("workspace info outside a workspace")
 	}
 }

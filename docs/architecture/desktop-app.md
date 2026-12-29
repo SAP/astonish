@@ -370,8 +370,11 @@ The layout follows Astonish Code Cloud:
 - **Left sidebar** (same row styles as `web/src/code/CodeSidebar.tsx`): each
   repository row lists its sessions nested below it, newest first, with
   title (or "New session"), relative time, a spinner while working and a lock
-  icon when read-only. The row's **+** starts an empty session; a
-  just-created session is listed at once, before its first turn is stored.
+  icon when read-only. The row's **+** opens the repository's start page with
+  the composer focused (Phase 2; it no longer creates an empty session): the
+  session — in the current branch or a new workspace — is created by the
+  first message. A just-created session is listed at once, before its first
+  turn is stored.
   `useLocalSessions` polls every repository's sessions every 3 s and is the
   single source for the rows, the spinners and the session title.
 - **Repository start page** (`LocalHome`, like the Code Cloud home): selecting
@@ -394,9 +397,154 @@ The layout follows Astonish Code Cloud:
 
 ### What Phase 2 adds
 
-Sessions inside managed workspaces and worktrees (not listed in Phase 1),
-the local workbench (Files, Git, Terminal, Preview), and session
-rename/delete/search.
+See "Local workbench (Phase 2)" below.
+
+## Local workbench (Phase 2)
+
+Phase 2 turns a local session into a workbench, like VS Code or Cursor:
+everything runs on the user's own files, shell, environment and git
+credentials. The side panel reuses the Code Cloud panes (`FilesPane`,
+`GitPane`, `PreviewPane`, `SandboxTerminal`) with local data sources; without
+the new props those panes still call `/api/code` exactly as before.
+
+### Session root and path confinement
+
+Every workbench route resolves the session's **root folder** first
+(`server.sessionRoot`): the running child's working directory (its
+`/session/v1/info`, cached), otherwise `SessionStore.Root`, which is the
+managed workspace checkout for a workspace session and the repository
+otherwise (current-checkout mode, no writer lease). The root is
+`EvalSymlinks`-resolved and must be a directory.
+
+Every path argument goes through `confine(root, rel)`: segments `.`, `..` and
+empty ones are rejected (400), the deepest existing ancestor is
+symlink-resolved and must stay inside the root (403 otherwise). Git paths are
+passed relative to the root after `--`.
+
+### Login-shell environment
+
+An app opened from Finder inherits launchd's minimal `PATH`. The engine runs
+`$SHELL -l -c 'printf <marker>; env -0'` once (10 s timeout) and parses the
+NUL-separated pairs after the marker, ignoring banners (`LoginEnv`). Any
+failure falls back to the engine's own environment. `XDG_CONFIG_HOME` and
+`ASTONISH_*` always come from the engine, so an isolated config directory is
+never swapped for the user's. The login environment is used by session
+children (the agent's shell tools), the terminal, git, port scanning and
+`open`.
+
+### Routes
+
+All under `/local/v1/repositories/{rid}/sessions/{sid}` unless noted, behind
+the Phase 0 bearer/Origin/Host guard.
+
+| Route | Answer |
+|---|---|
+| `GET files?path=` | `{path, entries[{name,path,dir,size}], truncated}`; `.git` hidden, dirs first, case-insensitive, max 2000; 400 invalid path, 403 outside the root, 404 unknown session |
+| `GET files/content?path=` | text, first 256 KiB, `X-Astonish-Truncated: 1` when cut; 415 for binary (NUL bytes or invalid UTF-8) |
+| `GET git/{changes,diff,log,show,branches}` | the Code Cloud JSON shapes; `changes` adds `upstream`, `ahead`, `behind` |
+| `POST git/{stage,unstage,discard,commit,checkout,init}` | fresh `changes`; 400 invalid input, 409 git failure (stderr tail) |
+| `POST git/{push,pull}` | `{changes, message}`; push publishes with `-u origin HEAD` without an upstream; pull is `--ff-only` |
+| `GET terminal` (WebSocket) | the user's login shell on a PTY in the root; 429 over 16 shells; 501 on Windows |
+| `GET ports` | `{status: ok\|unavailable, ports[{port,url,previewUrl}]}` |
+| `POST open {path?, url?, target}` | `{opened}`; targets `editor`, `finder`, `default`, `browser`; 403 outside path, 400 non-local URL |
+| `POST /local/v1/repositories/{rid}/open {target}` | the repository root in the editor or Finder |
+| `PATCH` (`{title}`) | rename; 200 `{session}`, 400 invalid title, 404 unknown, 423 held elsewhere; proxied to the child's `/session/v1/title` when ours |
+| `DELETE` | 204; 409 `busy` while a turn runs or the workspace is in use, 423 held elsewhere, 404 unknown |
+| `POST reintegrate/{prepare,finish,stash-pop}` | the child's `Reintegration`; 409 `busy`/`source_moved`/git error, 423 held elsewhere, 501 without a workspace |
+| `POST sessions {workspace?}` | `{workspace: {mode: "independent", copy: "committed"\|"current-work", base?}}` starts the child in a new managed workspace |
+
+### Terminal
+
+One shell per WebSocket: binary frames carry terminal bytes both ways, text
+frames carry `{type:"resize", cols, rows}` (1–1000, anything else ignored).
+The shell is `$SHELL -l` from the login environment (fallback `/bin/zsh` on
+macOS, `/bin/bash` or `/bin/sh` elsewhere) with `TERM=xterm-256color`,
+`COLORTERM=truecolor` and `ASTONISH_SESSION_DIR=<root>`. When the socket
+closes or the shell exits, the process group gets SIGHUP, then SIGKILL after
+2 s; the PTY and socket close. At most 16 shells run; all are stopped when the
+engine exits. Reconnect in the UI starts a new shell.
+
+Browsers cannot set headers on a WebSocket upgrade, so `?token=` is accepted
+only on `.../sessions/{sid}/terminal` (and the Phase 0 spike); the Origin and
+Host checks still apply and the request log records only the path. The shell
+itself is not restricted: it is the user's own terminal.
+
+### Git
+
+Git runs as `git -C <root> <args>` with an argument vector, never a shell
+(unlike Code Cloud's container scripts in `pkg/api/code_scm.go`), in the login
+environment plus `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0` and, when
+unset, `GIT_SSH_COMMAND=ssh -o BatchMode=yes`: the user's credential helpers,
+keychain and SSH agent work, but git never prompts. Writes are serialized per
+root. Commits use the user's own identity (git's error is shown if none is
+set). Timeouts are 20 s (120 s for push/pull). Authentication failures are
+reported as "Git could not authenticate. Run `git push` once in the Terminal
+tab to set up your credentials, then try again."
+
+### Ports and Preview
+
+`lsof -nP -iTCP -sTCP:LISTEN -Fpn` lists listeners on loopback or wildcard
+addresses; `lsof -a -d cwd -p <pids>` gives each process's cwd. A port is
+listed when its process works inside the session root; the engine's own
+process and port are excluded. Without `lsof` the status is `unavailable`.
+Preview shows `http://localhost:<port>` in an iframe; the Tauri CSP allows
+`frame-src http://localhost:* http://127.0.0.1:*`. "Open in browser" goes
+through `open` with `target: browser`, which only accepts `http(s)` URLs on
+`localhost` or `127.0.0.1`.
+
+### Open
+
+`editor` uses the first of `$ASTONISH_EDITOR` (split on spaces), `cursor`,
+`code`, `zed` found on the login `PATH`, else `open -t` (file) / `open`
+(folder) on macOS and `xdg-open` on Linux. `finder` is `open -R` (macOS) or
+`xdg-open <dir>`; `default` is `open` / `xdg-open`. Programs start detached.
+The desktop "Download" of a binary file is `default`.
+
+### Session management
+
+- **Rename** stores a manual title (`localAgentBackend.SetManualTitle` in the
+  child, `FileStore.SetSessionTitle` otherwise). The automatic title — the
+  provisional one and the LLM refinement — never replaces a manual one; this
+  is the only change visible in the TUI.
+- **Delete** goes through the TUI's `deleteCodeSessionData` from a backend
+  rooted at the repository (current-checkout mode), holding the session lock:
+  a session that owns a managed workspace also loses its checkout and
+  `astonish/ws-*` branch. An idle child is stopped first; a running turn gives
+  409; a session open elsewhere gives 423.
+- **Search** filters the sidebar by title on the client.
+
+### Workspaces
+
+- **Create.** The start page of a git repository offers "Current branch" or
+  "New workspace" (from the last commit or the current changes). The engine
+  starts the child with `--workspace independent --workspace-copy
+  committed|current-work`, which goes through `resolveCodeWorkspace` exactly
+  like `astonish code --workspace independent`. The child holds the session
+  lock and the workspace writer lease; a lease held elsewhere exits with
+  `ExitSessionLocked` (read-only).
+- **List.** Sessions bound to the project's managed workspaces (the workspace
+  registry's bindings) are listed under the repository with
+  `workspace{id, path, branch, sourceBranch, retained}`; history, root,
+  rename and delete accept them. Listing never takes a lease.
+- **Empty sessions.** A workspace session the child created and never used is
+  deleted with its checkout and branch after the child closes (the lease is
+  released first; deletion runs from the original checkout through
+  `finishCodeSessionDeletion`).
+- **Reintegrate.** The child implements the optional `sessionhost.Reintegrator`
+  over the TUI's `PrepareReintegration`, `FinishReintegration` and
+  `CompleteReintegrationStashPop`. The dialog walks Preparing → Ready →
+  Reintegrating → Done, with a stash prompt when the original checkout is
+  dirty, workspace conflicts ("Ask the agent to resolve" / "Check again"),
+  restore conflicts (Finish = stash-pop), "Nothing to reintegrate", and errors
+  with Retry. A moved source branch prepares again once.
+- `astonish code --resume <id>` continues a workspace session whenever the app
+  does not hold it, and the reverse.
+
+### What later phases add
+
+The Cloud "Run on" picker and the Computer (container browser) tab return with
+platform connection (Part B). Services and Process tabs, editing files in the
+app, a Windows terminal and transcript search are not in Phase 2.
 
 ## Spike findings (Phase 0)
 
@@ -427,30 +575,7 @@ Not verified in Phase 0:
 
 1. Local Code sessions in the app — done, see "Local Code sessions (Phase 1)".
 2. Local workbench: files, git, terminal, preview, workspaces; sessions shared
-   with `astonish code`.
-3. Local provider/model setup in the UI.
-4. Connect to a platform (gateway, OAuth PKCE, keychain, version handshake).
-5. Code "Run on: This Mac / Cloud", then full platform parity.
-6. Distribution: signing, notarization, auto-update, Windows and Linux.
-l
-  engine with Go tests and `curl`, not yet from inside the WKWebView.
-- The Go sidecar builds natively on macOS arm64 with CGO (tree-sitter) via
-  `go build`; the unsigned debug bundle is ~250 MB because it is a debug build
-  with an unstripped sidecar.
-
-Not verified in Phase 0:
-
-- SSE/WebSocket consumption from inside WKWebView, WebView2 (Windows) and
-  WebKitGTK (Linux).
-- Windows and Linux builds, per-OS/arch CGO cross builds, code signing and
-  notarization, release bundle size.
-
-## Later phases
-
-1. Local Code sessions in the app (one child process per session, Studio SSE
-   vocabulary, approvals and folder prompts).
-2. Local workbench: files, git, terminal, preview, workspaces; sessions shared
-   with `astonish code`.
+   with `astonish code` — done, see "Local workbench (Phase 2)".
 3. Local provider/model setup in the UI.
 4. Connect to a platform (gateway, OAuth PKCE, keychain, version handshake).
 5. Code "Run on: This Mac / Cloud", then full platform parity.

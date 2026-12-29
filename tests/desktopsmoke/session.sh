@@ -4,7 +4,7 @@
 # Unix socket against a throwaway config (no model configured). The default
 # modes never touch the user's config.
 #
-# Usage: session.sh [child|lock|engine|live|all]   (default: all)
+# Usage: session.sh [child|lock|engine|manage|workspace|live|all]   (default: all)
 #
 # live (also part of `all`) runs only with ASTONISH_DESKTOP_SMOKE_LIVE=1: it
 # uses the REAL Astonish config (your configured model), starts a session in a
@@ -14,8 +14,8 @@ set -euo pipefail
 
 MODE="${1:-all}"
 case "$MODE" in
-  child|lock|engine|live|all) ;;
-  *) echo "usage: $0 [child|lock|engine|live|all]"; exit 2 ;;
+  child|lock|engine|manage|workspace|live|all) ;;
+  *) echo "usage: $0 [child|lock|engine|manage|workspace|live|all]"; exit 2 ;;
 esac
 
 for cmd in go jq curl git; do
@@ -403,6 +403,125 @@ run_engine() {
   pass "no desktop-session process left"
 }
 
+# --- manage mode -----------------------------------------------------------
+# Rename and delete through the engine (no model needed).
+
+run_manage() {
+  echo "==> manage"
+  TMPMARK="$(basename "$TMP")"
+  start_engine
+  pass "engine ready"
+  local repo rid sid body
+  repo="$(new_repo manage-repo)"
+  rid="$(add_repo "$repo")"
+
+  sid="$(create_session "$rid")"
+  [[ -n "$sid" && "$sid" != "null" ]] || fail "no session id"
+  [[ -n "$(desktop_session_pids)" ]] || fail "no desktop-session child for $sid"
+  pass "session created ($sid)"
+
+  body="$(ereq PATCH "/repositories/$rid/sessions/$sid" -H 'Content-Type: application/json' -d '{"title":"Smoke rename"}')"
+  [[ "$(estatus)" == "200" && "$(jq -r .session.title <<<"$body")" == "Smoke rename" ]] || fail "rename live session: $(estatus) $body"
+  body="$(ereq GET "/repositories/$rid/sessions")"
+  jq -e --arg id "$sid" '.sessions | any(.id == $id and .title == "Smoke rename")' <<<"$body" >/dev/null || fail "renamed title not listed: $body"
+  pass "rename -> 200, listed with the new title"
+
+  body="$(ereq PATCH "/repositories/$rid/sessions/$sid" -H 'Content-Type: application/json' -d '{"title":"   "}')"
+  [[ "$(estatus)" == "400" ]] || fail "empty title: $(estatus) $body"
+  pass "empty title -> 400"
+
+  body="$(ereq PATCH "/repositories/$rid/sessions/no-such-session" -H 'Content-Type: application/json' -d '{"title":"x"}')"
+  [[ "$(estatus)" == "404" ]] || fail "rename unknown: $(estatus) $body"
+  pass "rename unknown id -> 404"
+
+  body="$(ereq DELETE "/repositories/$rid/sessions/$sid")"
+  [[ "$(estatus)" == "204" ]] || fail "delete: $(estatus) $body"
+  for _ in $(seq 1 50); do
+    [[ -z "$(desktop_session_pids)" ]] && break
+    sleep 0.1
+  done
+  [[ -z "$(desktop_session_pids)" ]] || fail "desktop-session left after delete: $(desktop_session_pids | tr '\n' ' ')"
+  body="$(ereq GET "/repositories/$rid/sessions")"
+  jq -e --arg id "$sid" '.sessions | any(.id == $id) | not' <<<"$body" >/dev/null || fail "deleted session still listed: $body"
+  local sessions="$TMP/cfg/astonish/sessions"
+  if grep -rqs "$sid" "$sessions"; then fail "deleted session still on disk: $(grep -rls "$sid" "$sessions")"; fi
+  pass "delete -> 204, child gone, not listed, nothing left on disk"
+
+  body="$(ereq DELETE "/repositories/$rid/sessions/$sid")"
+  [[ "$(estatus)" == "404" ]] || fail "second delete: $(estatus) $body"
+  pass "delete unknown id -> 404"
+
+  exec 7>&-
+  for _ in $(seq 1 50); do kill -0 "$ENGINE_PID" 2>/dev/null || break; sleep 0.1; done
+  wait "$ENGINE_PID" 2>/dev/null || true
+  ENGINE_PID=""
+}
+
+# --- workspace mode --------------------------------------------------------
+# Sessions in managed workspaces through the engine (no model needed).
+
+ws_branches() { git -C "$1" branch --list 'astonish/ws-*' | tr -d ' *'; }
+
+run_workspace() {
+  echo "==> workspace"
+  TMPMARK="$(basename "$TMP")"
+  start_engine
+  pass "engine ready"
+  local repo rid body sid wpath wbranch
+  repo="$(new_repo ws-repo)"
+  printf 'hello\n' >"$repo/README.md"
+  git -C "$repo" add README.md
+  git -C "$repo" -c user.name=t -c user.email=t@t commit -q -m readme
+  rid="$(add_repo "$repo")"
+
+  body="$(ereq POST "/repositories/$rid/sessions" -H 'Content-Type: application/json' -d '{"workspace":{"mode":"independent","copy":"committed"}}')"
+  [[ "$(estatus)" == "201" ]] || fail "create workspace session: $(estatus) $body"
+  sid="$(jq -r .session.id <<<"$body")"
+  wbranch="$(jq -r .session.workspace.branch <<<"$body")"
+  wpath="$(jq -r .session.workspace.path <<<"$body")"
+  [[ "$wbranch" == astonish/ws-* ]] || fail "workspace branch: $body"
+  git -C "$repo" worktree list | grep -qF "$wpath" || fail "git worktree list lacks $wpath: $(git -C "$repo" worktree list)"
+  [[ -f "$wpath/README.md" ]] || fail "workspace checkout lacks README.md"
+  pass "workspace session $sid on $wbranch at $wpath"
+
+  body="$(ereq GET "/repositories/$rid/sessions/$sid/files")"
+  jq -e '.entries | any(.name == "README.md")' <<<"$body" >/dev/null || fail "files of the workspace: $body"
+  body="$(ereq GET "/repositories/$rid/sessions/$sid/git/changes")"
+  [[ "$(jq -r .branch <<<"$body")" == "$wbranch" ]] || fail "git of the workspace is on $(jq -r .branch <<<"$body"), want $wbranch"
+  pass "files and git work in the workspace checkout"
+
+  body="$(ereq POST "/repositories/$rid/sessions/$sid/reintegrate/prepare")"
+  [[ "$(estatus)" == "200" && "$(jq -r .phase <<<"$body")" == "no-changes" ]] || fail "reintegrate prepare: $(estatus) $body"
+  pass "reintegrate prepare -> no-changes"
+
+  body="$(ereq DELETE "/repositories/$rid/sessions/$sid")"
+  [[ "$(estatus)" == "204" ]] || fail "delete workspace session: $(estatus) $body"
+  for _ in $(seq 1 100); do
+    [[ ! -e "$wpath" && -z "$(ws_branches "$repo")" ]] && break
+    sleep 0.1
+  done
+  [[ ! -e "$wpath" ]] || fail "workspace checkout left after delete: $wpath"
+  [[ -z "$(ws_branches "$repo")" ]] || fail "workspace branch left after delete: $(ws_branches "$repo")"
+  git -C "$repo" worktree list | grep -qF "$wpath" && fail "worktree still registered"
+  pass "delete removes the checkout and its branch"
+
+  body="$(ereq POST "/repositories/$rid/sessions" -H 'Content-Type: application/json' -d '{"workspace":{"mode":"independent","copy":"current-work"}}')"
+  [[ "$(estatus)" == "201" ]] || fail "second workspace session: $(estatus) $body"
+  wpath="$(jq -r .session.workspace.path <<<"$body")"
+  [[ -d "$wpath" ]] || fail "second workspace missing"
+  exec 7>&-
+  for _ in $(seq 1 100); do kill -0 "$ENGINE_PID" 2>/dev/null || break; sleep 0.1; done
+  wait "$ENGINE_PID" 2>/dev/null || true
+  ENGINE_PID=""
+  for _ in $(seq 1 100); do
+    [[ ! -e "$wpath" && -z "$(ws_branches "$repo")" ]] && break
+    sleep 0.1
+  done
+  [[ ! -e "$wpath" ]] || fail "empty workspace checkout left after the engine exited: $wpath"
+  [[ -z "$(ws_branches "$repo")" ]] || fail "empty workspace branch left after the engine exited: $(ws_branches "$repo")"
+  pass "an empty workspace session's checkout is removed when the engine exits"
+}
+
 # --- live mode -------------------------------------------------------------
 # A real model turn through a desktop-session child, using the user's config.
 
@@ -457,7 +576,9 @@ case "$MODE" in
   child) run_child ;;
   lock) run_lock ;;
   engine) run_engine ;;
+  manage) run_manage ;;
+  workspace) run_workspace ;;
   live) run_live ;;
-  all) run_child; run_lock; run_engine; run_live ;;
+  all) run_child; run_lock; run_engine; run_manage; run_workspace; run_live ;;
 esac
 echo "PASS: desktop session smoke ($MODE)"

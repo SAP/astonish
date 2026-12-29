@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/client"
@@ -482,6 +483,10 @@ type localAgentBackend struct {
 	sessionLock   *persistentsession.CodeSessionLock
 	sessionLockID string
 	title         string
+	// manualTitle is set when the user renamed the active session; the
+	// automatic (provisional and LLM-refined) titles then never replace it.
+	// Guarded by mu.
+	manualTitle bool
 	// rawEventTap, when non-nil, receives every raw Studio-shaped (type, data)
 	// payload RunTurn emits, before translation into TUI events. Used by the
 	// desktop session child; always nil in the TUI. Guarded by mu.
@@ -1919,7 +1924,10 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 		// `/sessions`; the LLM-refined title replaces it asynchronously.
 		if isNew && b.fileStore != nil {
 			provisional := deriveSessionTitle(message)
-			if provisional != "" {
+			b.mu.Lock()
+			manual := b.manualTitle
+			b.mu.Unlock()
+			if provisional != "" && !manual {
 				_ = b.fileStore.SetSessionTitle(ctx, sessionID, provisional)
 				b.mu.Lock()
 				b.title = provisional
@@ -1932,7 +1940,7 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 					llm := b.result.LLM
 					go func() {
 						defer titleDone()
-						generateCodeSessionTitleContext(titleCtx, llm, b.fileStore, sessionID, message, provisional, func(title string) {
+						generateCodeSessionTitleGuarded(titleCtx, llm, b.fileStore, sessionID, message, provisional, func() bool { return b.autoTitleAllowed(sessionID, generation) }, func(title string) {
 							if !b.acceptCodeTitle(sessionID, generation, title) {
 								return
 							}
@@ -2306,11 +2314,61 @@ func deriveSessionTitle(message string) string {
 func (b *localAgentBackend) acceptCodeTitle(sessionID string, generation uint64, title string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed || b.sessionID != sessionID || b.sessionGeneration != generation {
+	if b.closed || b.sessionID != sessionID || b.sessionGeneration != generation || b.manualTitle {
 		return false
 	}
 	b.title = title
 	return true
+}
+
+// autoTitleAllowed reports whether an automatic title may still be persisted
+// for sessionID: the session is still active and the user has not renamed it.
+func (b *localAgentBackend) autoTitleAllowed(sessionID string, generation uint64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.closed && b.sessionID == sessionID && b.sessionGeneration == generation && !b.manualTitle
+}
+
+// errInvalidTitle is returned by SetManualTitle for an empty or too-long title.
+var errInvalidTitle = errors.New("title must be 1-200 characters")
+
+// maxManualTitleRunes bounds a user-provided session title.
+const maxManualTitleRunes = 200
+
+// validManualTitle trims title and reports whether it is acceptable.
+func validManualTitle(title string) (string, bool) {
+	t := strings.TrimSpace(title)
+	if t == "" || utf8.RuneCountInString(t) > maxManualTitleRunes || strings.ContainsAny(t, "\r\n") {
+		return t, false
+	}
+	return t, true
+}
+
+// SetManualTitle renames the active session. The automatic title never
+// replaces a manual one afterwards.
+func (b *localAgentBackend) SetManualTitle(ctx context.Context, title string) error {
+	t, ok := validManualTitle(title)
+	if !ok {
+		return errInvalidTitle
+	}
+	b.mu.Lock()
+	id := b.publicSessionID()
+	store := b.fileStore
+	b.mu.Unlock()
+	if id == "" {
+		return errors.New("no session")
+	}
+	if store == nil {
+		return errors.New("no session store")
+	}
+	if err := store.SetSessionTitle(ctx, id, t); err != nil {
+		return fmt.Errorf("set session title: %w", err)
+	}
+	b.mu.Lock()
+	b.title = t
+	b.manualTitle = true
+	b.mu.Unlock()
+	return nil
 }
 
 func generateCodeSessionTitle(llm adkmodel.LLM, store *persistentsession.FileStore, sessionID, userMessage, provisionalTitle string, onTitle func(string)) {
@@ -2318,6 +2376,13 @@ func generateCodeSessionTitle(llm adkmodel.LLM, store *persistentsession.FileSto
 }
 
 func generateCodeSessionTitleContext(parent context.Context, llm adkmodel.LLM, store *persistentsession.FileStore, sessionID, userMessage, provisionalTitle string, onTitle func(string)) {
+	generateCodeSessionTitleGuarded(parent, llm, store, sessionID, userMessage, provisionalTitle, nil, onTitle)
+}
+
+// generateCodeSessionTitleGuarded is generateCodeSessionTitleContext with an
+// optional allow check run right before the refined title is persisted, so a
+// manual rename made while the LLM was thinking is never overwritten.
+func generateCodeSessionTitleGuarded(parent context.Context, llm adkmodel.LLM, store *persistentsession.FileStore, sessionID, userMessage, provisionalTitle string, allow func() bool, onTitle func(string)) {
 	if llm == nil || store == nil || userMessage == "" {
 		return
 	}
@@ -2365,6 +2430,9 @@ func generateCodeSessionTitleContext(parent context.Context, llm adkmodel.LLM, s
 		return
 	}
 	if ctx.Err() != nil {
+		return
+	}
+	if allow != nil && !allow() {
 		return
 	}
 	setCtx, setCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -3468,6 +3536,7 @@ func (b *localAgentBackend) ResumeSession(ctx context.Context, sessionID string)
 	b.resumed = true
 	b.contextTokens = ctxTokens
 	b.title = title
+	b.manualTitle = false
 	b.mu.Unlock()
 	return hist, nil
 }
@@ -4051,6 +4120,7 @@ func (b *localAgentBackend) NewSession() {
 	b.sessionGeneration++
 	b.sessionID = ""
 	b.title = ""
+	b.manualTitle = false
 	b.usage = nil
 	b.resumed = false
 	rebuild := b.needsRebuild

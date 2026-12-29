@@ -10,8 +10,12 @@ import RepositoriesSidebar from './RepositoriesSidebar'
 import {
   addRepository, createSession, engineLogs, fetchConfigSummary, fetchHealth, getEngineInfo, isEngineLost, listRepositories,
   onEngineTerminated, pickFolder, removeRepository, resetEngineInfo, restartEngine,
-  type ConfigSummary, type Repository,
+  EngineError, LocalSessionError, type ConfigSummary, type Repository,
 } from './localEngine'
+import { READ_ONLY_TEXT } from './localTransport'
+import { STOP_FIRST_TEXT } from './SidebarSessionRow'
+import type { RepositoryOpenTarget } from './RepositoriesSidebar'
+import { openRepository } from './localWorkbench'
 import useDesktopLifecycle from './useDesktopLifecycle'
 import useLocalSessions from './useLocalSessions'
 
@@ -26,6 +30,16 @@ const NOTICE_MS = 3000
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
+}
+
+/** User-facing text for a failed session rename or delete. */
+export function sessionActionError(err: unknown): string {
+  if (err instanceof EngineError) {
+    if (err.code === LocalSessionError.ReadOnly) return READ_ONLY_TEXT
+    if (err.code === LocalSessionError.Busy) return STOP_FIRST_TEXT
+    if (err.status === 404) return 'This session no longer exists.'
+  }
+  return message(err)
 }
 
 export default function DesktopApp() {
@@ -49,6 +63,14 @@ export default function DesktopApp() {
 
   // Selecting a repository shows its start page; sessions open from the sidebar.
   const selectRepo = useCallback((id: string) => { setStartError(null); setSelection({ repoId: id, sessionId: null }) }, [])
+  // The sidebar + opens the repository's start page and focuses its composer;
+  // the session is created by the first message there (current branch or a
+  // new workspace), so no empty session or unused workspace is ever made.
+  const [composeSignal, setComposeSignal] = useState(0)
+  const newSession = useCallback((id: string) => {
+    selectRepo(id)
+    setComposeSignal(n => n + 1)
+  }, [selectRepo])
   const openSession = useCallback((repoId: string, sessionId: string) => { setStartError(null); setSelection({ repoId, sessionId }) }, [])
 
   const showNotice = useCallback((text: string) => {
@@ -172,7 +194,7 @@ export default function DesktopApp() {
     setCreatingRepoId(repoId)
     setStartError(null)
     try {
-      const s = await createSession(repoId)
+      const s = first?.workspace ? await createSession(repoId, { workspace: first.workspace }) : await createSession(repoId)
       if (first) setPendingTurn({ sessionId: s.id, text: first.text, mode: first.mode, autoApprove: first.autoApprove })
       sessions.add(repoId, s)
       setSelection({ repoId, sessionId: s.id })
@@ -186,6 +208,35 @@ export default function DesktopApp() {
       setCreatingRepoId(null)
     }
   }, [sessions, engineLost])
+
+  // Rename/delete from a sidebar row: a lost engine shows the failure
+  // screen; other errors are rethrown as readable text for the row.
+  const renameSession = useCallback(async (repoId: string, sessionId: string, title: string) => {
+    try {
+      await sessions.rename(repoId, sessionId, title)
+    } catch (err) {
+      if (isEngineLost(err)) { void engineLost('The local engine stopped responding.'); return }
+      throw new Error(sessionActionError(err), { cause: err })
+    }
+  }, [sessions, engineLost])
+
+  const deleteSession = useCallback(async (repoId: string, sessionId: string) => {
+    try {
+      await sessions.remove(repoId, sessionId)
+      setSelection(prev => (prev && prev.sessionId === sessionId ? { repoId: prev.repoId, sessionId: null } : prev))
+    } catch (err) {
+      if (isEngineLost(err)) { void engineLost('The local engine stopped responding.'); return }
+      throw new Error(sessionActionError(err), { cause: err })
+    }
+  }, [sessions, engineLost])
+
+  const openRepo = useCallback(async (id: string, target: RepositoryOpenTarget) => {
+    try {
+      await openRepository(id, target)
+    } catch (err) {
+      handleError(err)
+    }
+  }, [handleError])
 
   const remove = useCallback(async (id: string) => {
     try {
@@ -237,9 +288,12 @@ export default function DesktopApp() {
         configError={configError}
         onSelect={selectRepo}
         onOpenSession={openSession}
-        onNewSession={id => { void startSession(id) }}
+        onNewSession={newSession}
+        onRenameSession={renameSession}
+        onDeleteSession={deleteSession}
         onAdd={add}
         onRemove={remove}
+        onOpenRepository={(id, target) => { void openRepo(id, target) }}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         <CliInstallBanner />
@@ -253,6 +307,7 @@ export default function DesktopApp() {
             onAdd={add}
             onStart={req => { if (selected) void startSession(selected.id, req) }}
             starting={!!selected && creatingRepoId === selected.id}
+            composeSignal={composeSignal}
             startError={startError}
             onChanged={() => { void sessions.refresh() }}
             onStreamingChange={onStreamingChange}

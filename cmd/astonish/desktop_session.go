@@ -14,14 +14,19 @@ import (
 
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/desktop/sessionhost"
+	"github.com/SAP/astonish/pkg/gitutil"
 	"github.com/SAP/astonish/pkg/launcher"
 	persistentsession "github.com/SAP/astonish/pkg/session"
+	"github.com/SAP/astonish/pkg/tui/backend"
 )
 
 type desktopSessionFlags struct {
-	Dir     string
-	Session string
-	Socket  string
+	Dir           string
+	Session       string
+	Socket        string
+	Workspace     backend.WorkspaceMode
+	WorkspaceCopy backend.WorkspaceCopyMode
+	WorkspaceBase string
 }
 
 func parseDesktopSessionFlags(args []string) (desktopSessionFlags, error) {
@@ -30,6 +35,9 @@ func parseDesktopSessionFlags(args []string) (desktopSessionFlags, error) {
 	dir := fs.String("dir", "", "repository directory (absolute, existing)")
 	sess := fs.String("session", "", "session id to resume (empty = new session)")
 	sock := fs.String("socket", "", "unix socket path (parent dir must be mode 0700)")
+	ws := fs.String("workspace", "current", "current or independent (new session in a managed workspace)")
+	wsCopy := fs.String("workspace-copy", "", "committed or current-work (with --workspace independent)")
+	wsBase := fs.String("workspace-base", "", "base ref of a new workspace (with --workspace independent)")
 	if err := fs.Parse(args); err != nil {
 		return desktopSessionFlags{}, err
 	}
@@ -45,7 +53,20 @@ func parseDesktopSessionFlags(args []string) (desktopSessionFlags, error) {
 	if *sock == "" {
 		return desktopSessionFlags{}, errors.New("desktop-session: --socket is required")
 	}
-	return desktopSessionFlags{Dir: *dir, Session: *sess, Socket: *sock}, nil
+	mode := backend.WorkspaceMode(*ws)
+	if mode != backend.WorkspaceCurrent && mode != backend.WorkspaceIndependent {
+		return desktopSessionFlags{}, fmt.Errorf("desktop-session: --workspace must be current or independent, not %q", *ws)
+	}
+	if err := launcher.ValidateCodeWorkspaceOptions(mode, *wsBase, backend.WorkspaceCopyMode(*wsCopy)); err != nil {
+		return desktopSessionFlags{}, fmt.Errorf("desktop-session: %w", err)
+	}
+	if mode == backend.WorkspaceIndependent && *sess != "" {
+		return desktopSessionFlags{}, errors.New("desktop-session: --workspace independent starts a new session; omit --session")
+	}
+	return desktopSessionFlags{
+		Dir: *dir, Session: *sess, Socket: *sock,
+		Workspace: mode, WorkspaceCopy: backend.WorkspaceCopyMode(*wsCopy), WorkspaceBase: *wsBase,
+	}, nil
 }
 
 // handleDesktopSessionCommand hosts one local Code session for the desktop
@@ -76,8 +97,13 @@ func handleDesktopSessionCommand(args []string) error {
 		WorkingDir: flags.Dir,
 		SessionID:  flags.Session,
 		Socket:     flags.Socket,
+
+		Workspace:     flags.Workspace,
+		WorkspaceCopy: flags.WorkspaceCopy,
+		WorkspaceBase: flags.WorkspaceBase,
 	})
-	if errors.Is(err, persistentsession.ErrCodeSessionLocked) {
+	// The session or its workspace is held by another Astonish process.
+	if errors.Is(err, persistentsession.ErrCodeSessionLocked) || errors.Is(err, gitutil.ErrWorkspaceBusy) {
 		// A distinct exit code tells the engine "held elsewhere" (423)
 		// without depending on the wording of the message.
 		log.Printf("desktop-session: %v", err)

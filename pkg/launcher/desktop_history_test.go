@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/desktop/sessionhost"
+	adkmodel "google.golang.org/adk/model"
 	adksession "google.golang.org/adk/session"
 	"google.golang.org/genai"
 )
@@ -110,5 +111,42 @@ func TestDesktopAttachmentsDecode(t *testing.T) {
 	}
 	if _, err := desktopAttachments([]sessionhost.Attachment{{MimeType: "image/png", Data: "%%%"}}); err == nil {
 		t.Fatal("invalid base64 accepted")
+	}
+}
+
+// The TUI's ANSI approval box (an awaiting_approval text event) is hidden in
+// the app's restored transcript, as the TUI's own resume hides it.
+func TestDesktopHistoryHidesApprovalPromptBox(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ctx := context.Background()
+	store := desktopTestStore(t)
+	dir := desktopSessionsTestRepo(t)
+	uid := codeUserIDForDir(dir)
+	resp, err := store.Create(ctx, &adksession.CreateRequest{AppName: codeAppName, UserID: uid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := "\x1b[38;5;63m╭──────╮\x1b[m\n│ 🛠  shell_command │\n╰──────╯"
+	evs := []*adksession.Event{
+		{ID: "u1", Author: "user", LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("run it", "user")}},
+		{ID: "box", Author: "astonish_code", LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText(box, "model")},
+			Actions: adksession.EventActions{StateDelta: map[string]any{"awaiting_approval": true, "approval_tool": "shell_command"}}},
+		{ID: "a1", Author: "model", LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("done", "model")}},
+	}
+	for _, ev := range evs {
+		ev.Timestamp = time.Now()
+		if err := store.AppendEvent(ctx, resp.Session, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := NewDesktopSessionStore().History(ctx, dir, resp.Session.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "shell_command │") || strings.Contains(string(raw), `\u001b[`) {
+		t.Fatalf("approval box shown: %s", raw)
+	}
+	if !strings.Contains(string(raw), "run it") || !strings.Contains(string(raw), "done") {
+		t.Fatalf("turn text lost: %s", raw)
 	}
 }

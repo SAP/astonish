@@ -37,6 +37,32 @@ func (e lineageEvents) All() iter.Seq[*session.Event] {
 func (e lineageEvents) Len() int                { return len(e) }
 func (e lineageEvents) At(i int) *session.Event { return e[i] }
 
+// isApprovalPromptEvent reports whether ev is the TUI's approval prompt: a
+// text-only event marked awaiting_approval / auto_approved whose text is the
+// pre-rendered ANSI tool box (RenderToolBox). The terminal shows it as a
+// transient overlay and its own resume hides it (loadHistory); the app's
+// transcript shows the tool call and the approval card instead.
+func isApprovalPromptEvent(ev *session.Event) bool {
+	if ev == nil || ev.Actions.StateDelta == nil {
+		return false
+	}
+	marked := false
+	for _, key := range []string{"awaiting_approval", "auto_approved"} {
+		if v, ok := ev.Actions.StateDelta[key].(bool); ok && v {
+			marked = true
+		}
+	}
+	if !marked {
+		return false
+	}
+	for _, p := range eventAllParts(ev) {
+		if p != nil && (p.FunctionCall != nil || p.FunctionResponse != nil || p.InlineData != nil) {
+			return false
+		}
+	}
+	return true
+}
+
 // isCompactionSummary reports whether ev is compaction's synthetic summary.
 func isCompactionSummary(ev *session.Event) bool {
 	if ev == nil {
@@ -55,15 +81,15 @@ func isCompactionSummary(ev *session.Event) bool {
 // tool calls and answers where they happened. Compaction copies its retained
 // tail into the new session, so events are deduplicated by id, and the
 // synthetic summary messages are dropped (the real turns are shown instead).
-// Without a chain (no compaction) the tip session is returned unchanged.
+// The TUI's approval prompt boxes are dropped too (see isApprovalPromptEvent).
 func codeLineageSession(ctx context.Context, store *persistentsession.FileStore, uid, tip string) (session.Session, error) {
 	resp, err := store.Get(ctx, &session.GetRequest{AppName: codeAppName, UserID: uid, SessionID: tip})
 	if err != nil || resp == nil || resp.Session == nil {
 		return nil, err
 	}
 	chain := store.AncestorChain(tip)
-	if len(chain) <= 1 {
-		return resp.Session, nil
+	if len(chain) == 0 {
+		chain = []string{tip}
 	}
 	var all lineageEvents
 	seen := make(map[string]bool)
@@ -78,7 +104,7 @@ func codeLineageSession(ctx context.Context, store *persistentsession.FileStore,
 			src = r.Session
 		}
 		for ev := range src.Events().All() {
-			if ev == nil || isCompactionSummary(ev) {
+			if ev == nil || isCompactionSummary(ev) || isApprovalPromptEvent(ev) {
 				continue
 			}
 			if ev.ID != "" {

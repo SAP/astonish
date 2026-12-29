@@ -56,6 +56,9 @@ type Options struct {
 	// default re-executes this binary (with XDG_CONFIG_HOME=ConfigBase when set).
 	ChildCommand func(args []string) *exec.Cmd
 
+	// opener overrides how editor/Finder/browser programs start (tests).
+	opener opener
+
 	// sessionIdle and sessionReapEvery override the idle reaper (tests).
 	sessionIdle      time.Duration
 	sessionReapEvery time.Duration
@@ -116,9 +119,12 @@ func Run(ctx context.Context, opts Options) error {
 		cliEnv:     defaultCLIEnv,
 		store:      opts.Sessions,
 		sessions:   newSessionManager(childCmd, opts.sessionIdle, opts.sessionReapEvery),
+		opener:     opts.opener,
+		terminals:  newTerminalManager(),
 	}
-	// Session children never outlive the engine.
+	// Session children and terminal shells never outlive the engine.
 	defer srv.sessions.stopAll()
+	defer srv.terminals.stopAll()
 	origins := append(append([]string{}, DefaultOrigins...), opts.DevOrigins...)
 	httpSrv := &http.Server{
 		Handler:           logRequests(requireLocalClient(token, origins, srv.routes())),
@@ -138,12 +144,16 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	port := ln.Addr().(*net.TCPAddr).Port
+	srv.port = port
 	ready, _ := json.Marshal(ReadyEvent{Event: "ready", Port: port, Version: opts.Version, API: APIVersion})
 	if _, err := fmt.Fprintf(opts.Stdout, "%s\n", ready); err != nil {
 		return fmt.Errorf("desktop-engine: write ready line: %w", err)
 	}
 	log.Printf("desktop-engine: listening on 127.0.0.1:%d (config %s)", port, configDir)
 
+	// Resolve the login-shell environment now, so the first request does not
+	// wait for it (LoginEnv caches the result).
+	go LoginEnv(ctx)
 	go srv.sessions.runReaper(ctx)
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpSrv.Serve(ln) }()
@@ -158,6 +168,7 @@ func Run(ctx context.Context, opts Options) error {
 	// Stop children first so long-lived proxied streams end and Shutdown
 	// does not wait on them.
 	srv.sessions.stopAll()
+	srv.terminals.stopAll()
 	shutdownCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
 	defer done()
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
@@ -176,6 +187,12 @@ type server struct {
 	// store is the injected session list/history source (may be nil).
 	store    SessionStore
 	sessions *sessionManager
+	// opener starts editor/Finder/browser programs; nil = startDetached.
+	opener opener
+	// terminals tracks the live terminal shells.
+	terminals *terminalManager
+	// port is the engine's own listening port (excluded from Preview).
+	port int
 }
 
 func (s *server) routes() http.Handler {

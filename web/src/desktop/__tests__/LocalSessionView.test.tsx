@@ -12,6 +12,14 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(), ask: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() => {}) }))
 
+const wb = vi.hoisted(() => ({ read: vi.fn(), list: vi.fn(), open: vi.fn(), changes: vi.fn() }))
+vi.mock('../localWorkbench', async orig => ({
+  ...(await orig<typeof import('../localWorkbench')>()),
+  localGitSource: () => ({ changes: wb.changes }),
+  localFiles: () => ({ list: wb.list, read: wb.read, download: vi.fn() }),
+  openInEngine: (...a: unknown[]) => wb.open(...a),
+}))
+
 import type { AgentChatAttachParams, AgentChatTransport } from '@/agents/useAgentChat'
 import type { ConnectChatParams } from '@/api/studioChat'
 import type { LocalSession, Repository } from '../localEngine'
@@ -55,6 +63,8 @@ beforeEach(() => {
   resetNotificationPermission()
   Object.values(notification).forEach(fn => fn.mockReset())
   notification.isPermissionGranted.mockResolvedValue(true)
+  wb.changes.mockReset()
+  wb.changes.mockResolvedValue({ repo: true, branch: 'main', changes: [] })
 })
 afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
@@ -184,5 +194,57 @@ describe('LocalSessionView', () => {
     t.done()
     await new Promise(r => setTimeout(r, 0))
     expect(notification.sendNotification).not.toHaveBeenCalled()
+  })
+
+  it('a file the agent mentions opens in the Files tab', async () => {
+    wb.list.mockResolvedValue({ path: '', entries: [] })
+    wb.read.mockResolvedValue({ content: '- item', truncated: false })
+    const t = fakeTransport()
+    render(<LocalSessionView repository={repo} session={sess()} transport={t} />)
+    await waitFor(() => expect(t.history).toHaveBeenCalled())
+    await send('where is it?')
+    t.emit('text', { text: 'See `notes/todo.md` and [the guide](/src/anvil/docs/guide.md).' })
+    t.done()
+    await userEvent.click(await screen.findByRole('button', { name: 'notes/todo.md' }))
+    const panel = screen.getByRole('complementary', { name: 'Session panel' })
+    expect(within(panel).getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(wb.read).toHaveBeenCalledWith('s1', 'notes/todo.md'))
+    await userEvent.click(screen.getByRole('link', { name: 'the guide' }))
+    await waitFor(() => expect(wb.read).toHaveBeenCalledWith('s1', 'docs/guide.md'))
+  })
+
+  it('header opens the session folder in the editor and Finder', async () => {
+    wb.open.mockResolvedValue({ opened: 'cursor' })
+    render(<LocalSessionView repository={repo} session={sess()} transport={fakeTransport()} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Open in editor' }))
+    expect(wb.open).toHaveBeenCalledWith('r1', 's1', { target: 'editor' })
+    expect(await screen.findByText('Opened in cursor')).toBeInTheDocument()
+    wb.open.mockResolvedValue({ opened: 'open' })
+    await userEvent.click(screen.getByRole('button', { name: 'Reveal in Finder' }))
+    expect(wb.open).toHaveBeenLastCalledWith('r1', 's1', { target: 'finder' })
+    expect(await screen.findByText('Opened in Finder')).toBeInTheDocument()
+    wb.open.mockRejectedValue(new Error('no editor'))
+    await userEvent.click(screen.getByRole('button', { name: 'Open in editor' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('no editor')
+  })
+
+  it('a workspace session shows its branch, opens its own checkout and offers Reintegrate', async () => {
+    const ws = { id: 'w', path: '/ws/anvil-1', branch: 'astonish/ws-1', sourceBranch: 'main' }
+    render(<LocalSessionView repository={repo} session={sess({ workspace: ws })} transport={fakeTransport()} />)
+    expect(screen.getByTestId('session-context')).toHaveTextContent('Workspace · astonish/ws-1')
+    expect(screen.getByRole('button', { name: /Reintegrate/ })).toBeEnabled()
+    const panel = screen.getByRole('complementary', { name: 'Session panel' })
+    expect(within(panel).getByText('/ws/anvil-1')).toBeInTheDocument()
+  })
+
+  it('the header branch follows a checkout seen after a turn', async () => {
+    wb.changes.mockResolvedValue({ repo: true, branch: 'feature/x', changes: [] })
+    const t = fakeTransport()
+    render(<LocalSessionView repository={repo} session={sess()} transport={t} />)
+    expect(screen.getByTestId('session-context')).toHaveTextContent('This Mac · anvil · main')
+    await waitFor(() => expect(t.history).toHaveBeenCalled())
+    await send('switch branch')
+    t.done()
+    await waitFor(() => expect(screen.getByTestId('session-context')).toHaveTextContent('This Mac · anvil · feature/x'))
   })
 })

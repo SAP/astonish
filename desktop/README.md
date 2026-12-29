@@ -41,18 +41,35 @@ kept in sync with `web/package.json`.
 - Engine smoke (real binary, temp config and CLI dir): `bash tests/desktopsmoke/engine.sh`
 - App smoke (macOS, launches the debug bundle): `bash tests/desktopsmoke/app.sh`
 - Session smoke (real binary, temp config, no model):
-  `bash tests/desktopsmoke/session.sh [child|lock|engine|live|all]` (default `all`)
+  `bash tests/desktopsmoke/session.sh [child|lock|engine|manage|workspace|live|all]` (default `all`)
   - `child` — `astonish desktop-session` protocol over its Unix socket (ready
     line, auth, turn SSE ends with `done`, history, exit on stdin EOF, empty
     session removed)
   - `lock` — a session held by one child cannot be opened by another
   - `engine` — `astonish desktop-engine` supervising children: parallel
     sessions, list/history, read-only 423, children exit with the engine
+  - `manage` — rename (PATCH) and delete (DELETE) through the engine: the
+    child stops, nothing is left on disk, unknown ids give 404
+  - `workspace` — a session in a new managed workspace: `git worktree list`
+    shows the `astonish/ws-*` checkout, Files and Git work in it, DELETE
+    removes the checkout and branch, and an empty workspace session's checkout
+    is removed when the engine exits
   - `live` — opt-in real model turn: `ASTONISH_DESKTOP_SMOKE_LIVE=1 bash
     tests/desktopsmoke/session.sh live` uses your real Astonish config, runs an
     auto-approved "Create a file named desktop-hello.txt containing hello" in a
     temp git repo (up to 180 s) and checks the file exists. Without the
     variable it prints `live: skipped (set ASTONISH_DESKTOP_SMOKE_LIVE=1)`.
+- Workbench smoke (real binary, temp config, temp git repo with a local bare
+  remote, no model): `bash tests/desktopsmoke/workbench.sh [files|git|ports|terminal|open|all]`
+  (default `all`)
+  - `files` — listing, text preview, `../` rejected, binary 415, no token 401
+  - `git` — changes, diff, stage, commit with your identity, push publishes to
+    the bare remote, pull
+  - `ports` — `python3 -m http.server 8765` started in the repository is
+    listed, then disappears when stopped (needs `python3` and `lsof`)
+  - `terminal` — the login shell runs in the session folder over the
+    WebSocket (`tests/desktopsmoke/wsprobe`); no token 401, foreign Origin 403
+  - `open` — outside paths and non-local URLs are rejected
 - The app offers to install the `astonish` command (a link in `/usr/local/bin`
   to the bundled binary) so `astonish code` in a terminal uses the same binary
   and configuration.

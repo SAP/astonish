@@ -31,6 +31,8 @@ export interface DesktopHomeProps {
   onStart: (request: LocalStartRequest) => void
   starting?: boolean
   startError?: string | null
+  /** Bumped by the sidebar +: focus the start page composer. */
+  composeSignal?: number
   /** Called after each turn ends (the sessions list refreshes). */
   onChanged?: () => void
   onStreamingChange?: (streaming: boolean) => void
@@ -42,7 +44,7 @@ function placeholder(id: string): LocalSession {
 
 /** Main area: the repository start page or an open session (sessions are listed in the sidebar). */
 export default function DesktopHome({
-  repositories, loading, selected, sessionId, sessions, onAdd, onStart, starting, startError, onChanged, onStreamingChange,
+  repositories, loading, selected, sessionId, sessions, onAdd, onStart, starting, startError, onChanged, onStreamingChange, composeSignal = 0,
 }: DesktopHomeProps) {
   if (loading && repositories.length === 0) {
     return (
@@ -88,5 +90,5 @@ export default function DesktopHome({
     )
   }
 
-  return <LocalHome key={selected.id} repository={selected} onStart={onStart} starting={starting} error={startError} />
+  return <LocalHome key={selected.id} repository={selected} onStart={onStart} starting={starting} error={startError} focusSignal={composeSignal} />
 }

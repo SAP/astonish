@@ -3,8 +3,10 @@ package launcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -14,14 +16,15 @@ import (
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/desktop/engine"
+	"github.com/SAP/astonish/pkg/gitutil"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	"google.golang.org/adk/session"
 )
 
 // desktopSessionStore serves the desktop engine's session list and history
-// straight from the Code session FileStore, without a session child. It is
-// read-only: it never creates, locks or deletes sessions, and never takes a
-// workspace writer lease.
+// straight from the Code session FileStore, without a session child. Listing
+// and history are read-only; Rename and Delete change only sessions no other
+// process holds. It never takes a workspace writer lease.
 //
 // The engine polls List every few seconds per repository, so the FileStore,
 // the credential redactor and each directory's session user id are resolved
@@ -135,7 +138,8 @@ func (s *desktopSessionStore) userID(ctx context.Context, dir string) (string, b
 }
 
 // desktopSessionUserID returns the session user id the TUI uses for dir.
-// Managed workspace checkouts are not listed in this phase (ok=false), so
+// A managed workspace checkout added as a repository lists nothing (ok=false;
+// its sessions are listed under the original repository), so
 // resolveCodeWorkspace only ever runs in current-checkout mode, which takes no
 // writer lease. leased reports whether a lease was (unexpectedly) held; it is
 // always released before returning.
@@ -212,28 +216,57 @@ func (s *desktopSessionStore) List(ctx context.Context, dir string) ([]engine.Se
 			MessageCount: m.MessageCount,
 		})
 	}
+	// Sessions of the project's managed workspaces are listed under the
+	// repository too, like the TUI's /sessions.
+	ws, err := desktopWorkspaceBindings(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[string]int, len(out))
+	for i, e := range out {
+		listed[e.ID] = i
+	}
+	for id, b := range ws {
+		m, err := store.GetSessionMeta(id)
+		if err != nil || m == nil || m.AppName != codeAppName || m.UserID != b.userID || m.MessageCount == 0 {
+			continue
+		}
+		if m.ParentID != "" {
+			if parent, e := store.GetSessionMeta(m.ParentID); e == nil && parent != nil && store.IsCompactionEdge(*parent, *m) {
+				continue
+			}
+		}
+		info := &engine.SessionWorkspace{
+			ID: b.record.ID, Path: b.record.InvocationDir, Branch: b.record.WorkspaceBranch,
+			SourceBranch: b.record.SourceBranch, Retained: b.record.State == gitutil.WorkspaceRetained,
+		}
+		if i, ok := listed[id]; ok {
+			out[i].Workspace = info
+			continue
+		}
+		at := m.UpdatedAt
+		if tip := store.LatestDescendant(m.ID); tip != m.ID {
+			if tm, e := store.GetSessionMeta(tip); e == nil && tm != nil && tm.UpdatedAt.After(at) {
+				at = tm.UpdatedAt
+			}
+		}
+		updated[m.ID] = at
+		out = append(out, engine.SessionSummary{
+			ID: m.ID, Title: m.Title, UpdatedAt: at.UTC().Format(time.RFC3339),
+			MessageCount: m.MessageCount, Workspace: info,
+		})
+	}
 	sort.SliceStable(out, func(i, j int) bool { return updated[out[i].ID].After(updated[out[j].ID]) })
 	return out, nil
 }
 
 func (s *desktopSessionStore) History(ctx context.Context, dir, id string) (json.RawMessage, error) {
-	uid, ok, err := s.userID(ctx, dir)
+	store, meta, err := s.ownedMeta(ctx, dir, id)
 	if err != nil {
 		return nil, err
-	}
-	if !ok {
-		return nil, engine.ErrSessionNotFound
-	}
-	store, err := s.fileStore()
-	if err != nil {
-		return nil, err
-	}
-	meta, err := store.GetSessionMeta(id)
-	if err != nil || meta == nil || meta.AppName != codeAppName || meta.UserID != uid {
-		return nil, engine.ErrSessionNotFound
 	}
 	tip := store.LatestDescendant(id)
-	resp, err := store.Get(ctx, &session.GetRequest{AppName: codeAppName, UserID: uid, SessionID: tip})
+	resp, err := store.Get(ctx, &session.GetRequest{AppName: codeAppName, UserID: meta.UserID, SessionID: tip})
 	if err != nil || resp == nil || resp.Session == nil {
 		return nil, engine.ErrSessionNotFound
 	}
@@ -250,4 +283,184 @@ func (s *desktopSessionStore) Locked(id string) bool {
 		return false
 	}
 	return persistentsession.CodeSessionLocked(store.BaseDir(), id)
+}
+
+// ownedMeta returns id's metadata when it is a Code session of dir.
+func (s *desktopSessionStore) ownedMeta(ctx context.Context, dir, id string) (*persistentsession.FileStore, *persistentsession.SessionMeta, error) {
+	uid, ok, err := s.userID(ctx, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !ok {
+		return nil, nil, engine.ErrSessionNotFound
+	}
+	store, err := s.fileStore()
+	if err != nil {
+		return nil, nil, err
+	}
+	meta, err := store.GetSessionMeta(id)
+	if err != nil || meta == nil || meta.AppName != codeAppName {
+		return nil, nil, engine.ErrSessionNotFound
+	}
+	if meta.UserID == uid {
+		return store, meta, nil
+	}
+	// A session of one of the project's managed workspaces (bound to it by
+	// the workspace registry, with the binding's own user id).
+	ws, err := desktopWorkspaceBindings(ctx, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if b, ok := ws[id]; ok && b.userID == meta.UserID {
+		return store, meta, nil
+	}
+	return nil, nil, engine.ErrSessionNotFound
+}
+
+// desktopWorkspaceBinding is a session bound to a managed workspace.
+type desktopWorkspaceBinding struct {
+	userID string
+	record gitutil.WorkspaceRecord
+}
+
+// desktopWorkspaceBindings returns the sessions bound to the managed
+// workspaces of dir's project, by session id. Non-git folders have none.
+// It resolves the project in current-checkout mode and takes no lease.
+func desktopWorkspaceBindings(ctx context.Context, dir string) (map[string]desktopWorkspaceBinding, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	w, err := resolveCodeWorkspace(ctx, &CodeConfig{WorkingDir: abs})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]desktopWorkspaceBinding{}
+	if w == nil {
+		return out, nil
+	}
+	defer w.close()
+	records, err := w.manager.List(ctx, w.project)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range records {
+		if r.State == gitutil.WorkspaceRemoved || r.State == gitutil.WorkspaceDeleting {
+			continue
+		}
+		for _, b := range r.Sessions {
+			if b.AppName == codeAppName && b.UserID != "" {
+				out[b.SessionID] = desktopWorkspaceBinding{userID: b.UserID, record: r}
+			}
+		}
+	}
+	return out, nil
+}
+
+// Rename sets a manual title on a stored session of dir. The session must
+// not be open anywhere (the engine checks the lock); an open session is
+// renamed through its child so the running backend keeps the manual title.
+func (s *desktopSessionStore) Rename(ctx context.Context, dir, id, title string) error {
+	t, ok := validManualTitle(title)
+	if !ok {
+		return engine.ErrInvalidTitle
+	}
+	store, _, err := s.ownedMeta(ctx, dir, id)
+	if err != nil {
+		return err
+	}
+	if err := store.SetSessionTitle(ctx, id, t); err != nil {
+		return fmt.Errorf("set session title: %w", err)
+	}
+	return nil
+}
+
+// Delete removes a stored session of dir through the TUI's own deletion
+// path (deleteCodeSessionData), so a session that owns a managed workspace
+// also loses its checkout and astonish/ws-* branch. It holds the session lock
+// for the duration, so a TUI or app opening the session meanwhile cannot
+// write to it.
+func (s *desktopSessionStore) Delete(ctx context.Context, dir, id string) error {
+	store, _, err := s.ownedMeta(ctx, dir, id)
+	if err != nil {
+		return err
+	}
+	lock, err := persistentsession.LockCodeSession(store.BaseDir(), id)
+	if errors.Is(err, persistentsession.ErrCodeSessionLocked) {
+		return engine.ErrSessionLocked
+	}
+	if err != nil {
+		return err
+	}
+	if err := deleteDesktopSession(ctx, store, dir, id); err != nil {
+		_ = lock.Close()
+		if errors.Is(err, gitutil.ErrWorkspaceBusy) {
+			return fmt.Errorf("%w: %s", engine.ErrSessionBusy, err.Error())
+		}
+		return err
+	}
+	return lock.CloseAndRemove()
+}
+
+// deleteDesktopSession deletes id like finishCodeSessionDeletion does, from a
+// backend rooted at dir in current-checkout mode (no writer lease). Unlike
+// the handoff it also accepts non-Git folders (w == nil).
+func deleteDesktopSession(ctx context.Context, store *persistentsession.FileStore, dir, id string) error {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	app, err := config.LoadAppConfig()
+	if err != nil {
+		app = &config.AppConfig{}
+	}
+	w, err := resolveCodeWorkspace(ctx, &CodeConfig{WorkingDir: abs})
+	if err != nil {
+		return err
+	}
+	if w != nil {
+		defer w.close()
+	}
+	checkpoints, err := persistentsession.NewCheckpointStore(store.BaseDir())
+	if err != nil {
+		return err
+	}
+	b := &localAgentBackend{workingDir: abs, userID: codeUserIDForDir(abs), fileStore: store, sessionSvc: store, appConfig: app, checkpoints: checkpoints}
+	if w != nil {
+		b.workspace = w
+		if w.owner != "" {
+			b.userID = w.owner
+		}
+	}
+	return b.DeleteSession(ctx, id)
+}
+
+// Root returns the folder a stored session of dir works in: the checkout of
+// the managed workspace it is bound to, or dir itself. Workspace resolution
+// runs in current-checkout mode and takes no writer lease.
+func (s *desktopSessionStore) Root(ctx context.Context, dir, id string) (string, error) {
+	store, _, err := s.ownedMeta(ctx, dir, id)
+	if err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	w, err := resolveCodeWorkspace(ctx, &CodeConfig{WorkingDir: abs})
+	if err != nil {
+		return "", err
+	}
+	if w == nil {
+		return abs, nil
+	}
+	defer w.close()
+	r, _, err := findCodeWorkspaceSession(ctx, w, store, id)
+	if err != nil || r == nil {
+		return abs, nil
+	}
+	if st, statErr := os.Stat(r.InvocationDir); statErr != nil || !st.IsDir() {
+		return "", fmt.Errorf("%w: workspace no longer exists", engine.ErrSessionNotFound)
+	}
+	return r.InvocationDir, nil
 }

@@ -24,6 +24,8 @@ const engine = vi.hoisted(() => ({
   sessionHistory: vi.fn(),
   sessionStatus: vi.fn(),
   stopSession: vi.fn(),
+  renameSession: vi.fn(),
+  deleteSession: vi.fn(),
   engineFetch: vi.fn(),
 }))
 
@@ -39,6 +41,13 @@ vi.mock('@tauri-apps/api/event', () => ({
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(), ask: tauri.ask }))
 vi.mock('@tauri-apps/plugin-notification', () => ({
   isPermissionGranted: vi.fn().mockResolvedValue(true), requestPermission: vi.fn(), sendNotification: vi.fn(),
+}))
+
+const wb = vi.hoisted(() => ({ openRepository: vi.fn(), openInEngine: vi.fn() }))
+vi.mock('../localWorkbench', async importOriginal => ({
+  ...(await importOriginal<typeof import('../localWorkbench')>()),
+  openRepository: wb.openRepository,
+  openInEngine: wb.openInEngine,
 }))
 
 vi.mock('../localEngine', async importOriginal => {
@@ -149,11 +158,15 @@ describe('DesktopApp', () => {
     engine.listRepositories.mockResolvedValue([repo()])
     engine.removeRepository.mockResolvedValue(undefined)
     render(<DesktopApp />)
-    await userEvent.click(await screen.findByRole('button', { name: 'Remove anvil' }))
+    const removeViaMenu = async () => {
+      await userEvent.click(await screen.findByRole('button', { name: 'Repository actions for anvil' }))
+      await userEvent.click(await screen.findByRole('menuitem', { name: /Remove from list/ }))
+    }
+    await removeViaMenu()
     expect(screen.getByText('Remove from list? Files are not deleted.')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'No' }))
     expect(engine.removeRepository).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByRole('button', { name: 'Remove anvil' }))
+    await removeViaMenu()
     engine.listRepositories.mockResolvedValue([])
     await userEvent.click(screen.getByRole('button', { name: 'Yes' }))
     expect(engine.removeRepository).toHaveBeenCalledWith('r1')
@@ -248,19 +261,25 @@ describe('DesktopApp', () => {
     expect(screen.queryByRole('textbox', { name: 'Message Astonish' })).toBeNull()
   })
 
-  it('the sidebar + starts an empty session and opens it', async () => {
-    engine.listRepositories.mockResolvedValue([repo()])
-    let resolveCreate: (s: LocalSession) => void = () => {}
-    engine.createSession.mockReturnValue(new Promise(r => { resolveCreate = r }))
+  it('the sidebar + opens the start page with the composer focused, without creating a session', async () => {
+    engine.listRepositories.mockResolvedValue([repo(), repo({ id: 'r2', name: 'forge', path: '/src/forge' })])
+    engine.listSessions.mockImplementation(async (rid: string) => (rid === 'r1' ? [session()] : []))
     render(<DesktopApp />)
-    const plus = await screen.findByRole('button', { name: 'New session in anvil' })
-    await userEvent.click(plus)
-    expect(screen.getByRole('button', { name: 'New session in anvil' })).toBeDisabled()
-    resolveCreate(session({ id: 'new1', title: '', messageCount: 0 }))
+    await userEvent.click(await screen.findByRole('button', { name: 'session Fix the build' }))
     expect(await screen.findByText('This Mac · anvil · main')).toBeInTheDocument()
-    expect(engine.createSession).toHaveBeenCalledWith('r1')
-    const list = await screen.findByRole('list', { name: 'anvil sessions' })
-    expect(within(list).getByRole('button', { name: 'session New session' })).toHaveAttribute('aria-current', 'page')
+    await userEvent.click(screen.getByRole('button', { name: 'New session in forge' }))
+    expect(await screen.findByRole('heading', { name: 'forge' })).toBeInTheDocument()
+    const box = screen.getByRole('textbox', { name: 'Message Astonish' })
+    await waitFor(() => expect(box).toHaveFocus())
+    expect(screen.getByRole('radiogroup', { name: 'Where' })).toBeInTheDocument()
+    expect(engine.createSession).not.toHaveBeenCalled()
+    // Pressing + again on the same start page keeps the draft and refocuses.
+    await userEvent.type(box, 'draft')
+    box.blur()
+    await userEvent.click(screen.getByRole('button', { name: 'New session in forge' }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message Astonish' })).toHaveFocus())
+    expect(screen.getByRole('textbox', { name: 'Message Astonish' })).toHaveValue('draft')
+    expect(engine.createSession).not.toHaveBeenCalled()
   })
 
   it('a prompt on the start page creates a session and sends it as the first turn', async () => {
@@ -281,7 +300,8 @@ describe('DesktopApp', () => {
     engine.listRepositories.mockResolvedValue([repo()])
     engine.createSession.mockRejectedValue(new Error('session child failed to start'))
     render(<DesktopApp />)
-    await userEvent.click(await screen.findByRole('button', { name: 'New session in anvil' }))
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Message Astonish' }), 'Go')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('session child failed to start')
   })
 
@@ -325,5 +345,137 @@ describe('DesktopApp', () => {
       await requestQuit()
       await waitFor(() => expect(tauri.invoke).toHaveBeenCalledWith('quit_app'))
     })
+  })
+
+  it('search filters sessions by title, hides repositories without matches, and Escape clears it', async () => {
+    engine.listRepositories.mockResolvedValue([repo(), repo({ id: 'r2', name: 'forge', path: '/src/forge' })])
+    engine.listSessions.mockImplementation(async (rid: string) => (rid === 'r1'
+      ? [session(), session({ id: 's2', title: 'Write docs' })]
+      : [session({ id: 's3', title: 'Deploy pipeline' }), session({ id: 's4', title: '' })]))
+    render(<DesktopApp />)
+    const search = await screen.findByRole('searchbox', { name: 'Search sessions' })
+    await screen.findByRole('button', { name: 'session Deploy pipeline' })
+    await userEvent.type(search, 'BUILD')
+    expect(screen.getByRole('button', { name: 'session Fix the build' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'session Write docs' })).toBeNull()
+    expect(screen.queryByRole('list', { name: 'forge sessions' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^forge/ })).toBeNull()
+    await userEvent.clear(search)
+    await userEvent.type(search, 'new sess')
+    expect(screen.getByRole('button', { name: 'session New session' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^anvil/ })).toBeNull()
+    await userEvent.clear(search)
+    await userEvent.type(search, 'zzz')
+    expect(screen.getByText('No sessions match “zzz”')).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    expect(search).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'session Write docs' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'session Deploy pipeline' })).toBeInTheDocument()
+  })
+
+  it('rename from the row menu updates the row', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    let title = 'Fix the build'
+    engine.listSessions.mockImplementation(async () => [session({ title })])
+    engine.renameSession.mockImplementation(async (_r: string, _s: string, t: string) => { title = t; return { id: 's1', title: t } })
+    render(<DesktopApp />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Session actions for Fix the build' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Rename/ }))
+    const input = screen.getByRole('textbox', { name: 'Session title' })
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Renamed{Enter}')
+    expect(await screen.findByRole('button', { name: 'session Renamed' })).toBeInTheDocument()
+    expect(engine.renameSession).toHaveBeenCalledWith('r1', 's1', 'Renamed')
+  })
+
+  it('a failed rename rolls the title back and shows the error in the row', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    engine.listSessions.mockResolvedValue([session()])
+    const { EngineError } = await vi.importActual<typeof import('../localEngine')>('../localEngine')
+    engine.renameSession.mockRejectedValue(new EngineError(423, 'read_only'))
+    render(<DesktopApp />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Session actions for Fix the build' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Rename/ }))
+    const input = screen.getByRole('textbox', { name: 'Session title' })
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Nope{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('open in another Astonish window')
+    expect(screen.getByRole('button', { name: 'session Fix the build' })).toBeInTheDocument()
+  })
+
+  it('deleting the open session returns to the repository start page', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    let list = [session(), session({ id: 's2', title: 'Other' })]
+    engine.listSessions.mockImplementation(async () => list)
+    engine.deleteSession.mockImplementation(async (_r: string, sid: string) => { list = list.filter(s => s.id !== sid) })
+    render(<DesktopApp />)
+    await userEvent.click(await screen.findByRole('button', { name: 'session Fix the build' }))
+    expect(await screen.findByText('This Mac · anvil · main')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Session actions for Fix the build' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Delete/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByRole('heading', { name: 'anvil' })).toBeInTheDocument()
+    expect(engine.deleteSession).toHaveBeenCalledWith('r1', 's1')
+    expect(screen.queryByRole('button', { name: 'session Fix the build' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'session Other' })).toBeInTheDocument()
+  })
+
+  it('New workspace + Current changes creates the session in a workspace', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    const ws = { id: 'w1', path: '/ws/anvil', branch: 'astonish/ws-abcd1234', sourceBranch: 'main' }
+    engine.createSession.mockResolvedValue(session({ id: 'new3', title: '', messageCount: 0, workspace: ws }))
+    engine.engineFetch.mockResolvedValue(new Response(null, { status: 204 }))
+    render(<DesktopApp />)
+    const where = await screen.findByRole('radiogroup', { name: 'Where' })
+    expect(within(where).getByLabelText('Current branch (main)')).toBeChecked()
+    expect(screen.queryByRole('combobox', { name: 'Start from' })).toBeNull()
+    await userEvent.click(within(where).getByLabelText('New workspace'))
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Start from' }), 'Current changes')
+    await userEvent.type(screen.getByRole('textbox', { name: 'Message Astonish' }), 'Try an idea')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(engine.createSession).toHaveBeenCalledWith('r1', { workspace: { copy: 'current-work' } }))
+    expect(await screen.findByText('Workspace · astonish/ws-abcd1234')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Reintegrate/ })).toBeInTheDocument()
+    expect(screen.getByTestId('workspace-badge')).toHaveAttribute('title', 'astonish/ws-abcd1234')
+  })
+
+  it('a plain prompt on a git repository still starts on the current branch', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    engine.createSession.mockResolvedValue(session({ id: 'new4', title: '', messageCount: 0 }))
+    engine.engineFetch.mockResolvedValue(new Response(null, { status: 204 }))
+    render(<DesktopApp />)
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Message Astonish' }), 'Plain')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(engine.createSession).toHaveBeenCalledWith('r1'))
+    expect(screen.queryByRole('button', { name: /Reintegrate/ })).toBeNull()
+  })
+
+  it('non-git folders show no workspace choice', async () => {
+    engine.listRepositories.mockResolvedValue([repo({ isGit: false, branch: '' })])
+    render(<DesktopApp />)
+    expect((await screen.findAllByText('not a git repository')).length).toBeGreaterThan(0)
+    expect(await screen.findByRole('textbox', { name: 'Message Astonish' })).toBeInTheDocument()
+    expect(screen.queryByRole('radiogroup', { name: 'Where' })).toBeNull()
+  })
+
+  it('deleting a workspace session warns that the workspace is removed', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    engine.listSessions.mockResolvedValue([session({ workspace: { id: 'w', path: '/w', branch: 'astonish/ws-9', sourceBranch: 'main' } })])
+    render(<DesktopApp />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Session actions for Fix the build' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Delete/ }))
+    expect(screen.getByText(/Delete this session and its workspace\? Its files, uncommitted changes and branch astonish\/ws-9 are removed; your original checkout is kept\./)).toBeInTheDocument()
+  })
+
+  it('the repository menu opens the folder in the editor or Finder', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    wb.openRepository.mockResolvedValue({ opened: 'cursor' })
+    render(<DesktopApp />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Repository actions for anvil' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Open in editor/ }))
+    expect(wb.openRepository).toHaveBeenCalledWith('r1', 'editor')
+    await userEvent.click(screen.getByRole('button', { name: 'Repository actions for anvil' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Reveal in Finder/ }))
+    expect(wb.openRepository).toHaveBeenCalledWith('r1', 'finder')
   })
 })

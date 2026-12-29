@@ -12,6 +12,7 @@ import (
 	"github.com/SAP/astonish/pkg/api"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/desktop/sessionhost"
+	"github.com/SAP/astonish/pkg/gitutil"
 	"github.com/SAP/astonish/pkg/tui"
 	"github.com/SAP/astonish/pkg/tui/backend"
 	"github.com/SAP/astonish/pkg/tui/events"
@@ -30,13 +31,31 @@ type DesktopSessionOptions struct {
 	// SessionID resumes an existing session; "" creates a new one.
 	SessionID string
 	Socket    string
+	// Workspace, WorkspaceCopy and WorkspaceBase start a new session in a
+	// managed workspace (an isolated checkout on its own astonish/ws-*
+	// branch), exactly like `astonish code --workspace independent`.
+	Workspace     backend.WorkspaceMode
+	WorkspaceCopy backend.WorkspaceCopyMode
+	WorkspaceBase string
 }
 
 // RunDesktopSession hosts one local Code session for the desktop app on a
 // private Unix socket (see pkg/desktop/sessionhost). The backend is built
 // exactly like `astonish code`, so tools, config and session files are shared.
 func RunDesktopSession(ctx context.Context, opts DesktopSessionOptions) error {
-	built, err := buildCodeBackend(ctx, &CodeConfig{WorkingDir: opts.WorkingDir, SessionID: opts.SessionID})
+	if err := ValidateCodeWorkspaceOptions(opts.Workspace, opts.WorkspaceBase, opts.WorkspaceCopy); err != nil {
+		return err
+	}
+	if opts.Workspace == backend.WorkspaceAsk {
+		return errors.New("desktop-session: --workspace must be current or independent")
+	}
+	if opts.SessionID != "" && opts.Workspace == backend.WorkspaceIndependent {
+		return errors.New("desktop-session: --workspace independent starts a new session; resume without it")
+	}
+	built, err := buildCodeBackend(ctx, &CodeConfig{
+		WorkingDir: opts.WorkingDir, SessionID: opts.SessionID,
+		Workspace: opts.Workspace, WorkspaceCopy: opts.WorkspaceCopy, WorkspaceBase: opts.WorkspaceBase,
+	})
 	if err != nil {
 		var handoff *backend.WorkspaceHandoffError
 		if errors.As(err, &handoff) {
@@ -271,7 +290,7 @@ func (a *desktopAgent) Info() sessionhost.Info {
 	b := a.b
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return sessionhost.Info{
+	info := sessionhost.Info{
 		SessionID:  b.publicSessionID(),
 		WorkingDir: b.workingDir,
 		Branch:     b.gitBranch,
@@ -280,10 +299,21 @@ func (a *desktopAgent) Info() sessionhost.Info {
 		Model:      b.model,
 		Configured: b.configured,
 	}
+	if w := b.workspace; w != nil && w.record != nil {
+		info.Workspace = &sessionhost.WorkspaceInfo{
+			ID:           w.record.ID,
+			Path:         w.record.InvocationDir,
+			Branch:       w.record.WorkspaceBranch,
+			SourceBranch: w.record.SourceBranch,
+		}
+	}
+	return info
 }
 
-// Close deletes the session when this child created it and it has no events,
-// then closes the backend. Sessions with events are never deleted.
+// Close deletes the session when this child created it and it provably has no
+// events (and, in a workspace, the checkout is untouched), then closes the
+// backend. Sessions with events, unreadable sessions and edited workspaces
+// are never deleted.
 func (a *desktopAgent) Close() error {
 	a.closeOnce.Do(func() {
 		b := a.b
@@ -291,7 +321,36 @@ func (a *desktopAgent) Close() error {
 		id := b.sessionID
 		b.mu.Unlock()
 		ctx := context.Background()
-		if a.created && id != "" && b.sessionEventCount(ctx, id) == 0 {
+		// Only a session whose events were read successfully and are zero is
+		// "empty"; a failed read never deletes anything.
+		empty := false
+		if a.created && id != "" {
+			if n, err := b.sessionEventCountErr(ctx, id); err == nil && n == 0 {
+				empty = true
+			}
+		}
+		if empty && b.workspace != nil && b.workspace.record != nil {
+			// The checkout may have been edited without the agent (Terminal
+			// tab, Open in editor): only an untouched checkout is discarded.
+			if untouched, err := gitutil.WorkspaceUntouched(ctx, *b.workspace.record); err != nil || !untouched {
+				empty = false
+			}
+		}
+		if empty && b.workspace != nil && b.workspace.record != nil {
+			// The checkout keeps its writer lease until the backend closes,
+			// so an empty workspace session is deleted (with its checkout and
+			// astonish/ws-* branch) from the original checkout afterwards,
+			// like the TUI's deletion handoff.
+			orig := b.workspace.project.OriginalRoot
+			if err := b.Close(); err != nil {
+				a.closeErr = err
+			}
+			if err := finishCodeSessionDeletion(ctx, backend.WorkspaceLaunchRequest{WorkingDir: orig, DeleteSessionID: id}); err != nil && a.closeErr == nil {
+				a.closeErr = fmt.Errorf("delete empty workspace session: %w", err)
+			}
+			return
+		}
+		if empty {
 			if err := b.DeleteSession(ctx, id); err != nil {
 				a.closeErr = fmt.Errorf("delete empty session: %w", err)
 			} else {
@@ -304,4 +363,71 @@ func (a *desktopAgent) Close() error {
 		}
 	})
 	return a.closeErr
+}
+
+// SetTitle renames the hosted session (sessionhost.TitleSetter). The manual
+// title is never replaced by the automatic one afterwards.
+func (a *desktopAgent) SetTitle(ctx context.Context, title string) error {
+	if err := a.b.SetManualTitle(ctx, title); err != nil {
+		if errors.Is(err, errInvalidTitle) {
+			return fmt.Errorf("%w: %s", sessionhost.ErrInvalidTitle, err.Error())
+		}
+		return err
+	}
+	return nil
+}
+
+var _ sessionhost.TitleSetter = (*desktopAgent)(nil)
+
+// Reintegrate runs one step of bringing the session's workspace back into
+// its source branch, through the same backend methods as the TUI's
+// /reintegrate (the child holds the workspace lease they need).
+func (a *desktopAgent) Reintegrate(ctx context.Context, step sessionhost.ReintegrateStep, allowStash bool, expectedSourceTip string) (sessionhost.Reintegration, error) {
+	var (
+		st  backend.ReintegrationStatus
+		err error
+	)
+	switch step {
+	case sessionhost.ReintegratePrepare:
+		st, err = a.b.PrepareReintegration(ctx)
+	case sessionhost.ReintegrateFinish:
+		st, err = a.b.FinishReintegration(ctx, allowStash, expectedSourceTip)
+	case sessionhost.ReintegrateStashPop:
+		st, err = a.b.CompleteReintegrationStashPop(ctx)
+	default:
+		return sessionhost.Reintegration{}, fmt.Errorf("unknown reintegrate step %q", step)
+	}
+	if errors.Is(err, backend.ErrReintegrateSourceMoved) {
+		return sessionhost.Reintegration{}, fmt.Errorf("%w: %v", sessionhost.ErrReintegrateSourceMoved, err)
+	}
+	if err != nil {
+		if reintegrateStateError(err) {
+			return sessionhost.Reintegration{}, fmt.Errorf("%w: %v", sessionhost.ErrReintegrateConflict, err)
+		}
+		return sessionhost.Reintegration{}, err
+	}
+	return sessionhost.Reintegration{
+		Phase:           sessionhost.ReintegratePhase(st.Phase),
+		SourceBranch:    st.SourceBranch,
+		WorkspaceBranch: st.WorkspaceBranch,
+		SourceTip:       st.SourceTip,
+		Conflicts:       st.Conflicts,
+		TargetDirty:     st.TargetDirty,
+		CommitSHA:       st.CommitSHA,
+		Subject:         st.Subject,
+		NeedsStash:      st.NeedsStash,
+	}, nil
+}
+
+var _ sessionhost.Reintegrator = (*desktopAgent)(nil)
+
+// reintegrateStateError reports whether err reflects the checkouts' state
+// (the user can act on it) rather than a failure.
+func reintegrateStateError(err error) bool {
+	for _, e := range []error{gitutil.ErrReintegrateWrongBranch, gitutil.ErrWorkspaceBusy, gitutil.ErrWorkspaceConflict, gitutil.ErrWorkspaceStale, gitutil.ErrReintegrateNeedsStash} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return err.Error() == reintegrateUnavailable
 }

@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ChevronLeft, GitCommitHorizontal, Loader2 } from 'lucide-react'
 
-import { fetchCodeGitLog, fetchCodeGitShow, type CodeGitCommit } from '@/api/code'
+import type { CodeGitCommit } from '@/api/code'
 import { formatTimeAgo } from '@/components/fleet/fleetUtils'
 import GitDiffView from './GitDiffView'
+import { codeGitSource, type GitDataSource } from './gitSource'
 
 export interface GitHistoryProps {
   sessionId: string
   refreshSignal: number
+  /** Where history comes from (defaults to the Code Cloud API). */
+  source?: GitDataSource
 }
 
 /** Commit history of the session checkout; click a commit to see its diff. */
-export default function GitHistory({ sessionId, refreshSignal }: GitHistoryProps) {
+export default function GitHistory({ sessionId, refreshSignal, source = codeGitSource }: GitHistoryProps) {
   const [commits, setCommits] = useState<CodeGitCommit[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<CodeGitCommit | null>(null)
@@ -19,12 +22,12 @@ export default function GitHistory({ sessionId, refreshSignal }: GitHistoryProps
 
   const load = useCallback(async () => {
     try {
-      setCommits(await fetchCodeGitLog(sessionId))
+      setCommits(await source.log(sessionId))
       setError(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
-  }, [sessionId])
+  }, [sessionId, source])
 
   useEffect(() => { void load() }, [load, refreshSignal])
 
@@ -32,7 +35,7 @@ export default function GitHistory({ sessionId, refreshSignal }: GitHistoryProps
     setOpen(c)
     setShow(null)
     try {
-      setShow(await fetchCodeGitShow(sessionId, c.sha))
+      setShow(await source.show(sessionId, c.sha))
     } catch (err) {
       setShow(err instanceof Error ? err.message : String(err))
     }

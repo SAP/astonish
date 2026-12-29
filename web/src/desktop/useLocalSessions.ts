@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { listSessions, type LocalSession, type Repository } from './localEngine'
+import { deleteSession, listSessions, renameSession, type LocalSession, type Repository } from './localEngine'
 
 /** Sessions list refresh interval (sidebar rows, working spinners). */
 export const SESSIONS_POLL_MS = 3000
@@ -12,6 +12,10 @@ export interface LocalSessions {
   loaded: Set<string>
   /** Adds (or moves to the top) a session the UI just created. */
   add: (repoId: string, session: LocalSession) => void
+  /** Renames a session optimistically; rolls back and rethrows on error. */
+  rename: (repoId: string, id: string, title: string) => Promise<void>
+  /** Deletes a session; the row disappears once the engine confirms. */
+  remove: (repoId: string, id: string) => Promise<void>
   refresh: () => Promise<void>
 }
 
@@ -32,9 +36,17 @@ export default function useLocalSessions(repositories: Repository[], onError: (e
   const errorRef = useRef(onError)
   useEffect(() => { errorRef.current = onError }, [onError])
 
+  // Bumped when a rename or delete starts and when it ends: a poll that was
+  // in flight across a mutation carries stale rows and is dropped (the next
+  // poll is current), so it can neither resurrect a deleted row nor revert a
+  // rename.
+  const mutationGen = useRef(0)
+
   const refresh = useCallback(async () => {
     const repos = reposRef.current.filter(r => !r.missing)
+    const gen = mutationGen.current
     const results = await Promise.allSettled(repos.map(r => listSessions(r.id)))
+    if (gen !== mutationGen.current) return
     const next: Record<string, LocalSession[]> = {}
     let failure: unknown = null
     results.forEach((res, i) => {
@@ -66,5 +78,37 @@ export default function useLocalSessions(repositories: Repository[], onError: (e
     setByRepo(prev => ({ ...prev, [repoId]: [session, ...(prev[repoId] ?? []).filter(s => s.id !== session.id)] }))
   }, [])
 
-  return { byRepo, loaded, add, refresh }
+  const byRepoRef = useRef(byRepo)
+  useEffect(() => { byRepoRef.current = byRepo }, [byRepo])
+
+  const rename = useCallback(async (repoId: string, id: string, title: string) => {
+    const trimmed = title.trim()
+    const previous = (byRepoRef.current[repoId] ?? []).find(s => s.id === id)?.title
+    const setTitle = (t: string) => setByRepo(prev => ({
+      ...prev,
+      [repoId]: (prev[repoId] ?? []).map(s => (s.id === id ? { ...s, title: t } : s)),
+    }))
+    setTitle(trimmed)
+    mutationGen.current++
+    try {
+      await renameSession(repoId, id, trimmed)
+    } catch (err) {
+      if (previous !== undefined) setTitle(previous)
+      throw err
+    } finally {
+      mutationGen.current++
+    }
+  }, [])
+
+  const remove = useCallback(async (repoId: string, id: string) => {
+    mutationGen.current++
+    try {
+      await deleteSession(repoId, id)
+      setByRepo(prev => ({ ...prev, [repoId]: (prev[repoId] ?? []).filter(s => s.id !== id) }))
+    } finally {
+      mutationGen.current++
+    }
+  }, [])
+
+  return { byRepo, loaded, add, rename, remove, refresh }
 }

@@ -514,3 +514,135 @@ func TestServeRejectsShortTokenAndOpenDir(t *testing.T) {
 		t.Fatalf("open dir err = %v", err)
 	}
 }
+
+// titleAgent is a fakeAgent that also implements TitleSetter.
+type titleAgent struct {
+	fakeAgent
+	mu    sync.Mutex
+	title string
+}
+
+func (a *titleAgent) SetTitle(_ context.Context, title string) error {
+	if strings.TrimSpace(title) == "" {
+		return fmt.Errorf("%w: empty", ErrInvalidTitle)
+	}
+	a.mu.Lock()
+	a.title = title
+	a.mu.Unlock()
+	return nil
+}
+
+func TestServeTitleRoute(t *testing.T) {
+	a := &titleAgent{}
+	s := startServe(t, a)
+	if resp, body := s.do(t, "POST", pathTitle, `{"title":"Renamed"}`, nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("title: %d %s", resp.StatusCode, body)
+	}
+	a.mu.Lock()
+	got := a.title
+	a.mu.Unlock()
+	if got != "Renamed" {
+		t.Fatalf("title = %q", got)
+	}
+	if resp, _ := s.do(t, "POST", pathTitle, `{"title":"  "}`, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty title: %d", resp.StatusCode)
+	}
+	if resp, _ := s.do(t, "POST", pathTitle, `not json`, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad body: %d", resp.StatusCode)
+	}
+}
+
+func TestServeTitleRouteNotImplemented(t *testing.T) {
+	s := startServe(t, &fakeAgent{})
+	if resp, _ := s.do(t, "POST", pathTitle, `{"title":"x"}`, nil); resp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("title without TitleSetter: %d", resp.StatusCode)
+	}
+}
+
+// reintegrateAgent is a fakeAgent that implements Reintegrator.
+type reintegrateAgent struct {
+	fakeAgent
+	steps []ReintegrateStep
+	err   error
+}
+
+func (a *reintegrateAgent) Reintegrate(_ context.Context, step ReintegrateStep, allowStash bool, tip string) (Reintegration, error) {
+	a.mu.Lock()
+	a.steps = append(a.steps, step)
+	a.mu.Unlock()
+	if a.err != nil {
+		return Reintegration{}, a.err
+	}
+	return Reintegration{Phase: "ready", SourceBranch: "main", WorkspaceBranch: "astonish/ws-1", SourceTip: tip, NeedsStash: allowStash}, nil
+}
+
+func TestServeReintegrateRoute(t *testing.T) {
+	if resp, _ := startServe(t, &fakeAgent{}).do(t, "POST", "/session/v1/reintegrate/prepare", "", nil); resp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("without Reintegrator: %d", resp.StatusCode)
+	}
+	a := &reintegrateAgent{}
+	s := startServe(t, a)
+	resp, body := s.do(t, "POST", "/session/v1/reintegrate/finish", `{"allowStash":true,"expectedSourceTip":"abc"}`, nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"phase":"ready"`) || !strings.Contains(body, `"sourceTip":"abc"`) || !strings.Contains(body, `"needsStash":true`) {
+		t.Fatalf("finish: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := s.do(t, "POST", "/session/v1/reintegrate/bogus", "", nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad step: %d", resp.StatusCode)
+	}
+	a.err = fmt.Errorf("%w: moved", ErrReintegrateSourceMoved)
+	if resp, body := s.do(t, "POST", "/session/v1/reintegrate/prepare", "", nil); resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"source_moved"`) {
+		t.Fatalf("source moved: %d %s", resp.StatusCode, body)
+	}
+	a.err = fmt.Errorf("%w: original checkout is not on main", ErrReintegrateConflict)
+	if resp, body := s.do(t, "POST", "/session/v1/reintegrate/finish", "", nil); resp.StatusCode != http.StatusConflict || !strings.Contains(body, "not on main") {
+		t.Fatalf("state conflict: %d %s", resp.StatusCode, body)
+	}
+	a.err = errors.New("disk full")
+	if resp, body := s.do(t, "POST", "/session/v1/reintegrate/stash-pop", "", nil); resp.StatusCode != http.StatusInternalServerError || !strings.Contains(body, "disk full") {
+		t.Fatalf("failure: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestServeReintegrateBusyDuringTurn(t *testing.T) {
+	started := make(chan struct{})
+	a := &reintegrateAgent{}
+	a.turn = func(ctx context.Context, _ TurnRequest, emit func(Event)) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	s := startServe(t, a)
+	go func() { _, _ = s.do(t, "POST", pathTurn, `{"message":"go"}`, nil) }()
+	<-started
+	if resp, body := s.do(t, "POST", "/session/v1/reintegrate/prepare", "", nil); resp.StatusCode != http.StatusConflict || !strings.Contains(body, "busy") {
+		t.Fatalf("during turn: %d %s", resp.StatusCode, body)
+	}
+	s.do(t, "POST", pathStop, "", nil)
+}
+
+// While an exclusive operation (reintegration) runs, no turn can start.
+func TestHostExclusiveBlocksTurnStart(t *testing.T) {
+	h := NewHost(&fakeAgent{})
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- h.RunExclusive(func() error { close(inside); <-release; return nil })
+	}()
+	<-inside
+	if _, err := h.StartTurn(TurnRequest{Message: "hi"}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("StartTurn during exclusive = %v, want ErrBusy", err)
+	}
+	if err := h.RunExclusive(func() error { return nil }); !errors.Is(err, ErrBusy) {
+		t.Fatalf("nested exclusive = %v, want ErrBusy", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	sub, err := h.StartTurn(TurnRequest{Message: "hi"})
+	if err != nil {
+		t.Fatalf("StartTurn after exclusive = %v", err)
+	}
+	collect(t, sub)
+}

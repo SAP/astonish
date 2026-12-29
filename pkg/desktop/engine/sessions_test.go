@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,18 +33,27 @@ const (
 	envSessionLocked = "GO_DESKTOP_SESSION_CHILD_LOCKED"
 	// envSessionDelay delays the fake child's ready line.
 	envSessionDelay = "GO_DESKTOP_SESSION_CHILD_DELAY"
+	// envSessionPIDDir is where each fake child records its pid at start, so
+	// tests can count children without reading exec.Cmd fields the engine
+	// writes concurrently.
+	envSessionPIDDir = "GO_DESKTOP_SESSION_CHILD_PIDDIR"
 )
 
 func TestMain(m *testing.M) {
 	if os.Getenv(envSessionChild) == "1" {
 		os.Exit(runFakeSessionChild(os.Args[1:]))
 	}
+	// Never run the developer's login shell in tests.
+	loginEnvSource = func(context.Context) []string { return os.Environ() }
 	os.Exit(m.Run())
 }
 
 // fakeAgent is a scripted sessionhost.Agent: "slow" emits two texts 300ms
 // apart, "block" waits until stopped, anything else echoes once.
-type fakeAgent struct{ id, dir string }
+type fakeAgent struct {
+	id, dir   string
+	workspace *sessionhost.WorkspaceInfo
+}
 
 func (a *fakeAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, emit func(sessionhost.Event)) error {
 	text := func(s string) {
@@ -72,9 +83,25 @@ func (a *fakeAgent) History(context.Context) (json.RawMessage, error) {
 	return json.RawMessage(`[{"role":"user","content":"from-child"}]`), nil
 }
 func (a *fakeAgent) Info() sessionhost.Info {
-	return sessionhost.Info{SessionID: a.id, WorkingDir: a.dir, Configured: true}
+	return sessionhost.Info{SessionID: a.id, WorkingDir: a.dir, Configured: true, Workspace: a.workspace}
+}
+
+// Reintegrate makes the fake child a sessionhost.Reintegrator.
+func (a *fakeAgent) Reintegrate(_ context.Context, step sessionhost.ReintegrateStep, allowStash bool, tip string) (sessionhost.Reintegration, error) {
+	if a.workspace == nil {
+		return sessionhost.Reintegration{}, errors.New("no workspace")
+	}
+	return sessionhost.Reintegration{Phase: sessionhost.ReintegratePhase("step-" + string(step)), SourceBranch: a.workspace.SourceBranch, WorkspaceBranch: a.workspace.Branch, SourceTip: tip, NeedsStash: allowStash}, nil
 }
 func (a *fakeAgent) Close() error { return nil }
+
+// SetTitle makes the fake child a sessionhost.TitleSetter.
+func (a *fakeAgent) SetTitle(_ context.Context, title string) error {
+	if title == "bad" {
+		return fmt.Errorf("%w: rejected", sessionhost.ErrInvalidTitle)
+	}
+	return nil
+}
 
 func runFakeSessionChild(args []string) int {
 	if len(args) > 0 && args[0] == "desktop-session" {
@@ -84,6 +111,9 @@ func runFakeSessionChild(args []string) int {
 	dir := fs.String("dir", "", "")
 	sess := fs.String("session", "", "")
 	sock := fs.String("socket", "", "")
+	ws := fs.String("workspace", "current", "")
+	wsCopy := fs.String("workspace-copy", "", "")
+	_ = fs.String("workspace-base", "", "")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
@@ -96,6 +126,9 @@ func runFakeSessionChild(args []string) int {
 		fmt.Fprintln(os.Stderr, "Error: something else entirely")
 		return sessionhost.ExitSessionLocked
 	}
+	if d := os.Getenv(envSessionPIDDir); d != "" {
+		_ = os.WriteFile(filepath.Join(d, strconv.Itoa(os.Getpid())), nil, 0o600)
+	}
 	if d, err := time.ParseDuration(os.Getenv(envSessionDelay)); err == nil {
 		time.Sleep(d)
 	}
@@ -105,8 +138,14 @@ func runFakeSessionChild(args []string) int {
 	} else if os.Getenv(envSessionTip) == "1" {
 		id += "-tip"
 	}
+	agent := &fakeAgent{id: id, dir: *dir}
+	if *ws == "independent" {
+		agent.workspace = &sessionhost.WorkspaceInfo{ID: "w1", Path: *dir + "/ws-" + *wsCopy, Branch: "astonish/ws-" + *wsCopy, SourceBranch: "main"}
+		agent.dir = agent.workspace.Path
+		_ = os.MkdirAll(agent.dir, 0o755)
+	}
 	err := sessionhost.Serve(context.Background(), sessionhost.ServeOptions{
-		Stdin: os.Stdin, Stdout: os.Stdout, Socket: *sock, Agent: &fakeAgent{id: id, dir: *dir},
+		Stdin: os.Stdin, Stdout: os.Stdout, Socket: *sock, Agent: agent,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -116,10 +155,57 @@ func runFakeSessionChild(args []string) int {
 }
 
 type fakeStore struct {
-	mu      sync.Mutex
-	list    []SessionSummary
-	locked  map[string]bool
-	history map[string]json.RawMessage
+	mu        sync.Mutex
+	list      []SessionSummary
+	locked    map[string]bool
+	history   map[string]json.RawMessage
+	renamed   map[string]string
+	deleted   []string
+	deleteErr error
+}
+
+func (f *fakeStore) known(id string) bool {
+	for _, s := range f.list {
+		if s.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeStore) Rename(_ context.Context, _, id, title string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.known(id) {
+		return ErrSessionNotFound
+	}
+	if f.renamed == nil {
+		f.renamed = map[string]string{}
+	}
+	f.renamed[id] = title
+	return nil
+}
+
+func (f *fakeStore) Root(_ context.Context, dir, id string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.known(id) {
+		return "", ErrSessionNotFound
+	}
+	return dir, nil
+}
+
+func (f *fakeStore) Delete(_ context.Context, _, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	if !f.known(id) {
+		return ErrSessionNotFound
+	}
+	f.deleted = append(f.deleted, id)
+	return nil
 }
 
 func (f *fakeStore) List(context.Context, string) ([]SessionSummary, error) {
@@ -143,18 +229,19 @@ func (f *fakeStore) Locked(id string) bool {
 
 type sessionEngine struct {
 	*runningEngine
-	repoID string
-	mu     sync.Mutex
-	cmds   []*exec.Cmd
+	repoID  string
+	repoDir string
+	pidDir  string
+	mu      sync.Mutex
+	cmds    []*exec.Cmd
 }
 
 func (e *sessionEngine) pids() []int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var out []int
-	for _, c := range e.cmds {
-		if c.Process != nil {
-			out = append(out, c.Process.Pid)
+	entries, _ := os.ReadDir(e.pidDir)
+	out := make([]int, 0, len(entries))
+	for _, en := range entries {
+		if pid, err := strconv.Atoi(en.Name()); err == nil {
+			out = append(out, pid)
 		}
 	}
 	return out
@@ -162,6 +249,8 @@ func (e *sessionEngine) pids() []int {
 
 type sessionEngineOpts struct {
 	store     SessionStore
+	opener    opener
+	repoDir   string
 	fail      bool
 	tip       bool
 	locked    bool
@@ -173,16 +262,16 @@ type sessionEngineOpts struct {
 func startSessionEngine(t *testing.T, o sessionEngineOpts) *sessionEngine {
 	t.Helper()
 	base := t.TempDir()
-	se := &sessionEngine{}
+	se := &sessionEngine{pidDir: t.TempDir()}
 	pr, pw := io.Pipe()
 	out := &lineWriter{first: make(chan string, 1)}
 	done := make(chan error, 1)
 	opts := Options{
 		Stdin: pr, Stdout: out, ConfigBase: base, Version: "test", Sessions: o.store,
-		sessionIdle: o.idle, sessionReapEvery: o.reapEvery,
+		sessionIdle: o.idle, sessionReapEvery: o.reapEvery, opener: o.opener,
 		ChildCommand: func(args []string) *exec.Cmd {
 			cmd := exec.Command(os.Args[0], args...)
-			cmd.Env = append(os.Environ(), envSessionChild+"=1")
+			cmd.Env = append(os.Environ(), envSessionChild+"=1", envSessionPIDDir+"="+se.pidDir)
 			if o.fail {
 				cmd.Env = append(cmd.Env, envSessionFail+"=1")
 			}
@@ -224,7 +313,11 @@ func startSessionEngine(t *testing.T, o sessionEngineOpts) *sessionEngine {
 		case <-time.After(10 * time.Second):
 		}
 	})
-	repoDir := t.TempDir()
+	repoDir := o.repoDir
+	if repoDir == "" {
+		repoDir = t.TempDir()
+	}
+	se.repoDir = repoDir
 	resp := se.do(t, http.MethodPost, pathRepositories, strings.NewReader(fmt.Sprintf(`{"path":%q}`, repoDir)), auth())
 	var repo Repository
 	if err := json.NewDecoder(resp.Body).Decode(&repo); err != nil || resp.StatusCode != http.StatusCreated {
@@ -687,5 +780,194 @@ func TestSessionManagerStartJoinHonorsContextAndRepo(t *testing.T) {
 	}
 	if c, err := m.start(context.Background(), Repository{ID: "r2"}, "s1"); err != nil || c != call.c {
 		t.Fatalf("existing child of its repo = %v %v", c, err)
+	}
+}
+
+func (e *sessionEngine) rename(t *testing.T, sid, title string) (int, string) {
+	t.Helper()
+	resp := e.do(t, http.MethodPatch, e.sessionsPath()+"/"+sid,
+		strings.NewReader(fmt.Sprintf(`{"title":%q}`, title)), auth("Content-Type", "application/json"))
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func (e *sessionEngine) remove(t *testing.T, sid string) (int, string) {
+	t.Helper()
+	resp := e.do(t, http.MethodDelete, e.sessionsPath()+"/"+sid, nil, auth())
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func TestEngineSessionRename(t *testing.T) {
+	store := &fakeStore{
+		list:   []SessionSummary{{ID: "stored", Title: "Old", MessageCount: 2}, {ID: "held", Title: "Held", MessageCount: 2}},
+		locked: map[string]bool{"held": true},
+	}
+	e := startSessionEngine(t, sessionEngineOpts{store: store})
+	if code, body := e.rename(t, "stored", "  New name "); code != http.StatusOK || !strings.Contains(body, `"title":"New name"`) {
+		t.Fatalf("rename stored = %d %s", code, body)
+	}
+	if store.renamed["stored"] != "New name" {
+		t.Fatalf("store renamed = %v", store.renamed)
+	}
+	if code, _ := e.rename(t, "stored", "   "); code != http.StatusBadRequest {
+		t.Fatalf("empty title = %d", code)
+	}
+	if code, _ := e.rename(t, "stored", strings.Repeat("x", 201)); code != http.StatusBadRequest {
+		t.Fatalf("long title = %d", code)
+	}
+	if code, _ := e.rename(t, "nope", "x"); code != http.StatusNotFound {
+		t.Fatalf("unknown = %d", code)
+	}
+	if code, body := e.rename(t, "held", "x"); code != http.StatusLocked || !strings.Contains(body, "read_only") {
+		t.Fatalf("held = %d %s", code, body)
+	}
+	// A live child: the rename goes to the child, not the store.
+	id := e.create(t)
+	if code, body := e.rename(t, id, "Live title"); code != http.StatusOK {
+		t.Fatalf("rename live = %d %s", code, body)
+	}
+	if _, ok := store.renamed[id]; ok {
+		t.Fatal("live rename must go through the child")
+	}
+	found := false
+	for _, s := range e.list(t) {
+		if s.ID == id {
+			found = s.Title == "Live title"
+		}
+	}
+	if !found {
+		t.Fatalf("fresh session row does not show the manual title: %+v", e.list(t))
+	}
+	if code, _ := e.rename(t, id, "bad"); code != http.StatusBadRequest {
+		t.Fatalf("child-rejected title = %d", code)
+	}
+}
+
+func TestEngineSessionDelete(t *testing.T) {
+	store := &fakeStore{
+		list:   []SessionSummary{{ID: "stored", Title: "Old", MessageCount: 2}, {ID: "held", Title: "Held", MessageCount: 2}},
+		locked: map[string]bool{"held": true},
+	}
+	e := startSessionEngine(t, sessionEngineOpts{store: store})
+	if code, body := e.remove(t, "stored"); code != http.StatusNoContent {
+		t.Fatalf("delete stored = %d %s", code, body)
+	}
+	if len(store.deleted) != 1 || store.deleted[0] != "stored" {
+		t.Fatalf("deleted = %v", store.deleted)
+	}
+	if code, _ := e.remove(t, "nope"); code != http.StatusNotFound {
+		t.Fatalf("unknown = %d", code)
+	}
+	if code, body := e.remove(t, "held"); code != http.StatusLocked || !strings.Contains(body, "read_only") {
+		t.Fatalf("held = %d %s", code, body)
+	}
+
+	// Working child: 409, child untouched.
+	id := e.create(t)
+	resp := e.turn(t, id, "block")
+	defer resp.Body.Close()
+	waitUntil(t, func() bool {
+		var st map[string]any
+		_ = json.NewDecoder(e.do(t, http.MethodGet, e.sessionsPath()+"/"+id+"/status", nil, auth()).Body).Decode(&st)
+		return st["running"] == true
+	})
+	if code, body := e.remove(t, id); code != http.StatusConflict || !strings.Contains(body, "busy") {
+		t.Fatalf("delete working = %d %s", code, body)
+	}
+	_ = e.do(t, http.MethodPost, e.sessionsPath()+"/"+id+"/stop", nil, auth())
+	sseEvents(resp.Body, nil)
+
+	// Idle child (fresh, not stored): 204 and the child is gone.
+	pid := e.pids()[len(e.pids())-1]
+	if code, body := e.remove(t, id); code != http.StatusNoContent {
+		t.Fatalf("delete idle child = %d %s", code, body)
+	}
+	for _, s := range e.list(t) {
+		if s.ID == id {
+			t.Fatalf("deleted session still listed: %+v", s)
+		}
+	}
+	waitUntil(t, func() bool { return syscall.Kill(pid, 0) != nil })
+
+	// Workspace busy elsewhere: 409 with the store's message.
+	store.mu.Lock()
+	store.list = append(store.list, SessionSummary{ID: "ws", MessageCount: 1})
+	store.deleteErr = fmt.Errorf("%w: workspace is open in another window", ErrSessionBusy)
+	store.mu.Unlock()
+	if code, body := e.remove(t, "ws"); code != http.StatusConflict || !strings.Contains(body, "another window") {
+		t.Fatalf("busy workspace = %d %s", code, body)
+	}
+	store.mu.Lock()
+	store.deleteErr = ErrSessionLocked
+	store.mu.Unlock()
+	if code, _ := e.remove(t, "ws"); code != http.StatusLocked {
+		t.Fatalf("store locked = %d", code)
+	}
+}
+
+func waitUntil(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestEngineSessionCreateInWorkspace(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}})
+	resp := e.do(t, http.MethodPost, e.sessionsPath(), strings.NewReader(`{"workspace":{"mode":"independent","copy":"current-work"}}`), auth("Content-Type", "application/json"))
+	var body struct {
+		Session SessionSummary `json:"session"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create = %d %v", resp.StatusCode, err)
+	}
+	ws := body.Session.Workspace
+	if ws == nil || ws.Branch != "astonish/ws-current-work" || ws.SourceBranch != "main" {
+		t.Fatalf("workspace = %+v (the child must get --workspace independent --workspace-copy current-work)", ws)
+	}
+	id := body.Session.ID
+	var listed *SessionWorkspace
+	for _, s := range e.list(t) {
+		if s.ID == id {
+			listed = s.Workspace
+		}
+	}
+	if listed == nil || listed.Path != ws.Path {
+		t.Fatalf("listed workspace = %+v", listed)
+	}
+	// Files resolve inside the workspace checkout, not the repository.
+	if err := os.WriteFile(ws.Path+"/in-ws.txt", []byte("ws"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := e.do(t, http.MethodGet, e.sessionURL(id, "files/content")+"?path=in-ws.txt", nil, auth())
+	if b, _ := io.ReadAll(r.Body); r.StatusCode != 200 || string(b) != "ws" {
+		t.Fatalf("workspace file = %d %s", r.StatusCode, b)
+	}
+	r = e.do(t, http.MethodPost, e.sessionURL(id, "reintegrate/finish"), strings.NewReader(`{"allowStash":true,"expectedSourceTip":"abc"}`), auth("Content-Type", "application/json"))
+	b, _ := io.ReadAll(r.Body)
+	if r.StatusCode != 200 || !strings.Contains(string(b), `"phase":"step-finish"`) || !strings.Contains(string(b), `"needsStash":true`) {
+		t.Fatalf("reintegrate = %d %s", r.StatusCode, b)
+	}
+	if r := e.do(t, http.MethodPost, e.sessionURL(id, "reintegrate/nope"), nil, auth()); r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad step = %d", r.StatusCode)
+	}
+	for _, bad := range []string{`{"workspace":{"mode":"current"}}`, `{"workspace":{"mode":"independent","copy":"everything"}}`, `{"workspace":{"mode":"independent","base":"--evil"}}`} {
+		if r := e.do(t, http.MethodPost, e.sessionsPath(), strings.NewReader(bad), auth("Content-Type", "application/json")); r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("create %s = %d, want 400", bad, r.StatusCode)
+		}
+	}
+}
+
+func TestEngineReintegrateHeldElsewhere(t *testing.T) {
+	store := &fakeStore{list: []SessionSummary{{ID: "held", MessageCount: 2}}, locked: map[string]bool{"held": true}}
+	e := startSessionEngine(t, sessionEngineOpts{store: store})
+	r := e.do(t, http.MethodPost, e.sessionURL("held", "reintegrate/prepare"), nil, auth())
+	if r.StatusCode != http.StatusLocked {
+		t.Fatalf("held = %d", r.StatusCode)
 	}
 }

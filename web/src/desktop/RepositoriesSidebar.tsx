@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { AlertTriangle, Cloud, Code2, FolderGit2, FolderOpen, Loader2, Monitor, MoreHorizontal, Plus, Search, Trash2 } from 'lucide-react'
+import { AlertTriangle, Cloud, Code2, FolderGit2, FolderOpen, Loader2, Monitor, MoreHorizontal, Plus, Search, Settings, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/badge'
@@ -45,6 +45,10 @@ export interface RepositoriesSidebarProps {
   onRemove: (id: string) => void
   /** Opens a repository folder in the editor or Finder. */
   onOpenRepository?: (id: string, target: RepositoryOpenTarget) => void
+  /** Opens Settings (optionally at a section). */
+  onOpenSettings?: (section?: string) => void
+  /** Opens the guided setup (no model configured). */
+  onSetup?: () => void
 }
 
 // Row styles shared with the Code Cloud sidebar (web/src/code/CodeSidebar.tsx).
@@ -73,6 +77,7 @@ export default function RepositoriesSidebar({
   repositories, loading, sessions = {}, sessionsLoaded, selectedId, activeSessionId = null, creatingRepoId = null,
   notice, error, config, configError, streamingSessionId = null,
   onSelect, onOpenSession, onNewSession, onRenameSession, onDeleteSession, onAdd, onRemove, onOpenRepository,
+  onOpenSettings, onSetup,
 }: RepositoriesSidebarProps) {
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -259,15 +264,20 @@ export default function RepositoriesSidebar({
         ) : !config ? (
           <p className="text-muted-foreground">Reading configuration…</p>
         ) : config.configured ? (
-          <p className="truncate text-muted-foreground" title={config.configFile}>
+          <button type="button" className="block w-full truncate text-left text-muted-foreground hover:text-foreground" title={config.configFile}
+            onClick={() => onOpenSettings?.('models')}>
             Model: <span className="text-foreground">{config.defaultProvider} · {config.defaultModel || 'default'}</span>
-          </p>
+          </button>
         ) : (
-          <p className="flex items-center gap-1.5 text-muted-foreground" role="note">
+          <div className="flex items-center gap-1.5 text-muted-foreground" role="note">
             <AlertTriangle className="size-3.5 shrink-0" />
-            <span>No model configured — run <code>astonish setup</code></span>
-          </p>
+            <span className="flex-1">No model configured</span>
+            {onSetup && <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={onSetup}>Set up</Button>}
+          </div>
         )}
+        <Button variant="ghost" size="sm" className="w-full justify-start" aria-label="Settings" title="Settings (⌘,)" onClick={() => onOpenSettings?.()}>
+          <Settings /> Settings
+        </Button>
         <Button variant="outline" size="sm" className="w-full" disabled title="Available in a later version">
           <Cloud /> Connect to a platform…
         </Button>

@@ -10,7 +10,7 @@
 set -euo pipefail
 
 # Modes `all` runs (later phases add theirs).
-IMPLEMENTED=(providers turn)
+IMPLEMENTED=(setup providers turn)
 
 MODE="${1:-all}"
 case "$MODE" in
@@ -181,8 +181,27 @@ mode_turn() {
   pass "session permissions: allFolders false"
 }
 
+mode_setup() {
+  echo "==> setup"
+  out="$(api GET /config/summary)"; expect_code 200 "summary"
+  [[ "$(jq -r .needsSetup <<<"$out")" == "true" && "$(jq -r .configExists <<<"$out")" == "false" ]] || fail "fresh summary: $out"
+  pass "fresh config: needsSetup true, no config.yaml"
+  # The setup screen's sequence: create, test, list models, set the default.
+  api POST /providers "{\"name\":\"setup-fake\",\"type\":\"openai_compat\",\"fields\":{\"base_url\":\"$MODEL_URL\",\"api_key\":\"$KEY\"}}" >/dev/null; expect_code 201 "create"
+  out="$(api POST /providers/test '{"name":"setup-fake"}')"; [[ "$(jq -r .ok <<<"$out")" == "true" ]] || fail "test: $out"
+  out="$(api GET /providers/setup-fake/models)"; jq -e '.models[] | select(.id=="fake-b")' <<<"$out" >/dev/null || fail "models: $out"
+  out="$(api PUT /config/default '{"provider":"setup-fake","model":"fake-b"}')"; expect_code 200 "default"
+  [[ "$(jq -r .needsSetup <<<"$out")" == "false" ]] || fail "after setup: $out"
+  grep -q "default_provider: setup-fake" "$CFG/config.yaml" || fail "config.yaml default_provider"
+  grep -q "default_model: fake-b" "$CFG/config.yaml" || fail "config.yaml default_model"
+  no_key "$CFG/config.yaml" "config.yaml"
+  pass "setup sequence: needsSetup false, config.yaml has the default and no key"
+  api DELETE /providers/setup-fake >/dev/null; expect_code 204 "cleanup"
+}
+
 run_mode() {
   case "$1" in
+    setup) mode_setup ;;
     providers) mode_providers ;;
     turn) mode_turn ;;
     *) echo "skip $1: not implemented yet" ;;

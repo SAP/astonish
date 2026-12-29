@@ -36,6 +36,10 @@ export interface DesktopHomeProps {
   /** Called after each turn ends (the sessions list refreshes). */
   onChanged?: () => void
   onStreamingChange?: (streaming: boolean) => void
+  /** Opens Settings at Models & providers (from the model chip). */
+  onManageProviders?: () => void
+  /** The default or session model changed. */
+  onModelChanged?: () => void
 }
 
 function placeholder(id: string): LocalSession {
@@ -45,6 +49,7 @@ function placeholder(id: string): LocalSession {
 /** Main area: the repository start page or an open session (sessions are listed in the sidebar). */
 export default function DesktopHome({
   repositories, loading, selected, sessionId, sessions, onAdd, onStart, starting, startError, onChanged, onStreamingChange, composeSignal = 0,
+  onManageProviders, onModelChanged,
 }: DesktopHomeProps) {
   if (loading && repositories.length === 0) {
     return (
@@ -86,9 +91,12 @@ export default function DesktopHome({
         session={session}
         onChanged={onChanged}
         onStreamingChange={onStreamingChange}
+        onManageProviders={onManageProviders}
+        onModelChanged={onModelChanged}
       />
     )
   }
 
-  return <LocalHome key={selected.id} repository={selected} onStart={onStart} starting={starting} error={startError} focusSignal={composeSignal} />
+  return <LocalHome key={selected.id} repository={selected} onStart={onStart} starting={starting} error={startError} focusSignal={composeSignal}
+    onManageProviders={onManageProviders} onModelChanged={onModelChanged} />
 }

@@ -18,6 +18,29 @@ import type { RepositoryOpenTarget } from './RepositoriesSidebar'
 import { openRepository } from './localWorkbench'
 import useDesktopLifecycle from './useDesktopLifecycle'
 import useLocalSessions from './useLocalSessions'
+import { listen } from '@tauri-apps/api/event'
+import { applyAppearance, loadAppearance } from './appearance'
+import { isTauri } from './localEngine'
+import SettingsView from './settings/SettingsView'
+import { SettingsSection, SETTINGS_SECTIONS, type SettingsSectionId } from './settings/settingsSections'
+import SetupView from './settings/SetupView'
+
+// Light/dark and brand before the first render.
+applyAppearance(loadAppearance())
+
+/** The app's top-level screens. */
+export const AppView = {
+  Home: 'home',
+  Settings: 'settings',
+  Setup: 'setup',
+} as const
+export type AppViewId = typeof AppView[keyof typeof AppView]
+
+export const OPEN_SETTINGS_EVENT = 'app://open-settings'
+
+function isSection(v: string | undefined): v is SettingsSectionId {
+  return !!v && SETTINGS_SECTIONS.some(s => s.id === v)
+}
 
 export const EngineStatus = {
   Connecting: 'connecting',
@@ -61,7 +84,19 @@ export default function DesktopApp() {
   const [listError, setListError] = useState<string | null>(null)
   const noticeTimer = useRef<number | undefined>(undefined)
   const [attempt, setAttempt] = useState(0)
+  const [view, setView] = useState<AppViewId>(AppView.Home)
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(SettingsSection.Models)
+  const [setupDeferred, setSetupDeferred] = useState(false)
+  const [engineVersion, setEngineVersion] = useState('')
   useDesktopLifecycle()
+
+  const openSettings = useCallback((section?: string) => {
+    if (isSection(section)) setSettingsSection(section)
+    setView(AppView.Settings)
+  }, [])
+  const refreshConfig = useCallback(() => {
+    fetchConfigSummary().then(c => { setConfig(c); setConfigError(null) }).catch(err => setConfigError(message(err)))
+  }, [])
 
   // Selecting a repository shows its start page; sessions open from the sidebar.
   const selectRepo = useCallback((id: string) => { setStartError(null); setSelection({ repoId: id, sessionId: null }) }, [])
@@ -129,13 +164,18 @@ export default function DesktopApp() {
     ;(async () => {
       try {
         await getEngineInfo()
-        await fetchHealth()
+        const health = await fetchHealth()
         if (cancelled) return
+        setEngineVersion(health.version ?? '')
         setStatus(EngineStatus.Ready)
         setConfig(null)
         setConfigError(null)
         fetchConfigSummary()
-          .then(c => { if (!cancelled) setConfig(c) })
+          .then(c => {
+            if (cancelled) return
+            setConfig(c)
+            if (c.needsSetup) setView(v => (v === AppView.Home ? AppView.Setup : v))
+          })
           .catch(err => { if (!cancelled) setConfigError(message(err)) })
         void reload()
       } catch (err) {
@@ -147,6 +187,31 @@ export default function DesktopApp() {
     })()
     return () => { cancelled = true }
   }, [attempt, reload])
+
+  // ⌘, and the app menu's Settings… open Settings; Escape leaves it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey && e.key === ',') {
+        e.preventDefault()
+        openSettings()
+        return
+      }
+      if (e.key === 'Escape' && view === AppView.Settings && !document.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) {
+        setView(AppView.Home)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [openSettings, view])
+  useEffect(() => {
+    if (!isTauri()) return
+    let unlisten: (() => void) | undefined
+    let disposed = false
+    listen(OPEN_SETTINGS_EVENT, () => openSettings())
+      .then(fn => { if (disposed) fn(); else unlisten = fn })
+      .catch(() => {})
+    return () => { disposed = true; unlisten?.() }
+  }, [openSettings])
 
   const retry = useCallback(async () => {
     setStatus(EngineStatus.Connecting)
@@ -273,6 +338,30 @@ export default function DesktopApp() {
   }
 
   const selected = repositories.find(r => r.id === selectedId) ?? null
+  if (view === AppView.Setup && !setupDeferred) {
+    return (
+      <SetupView
+        onDefer={() => { setSetupDeferred(true); setView(AppView.Home); refreshConfig() }}
+        onFinish={() => { setView(AppView.Home); refreshConfig() }}
+        onAdd={() => { void add() }}
+      />
+    )
+  }
+  if (view === AppView.Settings) {
+    return (
+      <div className="h-screen bg-background text-foreground">
+        <SettingsView
+          section={settingsSection}
+          onSectionChange={setSettingsSection}
+          onBack={() => setView(AppView.Home)}
+          onConfigChanged={refreshConfig}
+          config={config}
+          repositories={repositories}
+          engineVersion={engineVersion}
+        />
+      </div>
+    )
+  }
   return (
     <div className="flex h-screen bg-background text-foreground">
       <RepositoriesSidebar
@@ -296,6 +385,8 @@ export default function DesktopApp() {
         onAdd={add}
         onRemove={remove}
         onOpenRepository={(id, target) => { void openRepo(id, target) }}
+        onOpenSettings={openSettings}
+        onSetup={() => { setSetupDeferred(false); setView(AppView.Setup) }}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         <CliInstallBanner />
@@ -313,6 +404,8 @@ export default function DesktopApp() {
             startError={startError}
             onChanged={() => { void sessions.refresh() }}
             onStreamingChange={onStreamingChange}
+            onManageProviders={() => openSettings(SettingsSection.Models)}
+            onModelChanged={refreshConfig}
           />
         </div>
       </main>

@@ -15,6 +15,10 @@ vi.mock('../ImportProjectView', () => ({
   default: () => <div data-testid="import-view" />,
 }))
 
+vi.mock('../ProcessStudio', () => ({
+  default: ({ packId }: { packId: string }) => <div data-testid="process-studio">{packId}</div>,
+}))
+
 vi.mock('../CodeSessionView', () => ({
   default: ({ session }: { session: { title: string } }) => <h2>{`session view ${session.title}`}</h2>,
 }))
@@ -35,7 +39,7 @@ vi.mock('@/api/code', async () => {
   }
 })
 
-import { createCodeSession, createProjectSession, getCodeSession, listCodeProjects, listCodeSessions, type CodeProject, type CodeSession } from '@/api/code'
+import { createCodeSession, createProjectSession, getCodeSession, listCodeProcessPacks, listCodeProjects, listCodeSessions, type CodeProject, type CodeSession } from '@/api/code'
 
 function project(partial: Partial<CodeProject> & Pick<CodeProject, 'id' | 'name' | 'currentEnv'>): CodeProject {
   return {
@@ -93,9 +97,16 @@ describe('titleFrom', () => {
   })
 })
 
+const DEFAULT_PACKS = {
+  defaultPackId: 'software-dev',
+  packs: [{ id: 'software-dev', name: 'Software development', version: '2', digest: 'x', tracks: [{ id: 'feature', description: '' }, { id: 'bug', description: '' }, { id: 'chore', description: '' }] }],
+}
+
 describe('CodeHome', () => {
   beforeEach(() => {
     localStorage.clear()
+    vi.mocked(listCodeProcessPacks).mockReset()
+    vi.mocked(listCodeProcessPacks).mockResolvedValue(DEFAULT_PACKS)
   })
 
   it('renders the headline, context strip and three suggestion chips', () => {
@@ -155,6 +166,38 @@ describe('CodeHome', () => {
     expect(onStart).toHaveBeenLastCalledWith({ text: 'Coupons fail', mode: CodeMode.Factory, autoApprove: true, track: 'bug' })
     await userEvent.click(radio('Normal'))
     expect(screen.queryByRole('combobox', { name: 'Track' })).toBeNull()
+  })
+
+  it('Factory with a project offers its processes, preselects its default and starts with the chosen one', async () => {
+    vi.mocked(listCodeProcessPacks).mockImplementation(async (projectId?: string) => projectId === 'p1'
+      ? {
+          defaultPackId: 'my-copy',
+          packs: [
+            { id: 'my-copy', name: 'My copy', version: '1.0.1', digest: 'c', tracks: [{ id: 'feature', description: '' }] },
+            { id: 'software-dev', name: 'Software development', builtin: true, version: '2', digest: 'x', tracks: [{ id: 'feature', description: '' }, { id: 'bug', description: '' }] },
+          ],
+        }
+      : { defaultPackId: 'software-dev', packs: [{ id: 'software-dev', name: 'Software development', version: '2', digest: 'x', tracks: [{ id: 'feature', description: '' }, { id: 'bug', description: '' }] }] })
+    const onStart = vi.fn()
+    render(<CodeHome onStart={onStart} projects={[project({ id: 'p1', name: 'todo', currentEnv: 2 })]} />)
+    await userEvent.click(radio('Factory'))
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Project' }), 'p1')
+    const picker = await screen.findByRole('combobox', { name: 'Process' })
+    await screen.findByRole('option', { name: 'Default (My copy)' })
+    expect(picker).toHaveValue('')
+    expect(within(picker).getAllByRole('option').map(o => o.textContent)).toEqual(['Default (My copy)', 'Software development'])
+    const box = screen.getByRole('textbox', { name: 'Message Astonish' })
+    await userEvent.type(box, 'Add coupons')
+    await userEvent.click(screen.getByRole('button', { name: 'Start' }))
+    expect(onStart).toHaveBeenLastCalledWith({ text: 'Add coupons', mode: CodeMode.Factory, autoApprove: true, projectId: 'p1' })
+    await userEvent.selectOptions(picker, 'software-dev')
+    // The tracks follow the chosen process.
+    await screen.findByRole('option', { name: 'Bug' })
+    await userEvent.type(box, 'Add coupons')
+    await userEvent.click(screen.getByRole('button', { name: 'Start' }))
+    expect(onStart).toHaveBeenLastCalledWith({ text: 'Add coupons', mode: CodeMode.Factory, autoApprove: true, projectId: 'p1', packId: 'software-dev' })
+    expect(listCodeProcessPacks).toHaveBeenCalledWith('p1')
+    await userEvent.click(radio('Normal'))
   })
 
   it('Enter submits, Shift+Enter does not, empty is not submitted', async () => {
@@ -266,6 +309,12 @@ describe('CodeApp', () => {
     unmount()
     render(<CodeApp theme="dark" sessionId="" subView="import" onNavigate={vi.fn()} />)
     expect(await screen.findByTestId('import-view')).toBeInTheDocument()
+  })
+
+  it('renders Process Studio for #/code/processes/:id', async () => {
+    render(<CodeApp theme="dark" sessionId="" subView="processes" subKey="my-copy" onNavigate={vi.fn()} />)
+    expect(await screen.findByTestId('process-studio')).toHaveTextContent('my-copy')
+    expect(screen.getByRole('button', { name: 'Process Studio' })).toHaveAttribute('aria-current', 'page')
   })
 
   it('renders the project page for a project route', async () => {

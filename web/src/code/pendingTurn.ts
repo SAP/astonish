@@ -41,6 +41,8 @@ export interface PendingProcess {
   sessionId: string
   request: string
   track?: CodeProcessTrack
+  /** Process pack chosen on the home ('' / absent = the project's default). */
+  packId?: string
 }
 
 const pendingProcesses = new Map<string, PendingProcess>()

@@ -444,3 +444,24 @@ func (s *teamAgentPackStore) DeletePacks(ctx context.Context, scopeKey string) e
 	_, err := s.client.AgentPack.Delete().Where(teamagentpack.ScopeKeyEQ(scopeKey)).Exec(ctx)
 	return err
 }
+
+// DeletePack removes one pack of scopeKey when its digest is expectDigest.
+func (s *teamAgentPackStore) DeletePack(ctx context.Context, scopeKey, id, expectDigest string) error {
+	n, err := s.client.AgentPack.Delete().
+		Where(teamagentpack.ScopeKeyEQ(scopeKey), teamagentpack.PackIDEQ(id), teamagentpack.DigestEQ(expectDigest)).
+		Exec(ctx)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	exists, err := s.client.AgentPack.Query().Where(teamagentpack.ScopeKeyEQ(scopeKey), teamagentpack.PackIDEQ(id)).Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return fmt.Errorf("%w: pack %q changed", process.ErrPackConflict, id)
+	}
+	return fmt.Errorf("%w %q", process.ErrUnknownPack, id)
+}

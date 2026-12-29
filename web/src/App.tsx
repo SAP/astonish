@@ -1703,6 +1703,7 @@ layout:
               sessionId={path.view === 'code' ? (path.params.sessionId || '') : ''}
               projectId={path.view === 'code' ? (path.params.projectId || '') : ''}
               subView={path.view === 'code' ? (path.params.subView || '') : ''}
+              subKey={path.view === 'code' ? (path.params.subKey || '') : ''}
               onNavigate={(hashPath: string) => navigate(hashPath)}
             />
             </Suspense>

@@ -132,6 +132,9 @@ type AgentPackStore interface {
 	ListPacks(ctx context.Context, scopeKey string) ([]string, error)
 }
 
+// Single-pack removal (Process Studio) is process.PackDeleter, which the
+// team store implements.
+//
 // AgentPackDeleter is implemented by pack stores that can remove every pack
 // of a scope key (a deleted Bot's team pack). It is optional so test doubles
 // of AgentPackStore need not implement it.

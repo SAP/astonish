@@ -280,3 +280,39 @@ func TestAgentPackDigestCAS(t *testing.T) {
 		t.Fatalf("pack leaked to another scope key: %v", ids)
 	}
 }
+
+func TestTeamAgentPackDeletePack(t *testing.T) {
+	ctx, team, _, _ := newAgentTeamTestStores(t)
+	src, err := process.Builtin(process.DefaultPackID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPack, err := process.ForkPack(src, "copy", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.SavePack(ctx, team.Packs, "code:library", copyPack, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := process.SavePack(ctx, team.Packs, "bot:1", copyPack, ""); err != nil {
+		t.Fatal(err)
+	}
+	del, ok := team.Packs.(process.PackDeleter)
+	if !ok {
+		t.Fatal("team pack store does not implement PackDeleter")
+	}
+	data, _ := team.Packs.GetPack(ctx, "code:library", "copy")
+	digest := process.StoredDigest(data)
+	if err := del.DeletePack(ctx, "code:library", "copy", "stale"); !errors.Is(err, process.ErrPackConflict) {
+		t.Fatalf("stale: %v", err)
+	}
+	if err := del.DeletePack(ctx, "code:library", "copy", digest); err != nil {
+		t.Fatal(err)
+	}
+	if err := del.DeletePack(ctx, "code:library", "copy", digest); !errors.Is(err, process.ErrUnknownPack) {
+		t.Fatalf("second delete: %v", err)
+	}
+	if ids, _ := team.Packs.ListPacks(ctx, "bot:1"); len(ids) != 1 {
+		t.Fatalf("other scope touched: %v", ids)
+	}
+}

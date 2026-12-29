@@ -126,6 +126,13 @@ describe('code routes', () => {
     expect(buildPath('code', { subView: 'import' })).toBe('/code/import')
     expect(parseHash(`#${buildPath('code', { subView: 'import' })}`)).toEqual({ view: 'code', params: { sessionId: '', subView: 'import' } })
   })
+
+  it('parses and builds #/code/processes[/:id]', () => {
+    expect(parseHash('#/code/processes')).toEqual({ view: 'code', params: { sessionId: '', subView: 'processes', subKey: '' } })
+    expect(parseHash('#/code/processes/my-copy')).toEqual({ view: 'code', params: { sessionId: '', subView: 'processes', subKey: 'my-copy' } })
+    expect(buildPath('code', { subView: 'processes' })).toBe('/code/processes')
+    expect(buildPath('code', { subView: 'processes', subKey: 'my-copy' })).toBe('/code/processes/my-copy')
+  })
 })
 
 describe('bots routes', () => {

@@ -24,6 +24,13 @@ type PackStore interface {
 	ListPacks(ctx context.Context, scopeKey string) ([]string, error)
 }
 
+// PackDeleter is implemented by pack stores that can remove one pack.
+type PackDeleter interface {
+	// DeletePack removes the pack when its stored digest is expectDigest:
+	// ErrUnknownPack when it does not exist, ErrPackConflict when it changed.
+	DeletePack(ctx context.Context, scopeKey, id, expectDigest string) error
+}
+
 // ErrPackConflict is returned when a pack changed since it was read.
 var ErrPackConflict = errors.New("process: pack changed concurrently")
 
@@ -161,4 +168,19 @@ func (m *MemPackStore) ListPacks(_ context.Context, scopeKey string) ([]string, 
 	}
 	sort.Strings(ids)
 	return ids, nil
+}
+
+// DeletePack implements PackDeleter.
+func (m *MemPackStore) DeletePack(_ context.Context, scopeKey, id, expectDigest string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.packs[scopeKey][id]
+	if !ok {
+		return fmt.Errorf("%w %q", ErrUnknownPack, id)
+	}
+	if StoredDigest(cur) != expectDigest {
+		return fmt.Errorf("%w: pack %q digest is %s", ErrPackConflict, id, StoredDigest(cur))
+	}
+	delete(m.packs[scopeKey], id)
+	return nil
 }

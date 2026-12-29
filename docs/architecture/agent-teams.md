@@ -70,7 +70,7 @@ Bots are stored per scope: personal Bots in the user's personal database, team B
 |---|---|---|
 | `agent_bots` | Bot identity: owner, name, description, main `session_id`, `pack_id`, status (`active`, `paused`, `deleted`), avatar, pinned | Unique `(owner_id, name)` (personal) or `name` (team); `Update` checks `updated_at` (`ErrBotConflict`) |
 | `agent_runs` | The durable team run, keyed by the main session id: owner kind/id, user, `run` JSON, `history` (last 10), `rev`, lease owner/until, `status` mirrored from `run.status` | `CAS` on `rev` (`ErrAgentRunConflict`); lease free/expired/owned (`ErrAgentRunLeased`); index `(status, lease_until)` for `ListRecoverable` |
-| `agent_packs` | Editable pack YAML per scope key (`bot:<id>`) | Unique `(scope_key, pack_id)`; `PutPack` validates with `process.ParsePack` and CASes on the digest (`process.ErrPackConflict`) |
+| `agent_packs` | Editable pack YAML per scope key (`bot:<id>`; the team's Code Process Studio library uses `code:library`) | Unique `(scope_key, pack_id)`; `PutPack` validates with `process.ParsePack` and CASes on the digest (`process.ErrPackConflict`); the team store also implements `process.PackDeleter` (`DeletePack`: one pack, digest-checked) besides `DeletePacks` (a whole scope) |
 
 `store.AgentPackStore` implements `process.PackStore`, so `process.StoreSource{Store, ScopeKey: "bot:<id>"}` serves a Bot's pack in front of `BuiltinSource`. The tenant middleware fills `Services.Bots/AgentRuns/AgentPacks` (team) and `Services.PersonalBots/PersonalAgentRuns/PersonalAgentPacks` (personal); `Services.AgentTeams(scope)` returns one scope's stores and never falls back to the other.
 

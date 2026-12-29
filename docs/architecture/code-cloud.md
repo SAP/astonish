@@ -1,4 +1,4 @@
-# Code Cloud (P1–P4c)
+# Code Cloud (P1–P5a)
 
 Code Cloud is the browser counterpart of `astonish code`: the same code-mode agent, tools, codegraph and Normal / Plan modes (Plan is the TUI's codegraph-guided plan mode, sent as `graphPlanMode`), but every action happens inside an isolated per-session sandbox container instead of the user's machine. P1 covers standalone ("from scratch") sessions inside Studio. P2 adds Publish to GitHub: a session becomes a GitHub repository plus a team-visible Project whose environment is a snapshot of that session, proven in a fresh container and saved as a versioned template (Env vN) that new project sessions boot from. P3 adds importing existing GitHub repositories (connect-only: ready in seconds with no environment), optional and redoable setup steps that run as chat sessions (understand the project, set up the environment, live preview), **Save as environment** from any project session, an environment version history, and garbage collection of old environment templates. There is no environment recipe: an environment is a snapshot of a working session (see [Environments (snapshots)](#environments-snapshots)). P4a adds process runs: in **Factory** mode an Orchestrator agent leads a team of role agents — each in its own persistent session — through one request under rules declared by a process pack (see [Process runs (P4a)](#process-runs-p4a)); P4b adds approval gates: results the user approves before dependent work starts (see [Approval gates (P4b)](#approval-gates-p4b)); the rest of P4 are later phases (see [Forward compatibility](#forward-compatibility)).
 
@@ -18,11 +18,11 @@ or `ASTONISH_CODE_CLOUD=1`, then restart the daemon. While the flag is off:
 
 See api-studio.md for the full resolution order. The smoke harness (`tests/codecloudsmoke/run.sh`) enables it for the throwaway daemon.
 
-## Scope (P1–P4c)
+## Scope (P1–P5a)
 
 | In | Out (later phases) |
 |---|---|
-| Code area in Studio (`#/code`, `#/code/s/:id`, `#/code/p/:id`, `#/code/import`) | Webhooks / GitHub App (changes are polled) |
+| Code area in Studio (`#/code`, `#/code/s/:id`, `#/code/p/:id`, `#/code/import`, `#/code/processes[/:id]`) | Webhooks / GitHub App (changes are polled) |
 | Session = chat session + sandbox container from the base layer chain | Follow-up pushes / PRs from project sessions (P4) |
 | Normal and Plan per turn (Plan = codegraph-guided `graphPlanMode`, as in the TUI); plan approval | Multi-layer template chains |
 | In-container codegraph, tools, stdio MCP | Acceptance drills (P4d, postponed: the proof method is still to be decided) |
@@ -34,6 +34,7 @@ See api-studio.md for the full resolution order. The smoke harness (`tests/codec
 | P4a: process packs as data (`pkg/process`: roles, item kinds, generic rules), the Orchestrator agent, persistent role sessions, Factory mode, the role selector and the Process tab item board | Artifacts in another repository, editing processes (P5) |
 | P4b: approval gates as pack data (`gates:`), content-hash approvals, risk-based gates, the approval card in the chat and the Process tab | Gates outside the session (bell, PR comments, chat apps) (P5) |
 | P4c: Delivery Dossier (stored at delivery; chat and Process tab cards; PR body), "Take it from here (Factory)" escalation from the conversation | Money cost in the Dossier (tokens and time only) |
+| P5a: Process Studio (the team's process library: fork, edit, import/export, delete; current version only), projects' available and default processes, the home composer's process picker | Personal processes, version history, live `extends`, approvals outside the session (P5b), chat-app approvals and policy (P5c) |
 
 ## Runtime composition
 
@@ -613,6 +614,41 @@ All other start checks are unchanged. The test-only route `POST /api/code/sessio
 
 **Tests.** Smoke stages: `dossier` (a scripted standalone run with G-1, a QA finding and an approved review: the Dossier has the owners, the loop, the verdict, per-role turns, the requirements document and G-1 approved; after a second start the first run in history keeps it), `escalate` (400 without messages; with a seeded conversation the run delivers, the Orchestrator's first message carries "Conversation so far" and no role session does), `ui-dossier` (browser: the escalate bar starts the run, the gate card approves, the chat shows the summary message with tables and no Dossier card, its link opens the full Dossier in the Process tab, and Publish opens the dialog).
 
+### Process Studio (P5a)
+
+A team edits its Factory processes without a code change. Only the current version of a process is kept (with a version number); history and personal processes may come later.
+
+- **Library.** Team processes are stored in the team `agent_packs` table under scope key `code:library` (no new table, no migration; Bots keep their `bot:<id>` keys). A process is a pack (the same schema and validation as built-ins) with an optional `library` block `{forked_from, created_by, updated_by}`. The server always sets the block: `created_by` and `forked_from` come from the stored pack and `updated_by` from the caller, so YAML or JSON from a client can never change who may edit.
+- **Ids.** Lowercase letters, digits, `-` and `_`, at most 40 characters, and never a built-in id, so a library pack never shadows a built-in one.
+- **Fork and import.** A fork is a one-time copy (`process.ForkPack`): new id and name, version `1.0.0`, `forked_from: <id>@<version>`. An import parses the YAML, takes the new id, keeps its version (or `1.0.0`). Code delivers by pull request only, so a pack with another delivery mode is refused.
+- **Save.** `PUT` with the digest it was read at (digest compare-and-set; a stale digest is 409 "changed by someone else"). The submitted pack is validated like a stored one; an invalid one is 400 with the field path (`rules[0].needs[0]: unknown kind`). When the content changed (`process.ContentDigest`: everything but the version and the library block) and the version was not changed, the patch version is bumped (`1.0.0` → `1.0.1`).
+- **Permissions.** Built-ins are read-only (403 "fork to customize"). A library process is editable by its creator and team admins; other members read it (`editable: false`, 403 on save or delete).
+- **Delete.** Refused (409 "Used by …") while a project offers it explicitly or defaults to it; otherwise a digest-checked single-pack delete (`process.PackDeleter`, 409 on a stale digest).
+- **Resolution.** Each request resolves packs through `codePackSourceFor(r)`: the test-only extra packs, the team library, then the built-ins, limited to PR delivery. Outside a team workspace the library is empty and the Studio routes are 503 "Process Studio needs a team workspace". A run still freezes its pack at start, so editing or deleting a process never changes a running, finished or recovering run.
+- **Projects.** `process.packIds` (the offered processes; empty = all) and `process.packId` (the default) on the project, set by `PUT /api/code/projects/{id}/process`. Starting a run in a project session refuses a process the project does not offer; with no `packId` the project's default is used. A scripted run on a fork uses the script of the built-in it was forked from (test routes only).
+
+| Method & path | Behaviour |
+|---|---|
+| `GET /api/code/processes` | `{packs}`: built-ins first, then the library sorted by name. Each: `id, name, version, description, digest, builtin, editable, forkedFrom, createdBy, updatedBy, tracks, roles, kinds, gates` (counts), `availableIn`, `defaultIn` (projects) |
+| `GET /api/code/processes/{pid}` | `{pack, yaml, view, rules}` (the full pack, its YAML, the list view and the rules as sentences); built-ins too; 404 when unknown |
+| `POST /api/code/processes` | `{from \| yaml, id, name?, description?}` → 201 with the detail; 400 for a bad or reserved id, both or neither of `from`/`yaml`, an invalid pack; 409 when the id exists |
+| `PUT /api/code/processes/{pid}` | `{pack \| yaml, digest}` → 200 with the detail; 400, 403, 404, 409 as above |
+| `POST /api/code/processes/_validate` | `{pack \| yaml}` → `{ok: true, pack, yaml, rules}` or `{ok: false, error}`; nothing is saved |
+| `DELETE /api/code/processes/{pid}?digest=` | 204; 403, 404, 409 as above |
+| `GET /api/code/processes/{pid}/yaml` | The YAML as an attachment `<id>.yaml` |
+
+**UI** (`#/code/processes[/:id]`, the **Process Studio** entry above Projects in the Code sidebar). The library column lists built-ins ("built-in · read-only") and team processes (`id@version`, "forked from …", "default in N projects"; empty: "fork a built-in to start"). The editor shows the header (badges editable / read-only / read-only for non-creators; where the process is offered), the **flow** and five tabs sharing one draft:
+
+- **Flow** (`PackFlow.tsx`, `packDraft.flowOf`): Request → columns of kinds → PR + Dossier. The mockup's fixed stages map onto the pack: each column is a layer of kinds ordered by their `requires` rules, the kinds a gate blocks, and review after work; clarification kinds are left out; a gated kind has a lock; flag toggles (for example `touches_ui`) dim the kinds needed only under a flag that is off.
+- **Team**: roles (name, description, instructions, model, tool groups, documents); a role that owns work cannot be removed.
+- **Work & approvals**: kinds (label, owner, document, changes code / reviews) and the approval of each result: Automatic (no gate), Approval (a gate) or Risk-based (`risk_at_least`), with the approver label and the kinds that wait. Presets add a role with its kind and rules (Security reviewer, Docs writer).
+- **Rules**: `requires` (work, waits for, only when a flag, an earlier delivery counts, reason), loop and interrupt limits, what delivery requires; other rule types as sentences with "Edit in YAML". The mockup's "On fail: loop" is the `loop_limit` rule.
+- **Playbook**: the Orchestrator's guidance. **YAML**: the whole process; Apply validates it on the server and loads it into the form.
+
+Save sends the draft with its digest and shows "Saved as version X"; a 400 shows the field path, a 409 offers Reload; leaving with unsaved changes asks first. Fork and Import open a dialog (id, name, description; YAML or a file for import); Export downloads the YAML; Delete asks for confirmation and shows the server's refusal. The project page's **Factory** card adds the processes the project offers ("Offer all processes" or checkboxes; the default is always offered) with a Default select and "Edit in Process Studio". The home composer's Factory mode adds a **Process** select (the target project's offered processes, "Default (<name>)" first; all processes without a project) whose tracks follow the chosen process; Start sends `packId`. The Process tab's start form and "Take it from here" keep using the project's default.
+
+**Tests.** `pkg/process` (fork, version bump, content digest, library block round trip, single delete), `pkg/store` (`Offers`, the team store's delete and project persistence of `packIds`), `pkg/api` (`TestCodeLibrary*`, `TestCodeProjectProcessesAvailableDefault`), Vitest (`packDraft`, `ProcessStudio`, `ProjectProcessSettings`, `CodeHome`, `CodeSidebar`), and smoke stages `studio` (API: list, fork 1.0.0, save 1.0.1, 409, 400 with the field path, a project limited to the fork refuses `software-dev` and delivers on the fork, delete 409 then 204) and `ui-studio` (browser: sidebar entry, fork, rename and save, the lock on Requirements, the project default, the composer preselection).
+
 ### Storage
 
 The run lives on the session's `code_session_bindings` row: `process` (current run, the last 10 runs, the feature slug), `process_rev` (compare-and-set revision) and the lease. Standalone sessions get a binding with a nil project id. **Legacy P4a runs** (the earlier fixed stage list) are shown only in history and are never resumed.
@@ -625,13 +661,14 @@ The run lives on the session's `code_session_bindings` row: `process` (current r
 
 | Method & path | Behaviour |
 |---|---|
-| `POST /api/code/sessions/{id}/process` | `{request, track?, packId?, scripted?, fromConversation?}` (+ test-only `flags`, `script`) → 202 with the view. `request` is optional with `fromConversation` (400 when the session has no user message). 400 for an unknown pack or a track the pack does not declare; 403 for a role session; 409 when a run is open or the agent is working; 412 when the session is not running |
+| `POST /api/code/sessions/{id}/process` | `{request, track?, packId?, scripted?, fromConversation?}` (+ test-only `flags`, `script`) → 202 with the view. `request` is optional with `fromConversation` (400 when the session has no user message). 400 for an unknown pack, a pack the session's project does not offer ("not available in this project") or a track the pack does not declare; 403 for a role session; 409 when a run is open or the agent is working; 412 when the session is not running |
 | `GET /api/code/sessions/{id}/process` | `{run, history}`: the frozen pack (`id, name, version, digest, roles, kinds, rules`), status (`waiting_user` too), items (kind, owner, parent, docs with `exists`, loops, answer, verdict), roles (`sessionId`, status, usage, turns), handoffs, `lastRefusal` and the refusal log, usage, PR URL, `dossier` and `fromConversation`; history items carry their `dossier` |
 | `POST …/process/input` | `{text}` for the Orchestrator; reopens a delivered run and wakes a waiting one; 409 without an open run, 413 over the limits |
 | `POST …/process/pause` · `…/continue` · `…/cancel` | Pause stops every turn of the run; Continue needs a running session (412) and restarts the driver with this request; Cancel ends the run |
-| `PUT /api/code/projects/{id}/process` | `{artifactsBase}` (project creator or team admin; others `403`) → the project view. The folder is relative to the repository root and is cleaned (`\` → `/`, trailing `/` dropped); 400 for an absolute path, `..`, `.git`, `.github`, the root itself, characters other than letters, digits, `.`, `_`, `-`, `/`, or more than 200 characters. Empty resets to `docs`. The project view carries `process {artifactsBase, effectiveBase, defaultBase}` |
+| `PUT /api/code/projects/{id}/process` | `{artifactsBase?, packIds?, packId?}` (project creator or team admin; others `403`; an omitted field is unchanged) → the project view. `packIds` are the processes the project offers (empty = all; duplicates dropped; each must resolve, else 400 "unknown process"), `packId` the default (`""` = the built-in default); the default must be offered (400). The folder (`artifactsBase`) The folder is relative to the repository root and is cleaned (`\` → `/`, trailing `/` dropped); 400 for an absolute path, `..`, `.git`, `.github`, the root itself, characters other than letters, digits, `.`, `_`, `-`, `/`, or more than 200 characters. Empty resets to `docs`. The project view carries `process {artifactsBase, effectiveBase, defaultBase, packIds, packId, effectivePackId}` |
 | `GET …/process/gates/{gid}` · `POST …/process/gates/{gid}` | The gate with its documents' snapshot and approved text; the user's decision `{decision: approve\|request_changes, feedback?}` (200 with the view; 400, 404, 409). See [Approval gates](#approval-gates-p4b) |
-| `GET /api/code/process/packs` | `{packs:[{id, name, version, description, digest, tracks}], defaultPackId}` (the composer's track select) |
+| `GET /api/code/process/packs[?projectId=]` | `{packs:[{id, name, version, description, digest, tracks, builtin?}], defaultPackId}`: built-ins and the team library (the composer's process and track selects). With `projectId` only the processes the project offers, and its default (its `packId`, else `software-dev` when offered, else the first offered) |
+| `/api/code/processes*` | Process Studio: see [Process Studio (P5a)](#process-studio-p5a) |
 
 `GET /api/code/sessions` and `/{id}` include `process: {status, open, done, total, reason?, gates?}` while a run is not finished (the sidebar shows "Factory · needs your approval" while gates are pending, "Factory · N open", "Factory · waiting for you", "Factory · interrupted" or "Factory · paused"). The run view also carries `recoveredAt`, `recoveries` and `interruptReason`, and each handoff `interrupted` and `recoveries`.
 
@@ -676,7 +713,8 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 | `ImportProjectView.tsx` | `#/code/import`: GitHub connect card or owner select, searchable repo list with an `owner/name` fallback, branch, Import (connect-only explainer) |
 | `SetupSteps.tsx` | Project page "Get started": repo summary, the five steps with status, advice badge, reason, note and Start / Continue / Restart / Redo |
 | `useSetupStep.ts` | The session's setup step and environment-save state (project polled while a save runs): drives the header's Save as environment / progress, Mark step done, and the failure/note notice in `CodeSessionView` |
-| `CodeSidebar.tsx`, `CodeComposer.tsx` | Projects group above Sessions (status dot, header `+` to import, per-project `+` new session once the repository exists, nested sessions); home target picker lists projects with a proven env; the home screen links to import |
+| `ProcessStudio.tsx`, `ProcessLibrary.tsx`, `ProcessCreateDialog.tsx`, `PackEditor.tsx`, `PackTeamTab.tsx`, `PackWorkTab.tsx`, `PackRulesTab.tsx`, `PackFlow.tsx`, `packDraft.ts` | Process Studio: library, fork/import dialog, the editor with its tabs and flow; `packDraft.ts` holds the pure draft model (flow layers, gate modes, presets, removals, rule sentences) |
+| `CodeSidebar.tsx`, `CodeComposer.tsx` | Process Studio entry; Projects group above Sessions (status dot, header `+` to import, per-project `+` new session once the repository exists, nested sessions); home target picker lists projects with a proven env; the home screen links to import |
 
 ## Forward compatibility
 
@@ -689,7 +727,10 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 | P4b approval gates | Done: pack `gates:`, content-hash approvals, the owner-only decision route and the approval card |
 | P4c Delivery Dossier, escalation | Done: `Run.Dossier` built at delivery, the Dossier card and PR body, "Take it from here (Factory)" from the conversation |
 | P4d acceptance proofs | Postponed: the proof method is to be decided (drills or another check); the Dossier is where the results would show |
-| P5 editing processes, packs per team or project, artifacts in another repository | `PackSource` (a store-backed source in front of the built-ins), the project `packId`, frozen per-run packs, roles' `model` and `tool_groups`, `<base>/<feature>/<file>` paths; a copied pack edits `gates:` (what needs approval, approver labels that P5 maps to people) |
+| P5a Process Studio, processes per project | Done: the team library (`code:library`), fork/edit/import/export/delete with digest CAS and version bump, projects' `packIds`/`packId`, the composer's process picker |
+| P5b approvals outside the session | The pack's `gates:` and approver labels, the gate decision route; to add: notifications and deciding from the bell or PR comments, approver labels mapped to people |
+| P5c chat-app approvals and policy | Gate decisions from Slack/Teams and team policy over which processes may skip approvals |
+| Later: personal processes, version history, live `extends`, artifacts in another repository | The `library` block (`forked_from`), `process.StoreSource` per scope key, frozen per-run packs, `<base>/<feature>/<file>` paths |
 | Standalone shell | `web/src/code` mounted by a second Vite entry; it depends only on `/api/code/*` and `/api/studio/chat` |
 
 ## Kubernetes

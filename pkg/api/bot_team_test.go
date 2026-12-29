@@ -1162,3 +1162,43 @@ func TestBotOrchestratorMessageTagsWork(t *testing.T) {
 		t.Fatalf("result line lacks its work:\n%s", msg)
 	}
 }
+
+func TestBotLeadContextCodeCloudRules(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Dev", false, nil)
+	ctx := f.request(f.user).Context()
+	saved, savedSandbox := codeCloudEnabledFn, botCodeSandboxReady
+	t.Cleanup(func() { codeCloudEnabledFn, botCodeSandboxReady = saved, savedSandbox })
+	codeCloudEnabledFn = func() bool { return true }
+	botCodeSandboxReady = func(context.Context) bool { return true }
+	got := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", "", nil)
+	for _, want := range []string{"## Code Cloud", `target "new"`, `mode "factory"`, "memory_save", "Never pick a project", "approvals are made in Code Cloud", "offer to do it with your team"} {
+		if !strings.Contains(strings.ToLower(got), strings.ToLower(want)) {
+			t.Fatalf("context lacks %q:\n%s", want, got)
+		}
+	}
+	names := func() string {
+		var out []string
+		for _, tl := range botBridgeTools(ctx, bt) {
+			out = append(out, tl.Name())
+		}
+		return strings.Join(out, ",")
+	}
+	if got := names(); !strings.Contains(got, "code_request") || !strings.Contains(got, "code_options") {
+		t.Fatalf("tools with Code Cloud: %s", got)
+	}
+	// Code Cloud on but no sandbox to run it: no rules and no tools, so
+	// the Lead does not refuse work it could do itself.
+	botCodeSandboxReady = func(context.Context) bool { return false }
+	if got := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", "", nil); strings.Contains(got, "## Code Cloud") || strings.Contains(got, "code_request") {
+		t.Fatalf("Code Cloud rules without a sandbox:\n%s", got)
+	}
+	if got := names(); strings.Contains(got, "code_") {
+		t.Fatalf("Code Cloud tools without a sandbox: %s", got)
+	}
+	botCodeSandboxReady = func(context.Context) bool { return true }
+	codeCloudEnabledFn = func() bool { return false }
+	if got := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", "", nil); strings.Contains(got, "## Code Cloud") || strings.Contains(got, "code_request") {
+		t.Fatalf("Code Cloud rules without Code Cloud:\n%s", got)
+	}
+}

@@ -20,6 +20,27 @@ const (
 	ExternalRoutine ExternalKind = "routine"
 )
 
+// ExternalCodeState is the state of a Code Cloud request a Bot tracks.
+type ExternalCodeState string
+
+const (
+	ExternalStarting      ExternalCodeState = "starting"
+	ExternalWorking       ExternalCodeState = "working"
+	ExternalNeedsApproval ExternalCodeState = "needs_approval"
+	ExternalDone          ExternalCodeState = "done"
+	ExternalDelivered     ExternalCodeState = "delivered"
+	ExternalFailed        ExternalCodeState = "failed"
+)
+
+// ExternalCodeMode is how a Code Cloud request runs: one coding agent turn
+// (normal) or a Factory run (factory).
+type ExternalCodeMode string
+
+const (
+	ExternalModeNormal  ExternalCodeMode = "normal"
+	ExternalModeFactory ExternalCodeMode = "factory"
+)
+
 // ExternalRef points at work done outside this run's team: another team's
 // run (a Bot handoff) or a Code Cloud run. On an item it says what the item
 // waits for; on a run (Requester) it says who asked for the run.
@@ -41,6 +62,26 @@ type ExternalRef struct {
 	// routine and the channel types to notify (empty: every linked channel).
 	RoutineID string   `json:"routineId,omitempty"`
 	Channels  []string `json:"channels,omitempty"`
+	// Mode, Process, State and Note describe a Code Cloud request (Bots):
+	// how it runs, the Factory process, its state and the latest status.
+	Mode    ExternalCodeMode  `json:"mode,omitempty"`
+	Process string            `json:"process,omitempty"`
+	State   ExternalCodeState `json:"state,omitempty"`
+	Note    string            `json:"note,omitempty"`
+	// Gates are the Factory gate ids already reported to the Bot.
+	Gates []string `json:"gates,omitempty"`
+	// Follower and FollowUntil are the lease of the API process that
+	// follows a Code Cloud request (runs its Normal turn or watches its
+	// Factory run). Kept on the run so several replicas agree on who
+	// follows it and when it was cut off.
+	Follower    string     `json:"follower,omitempty"`
+	FollowUntil *time.Time `json:"followUntil,omitempty"`
+}
+
+// FollowLive reports whether a process other than owner holds a live
+// follow lease at now.
+func (e ExternalRef) FollowLive(owner string, now time.Time) bool {
+	return e.Follower != "" && e.Follower != owner && e.FollowUntil != nil && e.FollowUntil.After(now)
 }
 
 func (e ExternalRef) label() string {
@@ -95,12 +136,48 @@ func (r *Run) CloseExternal(match func(ExternalRef) bool, answer, url string, no
 		if url != "" {
 			it.External.URL = url
 		}
+		if it.External.Type == ExternalCode && it.External.State != ExternalFailed && it.External.State != ExternalDone {
+			it.External.State = ExternalDelivered
+		}
 		r.finishItem(it, now)
 		ids = append(ids, it.ID)
 	}
 	if len(ids) > 0 {
 		r.UpdatedAt = now
 	}
+	return ids
+}
+
+// CancelExternal cancels the open external items that match, whatever the
+// run's status (an external item has no handoff or role turn to stop), and
+// returns their ids.
+func (r *Run) CancelExternal(match func(ExternalRef) bool, reason string, now time.Time) []string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "external work ended"
+	}
+	var ids []string
+	for i := range r.Items {
+		it := &r.Items[i]
+		if it.External == nil || it.Status.Closed() || !match(*it.External) {
+			continue
+		}
+		ids = append(ids, it.ID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if r.Status.Open() && r.CancelItems(ids, reason, now) == nil {
+		return ids
+	}
+	// A paused or delivered run refuses CancelItems. External items have no
+	// handoff, role turn or clarification children (TrackExternal creates
+	// none), so closing them directly skips nothing CancelItems would do.
+	for _, id := range ids {
+		it := r.Item(id)
+		it.Status, it.Answer, it.UpdatedAt = ItemCancelled, "cancelled: "+reason, now
+	}
+	r.UpdatedAt = now
 	return ids
 }
 
@@ -113,4 +190,26 @@ func (r *Run) ExternalItem(match func(ExternalRef) bool) *Item {
 		}
 	}
 	return nil
+}
+
+// SetExternalState sets the state and note of the open external items that
+// match. It reports whether anything changed.
+func (r *Run) SetExternalState(match func(ExternalRef) bool, state ExternalCodeState, note string, now time.Time) bool {
+	changed := false
+	for i := range r.Items {
+		it := &r.Items[i]
+		if it.External == nil || it.Status.Closed() || !match(*it.External) {
+			continue
+		}
+		if it.External.State == state && it.External.Note == note {
+			continue
+		}
+		it.External.State, it.External.Note = state, note
+		it.UpdatedAt = now
+		changed = true
+	}
+	if changed {
+		r.UpdatedAt = now
+	}
+	return changed
 }

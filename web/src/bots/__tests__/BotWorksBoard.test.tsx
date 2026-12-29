@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 
 import { BotApiError } from '@/api/bots'
 import { fromCodeRun } from '@/code/agentView'
-import { makeDoneWorksRun, makeTeam, makeWorksRun } from './fixtures'
+import { makeDoneWorksRun, makeItem, makeTeam, makeWorksRun } from './fixtures'
 
 const deleteBotWork = vi.fn()
 vi.mock('@/api/bots', async (orig) => ({
@@ -94,5 +94,49 @@ describe('BotWorksBoard', () => {
     renderBoard(undefined, { onOpenWorkRole })
     await userEvent.click(within(screen.getByTestId('bot-work-lisbon')).getByRole('button', { name: 'Open Researcher conversation' }))
     expect(onOpenWorkRole).toHaveBeenCalledWith('researcher', 'lisbon')
+  })
+
+  describe('Code Cloud requests', () => {
+    const code = (id: string, status: Parameters<typeof makeItem>[2], external: Record<string, unknown>) =>
+      ({ ...makeItem(id, undefined, status, `Code Cloud · ${id}`), owner: '', external: { type: 'code', sessionId: `cs-${id}`, ...external } })
+
+    it('lists them on top with target, mode, state and the link', () => {
+      const run = makeWorksRun()
+      run.items = [...run.items, code('TK-9', 'active', { name: 'new session', mode: 'factory', process: 'software-dev', state: 'needs_approval', note: 'gates:G-1' }) as never]
+      renderBoard(run)
+      const section = screen.getByTestId('bot-code-requests')
+      const works = screen.getByTestId('bot-works')
+      expect(works.firstElementChild).toBe(section)
+      expect(within(section).getByTestId('process-item-external-target-TK-9')).toHaveTextContent('New session')
+      expect(within(section).getByTestId('process-item-external-mode-TK-9')).toHaveTextContent('Factory · software-dev')
+      const state = within(section).getByTestId('process-item-external-state-TK-9')
+      expect(state).toHaveTextContent('Needs your approval')
+      expect(state).toHaveAttribute('data-state', 'needs_approval')
+      expect(within(section).getByRole('link', { name: /Open in Code Cloud/ })).toHaveAttribute('href', '#/code/s/cs-TK-9')
+    })
+
+    it('is hidden without Code Cloud requests', () => {
+      renderBoard()
+      expect(screen.queryByTestId('bot-code-requests')).toBeNull()
+    })
+
+    it('shows done and failed states and folds older finished requests', async () => {
+      const run = makeWorksRun({ items: [
+        code('TK-1', 'done', { mode: 'normal', state: 'done' }),
+        code('TK-2', 'cancelled', { mode: 'normal', state: 'failed' }),
+        code('TK-3', 'done', { mode: 'normal', state: 'done' }),
+        code('TK-4', 'done', { mode: 'normal', state: 'delivered' }),
+        code('TK-5', 'active', { mode: 'normal', state: 'working' }),
+      ] as never, works: [] })
+      renderBoard(run)
+      const section = screen.getByTestId('bot-code-requests')
+      const rows = within(section).getAllByTestId(/^process-item-TK-\d$/).map(el => el.getAttribute('data-testid'))
+      expect(rows).toEqual(['process-item-TK-5', 'process-item-TK-4', 'process-item-TK-3', 'process-item-TK-2'])
+      expect(within(section).getByTestId('process-item-external-state-TK-2')).toHaveTextContent('Failed')
+      expect(within(section).getByTestId('process-item-external-state-TK-4')).toHaveTextContent('Delivered')
+      expect(within(section).getByTestId('process-item-external-mode-TK-5')).toHaveTextContent('Normal')
+      await userEvent.click(within(section).getByTestId('bot-code-requests-earlier'))
+      expect(within(section).getByTestId('process-item-external-state-TK-1')).toHaveTextContent('Done')
+    })
   })
 })

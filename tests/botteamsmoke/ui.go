@@ -171,6 +171,9 @@ func uiStage(h *harness) error {
 	if err := uiWorksBoard(h, page); err != nil {
 		return err
 	}
+	if err := uiCodeCard(h, page); err != nil {
+		return err
+	}
 	if _, err := page.Eval(`(id) => { location.hash = '#/bots/personal/' + encodeURIComponent(id); return 1 }`, b.ID); err != nil {
 		return h.fail("reopen", err)
 	}
@@ -313,5 +316,44 @@ func uiWorksBoard(h *harness, page *rod.Page) error {
 		return h.fail("work-open-conversation", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
 	}
 	h.pass("work-open-conversation")
+	return nil
+}
+
+// uiCodeCard opens a Bot that sent a request to a new Code Cloud session
+// (Normal mode): the Activity panel lists it on top, with its target, mode,
+// done state and the Open in Code Cloud link, without expanding anything.
+func uiCodeCard(h *harness, page *rod.Page) error {
+	script := []byte(`[
+  {"op":"reply","text":"I am asking Code Cloud to build it."},
+  {"op":"code_request","target":"new","text":"Build a hello page"},
+  {"op":"wait"},
+  {"op":"deliver","text":"Code Cloud built the page."}
+]`)
+	b, err := h.createBot("UI Builder "+randToken(), "Build me a hello page.", script)
+	if err != nil {
+		return h.fail("ui-code-card", err)
+	}
+	defer h.deleteBot(b.ID)
+	if err := h.waitBotRunning(b.ID, 180*time.Second); err != nil {
+		return h.fail("ui-code-card", err)
+	}
+	it, err := h.codeItem(b.ID, 300*time.Second, func(it teamItem) bool { return it.External.State == "done" })
+	if err != nil {
+		return h.fail("ui-code-card", err)
+	}
+	defer func() { _, _, _ = h.request("DELETE", "/api/code/sessions/"+it.External.SessionID, nil) }()
+	if _, err := page.Eval(`(id) => { location.hash = '#/bots/personal/' + encodeURIComponent(id); return 1 }`, b.ID); err != nil {
+		return h.fail("ui-code-card", err)
+	}
+	card := fmt.Sprintf(`(()=>{const t=[...document.querySelectorAll('[role="tablist"][aria-label="Bot panel"] [role="tab"]')].find(x=>x.textContent.trim().startsWith('Activity'));if(t&&t.getAttribute('aria-selected')!=='true')t.click();`+
+		`const s=document.querySelector('[data-testid="bot-code-requests"]');if(!s)return '';`+
+		`const st=s.querySelector('[data-testid^="process-item-external-state-"][data-state="done"]');`+
+		`const a=[...s.querySelectorAll('a[href^="#/code/s/"]')].find(x=>x.textContent.includes('Open in Code Cloud')&&x.getAttribute('href')==='#/code/s/'+%q);`+
+		`const tg=s.querySelector('[data-testid^="process-item-external-target-"]');const md=s.querySelector('[data-testid^="process-item-external-mode-"]');`+
+		`return st&&a&&tg&&tg.textContent.includes('New session')&&md&&md.textContent.includes('Normal')&&a.offsetParent!==null?'ok':''})()`, it.External.SessionID)
+	if _, err := waitJS(page, 60*time.Second, card); err != nil {
+		return h.fail("ui-code-card", fmt.Errorf("%w; page=%q", err, bodyText(page, 1200)))
+	}
+	h.pass("ui-code-card")
 	return nil
 }

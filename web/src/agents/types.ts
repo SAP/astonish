@@ -96,6 +96,18 @@ export const AgentExternalKind = { Bot: 'bot', Code: 'code' } as const
 // eslint-disable-next-line no-redeclare -- const + type pair
 export type AgentExternalKind = (typeof AgentExternalKind)[keyof typeof AgentExternalKind]
 
+/** State of a Code Cloud request a Bot tracks (pkg/process ExternalCodeState). */
+export const AgentCodeState = {
+  Starting: 'starting', Working: 'working', NeedsApproval: 'needs_approval', Done: 'done', Delivered: 'delivered', Failed: 'failed',
+} as const
+// eslint-disable-next-line no-redeclare -- const + type pair
+export type AgentCodeState = (typeof AgentCodeState)[keyof typeof AgentCodeState]
+
+/** How a Code Cloud request runs: one coding agent, or the Factory process. */
+export const AgentCodeMode = { Normal: 'normal', Factory: 'factory' } as const
+// eslint-disable-next-line no-redeclare -- const + type pair
+export type AgentCodeMode = (typeof AgentCodeMode)[keyof typeof AgentCodeMode]
+
 /** Work handed outside the team: another Bot, or a Code Cloud run. */
 export interface AgentExternalRef {
   type: AgentExternalKind
@@ -106,6 +118,13 @@ export interface AgentExternalRef {
   projectId?: string
   /** The delivered result (a pull request). */
   url?: string
+  /** Code Cloud requests: how it runs, the Factory process, its state and latest status. */
+  mode?: AgentCodeMode
+  process?: string
+  state?: AgentCodeState
+  note?: string
+  /** Factory gate ids already reported to the Bot. */
+  gates?: string[]
 }
 
 export interface AgentItemView {

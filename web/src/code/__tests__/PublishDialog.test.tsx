@@ -7,8 +7,8 @@ import type { CodeProject, CodeSession } from '@/api/code'
 vi.mock('@/api/code', async (orig) => ({
   ...(await orig<typeof import('@/api/code')>()),
   fetchGitHubStatus: vi.fn(),
-  startGitHubDevice: vi.fn(),
-  pollGitHubDevice: vi.fn(),
+  startGitHubSignIn: vi.fn(),
+  completeGitHubSignIn: vi.fn(),
   disconnectGitHub: vi.fn(),
   fetchGitHubOwners: vi.fn(),
   publishCodeSession: vi.fn(),
@@ -16,7 +16,7 @@ vi.mock('@/api/code', async (orig) => ({
   fetchGitHubConnections: vi.fn(),
 }))
 
-import { connectGitHubToken, fetchGitHubConnections, fetchGitHubOwners, fetchGitHubStatus, pollGitHubDevice, publishCodeSession, startGitHubDevice } from '@/api/code'
+import { completeGitHubSignIn, connectGitHubToken, fetchGitHubConnections, fetchGitHubOwners, fetchGitHubStatus, publishCodeSession, startGitHubSignIn } from '@/api/code'
 import PublishDialog from '../PublishDialog'
 import { slugifyRepoName } from '../projectFormat'
 
@@ -55,21 +55,30 @@ describe('PublishDialog', () => {
     vi.mocked(fetchGitHubStatus).mockReset()
     vi.mocked(fetchGitHubOwners).mockReset()
     vi.mocked(publishCodeSession).mockReset()
-    vi.mocked(startGitHubDevice).mockReset()
-    vi.mocked(pollGitHubDevice).mockReset()
+    vi.mocked(startGitHubSignIn).mockReset()
+    vi.mocked(completeGitHubSignIn).mockReset()
+    vi.restoreAllMocks()
     vi.mocked(connectGitHubToken).mockReset()
     vi.mocked(fetchGitHubConnections).mockReset().mockResolvedValue({ defaultHost: 'https://github.com', defaultLabel: 'github.com', oauth: true, connections: [] })
   })
 
-  it('offers only a personal access token when the device flow is not available', async () => {
+  it('offers only a personal access token when GitHub sign-in is not available', async () => {
     vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: false, connected: false, host: 'https://github.com', label: 'github.com' })
     renderDialog()
     expect(await screen.findByRole('form', { name: 'Connect with a personal access token' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Sign in with GitHub instead/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Sign in with GitHub/ })).toBeNull()
     expect(screen.queryByLabelText('Repository name')).not.toBeInTheDocument()
   })
 
-  it('connects with a personal access token instead of the device flow', async () => {
+  it('says why a configured sign-in cannot be used and offers the token form', async () => {
+    vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: false, connected: false, host: 'https://github.com', label: 'github.com', signInUnavailable: "GitHub sign-in needs this server's public address" })
+    renderDialog()
+    expect(await screen.findByRole('form', { name: 'Connect with a personal access token' })).toBeInTheDocument()
+    expect(screen.getByTestId('github-signin-unavailable')).toHaveTextContent("needs this server's public address")
+    expect(screen.queryByRole('button', { name: /Sign in with GitHub/ })).toBeNull()
+  })
+
+  it('connects with a personal access token instead of GitHub sign-in', async () => {
     vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false, host: 'https://github.com', label: 'github.com' })
     vi.mocked(connectGitHubToken).mockResolvedValue({ host: 'https://github.com', label: 'github.com', apiUrl: 'https://api.github.com', kind: 'pat', login: 'octo', default: true })
     vi.mocked(fetchGitHubOwners).mockResolvedValue([{ login: 'octo', type: 'user' }])
@@ -80,7 +89,7 @@ describe('PublishDialog', () => {
     expect(connectGitHubToken).toHaveBeenCalledWith('ghp_abc', 'https://github.com')
     expect(await screen.findByText('Connected as @octo')).toBeInTheDocument()
     expect(await screen.findByLabelText('Repository name')).toBeInTheDocument()
-    expect(startGitHubDevice).not.toHaveBeenCalled()
+    expect(startGitHubSignIn).not.toHaveBeenCalled()
   })
 
   it('shows the server error when the token is rejected', async () => {
@@ -117,44 +126,78 @@ describe('PublishDialog', () => {
     expect(onPublished).toHaveBeenCalled()
   })
 
-  it('runs the device flow: shows the code, then connects after polling', async () => {
-    vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false })
-    vi.mocked(startGitHubDevice).mockResolvedValue({ userCode: 'ABCD-1234', verificationUri: 'https://github.com/login/device', expiresIn: 900, interval: 1 })
-    vi.mocked(pollGitHubDevice)
-      .mockResolvedValueOnce({ status: 'pending' })
-      .mockResolvedValueOnce({ status: 'connected', login: 'octo' })
-    vi.mocked(fetchGitHubOwners).mockResolvedValue([{ login: 'octo', type: 'user' }])
+  function fakePopup() {
+    const popup = { closed: false, close: vi.fn(), location: { href: '' } }
+    popup.close.mockImplementation(() => { popup.closed = true })
+    vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window)
+    return popup
+  }
+
+  function relay(popup: object, data: Record<string, string>) {
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: window.location.origin,
+        source: popup as unknown as Window,
+        data: { type: 'astonish-plugin-oauth', error: '', error_description: '', ...data },
+      }))
+    })
+  }
+
+  it('signs in with GitHub in a popup and connects', async () => {
+    vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false, signInPlugin: 'GitHub' })
+    vi.mocked(startGitHubSignIn).mockResolvedValue({ authorizeUrl: 'https://github.com/login/oauth/authorize?x', state: 's1' })
+    vi.mocked(completeGitHubSignIn).mockResolvedValue({ status: 'connected', login: 'tester' })
+    vi.mocked(fetchGitHubOwners).mockResolvedValue([{ login: 'tester', type: 'user' }])
+    const popup = fakePopup()
     renderDialog()
 
-    await userEvent.click(await screen.findByRole('button', { name: /Connect GitHub/ }))
-    expect(await screen.findByTestId('github-user-code')).toHaveTextContent('ABCD-1234')
-    expect(screen.getByRole('link', { name: /Open github\.com\/login\/device/ })).toHaveAttribute('href', 'https://github.com/login/device')
-    expect(screen.getByText('Waiting for approval…')).toBeInTheDocument()
+    expect(await screen.findByText(/Uses the sign-in your administrator set up for the GitHub plugin/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Sign in with GitHub/ }))
+    expect(await screen.findByText('Finish signing in in the GitHub window…')).toBeInTheDocument()
+    await waitFor(() => expect(popup.location.href).toBe('https://github.com/login/oauth/authorize?x'))
+    relay(popup, { state: 's1', code: 'c1' })
 
-    expect(await screen.findByText('Connected as @octo', {}, { timeout: 4000 })).toBeInTheDocument()
-    expect(pollGitHubDevice).toHaveBeenCalledTimes(2)
-    expect(screen.getByLabelText('Repository name')).toHaveValue('my-todo-app')
+    expect(await screen.findByText('Connected as @tester')).toBeInTheDocument()
+    expect(completeGitHubSignIn).toHaveBeenCalledWith('s1', 'c1')
+    expect(popup.close).toHaveBeenCalled()
+    expect(await screen.findByLabelText('Repository name')).toHaveValue('my-todo-app')
   })
 
-  it('offers Try again when the code expires', async () => {
+  it('asks to allow pop-ups when the sign-in window is blocked', async () => {
     vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false })
-    vi.mocked(startGitHubDevice).mockResolvedValue({ userCode: 'WXYZ-0000', verificationUri: 'https://github.com/login/device', expiresIn: 900, interval: 1 })
-    vi.mocked(pollGitHubDevice).mockResolvedValue({ status: 'expired' })
+    vi.spyOn(window, 'open').mockReturnValue(null)
     renderDialog()
-    await userEvent.click(await screen.findByRole('button', { name: /Connect GitHub/ }))
-    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(/expired/)
+    await userEvent.click(await screen.findByRole('button', { name: /Sign in with GitHub/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Allow pop-ups to sign in with GitHub.')
+    expect(startGitHubSignIn).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: /Try again/ })).toBeInTheDocument()
   })
 
-  it("shows GitHub's error and Try again when sign-in cannot complete", async () => {
+  it('returns to the Sign in button without an error when the popup is closed', async () => {
     vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false })
-    vi.mocked(startGitHubDevice).mockResolvedValue({ userCode: 'WXYZ-0001', verificationUri: 'https://github.com/login/device', expiresIn: 900, interval: 1 })
-    vi.mocked(pollGitHubDevice).mockResolvedValue({ status: 'failed', error: 'device_flow_disabled: Device Flow must be explicitly enabled' })
+    vi.mocked(startGitHubSignIn).mockResolvedValue({ authorizeUrl: 'https://github.com/login/oauth/authorize?x', state: 's2' })
+    const popup = fakePopup()
     renderDialog()
-    await userEvent.click(await screen.findByRole('button', { name: /Connect GitHub/ }))
-    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(/device_flow_disabled/)
+    await userEvent.click(await screen.findByRole('button', { name: /Sign in with GitHub/ }))
+    await waitFor(() => expect(popup.location.href).toBe('https://github.com/login/oauth/authorize?x'))
+    popup.closed = true
+    expect(await screen.findByRole('button', { name: /Sign in with GitHub/ }, { timeout: 3000 })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(completeGitHubSignIn).not.toHaveBeenCalled()
+  })
+
+  it("shows the provider's error when sign-in is not completed", async () => {
+    vi.mocked(fetchGitHubStatus).mockResolvedValue({ configured: true, connected: false })
+    vi.mocked(startGitHubSignIn).mockResolvedValue({ authorizeUrl: 'https://github.com/login/oauth/authorize?x', state: 's3' })
+    vi.mocked(completeGitHubSignIn).mockRejectedValue(new Error('sign-in was not completed'))
+    const popup = fakePopup()
+    renderDialog()
+    await userEvent.click(await screen.findByRole('button', { name: /Sign in with GitHub/ }))
+    await waitFor(() => expect(popup.location.href).toBe('https://github.com/login/oauth/authorize?x'))
+    relay(popup, { state: 's3', code: '', error: 'access_denied', error_description: 'The user denied' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('The user denied')
+    expect(completeGitHubSignIn).toHaveBeenCalledWith('s3', '', 'access_denied', 'The user denied')
     expect(screen.getByRole('button', { name: /Try again/ })).toBeInTheDocument()
-    expect(pollGitHubDevice).toHaveBeenCalledTimes(1)
   })
 
   it('validates the repository name inline', async () => {

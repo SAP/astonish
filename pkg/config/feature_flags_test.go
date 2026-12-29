@@ -14,7 +14,7 @@ func TestFeatureFlagsCodeCloud(t *testing.T) {
 		env  string
 		want bool
 	}{
-		{"default off", nil, "", DefaultCodeCloudEnabled},
+		{"default on", nil, "", true},
 		{"yaml on", &on, "", true},
 		{"yaml off", &off, "", false},
 		{"env on beats default", nil, "1", true},
@@ -28,8 +28,8 @@ func TestFeatureFlagsCodeCloud(t *testing.T) {
 			}
 		})
 	}
-	if DefaultCodeCloudEnabled {
-		t.Fatal("Code Cloud must stay off by default until released")
+	if !DefaultCodeCloudEnabled {
+		t.Fatal("Code Cloud must be on by default")
 	}
 	var cfg AppConfig
 	if err := yaml.Unmarshal([]byte("feature_flags:\n  code_cloud: true"), &cfg); err != nil {
@@ -38,5 +38,15 @@ func TestFeatureFlagsCodeCloud(t *testing.T) {
 	t.Setenv(EnvCodeCloud, "")
 	if !cfg.Features.IsCodeCloudEnabled() {
 		t.Fatal("yaml code_cloud: true must enable Code Cloud")
+	}
+	var offCfg AppConfig
+	if err := yaml.Unmarshal([]byte("feature_flags:\n  code_cloud: false"), &offCfg); err != nil {
+		t.Fatal(err)
+	}
+	if offCfg.Features.IsCodeCloudEnabled() {
+		t.Fatal("yaml code_cloud: false must disable Code Cloud")
+	}
+	if !(AppConfig{}).Features.IsCodeCloudEnabled() {
+		t.Fatal("no setting must leave Code Cloud on")
 	}
 }

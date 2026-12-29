@@ -377,7 +377,7 @@ type codeProcessEnv struct {
 	// handoff and codeRequest run the scripted bot_handoff / code_request
 	// steps (Bots only).
 	handoff     func(ctx context.Context, bot, request string) error
-	codeRequest func(ctx context.Context, project, request string) error
+	codeRequest func(ctx context.Context, s codeScriptStep) error
 }
 
 func (e *codeProcessEnv) touch() {

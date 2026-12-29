@@ -105,6 +105,48 @@ func TestBotTeamRecoverSweepPicksExpiredRuns(t *testing.T) {
 		},
 	}
 	tickBotTeamRecover(ctx, deps, log.New(io.Discard, "", 0))
+	// The Code Cloud follower sweep visits only Bots with an unfollowed
+	// Code Cloud request (none here), as their owner.
+	rearmed := 0
+	deps.rearm = func(*http.Request, store.BotScope, string) api.CodeRecoverOutcome {
+		rearmed++
+		return api.CodeRecoverRecovered
+	}
+	tickBotCodeRearm(ctx, deps, log.New(io.Discard, "", 0))
+	if rearmed != 0 {
+		t.Fatalf("re-armed %d Bots without Code Cloud requests", rearmed)
+	}
+	// A Bot whose Code Cloud request lost its follower is re-armed as its
+	// owner; one whose follower is live is not.
+	codeRun := func(until time.Time) json.RawMessage {
+		r := process.NewRun(pack, "r", "x", "request", nil, "bot", time.Now())
+		r.Owner = &process.RunOwner{UserID: member, OrgSlug: "acme"}
+		u := until
+		if _, err := r.TrackExternal(r.Pack.Kinds[0].ID, "Code Cloud · x", process.ExternalRef{Type: process.ExternalCode, SessionID: "cs", Mode: process.ExternalModeFactory, Follower: "dead-pod", FollowUntil: &u}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(r)
+		return raw
+	}
+	for id, until := range map[string]time.Time{"orphan": past, "followed": future} {
+		b, err := personal.Bots.Create(ctx, &store.BotRecord{OwnerID: member, Name: id, SessionID: "main-" + id, Status: store.BotStatusActive})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := personal.Runs.Create(ctx, &store.AgentRunRecord{ID: b.SessionID, OwnerID: b.ID, UserID: member, Run: codeRun(until)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var seen []string
+	deps.rearm = func(r *http.Request, scope store.BotScope, id string) api.CodeRecoverOutcome {
+		p, _ := execution.PrincipalFromContext(r.Context())
+		seen = append(seen, string(scope)+"/"+id+"/"+p.Subject)
+		return api.CodeRecoverRecovered
+	}
+	tickBotCodeRearm(ctx, deps, log.New(io.Discard, "", 0))
+	if len(seen) != 1 || seen[0] != "personal/main-orphan/"+member {
+		t.Fatalf("re-armed %v, want only main-orphan as %s", seen, member)
+	}
 	want := map[string]string{
 		"p-expired": "personal/" + member + "/" + string(execution.AuthMethodCodeRecovery),
 		"t-expired": "team/" + member + "/" + string(execution.AuthMethodCodeRecovery),

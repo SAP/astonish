@@ -343,6 +343,7 @@ func botStartDriver(r *http.Request, t *botTeam) bool {
 		return false
 	}
 	go botDrive(newCodeTurnContext(r), t.bot.SessionID)
+	botRearmCodeWatchers(context.WithoutCancel(r.Context()), t)
 	return true
 }
 
@@ -550,6 +551,36 @@ func (p botPrompts) RoleSystemContext(run *process.Run, role *process.RoleSpec) 
 	return b.String()
 }
 
+// botCodeCloudNote tells the Lead when and how to use Code Cloud.
+const botCodeCloudNote = `## Code Cloud
+- Work that changes code (bug fixes, features, new apps or pages) goes to Code Cloud with code_request; do not write the code yourself or with your team.
+- A new request is a new session (target "new", no repository) unless the user, the request or MEMORY.md names one of the user's projects; code_options lists the projects and their processes. Never pick a project the user did not name.
+- A change to something Code Cloud already built for you (the user asks to adjust, fix or extend it) goes to the same session: target its item id (e.g. TK-1) or session id; code_options lists your sessions. Only one request runs per session at a time.
+- Use mode "factory" (requirements, design, code and review, with approvals) only when the user asked for it or MEMORY.md says so for this kind of work; otherwise use mode "normal".
+- If the target or the mode is unclear and MEMORY.md does not say, ask the user once, save the answer with memory_save (for example "Code Cloud: GitHub issues of acme/shop -> project shop, normal") and follow it from then on.
+- In a routine nobody can answer: follow MEMORY.md; when it has no answer, report that the choice is needed instead of guessing.
+- You are told when Code Cloud finishes, needs approval or fails; tell the user with the Code Cloud link. Approvals are made in Code Cloud through that link, never here. Send follow-ups to Code Cloud only when the user asks.
+- If code_request is refused because Code Cloud cannot run the work right now (for example it is unavailable), tell the user why and offer to do it with your team instead.`
+
+// botCodeCloudAvailable reports whether Code Cloud can take a Bot's work:
+// the feature is on and the sandbox it runs in is set up. Only then does
+// the Lead get the Code Cloud rules and tools.
+func botCodeCloudAvailable(ctx context.Context) bool {
+	return CodeCloudEnabled() && botCodeSandboxReady(ctx)
+}
+
+// botCodeSandboxReady reports whether Code Cloud's sandbox is configured
+// (tests swap it). It only reads the already initialized chat components
+// and never initializes them: a Bot turn has initialized them (botEnvFor)
+// before the Lead's prompt and tools are built.
+var botCodeSandboxReady = func(context.Context) bool {
+	cm := GetChatManager()
+	cm.mu.Lock()
+	c := cm.components
+	cm.mu.Unlock()
+	return c != nil && c.SandboxPool != nil && c.SandboxPool.GetBackend() != nil
+}
+
 // botOrchestratorSystemContext is the Lead's per-turn contract: its
 // identity and memory, the team and the board.
 func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.Run, identity, memory, library string, skills []tools.BotSkill) string {
@@ -573,8 +604,11 @@ func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.
 	}
 	b.WriteString("\n\nUse process_create_items, process_assign, process_status, process_cancel_items, process_interrupt and process_deliver for the team's work, " +
 		"team_propose_role / team_update_role / team_remove_role for the team, routine_create / routine_update / routine_pause / routine_delete for schedules, " +
-		"bot_handoff to give a request to another of the user's Bots, and code_request (when available) to have Code Cloud build a change. " +
+		"and bot_handoff to give a request to another of the user's Bots. " +
 		"Answer the user yourself when that is enough. While agents work you keep talking to the user; you are woken with their reports.")
+	if botCodeCloudAvailable(ctx) {
+		b.WriteString("\n\n" + botCodeCloudNote)
+	}
 	b.WriteString("\n\n" + botWorksNote)
 	b.WriteString("\n\n" + botResponsibilityNote)
 	return b.String()

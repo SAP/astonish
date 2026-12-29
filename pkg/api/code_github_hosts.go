@@ -19,7 +19,7 @@ import (
 
 // GitHub hosts. Code Cloud talks to the server's default GitHub host (from
 // ASTONISH_GITHUB_*, github.com unless overridden; the only host offering
-// the OAuth device flow) and to any other GitHub server a user connects with
+// sign-in through the GitHub plugin) and to any other GitHub server a user connects with
 // a personal access token. A host is identified by its normalized web URL
 // ("https://github.example.com"); one connection per host and user.
 //
@@ -183,8 +183,8 @@ func codeIsDefaultGitHost(host string) bool {
 }
 
 // codeGitHostConfig returns the GitHub endpoints of host. The default host
-// uses the server configuration (OAuth client included); any other host is
-// GitHub Enterprise Server style: REST API at <web URL>/api/v3, no OAuth.
+// uses the server configuration; any other host is GitHub Enterprise Server
+// style: REST API at <web URL>/api/v3, personal access tokens only.
 func codeGitHostConfig(host string) githubclient.Config {
 	cfg := codeGitHubConfig()
 	if codeIsDefaultGitHost(host) {
@@ -316,15 +316,17 @@ func codeGitHubConnections(ctx context.Context, cs store.CredentialStore) []Code
 
 // CodeGitHubConnectionsHandler handles GET /api/code/github/connections:
 // the caller's GitHub connections (never tokens) plus the default host and
-// whether it offers the OAuth device flow.
+// whether it offers sign-in through the GitHub plugin.
 func CodeGitHubConnectionsHandler(w http.ResponseWriter, r *http.Request) {
 	def := codeDefaultGitHost()
-	respondJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"defaultHost":  def,
 		"defaultLabel": codeGitHostLabel(def),
-		"oauth":        codeGitHubConfig().Configured(),
+		"oauth":        false,
 		"connections":  codeGitHubConnections(r.Context(), codeGitHubCredStore(r)),
-	})
+	}
+	codeGitHubSignInFields(r, codeGitHubSignInCachedClient(r), out, "oauth")
+	respondJSON(w, http.StatusOK, out)
 }
 
 // CodeGitHubTokenConnectHandler handles POST /api/code/github/connections

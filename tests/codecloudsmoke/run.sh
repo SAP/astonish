@@ -70,7 +70,7 @@ esac
 # the team is built in). Honoured only together with test routes.
 export ASTONISH_CODE_PROCESS_EXTRA_PACKS="$ROOT/pkg/process/testdata"
 
-# Fake GitHub (device flow + REST + file:// bare remotes) for the github and
+# Fake GitHub (web OAuth flow + REST + file:// bare remotes) for the github and
 # publish stages. The daemon and harness both inherit the exported endpoints.
 FAKEGH_PID=""
 case ",${STAGES}," in
@@ -97,7 +97,6 @@ case ",${STAGES}," in
     FAKEGH_ADDR="$(cat "$FAKEGH_ADDR_FILE")"
     export ASTONISH_GITHUB_URL="http://${FAKEGH_ADDR}"
     export ASTONISH_GITHUB_API_URL="http://${FAKEGH_ADDR}"
-    export ASTONISH_GITHUB_CLIENT_ID="fake-client"
     export ASTONISH_CC_FAKE_GITHUB="http://${FAKEGH_ADDR}"
     # A second fake GitHub serving its REST API under /api/v3, used as a
     # GitHub Enterprise server connected with a personal access token.

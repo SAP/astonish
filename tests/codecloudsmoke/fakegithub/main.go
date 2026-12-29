@@ -1,11 +1,14 @@
 // Command fakegithub is a minimal GitHub stand-in for the Code Cloud smoke
-// harness: OAuth device flow, a few REST endpoints and file:// bare remotes.
+// harness: the OAuth web flow (authorize redirect, code + PKCE + secret
+// exchange), a few REST endpoints and file:// bare remotes.
 //
 // Usage: go run ./tests/codecloudsmoke/fakegithub -repos /tmp/repos -addr-file /tmp/addr
 package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -14,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cgi" // #nosec G504 -- test-only fake; Go >= 1.6.3 is not affected by httpoxy
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,10 +31,16 @@ const login = "codecloud-tester"
 
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
-type device struct {
-	userCode string
-	approved bool
+// grant is an issued authorization code.
+type grant struct {
+	clientID    string
+	redirectURI string
+	challenge   string
 }
+
+// fakeClientSecret is the client secret the fake accepts (the smoke harness
+// seeds the GitHub plugin's sign-in client with it).
+const fakeClientSecret = "fake-secret"
 
 type server struct {
 	addr  string
@@ -42,10 +52,9 @@ type server struct {
 	public  string
 	httpGit bool
 
-	mu      sync.Mutex
-	devices map[string]*device // device_code -> state
-	seq     int
-	pulls   map[string][]*pull // owner/name -> pull requests
+	mu    sync.Mutex
+	codes map[string]grant   // authorization code -> grant
+	pulls map[string][]*pull // owner/name -> pull requests
 }
 
 type pull struct {
@@ -68,55 +77,43 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (s *server) deviceCode(w http.ResponseWriter, r *http.Request) {
-	_ = r.ParseForm()
-	if r.Form.Get("client_id") == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client"})
+func (s *server) authorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	redirect := q.Get("redirect_uri")
+	if q.Get("client_id") == "" || redirect == "" || q.Get("state") == "" || q.Get("code_challenge") == "" || q.Get("code_challenge_method") != "S256" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
+	u, err := url.Parse(redirect)
+	if err != nil || u.Host == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		return
+	}
+	code := "code-" + randHex(8)
 	s.mu.Lock()
-	s.seq++
-	dc := "dc-" + randHex(8)
-	uc := fmt.Sprintf("FAKE-%04d", s.seq)
-	s.devices[dc] = &device{userCode: uc}
+	s.codes[code] = grant{clientID: q.Get("client_id"), redirectURI: redirect, challenge: q.Get("code_challenge")}
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"device_code": dc, "user_code": uc,
-		"verification_uri": "http://" + s.public + "/login/device",
-		"expires_in":       900, "interval": 1,
-	})
+	rq := u.Query()
+	rq.Set("code", code)
+	rq.Set("state", q.Get("state"))
+	u.RawQuery = rq.Encode()
+	http.Redirect(w, r, u.String(), http.StatusFound) // #nosec G710 -- test-only fake GitHub: redirecting to the caller-supplied redirect_uri is the OAuth authorize contract
 }
 
 func (s *server) accessToken(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
+	code := r.Form.Get("code")
 	s.mu.Lock()
-	d := s.devices[r.Form.Get("device_code")]
+	g, ok := s.codes[code]
+	delete(s.codes, code)
 	s.mu.Unlock()
-	switch {
-	case d == nil:
-		writeJSON(w, http.StatusOK, map[string]string{"error": "expired_token"})
-	case !d.approved:
-		writeJSON(w, http.StatusOK, map[string]string{"error": "authorization_pending"})
-	default:
-		s.mu.Lock()
-		delete(s.devices, r.Form.Get("device_code"))
-		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]string{"access_token": s.token, "token_type": "bearer", "scope": "repo,read:org"})
+	sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+	if !ok || g.clientID != r.Form.Get("client_id") || r.Form.Get("client_secret") != fakeClientSecret ||
+		g.redirectURI != r.Form.Get("redirect_uri") || base64.RawURLEncoding.EncodeToString(sum[:]) != g.challenge {
+		writeJSON(w, http.StatusOK, map[string]string{"error": "bad_verification_code", "error_description": "The code passed is incorrect or expired."})
+		return
 	}
-}
-
-func (s *server) approve(w http.ResponseWriter, r *http.Request) {
-	uc := r.URL.Query().Get("user_code")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, d := range s.devices {
-		if d.userCode == uc {
-			d.approved = true
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-	}
-	writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown user_code"})
+	writeJSON(w, http.StatusOK, map[string]string{"access_token": s.token, "token_type": "bearer", "scope": "repo,read:org"})
 }
 
 func (s *server) authed(next http.HandlerFunc) http.HandlerFunc {
@@ -400,6 +397,8 @@ func (s *server) rest(w http.ResponseWriter, r *http.Request) {
 	case len(parts) >= 4 && parts[0] == "repos" && parts[3] == "pulls":
 		s.pullsAPI(parts[1], parts[2], strings.Join(parts[4:], "/"), w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/user":
+		// Like github.com for an OAuth App token: the granted scopes.
+		w.Header().Set("X-OAuth-Scopes", "repo, read:org")
 		writeJSON(w, http.StatusOK, map[string]string{"login": login, "name": "Code Cloud Tester", "avatar_url": "http://" + s.public + "/avatar.png"})
 	case r.Method == http.MethodGet && r.URL.Path == "/user/orgs":
 		writeJSON(w, http.StatusOK, []map[string]string{{"login": "cc-org", "avatar_url": ""}})
@@ -438,25 +437,21 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := &server{addr: ln.Addr().String(), repos: abs, token: "fake-gh-token-" + randHex(12), devices: map[string]*device{}, pulls: map[string][]*pull{}, httpGit: *httpGit}
+	s := &server{addr: ln.Addr().String(), repos: abs, token: "fake-gh-token-" + randHex(12), codes: map[string]grant{}, pulls: map[string][]*pull{}, httpGit: *httpGit}
 	s.public = s.addr
 	if *public != "" {
 		s.public = *public
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /login/device/code", s.deviceCode)
+	mux.HandleFunc("GET /login/oauth/authorize", s.authorize)
 	mux.HandleFunc("POST /login/oauth/access_token", s.accessToken)
-	mux.HandleFunc("POST /__fake/approve", s.approve)
 	mux.HandleFunc("POST /__fake/seed", s.seed)
 	mux.HandleFunc("POST /__fake/merge", s.merge)
 	mux.HandleFunc("GET /__fake/token", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"token": s.token})
 	})
 	mux.HandleFunc("/git/", s.gitHTTP)
-	mux.HandleFunc("GET /login/device", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("fake GitHub device page"))
-	})
 	if p := strings.TrimRight(*apiPrefix, "/"); p != "" {
 		mux.Handle(p+"/", http.StripPrefix(p, s.authed(s.rest)))
 	} else {

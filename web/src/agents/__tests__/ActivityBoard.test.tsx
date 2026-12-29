@@ -102,3 +102,13 @@ describe('ActivityBoard', () => {
     expect(screen.queryByTestId('process-recovered')).toBeNull()
   })
 })
+
+describe('Code Cloud external card', () => {
+  it('shows the project, Normal mode and the Code Cloud link', () => {
+    render(<ActivityBoard run={run({ items: [item('T-9', 'active', { owner: '', external: { type: 'code', sessionId: 'cs1', projectId: 'p1', name: 'shop', mode: 'normal', state: 'working' } })] })} emptyState={empty} />)
+    expect(screen.getByTestId('process-item-external-target-T-9')).toHaveTextContent('shop')
+    expect(screen.getByTestId('process-item-external-mode-T-9')).toHaveTextContent('Normal')
+    expect(screen.getByTestId('process-item-external-state-T-9')).toHaveAttribute('data-state', 'working')
+    expect(screen.getByRole('link', { name: /Open in Code Cloud/ })).toHaveAttribute('href', '#/code/s/cs1')
+  })
+})

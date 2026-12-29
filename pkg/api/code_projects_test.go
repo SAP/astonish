@@ -446,7 +446,7 @@ func newCodeProjectTestEnv(t *testing.T) *codeProjectTestEnv {
 	}
 	codeGitHubConfig = func() githubclient.Config {
 		// The web host matches the fixture's clone_url host (clone URLs must be on the connection's host).
-		return githubclient.Config{WebURL: "https://gh.example", APIURL: gh.URL, ClientID: "x", HTTP: gh.Client()}
+		return githubclient.Config{WebURL: "https://gh.example", APIURL: gh.URL, HTTP: gh.Client()}
 	}
 	codeGitHubTokenFn = func(*http.Request, string) (string, error) { return codeProjectTestToken, nil }
 	codeCommitAndBundleFn = func(_ context.Context, _ sandbox.Backend, _, _, _, _, _ string) (string, string, error) {

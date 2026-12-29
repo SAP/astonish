@@ -16,7 +16,7 @@ export const SIGN_IN_UNAVAILABLE_MESSAGE = "Sign-in isn't configured for this pl
 /** Server key used when a sign-in started without naming a server. */
 const ANY_SERVER = '*'
 
-interface RelayMessage {
+export interface RelayMessage {
   type: string
   state: string
   code: string
@@ -25,6 +25,9 @@ interface RelayMessage {
 }
 
 type WaitResult = { kind: 'message'; data: RelayMessage } | { kind: 'closed' } | { kind: 'timeout' } | { kind: 'aborted' }
+
+/** Outcome of waiting for the sign-in popup's relay message. */
+export type OAuthRelayResult = WaitResult
 
 export interface ConnectOptions {
   /** A popup already opened synchronously in the click handler (used for the first server). */
@@ -42,7 +45,8 @@ export interface UsePluginConnect {
   clearError: () => void
 }
 
-function openSignInPopup(): Window | null {
+/** Opens the sign-in popup; call synchronously inside a click handler. */
+export function openSignInPopup(): Window | null {
   try {
     return window.open('', PLUGIN_OAUTH_POPUP_NAME, POPUP_FEATURES)
   } catch {
@@ -50,7 +54,7 @@ function openSignInPopup(): Window | null {
   }
 }
 
-function closeQuietly(w: Window | null | undefined) {
+export function closeQuietly(w: Window | null | undefined) {
   try {
     if (w && !w.closed) w.close()
   } catch {
@@ -84,6 +88,42 @@ function isRelayMessage(data: unknown): data is RelayMessage {
 }
 
 /**
+ * Waits for the same-origin relay message from /api/plugins/oauth/callback in popup
+ * `w` for `state`. Resolves `closed` when the popup is closed, `timeout` after ten
+ * minutes and `aborted` when `signal` aborts.
+ */
+export function waitForOAuthRelay(w: Window, state: string, signal?: AbortSignal): Promise<WaitResult> {
+  return new Promise<WaitResult>(resolve => {
+    if (signal?.aborted) {
+      resolve({ kind: 'aborted' })
+      return
+    }
+    let done = false
+    const finish = (r: WaitResult) => {
+      if (done) return
+      done = true
+      window.removeEventListener('message', onMessage)
+      clearInterval(poll)
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      resolve(r)
+    }
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin || e.source !== w) return
+      if (!isRelayMessage(e.data) || e.data.state !== state) return
+      finish({ kind: 'message', data: e.data })
+    }
+    const abort = () => finish({ kind: 'aborted' })
+    window.addEventListener('message', onMessage)
+    const poll = setInterval(() => {
+      if (isClosed(w)) finish({ kind: 'closed' })
+    }, POLL_MS)
+    const timer = setTimeout(() => finish({ kind: 'timeout' }), TIMEOUT_MS)
+    signal?.addEventListener('abort', abort)
+  })
+}
+
+/**
  * Drives plugin sign-in: opens a popup on the provider's consent page, waits for the
  * same-origin relay message from /api/plugins/oauth/callback and completes the exchange
  * server-side. The PKCE verifier and tokens never reach the browser.
@@ -105,31 +145,15 @@ export function usePluginConnect(): UsePluginConnect {
     }
   }, [])
 
-  const waitForRelay = useCallback((w: Window, state: string): Promise<WaitResult> => {
-    return new Promise<WaitResult>(resolve => {
-      let done = false
-      const finish = (r: WaitResult) => {
-        if (done) return
-        done = true
-        window.removeEventListener('message', onMessage)
-        clearInterval(poll)
-        clearTimeout(timer)
-        aborters.current.delete(abort)
-        resolve(r)
-      }
-      const onMessage = (e: MessageEvent) => {
-        if (e.origin !== window.location.origin || e.source !== w) return
-        if (!isRelayMessage(e.data) || e.data.state !== state) return
-        finish({ kind: 'message', data: e.data })
-      }
-      const abort = () => finish({ kind: 'aborted' })
-      window.addEventListener('message', onMessage)
-      const poll = setInterval(() => {
-        if (isClosed(w)) finish({ kind: 'closed' })
-      }, POLL_MS)
-      const timer = setTimeout(() => finish({ kind: 'timeout' }), TIMEOUT_MS)
-      aborters.current.add(abort)
-    })
+  const waitForRelay = useCallback(async (w: Window, state: string): Promise<WaitResult> => {
+    const ctrl = new AbortController()
+    const abort = () => ctrl.abort()
+    aborters.current.add(abort)
+    try {
+      return await waitForOAuthRelay(w, state, ctrl.signal)
+    } finally {
+      aborters.current.delete(abort)
+    }
   }, [])
 
   const connect = useCallback(

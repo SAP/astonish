@@ -30,6 +30,9 @@ type botTeamRecoverDeps struct {
 	baseServices *store.Services
 	tenantMW     func(http.Handler) http.Handler
 	recover      func(*http.Request, store.BotScope, string) api.CodeRecoverOutcome
+	// rearm re-arms the Code Cloud followers of a Bot (api.BotCodeRearm);
+	// nil disables the Code Cloud follower sweep.
+	rearm func(*http.Request, store.BotScope, string) api.CodeRecoverOutcome
 }
 
 // runBotTeamRecover sweeps after a startup delay and then every interval.
@@ -40,8 +43,48 @@ func runBotTeamRecover(ctx context.Context, deps botTeamRecoverDeps, interval ti
 	agentteam.RunSweep(ctx, interval, func(ctx context.Context) { tickBotTeamRecover(ctx, deps, logger) })
 }
 
-// tickBotTeamRecover recovers every eligible Bot run once.
-func tickBotTeamRecover(ctx context.Context, deps botTeamRecoverDeps, logger *log.Logger) {
+// runBotCodeRearm sweeps every interval for Bots with an open Code Cloud
+// request that no process follows (its follower's lease ran out, e.g. the
+// replica that watched a Factory run died) and re-arms their followers as
+// the owner, so gate and failure reports resume without the Bot being woken.
+func runBotCodeRearm(ctx context.Context, deps botTeamRecoverDeps, interval time.Duration, logger *log.Logger) {
+	if interval <= 0 || deps.backend == nil || deps.rearm == nil || deps.tenantMW == nil {
+		return
+	}
+	agentteam.RunSweep(ctx, interval, func(ctx context.Context) { tickBotCodeRearm(ctx, deps, logger) })
+}
+
+// tickBotCodeRearm re-arms every Bot with an unfollowed Code Cloud request once.
+func tickBotCodeRearm(ctx context.Context, deps botTeamRecoverDeps, logger *log.Logger) {
+	forEachBotScope(ctx, deps, logger, func(orgStore store.OrgDataStore, at *store.AgentTeamStores, org, team, user string) {
+		bots, err := at.Bots.List(ctx, "")
+		if err != nil {
+			return
+		}
+		now := time.Now()
+		for _, b := range bots {
+			if ctx.Err() != nil {
+				return
+			}
+			if b == nil || b.SessionID == "" || b.Status == store.BotStatusDeleted {
+				continue
+			}
+			rec, err := at.Runs.Get(ctx, b.SessionID)
+			if err != nil || rec == nil {
+				continue
+			}
+			owner, ok := api.BotCodeRearmCandidate(rec, org, team, now)
+			if !ok || (user != "" && owner.UserID != user) {
+				continue
+			}
+			botTeamAsOwner(ctx, deps, orgStore, at.Scope, owner, b.SessionID, deps.rearm, logger)
+		}
+	})
+}
+
+// forEachBotScope calls fn for the team-scope Bot stores of every team and
+// the personal-scope stores of every member of every active org.
+func forEachBotScope(ctx context.Context, deps botTeamRecoverDeps, logger *log.Logger, fn func(orgStore store.OrgDataStore, at *store.AgentTeamStores, org, team, user string)) {
 	orgs, err := deps.backend.Organizations().List(ctx)
 	if err != nil {
 		logger.Printf("%s list orgs: %v", botTeamRecoverLogTitle, err)
@@ -58,17 +101,14 @@ func tickBotTeamRecover(ctx context.Context, deps botTeamRecoverDeps, logger *lo
 		if err != nil || orgStore == nil {
 			continue
 		}
-		teams, err := orgStore.Teams().ListTeams(ctx)
-		if err != nil {
-			continue
-		}
-		for _, t := range teams {
-			if t == nil {
-				continue
-			}
-			ts := orgStore.ForTeam(t.Slug)
-			if at := store.AgentTeamStoresFor(ts, store.BotScopeTeam); at != nil {
-				botTeamRecoverScope(ctx, deps, orgStore, at, org.Slug, t.Slug, "", logger)
+		if teams, err := orgStore.Teams().ListTeams(ctx); err == nil {
+			for _, t := range teams {
+				if t == nil {
+					continue
+				}
+				if at := store.AgentTeamStoresFor(orgStore.ForTeam(t.Slug), store.BotScopeTeam); at != nil {
+					fn(orgStore, at, org.Slug, t.Slug, "")
+				}
 			}
 		}
 		members, err := deps.backend.Organizations().ListMembers(ctx, org.ID)
@@ -79,12 +119,18 @@ func tickBotTeamRecover(ctx context.Context, deps botTeamRecoverDeps, logger *lo
 			if m == nil || m.ID == "" {
 				continue
 			}
-			ps := orgStore.ForUser(m.ID)
-			if at := store.AgentTeamStoresFor(ps, store.BotScopePersonal); at != nil {
-				botTeamRecoverScope(ctx, deps, orgStore, at, org.Slug, "", m.ID, logger)
+			if at := store.AgentTeamStoresFor(orgStore.ForUser(m.ID), store.BotScopePersonal); at != nil {
+				fn(orgStore, at, org.Slug, "", m.ID)
 			}
 		}
 	}
+}
+
+// tickBotTeamRecover recovers every eligible Bot run once.
+func tickBotTeamRecover(ctx context.Context, deps botTeamRecoverDeps, logger *log.Logger) {
+	forEachBotScope(ctx, deps, logger, func(orgStore store.OrgDataStore, at *store.AgentTeamStores, org, team, user string) {
+		botTeamRecoverScope(ctx, deps, orgStore, at, org, team, user, logger)
+	})
 }
 
 // botTeamRecoverScope recovers the eligible runs of one scope. For team
@@ -108,14 +154,16 @@ func botTeamRecoverScope(ctx context.Context, deps botTeamRecoverDeps, orgStore 
 			// A personal store only ever holds its user's runs.
 			continue
 		}
-		out := botTeamRecoverOne(ctx, deps, orgStore, at.Scope, owner, rec.ID, logger)
+		out := botTeamAsOwner(ctx, deps, orgStore, at.Scope, owner, rec.ID, deps.recover, logger)
 		if out != api.CodeRecoverSkipped && out != api.CodeRecoverLeased && out != api.CodeRecoverBusy {
 			logger.Printf("%s %s in %s: %s", botTeamRecoverLogTitle, rec.ID, org, out)
 		}
 	}
 }
 
-func botTeamRecoverOne(ctx context.Context, deps botTeamRecoverDeps, orgStore store.OrgDataStore, scope store.BotScope, owner api.BotRecoveryOwner, mainID string, logger *log.Logger) (out api.CodeRecoverOutcome) {
+// botTeamAsOwner runs handle for the Bot run mainID as its owner, through
+// the tenant middleware (recovery and the Code Cloud follower re-arm).
+func botTeamAsOwner(ctx context.Context, deps botTeamRecoverDeps, orgStore store.OrgDataStore, scope store.BotScope, owner api.BotRecoveryOwner, mainID string, handle func(*http.Request, store.BotScope, string) api.CodeRecoverOutcome, logger *log.Logger) (out api.CodeRecoverOutcome) {
 	defer func() {
 		if p := recover(); p != nil {
 			logger.Printf("%s %s: panic: %v", botTeamRecoverLogTitle, mainID, p)
@@ -165,7 +213,7 @@ func botTeamRecoverOne(ctx context.Context, deps botTeamRecoverDeps, orgStore st
 	}
 	out = api.CodeRecoverFailed
 	deps.tenantMW(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		out = deps.recover(r, scope, mainID)
+		out = handle(r, scope, mainID)
 	})).ServeHTTP(discardResponse{}, req)
 	return out
 }

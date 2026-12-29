@@ -80,7 +80,7 @@ Bots are stored per scope: personal Bots in the user's personal database, team B
 
 ## External items and requesters (`pkg/process/external.go`)
 
-Work handed outside a team is an **external item** (`Item.External`: `type` `bot` or `code`, plus the target's ids and, once delivered, `url`). `Run.TrackExternal` adds it active and ownerless; `CheckAssign` refuses it, `CheckDeliver` waits for it, `CancelItems` may cancel it and `Run.CloseExternal` finishes it with the other side's answer. The other side records who asked in `Run.Requesters` and tells them on delivery. Bots use this for `bot_handoff` and `code_request` ([bots.md](bots.md#multi-bot-handoffs)); Code Cloud's deliverer notifies requesters of Bot-originated runs.
+Work handed outside a team is an **external item** (`Item.External`: `type` `bot` or `code`, plus the target's ids and, once delivered, `url`). `Run.TrackExternal` adds it active and ownerless; `CheckAssign` refuses it, `CheckDeliver` waits for it, `CancelItems` may cancel it and `Run.CloseExternal` finishes it with the other side's answer. The other side records who asked in `Run.Requesters` and tells them on delivery. A Code Cloud item also carries `mode` (`normal` or `factory`), `process` (the Factory pack), `state` (`starting`, `working`, `needs_approval`, `done`, `delivered`, `failed`) and `note` (the latest short status); `Run.SetExternalState` updates them on open items, and `CloseExternal` sets `delivered` unless the item was already `done` or `failed`. Bots use this for `bot_handoff` and `code_request` ([bots.md](bots.md#multi-bot-handoffs), [bots.md](bots.md#code-cloud-bridge)); Code Cloud's deliverer notifies requesters of Bot-originated runs.
 
 ## Tool operations (`tools.go`, `interrupt.go`)
 

@@ -7,10 +7,10 @@ import (
 )
 
 // DefaultCodeCloudEnabled is the rollout default for Astonish Code Cloud
-// (Studio's Code area, /api/code/* and its daemon loops). Off until it is
-// released; operators opt in with feature_flags.code_cloud or
-// ASTONISH_CODE_CLOUD.
-const DefaultCodeCloudEnabled = false
+// (Studio's Code area, /api/code/* and its daemon loops). On by default;
+// operators opt out with feature_flags.code_cloud: false or
+// ASTONISH_CODE_CLOUD=0.
+const DefaultCodeCloudEnabled = true
 
 // EnvCodeCloud overrides feature_flags.code_cloud ("1"/"true" or "0"/"false").
 const EnvCodeCloud = "ASTONISH_CODE_CLOUD"

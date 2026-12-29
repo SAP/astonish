@@ -3,9 +3,13 @@ import { ChevronDown, ChevronRight, Loader2, MessageSquare, Trash2 } from 'lucid
 
 import { deleteBotWork, type BotTeamView } from '@/api/bots'
 import ActivityBoard from '@/agents/ActivityBoard'
-import { AgentWorkStatus, groupWorks, roleName, type AgentRunView, type AgentWorkGroup, type AgentWorkView } from '@/agents/types'
+import ActivityItemRow from '@/agents/ActivityItemRow'
+import { AgentExternalKind, AgentWorkStatus, groupWorks, roleName, type AgentItemView, type AgentRunView, type AgentWorkGroup, type AgentWorkView } from '@/agents/types'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+
+/** How many finished Code Cloud requests are shown before "Earlier". */
+export const BOT_CODE_RECENT = 3
 
 /** How many done works are shown per page. */
 export const BOT_DONE_WORKS_PAGE = 10
@@ -103,9 +107,43 @@ function WorkCard({ botId, run, group, leadLabel, onTeamView, onOpenWorkRole, de
   )
 }
 
+const closed = (it: AgentItemView) => it.status === 'done' || it.status === 'cancelled'
+
+/** The Bot's Code Cloud requests, open ones first, then newest; older finished ones fold. */
+function CodeRequests({ run, leadLabel }: { run: AgentRunView; leadLabel: string }) {
+  const [earlier, setEarlier] = useState(false)
+  const all = run.items.filter(it => it.external?.type === AgentExternalKind.Code)
+  if (all.length === 0) return null
+  const newest = [...all].reverse()
+  const open = newest.filter(it => !closed(it))
+  const finished = newest.filter(closed)
+  const recent = finished.slice(0, BOT_CODE_RECENT)
+  const older = finished.slice(BOT_CODE_RECENT)
+  const row = (it: AgentItemView) => <ActivityItemRow key={it.id} item={it} pack={run.pack} leadLabel={leadLabel} />
+  return (
+    <section className="rounded-lg border border-border px-3 py-2" data-testid="bot-code-requests" aria-label="Code Cloud">
+      <h3 className="text-[10px] font-medium tracking-wide text-muted-foreground uppercase">Code Cloud</h3>
+      <ul className="divide-y divide-[color:var(--border-soft)]">
+        {open.map(row)}
+        {recent.map(row)}
+      </ul>
+      {older.length > 0 && (
+        <>
+          <button type="button" onClick={() => setEarlier(o => !o)} aria-expanded={earlier} className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-muted-foreground hover:text-foreground" data-testid="bot-code-requests-earlier">
+            {earlier ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
+            Earlier ({older.length})
+          </button>
+          {earlier && <ul className="divide-y divide-[color:var(--border-soft)]">{older.map(row)}</ul>}
+        </>
+      )}
+    </section>
+  )
+}
+
 /**
  * A Bot's tasks grouped by work: active works first (expanded), finished works
  * folded under "Done" with paging, tasks without a work last under General.
+ * Code Cloud requests are also listed on top, so their state is seen at once.
  */
 export default function BotWorksBoard({ botId, run, leadLabel, emptyState, onTeamView, onOpenWorkRole }: BotWorksBoardProps) {
   const [doneOpen, setDoneOpen] = useState(false)
@@ -123,6 +161,7 @@ export default function BotWorksBoard({ botId, run, leadLabel, emptyState, onTea
   )
   return (
     <div className="space-y-2" data-testid="bot-works">
+      <CodeRequests run={run} leadLabel={leadLabel} />
       {active.map(g => card(g, true))}
       {done.length > 0 && (
         <section aria-label="Done works" data-testid="bot-works-done">

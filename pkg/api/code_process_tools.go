@@ -388,6 +388,11 @@ type codeScriptStep struct {
 	// (Bots); Text is the request.
 	Bot     string `json:"bot,omitempty"`
 	Project string `json:"project,omitempty"`
+	// Target, Mode and Process are a code_request step's choices (Bots):
+	// "new" or a project, normal or factory, and the Factory process.
+	Target  string `json:"target,omitempty"`
+	Mode    string `json:"mode,omitempty"`
+	Process string `json:"process,omitempty"`
 	// Writes are extra feature documents (relative path → content) the
 	// scripted role writes after its turn.
 	Writes map[string]string `json:"writes,omitempty"`
@@ -639,10 +644,10 @@ func (e *codeProcessEnv) scriptedOrchestrator(ctx context.Context, msg string) c
 			if e.codeRequest == nil {
 				return fail(fmt.Errorf("step %d: code_request is not available here", pos))
 			}
-			if err := e.codeRequest(ctx, s.Project, s.Text); err != nil {
+			if err := e.codeRequest(ctx, s); err != nil {
 				return fail(fmt.Errorf("step %d code_request: %w", pos, err))
 			}
-			log = append(log, "code_request → "+s.Project)
+			log = append(log, "code_request → "+strings.TrimSpace(s.Target+" "+s.Project))
 		}
 		pos++
 		advance(pos)

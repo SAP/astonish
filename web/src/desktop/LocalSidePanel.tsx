@@ -34,7 +34,13 @@ function currentTheme(): 'dark' | 'light' {
 function LocalTerminal({ repoId, sessionId, root }: { repoId: string; sessionId: string; root: string }) {
   const [url, setUrl] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [theme] = useState(currentTheme)
+  const [theme, setTheme] = useState(currentTheme)
+  useEffect(() => {
+    if (typeof MutationObserver === 'undefined') return
+    const obs = new MutationObserver(() => setTheme(currentTheme()))
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+    return () => obs.disconnect()
+  }, [])
   useEffect(() => {
     let cancelled = false
     terminalWsUrl(repoId, sessionId)
@@ -104,6 +110,7 @@ export default function LocalSidePanel({
   const git = useMemo(() => localGitSource(repoId), [repoId])
   const ports = useMemo(() => localPorts(repoId), [repoId])
   const progress = plan ? planProgress(plan) : null
+  const [previewError, setPreviewError] = useState<string | null>(null)
 
   const pane = (id: LocalPanelTabId): ReactNode => {
     const visible = tab === id
@@ -121,9 +128,18 @@ export default function LocalSidePanel({
         return <LocalTerminal repoId={repoId} sessionId={sessionId} root={root} />
       case LocalPanelTab.Preview:
         return (
-          <PreviewPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} scan={ports}
-            openExternal={p => { void openInEngine(repoId, sessionId, { url: p.url, target: OpenTarget.Browser }).catch(() => {}) }}
-            emptyText={LOCAL_PREVIEW_EMPTY} scanErrorText={LOCAL_PREVIEW_ERROR} />
+          <div className="flex h-full min-h-0 flex-col">
+            {previewError && <p role="alert" className="border-b border-border px-3 py-1.5 text-xs text-destructive">{previewError}</p>}
+            <div className="min-h-0 flex-1">
+              <PreviewPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} scan={ports}
+                openExternal={p => {
+                  setPreviewError(null)
+                  openInEngine(repoId, sessionId, { url: p.url, target: OpenTarget.Browser })
+                    .catch(err => setPreviewError(`Could not open the browser: ${err instanceof Error ? err.message : String(err)}`))
+                }}
+                emptyText={LOCAL_PREVIEW_EMPTY} scanErrorText={LOCAL_PREVIEW_ERROR} />
+            </div>
+          </div>
         )
     }
   }

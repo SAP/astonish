@@ -970,13 +970,15 @@ func (s *server) handleSessionsActive(w http.ResponseWriter, r *http.Request) {
 // maxRenameBody bounds a rename request body.
 const maxRenameBody = 4 << 10
 
-// maxTitleRunes mirrors the launcher's manual title limit.
-const maxTitleRunes = 200
+// MaxTitleRunes bounds a user-set session title.
+const MaxTitleRunes = 200
 
-// validTitle trims title and reports whether it is acceptable.
-func validTitle(title string) (string, bool) {
+// ValidTitle trims title and reports whether it is an acceptable manual
+// title (1-200 runes, one line). It is the one validator for the engine and
+// the launcher.
+func ValidTitle(title string) (string, bool) {
 	t := strings.TrimSpace(title)
-	if t == "" || utf8.RuneCountInString(t) > maxTitleRunes || strings.ContainsAny(t, "\r\n") {
+	if t == "" || utf8.RuneCountInString(t) > MaxTitleRunes || strings.ContainsAny(t, "\r\n") {
 		return t, false
 	}
 	return t, true
@@ -990,7 +992,10 @@ func (c *child) post(ctx context.Context, suffix string, body any) (int, string,
 	if err != nil {
 		return 0, "", err
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://session/session/v1/"+suffix, strings.NewReader(string(raw)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://session/session/v1/"+suffix, strings.NewReader(string(raw)))
+	if err != nil {
+		return 0, "", err
+	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.client.Do(req)
@@ -1018,7 +1023,7 @@ func (s *server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	title, valid := validTitle(req.Title)
+	title, valid := ValidTitle(req.Title)
 	if !valid {
 		writeError(w, http.StatusBadRequest, ErrInvalidTitle.Error())
 		return

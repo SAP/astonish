@@ -44,10 +44,7 @@ func readUntil(t *testing.T, conn *websocket.Conn, want string) string {
 // useLoginEnv makes LoginEnv return env for the rest of the test.
 func useLoginEnv(t *testing.T, env []string) {
 	t.Helper()
-	loginEnvOnce.Do(func() {})
-	prev := loginEnvCache
-	loginEnvCache = env
-	t.Cleanup(func() { loginEnvCache = prev })
+	t.Cleanup(setLoginEnvForTest(env))
 }
 
 func TestTerminalShellInSessionFolder(t *testing.T) {

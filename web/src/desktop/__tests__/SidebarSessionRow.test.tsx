@@ -141,4 +141,13 @@ describe('SidebarSessionRow', () => {
     expect(screen.getByRole('button', { name: 'session New session' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Session actions for New session' })).toBeInTheDocument()
   })
+
+  it('focus moves to Cancel in the delete confirmation and back to the menu after', async () => {
+    renderRow()
+    await openMenu()
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Delete/ }))
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Session actions for Fix the build' })).toHaveFocus())
+  })
 })

@@ -91,6 +91,11 @@ type Reintegrator interface {
 	Reintegrate(ctx context.Context, step ReintegrateStep, allowStash bool, expectedSourceTip string) (Reintegration, error)
 }
 
+// ErrReintegrateConflict wraps a reintegration error that reflects the state
+// of the checkouts (wrong branch, workspace busy, no workspace) rather than a
+// failure: the route answers 409 for it and 500 for anything else.
+var ErrReintegrateConflict = errors.New("reintegration conflict")
+
 // ErrReintegrateSourceMoved is returned by Reintegrate when the source
 // branch advanced since the prepare step (prepare again).
 var ErrReintegrateSourceMoved = errors.New("source_moved")

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
+    options: Record<string, unknown> = {}
     open() {}
     loadAddon() {}
     write() {}
@@ -69,5 +70,13 @@ describe('SandboxTerminal', () => {
     await flush()
     expect(screen.queryByRole('button', { name: /Reconnect/ })).toBeNull()
     expect(FakeSocket.all.length).toBe(2)
+  })
+
+  it('a theme change does not reconnect (the shell keeps running)', async () => {
+    const { rerender } = render(<SandboxTerminal wsUrl="ws://x/terminal" theme="dark" reconnectable />)
+    const n = FakeSocket.all.length
+    rerender(<SandboxTerminal wsUrl="ws://x/terminal" theme="light" reconnectable />)
+    await flush()
+    expect(FakeSocket.all.length).toBe(n)
   })
 })

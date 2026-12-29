@@ -401,6 +401,9 @@ func (a *desktopAgent) Reintegrate(ctx context.Context, step sessionhost.Reinteg
 		return sessionhost.Reintegration{}, fmt.Errorf("%w: %v", sessionhost.ErrReintegrateSourceMoved, err)
 	}
 	if err != nil {
+		if reintegrateStateError(err) {
+			return sessionhost.Reintegration{}, fmt.Errorf("%w: %v", sessionhost.ErrReintegrateConflict, err)
+		}
 		return sessionhost.Reintegration{}, err
 	}
 	return sessionhost.Reintegration{
@@ -417,3 +420,14 @@ func (a *desktopAgent) Reintegrate(ctx context.Context, step sessionhost.Reinteg
 }
 
 var _ sessionhost.Reintegrator = (*desktopAgent)(nil)
+
+// reintegrateStateError reports whether err reflects the checkouts' state
+// (the user can act on it) rather than a failure.
+func reintegrateStateError(err error) bool {
+	for _, e := range []error{gitutil.ErrReintegrateWrongBranch, gitutil.ErrWorkspaceBusy, gitutil.ErrWorkspaceConflict, gitutil.ErrWorkspaceStale, gitutil.ErrReintegrateNeedsStash} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return err.Error() == reintegrateUnavailable
+}

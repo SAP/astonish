@@ -37,6 +37,8 @@ export function sessionActionError(err: unknown): string {
   if (err instanceof EngineError) {
     if (err.code === LocalSessionError.ReadOnly) return READ_ONLY_TEXT
     if (err.code === LocalSessionError.Busy) return STOP_FIRST_TEXT
+    // 409 with a message: the workspace is in use elsewhere (or similar).
+    if (err.status === 409) return err.message
     if (err.status === 404) return 'This session no longer exists.'
   }
   return message(err)

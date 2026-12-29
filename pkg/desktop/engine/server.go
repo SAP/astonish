@@ -151,6 +151,9 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	log.Printf("desktop-engine: listening on 127.0.0.1:%d (config %s)", port, configDir)
 
+	// Resolve the login-shell environment now, so the first request does not
+	// wait for it (LoginEnv caches the result).
+	go LoginEnv(ctx)
 	go srv.sessions.runReaper(ctx)
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpSrv.Serve(ln) }()

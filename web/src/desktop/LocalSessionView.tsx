@@ -14,7 +14,7 @@ import LocalSidePanel, { LocalPanelTab, type LocalPanelFocus } from './LocalSide
 import type { LocalSession, Repository } from './localEngine'
 import { makeLocalTransport, READ_ONLY_TEXT } from './localTransport'
 import ReintegrateDialog from './ReintegrateDialog'
-import { openInEngine, OpenTarget, revealLabel } from './localWorkbench'
+import { localGitSource, openInEngine, OpenTarget, revealLabel } from './localWorkbench'
 
 /** How long "Opened in …" stays in the header. */
 const OPENED_MS = 2500
@@ -70,8 +70,10 @@ export default function LocalSessionView({ repository, session, onChanged, trans
   const readOnly = session.readOnly || lockedByOther
   // Files and Git reload after every turn (the agent may have changed them).
   const [refreshSignal, setRefreshSignal] = useState(0)
+  const turnDoneRef = useRef<() => void>(() => {})
   const turnDone = useCallback(() => {
     setRefreshSignal(n => n + 1)
+    turnDoneRef.current()
     onChanged?.()
   }, [onChanged])
   const chat = useCodeChat(session.id, turnDone, { transport, appName: LOCAL_CODE_APP, readOnly })
@@ -94,6 +96,16 @@ export default function LocalSessionView({ repository, session, onChanged, trans
   const ws = session.workspace
   const root = ws?.path ?? repository.path
   const [reintegrating, setReintegrating] = useState(false)
+  // The branch shown in the header and panel follows checkouts made in the Git
+  // tab, the terminal or by the agent (read after each Git change and turn).
+  const [liveBranch, setLiveBranch] = useState<string | null>(null)
+  const refreshBranch = useCallback(() => {
+    localGitSource(repository.id).changes(session.id)
+      .then(c => { if (c.repo && c.branch) setLiveBranch(c.branch) })
+      .catch(() => { /* keep the last known branch */ })
+  }, [repository.id, session.id])
+  const branch = liveBranch ?? ws?.branch ?? repository.branch
+  useEffect(() => { turnDoneRef.current = refreshBranch }, [refreshBranch])
   const [openNote, setOpenNote] = useState<{ text: string; error: boolean } | null>(null)
   useEffect(() => {
     if (!openNote) return
@@ -152,7 +164,7 @@ export default function LocalSessionView({ repository, session, onChanged, trans
       <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4">
         <h1 className="min-w-0 truncate text-sm font-semibold text-foreground" title={title}>{title}</h1>
         <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[color:var(--border-soft)] px-2 py-0.5 text-[10px] font-medium text-muted-foreground" data-testid="session-context">
-          {ws ? <><GitBranch className="size-3" aria-hidden /> {`Workspace · ${ws.branch}`}</> : `This Mac · ${repository.name} · ${repository.branch || 'no branch'}`}
+          {ws ? <><GitBranch className="size-3" aria-hidden /> {`Workspace · ${branch}`}</> : `This Mac · ${repository.name} · ${branch || 'no branch'}`}
         </span>
         {chat.isStreaming && (
           <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-medium text-primary">Working</span>
@@ -235,7 +247,8 @@ export default function LocalSessionView({ repository, session, onChanged, trans
                 repoId={repository.id}
                 sessionId={session.id}
                 root={root}
-                branch={ws?.branch ?? repository.branch}
+                branch={branch}
+                onGitChanged={refreshBranch}
                 plan={plan}
                 onApprovePlan={approvePlan}
                 streaming={chat.isStreaming}

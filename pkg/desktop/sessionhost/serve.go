@@ -298,8 +298,12 @@ func routes(h *Host) http.Handler {
 			writeError(w, http.StatusConflict, ErrReintegrateSourceMoved.Error())
 			return
 		}
-		if err != nil {
+		if errors.Is(err, ErrReintegrateConflict) {
 			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, st)

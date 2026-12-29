@@ -5,7 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invokeM
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
 
 import { resetEngineInfo } from '../localEngine'
-import { localFiles, localGitSource, localPorts, openInEngine, OpenTarget, terminalWsUrl, WorkbenchError } from '../localWorkbench'
+import { isLocalPreviewUrl, localFiles, localGitSource, localPorts, openInEngine, OpenTarget, terminalWsUrl, WorkbenchError } from '../localWorkbench'
 
 const BASE = 'http://127.0.0.1:4321/local/v1/repositories/r1/sessions/s1'
 
@@ -116,5 +116,17 @@ describe('localWorkbench', () => {
     expect((await localPorts('r1')('s1')).ports[0].port).toBe(3000)
     expect(lastCall().url).toBe(`${BASE}/ports`)
     expect(await terminalWsUrl('r1', 's1')).toBe('ws://127.0.0.1:4321/local/v1/repositories/r1/sessions/s1/terminal?token=tok')
+  })
+
+  it('Preview only frames http://localhost ports', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, { status: 'ok', ports: [
+      { port: 3000, url: 'http://localhost:3000', previewUrl: 'http://localhost:3000' },
+      { port: 4000, url: 'https://evil.example', previewUrl: 'https://evil.example' },
+      { port: 5000, url: 'http://localhost:5000', previewUrl: 'javascript:alert(1)' },
+    ] }))
+    expect((await localPorts('r1')('s1')).ports.map(p => p.port)).toEqual([3000])
+    expect(isLocalPreviewUrl('http://127.0.0.1:8765/x')).toBe(true)
+    expect(isLocalPreviewUrl('http://u:p@localhost:1')).toBe(false)
+    expect(isLocalPreviewUrl('http://localhost')).toBe(false)
   })
 })

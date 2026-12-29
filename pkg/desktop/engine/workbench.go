@@ -190,7 +190,17 @@ func handleListFiles(w http.ResponseWriter, r *http.Request, root string) {
 		writePathError(w, err)
 		return
 	}
-	des, err := os.ReadDir(abs)
+	dir, err := openInRoot(root, abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeError(w, http.StatusNotFound, "folder not found")
+			return
+		}
+		writeError(w, http.StatusForbidden, errOutsideRoot.Error())
+		return
+	}
+	des, err := dir.ReadDir(-1)
+	_ = dir.Close()
 	if err != nil {
 		if os.IsNotExist(err) {
 			writeError(w, http.StatusNotFound, "folder not found")
@@ -283,14 +293,16 @@ func handleFileContent(w http.ResponseWriter, r *http.Request, root string) {
 		writeError(w, http.StatusBadRequest, "not a regular file")
 		return
 	}
-	f, err := os.Open(abs) // #nosec G304 -- confined to the session root
+	// Open through os.Root: even if a path component is swapped for a symlink
+	// after confine, the open cannot leave the session root.
+	f, err := openInRoot(root, abs)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "file not found")
+		writeError(w, http.StatusForbidden, errOutsideRoot.Error())
 		return
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err != nil || st.IsDir() {
-		writeError(w, http.StatusBadRequest, "not a file")
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		writeError(w, http.StatusBadRequest, "not a regular file")
 		return
 	}
 	buf, err := io.ReadAll(io.LimitReader(f, maxFilePreview+1))
@@ -329,4 +341,23 @@ func decodeBody(r *http.Request, v any) error {
 		return fmt.Errorf("invalid request body: %w", err)
 	}
 	return nil
+}
+
+// openInRoot opens abs (already confined) relative to root with os.Root,
+// which refuses any path that resolves outside root at open time.
+func openInRoot(root, abs string) (*os.File, error) {
+	rootReal, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(rootReal, abs)
+	if err != nil {
+		return nil, err
+	}
+	r, err := os.OpenRoot(rootReal)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return r.Open(rel)
 }

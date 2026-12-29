@@ -90,10 +90,7 @@ func TestPortsListsServersStartedInTheFolder(t *testing.T) {
 
 func TestPortsUnavailableWithoutLsof(t *testing.T) {
 	s := &server{}
-	prev := loginEnvCache
-	t.Cleanup(func() { loginEnvCache = prev })
-	loginEnvOnce.Do(func() {})
-	loginEnvCache = []string{"PATH=" + t.TempDir()}
+	t.Cleanup(setLoginEnvForTest([]string{"PATH=" + t.TempDir()}))
 	if _, err := os.Stat("/usr/sbin/lsof"); err == nil {
 		t.Skip("lsof is at a fixed path on this system")
 	}

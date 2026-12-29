@@ -20,12 +20,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/client"
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/desktop/engine"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/gitutil"
 	"github.com/SAP/astonish/pkg/memory"
@@ -2364,17 +2364,9 @@ func (b *localAgentBackend) writeAutoTitle(ctx context.Context, sessionID string
 // errInvalidTitle is returned by SetManualTitle for an empty or too-long title.
 var errInvalidTitle = errors.New("title must be 1-200 characters")
 
-// maxManualTitleRunes bounds a user-provided session title.
-const maxManualTitleRunes = 200
-
-// validManualTitle trims title and reports whether it is acceptable.
-func validManualTitle(title string) (string, bool) {
-	t := strings.TrimSpace(title)
-	if t == "" || utf8.RuneCountInString(t) > maxManualTitleRunes || strings.ContainsAny(t, "\r\n") {
-		return t, false
-	}
-	return t, true
-}
+// validManualTitle trims title and reports whether it is acceptable; it is
+// the desktop engine's validator, so both sides agree on the rule.
+func validManualTitle(title string) (string, bool) { return engine.ValidTitle(title) }
 
 // SetManualTitle renames the active session. The automatic title never
 // replaces a manual one afterwards.

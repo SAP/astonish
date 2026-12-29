@@ -593,9 +593,13 @@ func TestServeReintegrateRoute(t *testing.T) {
 	if resp, body := s.do(t, "POST", "/session/v1/reintegrate/prepare", "", nil); resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"source_moved"`) {
 		t.Fatalf("source moved: %d %s", resp.StatusCode, body)
 	}
-	a.err = errors.New("merge failed")
-	if resp, body := s.do(t, "POST", "/session/v1/reintegrate/stash-pop", "", nil); resp.StatusCode != http.StatusConflict || !strings.Contains(body, "merge failed") {
-		t.Fatalf("error: %d %s", resp.StatusCode, body)
+	a.err = fmt.Errorf("%w: original checkout is not on main", ErrReintegrateConflict)
+	if resp, body := s.do(t, "POST", "/session/v1/reintegrate/finish", "", nil); resp.StatusCode != http.StatusConflict || !strings.Contains(body, "not on main") {
+		t.Fatalf("state conflict: %d %s", resp.StatusCode, body)
+	}
+	a.err = errors.New("disk full")
+	if resp, body := s.do(t, "POST", "/session/v1/reintegrate/stash-pop", "", nil); resp.StatusCode != http.StatusInternalServerError || !strings.Contains(body, "disk full") {
+		t.Fatalf("failure: %d %s", resp.StatusCode, body)
 	}
 }
 

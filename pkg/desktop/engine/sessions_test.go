@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,6 +33,10 @@ const (
 	envSessionLocked = "GO_DESKTOP_SESSION_CHILD_LOCKED"
 	// envSessionDelay delays the fake child's ready line.
 	envSessionDelay = "GO_DESKTOP_SESSION_CHILD_DELAY"
+	// envSessionPIDDir is where each fake child records its pid at start, so
+	// tests can count children without reading exec.Cmd fields the engine
+	// writes concurrently.
+	envSessionPIDDir = "GO_DESKTOP_SESSION_CHILD_PIDDIR"
 )
 
 func TestMain(m *testing.M) {
@@ -119,6 +125,9 @@ func runFakeSessionChild(args []string) int {
 	if os.Getenv(envSessionLocked) == "1" {
 		fmt.Fprintln(os.Stderr, "Error: something else entirely")
 		return sessionhost.ExitSessionLocked
+	}
+	if d := os.Getenv(envSessionPIDDir); d != "" {
+		_ = os.WriteFile(filepath.Join(d, strconv.Itoa(os.Getpid())), nil, 0o600)
 	}
 	if d, err := time.ParseDuration(os.Getenv(envSessionDelay)); err == nil {
 		time.Sleep(d)
@@ -222,17 +231,17 @@ type sessionEngine struct {
 	*runningEngine
 	repoID  string
 	repoDir string
+	pidDir  string
 	mu      sync.Mutex
 	cmds    []*exec.Cmd
 }
 
 func (e *sessionEngine) pids() []int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var out []int
-	for _, c := range e.cmds {
-		if c.Process != nil {
-			out = append(out, c.Process.Pid)
+	entries, _ := os.ReadDir(e.pidDir)
+	out := make([]int, 0, len(entries))
+	for _, en := range entries {
+		if pid, err := strconv.Atoi(en.Name()); err == nil {
+			out = append(out, pid)
 		}
 	}
 	return out
@@ -253,7 +262,7 @@ type sessionEngineOpts struct {
 func startSessionEngine(t *testing.T, o sessionEngineOpts) *sessionEngine {
 	t.Helper()
 	base := t.TempDir()
-	se := &sessionEngine{}
+	se := &sessionEngine{pidDir: t.TempDir()}
 	pr, pw := io.Pipe()
 	out := &lineWriter{first: make(chan string, 1)}
 	done := make(chan error, 1)
@@ -262,7 +271,7 @@ func startSessionEngine(t *testing.T, o sessionEngineOpts) *sessionEngine {
 		sessionIdle: o.idle, sessionReapEvery: o.reapEvery, opener: o.opener,
 		ChildCommand: func(args []string) *exec.Cmd {
 			cmd := exec.Command(os.Args[0], args...)
-			cmd.Env = append(os.Environ(), envSessionChild+"=1")
+			cmd.Env = append(os.Environ(), envSessionChild+"=1", envSessionPIDDir+"="+se.pidDir)
 			if o.fail {
 				cmd.Env = append(cmd.Env, envSessionFail+"=1")
 			}

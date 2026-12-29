@@ -326,3 +326,17 @@ func TestWorkbenchFileContentRejectsFIFO(t *testing.T) {
 		t.Fatal("reading a FIFO blocked the handler")
 	}
 }
+
+func TestSplitCommand(t *testing.T) {
+	for in, want := range map[string]string{
+		`code --wait`: `[code --wait]`,
+		`"/Applications/My Editor.app/bin/ed" -w`: `[/Applications/My Editor.app/bin/ed -w]`,
+		`'/opt/a b/ed'`:   `[/opt/a b/ed]`,
+		`/opt/a\ b/ed  x`: `[/opt/a b/ed x]`,
+		``:                `[]`,
+	} {
+		if got := fmt.Sprint(splitCommand(in)); got != want {
+			t.Errorf("splitCommand(%q) = %s, want %s", in, got, want)
+		}
+	}
+}

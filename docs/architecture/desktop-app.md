@@ -416,6 +416,12 @@ managed workspace checkout for a workspace session and the repository
 otherwise (current-checkout mode, no writer lease). The root is
 `EvalSymlinks`-resolved and must be a directory.
 
+A session root may be a subfolder of a git work tree: git status is limited
+to the root (`-- .`), its paths are made relative to the root
+(`rev-parse --show-prefix`), and "stage all" / "commit all" stage only the
+root. Files are opened through `os.Root`, so a path component swapped for a
+symlink after the check still cannot leave the root.
+
 Every path argument goes through `confine(root, rel)`: segments `.`, `..` and
 empty ones are rejected (400), the deepest existing ancestor is
 symlink-resolved and must stay inside the root (403 otherwise). Git paths are
@@ -424,7 +430,8 @@ passed relative to the root after `--`.
 ### Login-shell environment
 
 An app opened from Finder inherits launchd's minimal `PATH`. The engine runs
-`$SHELL -l -c 'printf <marker>; env -0'` once (10 s timeout) and parses the
+`$SHELL -l -c 'printf <marker>; env -0'` once, in the background at startup
+(10 s timeout; a non-zero exit after the dump is still used), and parses the
 NUL-separated pairs after the marker, ignoring banners (`LoginEnv`). Any
 failure falls back to the engine's own environment. `XDG_CONFIG_HOME` and
 `ASTONISH_*` always come from the engine, so an isolated config directory is
@@ -450,7 +457,7 @@ the Phase 0 bearer/Origin/Host guard.
 | `POST /local/v1/repositories/{rid}/open {target}` | the repository root in the editor or Finder |
 | `PATCH` (`{title}`) | rename; 200 `{session}`, 400 invalid title, 404 unknown, 423 held elsewhere; proxied to the child's `/session/v1/title` when ours |
 | `DELETE` | 204; 409 `busy` while a turn runs or the workspace is in use, 423 held elsewhere, 404 unknown |
-| `POST reintegrate/{prepare,finish,stash-pop}` | the child's `Reintegration`; 409 `busy`/`source_moved`/git error, 423 held elsewhere, 501 without a workspace |
+| `POST reintegrate/{prepare,finish,stash-pop}` | the child's `Reintegration`; 409 `busy`, `source_moved` or a state conflict (wrong branch, workspace in use), 500 other failures, 423 held elsewhere, 501 without a workspace |
 | `POST sessions {workspace?}` | `{workspace: {mode: "independent", copy: "committed"\|"current-work", base?}}` starts the child in a new managed workspace |
 
 ### Terminal
@@ -494,7 +501,8 @@ through `open` with `target: browser`, which only accepts `http(s)` URLs on
 
 ### Open
 
-`editor` uses the first of `$ASTONISH_EDITOR` (split on spaces), `cursor`,
+`editor` uses the first of `$ASTONISH_EDITOR` (split like a shell command
+line; quote a path with spaces), `cursor`,
 `code`, `zed` found on the login `PATH`, else `open -t` (file) / `open`
 (folder) on macOS and `xdg-open` on Linux. `finder` is `open -R` (macOS) or
 `xdg-open <dir>`; `default` is `open` / `xdg-open`. Programs start detached.

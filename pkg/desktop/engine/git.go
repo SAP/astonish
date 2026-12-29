@@ -236,11 +236,17 @@ func (g gitRunner) changes(ctx context.Context) (gitChanges, error) {
 	if !g.isRepo(ctx) {
 		return gitChanges{Changes: []gitChange{}}, nil
 	}
-	out, err := g.run(ctx, []string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "-b"})
+	out, err := g.run(ctx, []string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "-b", "--", "."})
 	if err != nil {
 		return gitChanges{}, err
 	}
 	header, changes := parsePorcelainZ(out)
+	// Porcelain paths are relative to the work-tree top; a session root may be
+	// a subfolder of it. Keep only changes inside the root, relative to it,
+	// so diff/stage/discard (run with -C root) address the same files.
+	if prefix := g.prefix(ctx); prefix != "" {
+		changes = scopeChanges(changes, prefix)
+	}
 	res := gitChanges{Repo: true, Changes: changes}
 	res.Branch, res.Upstream, res.Ahead, res.Behind = parseBranchHeader(header)
 	if head, err := g.run(ctx, []string{"rev-parse", "-q", "--verify", "HEAD"}); err == nil {
@@ -250,6 +256,33 @@ func (g gitRunner) changes(ctx context.Context) (gitChanges, error) {
 		res.Changes, res.Truncated = res.Changes[:gitChangesMax], true
 	}
 	return res, nil
+}
+
+// prefix is the root's path below the work-tree top ("" at the top), with a
+// trailing slash.
+func (g gitRunner) prefix(ctx context.Context) string {
+	out, err := g.run(ctx, []string{"rev-parse", "--show-prefix"})
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// scopeChanges keeps the changes under prefix, with paths relative to it.
+func scopeChanges(changes []gitChange, prefix string) []gitChange {
+	out := []gitChange{}
+	for _, c := range changes {
+		p, ok := strings.CutPrefix(c.Path, prefix)
+		if !ok {
+			continue
+		}
+		c.Path = p
+		if c.OrigPath != "" {
+			c.OrigPath = strings.TrimPrefix(c.OrigPath, prefix)
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 func capText(s string) string {
@@ -349,7 +382,7 @@ func (g gitRunner) branches(ctx context.Context) ([]gitBranchEntry, error) {
 
 func (g gitRunner) stage(ctx context.Context, paths []string, all bool) error {
 	if all {
-		_, err := g.run(ctx, []string{"add", "-A"})
+		_, err := g.run(ctx, []string{"add", "-A", "--", "."})
 		return err
 	}
 	rel, err := g.relPaths(paths)
@@ -411,7 +444,7 @@ func (g gitRunner) commit(ctx context.Context, message string, all, amend bool) 
 	}
 	_, stagedErr := g.run(ctx, []string{"diff", "--cached", "--quiet"})
 	if all || stagedErr == nil {
-		if _, err := g.run(ctx, []string{"add", "-A"}); err != nil {
+		if _, err := g.run(ctx, []string{"add", "-A", "--", "."}); err != nil {
 			return err
 		}
 	}
@@ -510,14 +543,37 @@ func (g gitRunner) pull(ctx context.Context) (string, error) {
 
 // --- HTTP ---
 
-// gitLocks serializes git writes per session folder.
-var gitLocks sync.Map
+// gitLocks serializes git writes per session folder. Entries are reference
+// counted and removed when no call holds or waits for them.
+var (
+	gitLocksMu sync.Mutex
+	gitLocks   = map[string]*gitFolderLock{}
+)
+
+type gitFolderLock struct {
+	mu   sync.Mutex
+	refs int
+}
 
 func gitLock(root string) func() {
-	v, _ := gitLocks.LoadOrStore(root, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	gitLocksMu.Lock()
+	l := gitLocks[root]
+	if l == nil {
+		l = &gitFolderLock{}
+		gitLocks[root] = l
+	}
+	l.refs++
+	gitLocksMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		gitLocksMu.Lock()
+		l.refs--
+		if l.refs == 0 && gitLocks[root] == l {
+			delete(gitLocks, root)
+		}
+		gitLocksMu.Unlock()
+	}
 }
 
 func writeGitError(w http.ResponseWriter, err error) {

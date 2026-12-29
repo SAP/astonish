@@ -99,7 +99,7 @@ func openCommand(target OpenTarget, abs, rawURL string, env []string) (string, [
 		}
 		return "xdg-open", []string{abs}, nil
 	case OpenEditor:
-		if fields := strings.Fields(envValue(env, "ASTONISH_EDITOR")); len(fields) > 0 {
+		if fields := splitCommand(envValue(env, "ASTONISH_EDITOR")); len(fields) > 0 {
 			if p, ok := lookPathIn(env, fields[0]); ok {
 				return p, append(fields[1:], abs), nil
 			}

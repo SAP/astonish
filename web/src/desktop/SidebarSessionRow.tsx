@@ -74,6 +74,17 @@ export default function SidebarSessionRow({ session, repoName, active, working, 
   const savingRef = useRef(false)
   // Escape cancels; the blur that follows must not save.
   const cancelledRef = useRef(false)
+  // Focus returns to the ⋯ trigger when an inline rename or confirmation
+  // closes, so keyboard users keep their place.
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const prevState = useRef<RowStateId>(RowState.Idle)
+  useEffect(() => {
+    const was = prevState.current
+    prevState.current = state
+    if (state === RowState.Idle && (was === RowState.Renaming || was === RowState.ConfirmDelete)) {
+      triggerRef.current?.focus()
+    }
+  }, [state])
 
   useEffect(() => {
     if (state !== RowState.Renaming) return
@@ -158,7 +169,8 @@ export default function SidebarSessionRow({ session, repoName, active, working, 
           <Button size="sm" variant="destructive" disabled={deleting} onClick={() => { void confirmDelete() }}>
             {deleting && <Loader2 className="animate-spin" aria-hidden />} Delete
           </Button>
-          <Button size="sm" variant="outline" disabled={deleting} onClick={() => setState(RowState.Idle)}>Cancel</Button>
+          <Button size="sm" variant="outline" disabled={deleting} autoFocus onClick={() => setState(RowState.Idle)}
+            onKeyDown={e => { if (e.key === 'Escape') setState(RowState.Idle) }}>Cancel</Button>
         </div>
       </div>
     )
@@ -192,6 +204,7 @@ export default function SidebarSessionRow({ session, repoName, active, working, 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
+              ref={triggerRef}
               type="button"
               aria-label={`Session actions for ${title}`}
               className={cn(ICON_BUTTON, 'absolute right-1 opacity-0 focus:opacity-100 group-hover/row:opacity-100 data-[state=open]:opacity-100')}

@@ -123,7 +123,9 @@ export function localGitSource(rid: string): GitDataSource {
 export function localPorts(rid: string): (sid: string) => Promise<CodePortsResponse> {
   return async sid => {
     const data = await (await call(sessionPath(rid, sid, 'ports'))).json()
-    return { status: data?.status ?? '', ports: Array.isArray(data?.ports) ? data.ports : [] }
+    const ports: CodePortsResponse['ports'] = Array.isArray(data?.ports) ? data.ports : []
+    // Defence in depth: Preview frames only plain http://localhost:<port> pages.
+    return { status: data?.status ?? '', ports: ports.filter(p => isLocalPreviewUrl(p.url) && isLocalPreviewUrl(p.previewUrl)) }
   }
 }
 
@@ -131,4 +133,14 @@ export function localPorts(rid: string): (sid: string) => Promise<CodePortsRespo
 export async function terminalWsUrl(rid: string, sid: string): Promise<string> {
   const { base, token } = await engineWsBase()
   return `${base}${sessionPath(rid, sid, 'terminal')}?${new URLSearchParams({ token }).toString()}`
+}
+
+/** True for http://localhost:<port>[/...] (what the engine reports). */
+export function isLocalPreviewUrl(url: string): boolean {
+  try {
+    const u = new URL(url)
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1') && u.port !== '' && !u.username && !u.password
+  } catch {
+    return false
+  }
 }

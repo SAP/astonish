@@ -12,9 +12,10 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(), ask: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() => {}) }))
 
-const wb = vi.hoisted(() => ({ read: vi.fn(), list: vi.fn(), open: vi.fn() }))
+const wb = vi.hoisted(() => ({ read: vi.fn(), list: vi.fn(), open: vi.fn(), changes: vi.fn() }))
 vi.mock('../localWorkbench', async orig => ({
   ...(await orig<typeof import('../localWorkbench')>()),
+  localGitSource: () => ({ changes: wb.changes }),
   localFiles: () => ({ list: wb.list, read: wb.read, download: vi.fn() }),
   openInEngine: (...a: unknown[]) => wb.open(...a),
 }))
@@ -62,6 +63,8 @@ beforeEach(() => {
   resetNotificationPermission()
   Object.values(notification).forEach(fn => fn.mockReset())
   notification.isPermissionGranted.mockResolvedValue(true)
+  wb.changes.mockReset()
+  wb.changes.mockResolvedValue({ repo: true, branch: 'main', changes: [] })
 })
 afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
@@ -232,5 +235,16 @@ describe('LocalSessionView', () => {
     expect(screen.getByRole('button', { name: /Reintegrate/ })).toBeEnabled()
     const panel = screen.getByRole('complementary', { name: 'Session panel' })
     expect(within(panel).getByText('/ws/anvil-1')).toBeInTheDocument()
+  })
+
+  it('the header branch follows a checkout seen after a turn', async () => {
+    wb.changes.mockResolvedValue({ repo: true, branch: 'feature/x', changes: [] })
+    const t = fakeTransport()
+    render(<LocalSessionView repository={repo} session={sess()} transport={t} />)
+    expect(screen.getByTestId('session-context')).toHaveTextContent('This Mac · anvil · main')
+    await waitFor(() => expect(t.history).toHaveBeenCalled())
+    await send('switch branch')
+    t.done()
+    await waitFor(() => expect(screen.getByTestId('session-context')).toHaveTextContent('This Mac · anvil · feature/x'))
   })
 })

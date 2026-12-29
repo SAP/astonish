@@ -351,3 +351,47 @@ func TestGitRunTimeoutKillsHelpers(t *testing.T) {
 		t.Fatalf("git call returned after %v; helpers kept it alive past the timeout", d)
 	}
 }
+
+// A session root below the work-tree top sees only its own changes, with
+// paths relative to it, and stage/diff/commit address those same files.
+func TestGitSubfolderRoot(t *testing.T) {
+	repo, _ := gitTestRepo(t)
+	sub := filepath.Join(repo, "app")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for p, c := range map[string]string{filepath.Join(sub, "in.txt"): "in\n", filepath.Join(repo, "out.txt"): "out\n"} {
+		if err := os.WriteFile(p, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	g := newGitRunner(ctx, mustReal(t, sub))
+	ch, err := g.changes(ctx)
+	if err != nil || len(ch.Changes) != 1 || ch.Changes[0].Path != "in.txt" {
+		t.Fatalf("subfolder changes = %+v %v", ch.Changes, err)
+	}
+	if d, err := g.diff(ctx, "in.txt", false); err != nil || !strings.Contains(d, "+in") {
+		t.Fatalf("subfolder diff = %q %v", d, err)
+	}
+	if err := g.stage(ctx, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.commit(ctx, "only the subfolder", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if out := gitT(t, repo, "status", "--porcelain"); !strings.Contains(out, "out.txt") {
+		t.Fatalf("a change outside the session root was committed: %q", out)
+	}
+}
+
+func TestGitLocksAreReleased(t *testing.T) {
+	unlock := gitLock("/x")
+	unlock()
+	gitLocksMu.Lock()
+	n := len(gitLocks)
+	gitLocksMu.Unlock()
+	if n != 0 {
+		t.Fatalf("git locks left = %d", n)
+	}
+}

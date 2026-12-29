@@ -19,6 +19,7 @@ const loginEnvTimeout = 10 * time.Second
 
 var (
 	loginEnvOnce  sync.Once
+	loginEnvMu    sync.RWMutex
 	loginEnvCache []string
 	// loginEnvSource computes the login environment; tests replace it.
 	loginEnvSource = resolveLoginEnv
@@ -35,9 +36,29 @@ func LoginEnv(ctx context.Context) []string {
 		if len(env) == 0 {
 			env = os.Environ()
 		}
-		loginEnvCache = mergeOwnEnv(env, os.Environ())
+		merged := mergeOwnEnv(env, os.Environ())
+		loginEnvMu.Lock()
+		loginEnvCache = merged
+		loginEnvMu.Unlock()
 	})
+	loginEnvMu.RLock()
+	defer loginEnvMu.RUnlock()
 	return append([]string(nil), loginEnvCache...)
+}
+
+// setLoginEnvForTest replaces the cached login environment and returns a
+// restore function.
+func setLoginEnvForTest(env []string) func() {
+	loginEnvOnce.Do(func() {})
+	loginEnvMu.Lock()
+	prev := loginEnvCache
+	loginEnvCache = env
+	loginEnvMu.Unlock()
+	return func() {
+		loginEnvMu.Lock()
+		loginEnvCache = prev
+		loginEnvMu.Unlock()
+	}
 }
 
 // mergeOwnEnv keeps the engine's own Astonish settings on top of the login
@@ -99,10 +120,9 @@ func resolveLoginEnv(ctx context.Context) []string {
 	cmd := exec.CommandContext(ctx, loginShell(), "-l", "-c", `printf '\036__ASTONISH_ENV__\036'; env -0`)
 	cmd.Stdin = nil
 	cmd.Dir = os.TempDir()
-	out, err := cmd.Output()
-	if err != nil {
-		return os.Environ()
-	}
+	// A login shell may exit non-zero after printing the environment (a
+	// failing rc line); the marker tells whether the dump is there.
+	out, _ := cmd.Output()
 	env := parseLoginEnv(out)
 	if len(env) == 0 {
 		return os.Environ()
@@ -126,6 +146,49 @@ func parseLoginEnv(out []byte) []string {
 		}
 	}
 	return env
+}
+
+// splitCommand splits an editor command line on spaces, honouring single
+// and double quotes and backslash escapes, so "/Applications/My Editor.app/x"
+// can be quoted.
+func splitCommand(s string) []string {
+	var out []string
+	var cur strings.Builder
+	inWord := false
+	var quote rune
+	escaped := false
+	for _, r := range s {
+		switch {
+		case escaped:
+			cur.WriteRune(r)
+			escaped = false
+		case r == '\\' && quote != '\'':
+			escaped = true
+			inWord = true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote = r
+			inWord = true
+		case r == ' ' || r == '\t':
+			if inWord {
+				out = append(out, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			cur.WriteRune(r)
+			inWord = true
+		}
+	}
+	if inWord {
+		out = append(out, cur.String())
+	}
+	return out
 }
 
 // withEnv returns base with each KEY=VALUE in kv set (replacing any existing

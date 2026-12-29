@@ -181,7 +181,13 @@ export default function LocalSessionView({ repository, session, onChanged, trans
   }, [chat, input, images, mode, autoApprove])
 
   const actions = !readOnly
-  const approvePlan = actions ? () => chat.approvePlan(autoApprove) : undefined
+  // Stable callbacks so typing (which only changes `input`) does not
+  // re-render the memoized transcript.
+  const { approvePlan: chatApprovePlan, respondApproval, answerQuestion, send, lastUserText } = chat
+  const approvePlan = useMemo(() => (actions ? () => chatApprovePlan(autoApprove) : undefined), [actions, chatApprovePlan, autoApprove])
+  const onApproval = useMemo(() => (actions ? (opt: string) => respondApproval(opt, autoApprove) : undefined), [actions, respondApproval, autoApprove])
+  const onAnswerQuestion = useMemo(() => (actions ? (id: string, answer: string) => answerQuestion(id, answer, mode, autoApprove) : undefined), [actions, answerQuestion, mode, autoApprove])
+  const onRetry = useMemo(() => (actions && lastUserText ? () => send(lastUserText, { mode, autoApprove }) : undefined), [actions, lastUserText, send, mode, autoApprove])
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4">
@@ -230,9 +236,9 @@ export default function LocalSessionView({ repository, session, onChanged, trans
             emptyText={LOCAL_EMPTY_TEXT}
             onApprovePlan={approvePlan}
             onShowPlan={showPlan}
-            onApproval={actions ? opt => chat.respondApproval(opt, autoApprove) : undefined}
-            onAnswerQuestion={actions ? (id, answer) => chat.answerQuestion(id, answer, mode, autoApprove) : undefined}
-            onRetry={actions && chat.lastUserText ? () => chat.send(chat.lastUserText!, { mode, autoApprove }) : undefined}
+            onApproval={onApproval}
+            onAnswerQuestion={onAnswerQuestion}
+            onRetry={onRetry}
             workspace={root}
             onOpenFile={openFile}
           />

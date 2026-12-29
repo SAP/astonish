@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AlertCircle, ArrowDown, Check, Cloud, Info, ListChecks, Loader2, PanelRight, RotateCcw, ShieldQuestion } from 'lucide-react'
@@ -119,11 +119,41 @@ function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMess
   )
 }
 
-export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace, onOpenFile, onOpenDossier }: CodeTranscriptProps) {
+/** Messages rendered at first; earlier ones load in pages of this size. */
+export const TRANSCRIPT_PAGE = 150
+
+function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace, onOpenFile, onOpenDossier }: CodeTranscriptProps) {
   const files = useMemo<FileLinkOptions | null>(() => (onDownloadFile || onOpenFile || onOpenDossier ? { download: onDownloadFile, workspace, onOpenFile, onOpenDossier } : null), [onDownloadFile, workspace, onOpenFile, onOpenDossier])
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
   const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])
+
+  // Long sessions render only their latest messages; earlier ones load a
+  // page at a time from the top (button, or scrolling up to the top).
+  const [shown, setShown] = useState(TRANSCRIPT_PAGE)
+  const start = useMemo(() => {
+    let i = Math.max(0, messages.length - shown)
+    // Never cut a tool-activity block in half.
+    for (const a of activityByStart.values()) {
+      if (a.start < i && i <= a.end) i = a.start
+    }
+    return i
+  }, [messages.length, shown, activityByStart])
+  const hidden = start
+  const anchor = useRef<number | null>(null)
+  const showEarlier = useCallback(() => {
+    const el = scrollRef.current
+    if (el) anchor.current = el.scrollHeight - el.scrollTop
+    setShown(n => n + TRANSCRIPT_PAGE)
+  }, [])
+  useLayoutEffect(() => {
+    // Keep the view on the same message after earlier ones are inserted above.
+    const el = scrollRef.current
+    if (el && anchor.current !== null) {
+      el.scrollTop = el.scrollHeight - anchor.current
+      anchor.current = null
+    }
+  }, [start])
 
   useEffect(() => {
     const el = scrollRef.current
@@ -134,6 +164,7 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
     const el = scrollRef.current
     if (!el) return
     setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 48)
+    if (hidden > 0 && el.scrollTop < 120 && anchor.current === null) showEarlier()
   }
   const jumpToLatest = () => {
     const el = scrollRef.current
@@ -272,7 +303,17 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
           ) : messages.length === 0 ? (
             <p className="py-16 text-center text-sm text-muted-foreground">{emptyText}</p>
           ) : (
-            messages.map(renderMessage)
+            <>
+              {hidden > 0 && (
+                <div className="flex justify-center">
+                  <button type="button" onClick={showEarlier}
+                    className="rounded-full border border-border bg-card px-3 py-1 text-xs text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground">
+                    Show earlier messages ({hidden})
+                  </button>
+                </div>
+              )}
+              {messages.slice(start).map((m, i) => renderMessage(m, start + i))}
+            </>
           )}
           {isStreaming && (
             <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
@@ -295,3 +336,6 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
     </WorkspaceFilesContext.Provider>
   )
 }
+
+/** Memoized: typing in the composer must not re-render a long transcript. */
+export default memo(CodeTranscript)

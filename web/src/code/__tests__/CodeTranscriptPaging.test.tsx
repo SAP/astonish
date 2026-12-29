@@ -1,0 +1,32 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+
+import type { ChatMsg } from '@/components/chat/chatTypes'
+import CodeTranscript, { TRANSCRIPT_PAGE } from '../CodeTranscript'
+
+function conversation(n: number): ChatMsg[] {
+  return Array.from({ length: n }, (_, i) => (i % 2 === 0
+    ? { type: 'user', content: `question ${i}` }
+    : { type: 'agent', content: `answer ${i}` })) as ChatMsg[]
+}
+
+describe('CodeTranscript paging', () => {
+  it('renders only the latest page of a long session and loads earlier pages on demand', () => {
+    const total = TRANSCRIPT_PAGE * 2 + 10
+    render(<CodeTranscript messages={conversation(total)} isStreaming={false} loading={false} />)
+    expect(screen.getByText(`answer ${total - 1}`)).toBeInTheDocument()
+    expect(screen.queryByText('question 0')).toBeNull()
+    const more = screen.getByRole('button', { name: `Show earlier messages (${total - TRANSCRIPT_PAGE})` })
+    fireEvent.click(more)
+    expect(screen.getByRole('button', { name: `Show earlier messages (${total - 2 * TRANSCRIPT_PAGE})` })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Show earlier messages/ }))
+    expect(screen.getByText('question 0')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Show earlier messages/ })).toBeNull()
+  })
+
+  it('shows short sessions in full without the button', () => {
+    render(<CodeTranscript messages={conversation(10)} isStreaming={false} loading={false} />)
+    expect(screen.getByText('question 0')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Show earlier messages/ })).toBeNull()
+  })
+})

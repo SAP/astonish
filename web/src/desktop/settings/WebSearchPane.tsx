@@ -6,8 +6,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
-  clearWebSearch, configurePerplexity, getWebSearch, installWebSearch,
-  type WebSearchProvider, type WebSearchState,
+  clearWebSearch, configurePerplexity, getPerplexityOptions, getWebSearch, installWebSearch,
+  type PerplexityOption, type WebSearchProvider, type WebSearchState,
 } from '../localSettings'
 import { errorText, NEXT_TURN_NOTE, PaneEmpty, PaneError, PaneLoading } from './paneParts'
 
@@ -27,6 +27,9 @@ export default function WebSearchPane({ onConfigChanged }: WebSearchPaneProps) {
   const [actionError, setActionError] = useState<string | null>(null)
   const [pxProvider, setPxProvider] = useState('')
   const [pxModel, setPxModel] = useState('')
+  // Sonar options are loaded separately: listing them queries every provider.
+  const [pxOptions, setPxOptions] = useState<PerplexityOption[] | null>(null)
+  const [pxError, setPxError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setError(null)
@@ -37,6 +40,17 @@ export default function WebSearchPane({ onConfigChanged }: WebSearchPaneProps) {
     }
   }, [])
   useEffect(() => { void load() }, [load])
+
+  const loadPerplexity = useCallback(async () => {
+    setPxError(null)
+    setPxOptions(null)
+    try {
+      setPxOptions(await getPerplexityOptions())
+    } catch (err) {
+      setPxError(errorText(err))
+    }
+  }, [])
+  useEffect(() => { void loadPerplexity() }, [loadPerplexity])
 
   const run = async (id: string, fn: () => Promise<void>) => {
     setBusy(id)
@@ -57,7 +71,7 @@ export default function WebSearchPane({ onConfigChanged }: WebSearchPaneProps) {
   if (error) return <div className="space-y-4"><Title /><PaneError message={error} onRetry={() => { void load() }} /></div>
   if (!state) return <div className="space-y-4"><Title /><PaneLoading /></div>
 
-  const pxModels = state.perplexity.find(o => o.provider === pxProvider)?.models ?? []
+  const pxModels = pxOptions?.find(o => o.provider === pxProvider)?.models ?? []
   const row = (p: WebSearchProvider) => {
     const isPx = p.id === PERPLEXITY_ID
     return (
@@ -89,14 +103,21 @@ export default function WebSearchPane({ onConfigChanged }: WebSearchPaneProps) {
             <Button size="sm" variant="ghost" type="button" onClick={() => setKeyFor(null)}>Cancel</Button>
           </form>
         )}
+        {isPx && state.perplexityProvider && state.perplexityModel && (
+          <p className="text-xs text-muted-foreground">Uses <span className="font-mono">{state.perplexityProvider} · {state.perplexityModel}</span></p>
+        )}
         {isPx && (
-          state.perplexity.length === 0 ? (
+          pxError ? (
+            <p role="alert" className="text-xs text-destructive">Could not list Sonar models: {pxError} <button type="button" className="underline" onClick={() => { void loadPerplexity() }}>Retry</button></p>
+          ) : pxOptions === null ? (
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Loader2 className="size-3 animate-spin" aria-hidden /> Looking for Sonar models in your providers…</p>
+          ) : pxOptions.length === 0 ? (
             <p className="text-xs text-muted-foreground">No configured provider offers Perplexity or Sonar models.</p>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
               <Select value={pxProvider} onValueChange={v => { setPxProvider(v); setPxModel('') }}>
                 <SelectTrigger aria-label="Perplexity provider" className="h-8 w-44 text-xs"><SelectValue placeholder="Provider" /></SelectTrigger>
-                <SelectContent>{state.perplexity.map(o => <SelectItem key={o.provider} value={o.provider}>{o.provider}</SelectItem>)}</SelectContent>
+                <SelectContent>{pxOptions.map(o => <SelectItem key={o.provider} value={o.provider}>{o.provider}</SelectItem>)}</SelectContent>
               </Select>
               <Select value={pxModel} onValueChange={setPxModel} disabled={!pxProvider}>
                 <SelectTrigger aria-label="Perplexity model" className="h-8 w-56 text-xs"><SelectValue placeholder="Model" /></SelectTrigger>

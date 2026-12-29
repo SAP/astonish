@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
-  getWebSearch: vi.fn(), installWebSearch: vi.fn(), configurePerplexity: vi.fn(), clearWebSearch: vi.fn(),
+  getWebSearch: vi.fn(), getPerplexityOptions: vi.fn(), installWebSearch: vi.fn(), configurePerplexity: vi.fn(), clearWebSearch: vi.fn(),
 }))
 vi.mock('../localSettings', async orig => ({ ...(await orig<typeof import('../localSettings')>()), ...api }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
@@ -19,10 +19,11 @@ const providers = [
 describe('WebSearchPane', () => {
   beforeEach(() => {
     Object.values(api).forEach(f => f.mockReset())
+    api.getPerplexityOptions.mockResolvedValue([])
   })
 
   it('sets up a key-based provider write-only and turns search off', async () => {
-    api.getWebSearch.mockResolvedValue({ providers, active: 'tavily:tavily_search', perplexity: [] })
+    api.getWebSearch.mockResolvedValue({ providers, active: 'tavily:tavily_search' })
     api.installWebSearch.mockResolvedValue(undefined)
     api.clearWebSearch.mockResolvedValue(undefined)
     const changed = vi.fn()
@@ -45,7 +46,7 @@ describe('WebSearchPane', () => {
   })
 
   it('re-selects an installed provider without a key', async () => {
-    api.getWebSearch.mockResolvedValue({ providers: providers.map(p => ({ ...p, active: false })), active: '', perplexity: [] })
+    api.getWebSearch.mockResolvedValue({ providers: providers.map(p => ({ ...p, active: false })), active: '' })
     api.installWebSearch.mockResolvedValue(undefined)
     render(<WebSearchPane onConfigChanged={vi.fn()} />)
     const tavily = await screen.findByLabelText('Web search Tavily')
@@ -55,9 +56,32 @@ describe('WebSearchPane', () => {
   })
 
   it('explains when no provider offers Sonar and shows errors', async () => {
-    api.getWebSearch.mockRejectedValueOnce(new Error('boom')).mockResolvedValue({ providers, active: '', perplexity: [] })
+    api.getWebSearch.mockRejectedValueOnce(new Error('boom')).mockResolvedValue({ providers, active: '' })
     render(<WebSearchPane onConfigChanged={vi.fn()} />)
     await userEvent.click(await screen.findByRole('button', { name: /Retry/ }))
     expect(await screen.findByText(/No configured provider offers Perplexity/)).toBeInTheDocument()
+  })
+
+  it('shows the list before the slow Sonar lookup finishes, then the options', async () => {
+    let release: (v: unknown) => void = () => {}
+    api.getWebSearch.mockResolvedValue({ providers, active: 'perplexity:perplexity_web_search', perplexityProvider: 'sap', perplexityModel: 'sonar-pro' })
+    api.getPerplexityOptions.mockReturnValue(new Promise(r => { release = r }))
+    render(<WebSearchPane onConfigChanged={vi.fn()} />)
+    const px = await screen.findByLabelText('Web search Perplexity / Sonar')
+    expect(within(px).getByText('sap · sonar-pro')).toBeInTheDocument()
+    expect(within(px).getByText(/Looking for Sonar models/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Web search Tavily')).toBeInTheDocument()
+    release([{ provider: 'sap', models: ['sonar', 'sonar-pro'] }])
+    expect(await within(px).findByRole('combobox', { name: 'Perplexity provider' })).toBeInTheDocument()
+  })
+
+  it('reports a failed Sonar lookup with Retry', async () => {
+    api.getWebSearch.mockResolvedValue({ providers, active: '' })
+    api.getPerplexityOptions.mockRejectedValueOnce(new Error('timeout')).mockResolvedValue([])
+    render(<WebSearchPane onConfigChanged={vi.fn()} />)
+    const px = await screen.findByLabelText('Web search Perplexity / Sonar')
+    expect(await within(px).findByText(/Could not list Sonar models: timeout/)).toBeInTheDocument()
+    await userEvent.click(within(px).getByRole('button', { name: 'Retry' }))
+    expect(await within(px).findByText(/No configured provider offers/)).toBeInTheDocument()
   })
 })

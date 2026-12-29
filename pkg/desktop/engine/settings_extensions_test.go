@@ -134,7 +134,10 @@ func (f *fakeExtensions) InstallWebSearch(_ context.Context, id, key string) err
 }
 
 func (f *fakeExtensions) ConfigurePerplexity(context.Context, string, string) error { return nil }
-func (f *fakeExtensions) ClearWebSearch(context.Context) error                      { return nil }
+func (f *fakeExtensions) PerplexityOptions(context.Context) ([]PerplexityOption, error) {
+	return []PerplexityOption{{Provider: "sap", Models: []string{"sonar-pro"}}}, nil
+}
+func (f *fakeExtensions) ClearWebSearch(context.Context) error { return nil }
 
 func (f *fakeExtensions) Skills(context.Context) (SkillsState, error) {
 	f.mu.Lock()
@@ -300,6 +303,9 @@ func TestExtensionsRoutes(t *testing.T) {
 	bumped("install", func() { check("POST", pathSettingsWeb+"/install", `{"id":"tavily","apiKey":"`+fakeMCPSecret+`"}`, 204) })
 	check("POST", pathSettingsWeb+"/install", `{"id":""}`, 400)
 	check("POST", pathSettingsWeb+"/perplexity", `{"provider":"p"}`, 400)
+	if out := check("GET", pathSettingsWeb+"/perplexity", "", 200); !strings.Contains(out, `"options":[{"provider":"sap","models":["sonar-pro"]}]`) {
+		t.Fatalf("perplexity options = %s", out)
+	}
 	bumped("clear", func() { check("DELETE", pathSettingsWeb, "", 204) })
 
 	// Skills

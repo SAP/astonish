@@ -231,7 +231,9 @@ export interface PerplexityOption {
 export interface WebSearchState {
   providers: WebSearchProvider[]
   active: string
-  perplexity: PerplexityOption[]
+  /** The configured model-backed (Perplexity/Sonar) search, when set up. */
+  perplexityProvider?: string
+  perplexityModel?: string
 }
 
 export interface SkillInfo {
@@ -304,6 +306,11 @@ export async function getWebSearch(): Promise<WebSearchState> {
 /** Selects a key-based web search provider; an empty apiKey reuses the stored key. */
 export async function installWebSearch(id: string, apiKey: string): Promise<void> {
   await engineFetch(`${SETTINGS}/websearch/install`, { method: 'POST', body: JSON.stringify({ id, apiKey }) })
+}
+
+/** Providers offering Perplexity/Sonar models (queries every provider; can be slow). */
+export async function getPerplexityOptions(): Promise<PerplexityOption[]> {
+  return ((await (await engineFetch(`${SETTINGS}/websearch/perplexity`)).json()).options ?? []) as PerplexityOption[]
 }
 
 export async function configurePerplexity(provider: string, model: string): Promise<void> {

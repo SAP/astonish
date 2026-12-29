@@ -684,7 +684,7 @@ All routes are under `/local/v1` behind the Phase 0 bearer/Origin/Host guard.
 | `PUT config/default` | default provider and model; returns the config summary |
 | `POST provider-auth`, `GET`/`DELETE provider-auth/{id}` | device-code sign-in |
 | `GET`/`POST settings/mcp`, `PUT`/`DELETE settings/mcp/{name}`, `POST settings/mcp/{name}/enabled`, `POST settings/mcp/{name}/test` | MCP servers; built-in servers can only be toggled (409) |
-| `GET`/`DELETE settings/websearch`, `POST settings/websearch/install`, `POST settings/websearch/perplexity` | web search |
+| `GET`/`DELETE settings/websearch`, `POST settings/websearch/install`, `GET`/`POST settings/websearch/perplexity` | web search; `GET .../perplexity` lists Sonar models across providers separately (in parallel, 12 s per provider) so the pane loads at once |
 | `GET`/`POST settings/skills`, `GET settings/skills/{name}/content`, `DELETE settings/skills/{name}`, `PUT settings/skills/enabled` | skills; only user skills can be deleted (403) |
 | `GET`/`PUT settings/codeintel`, `GET repositories/{id}/codegraph`, `POST repositories/{id}/codegraph/build` | code intelligence and per-repository index (202; 409 while building) |
 | `GET`/`PUT settings/terminal-theme` | `astonish code` palette |

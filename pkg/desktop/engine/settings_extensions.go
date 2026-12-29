@@ -90,9 +90,13 @@ type PerplexityOption struct {
 
 // WebSearchState is the web search configuration.
 type WebSearchState struct {
-	Providers  []WebSearchProvider `json:"providers"`
-	Active     string              `json:"active"`
-	Perplexity []PerplexityOption  `json:"perplexity"`
+	Providers []WebSearchProvider `json:"providers"`
+	Active    string              `json:"active"`
+	// PerplexityProvider / PerplexityModel are the configured model-backed
+	// search (empty when not set up). The selectable options are listed by
+	// the separate, slower PerplexityOptions route.
+	PerplexityProvider string `json:"perplexityProvider,omitempty"`
+	PerplexityModel    string `json:"perplexityModel,omitempty"`
 }
 
 // SkillSource says where a skill comes from.
@@ -179,6 +183,9 @@ type ExtensionsService interface {
 
 	WebSearch(ctx context.Context) (WebSearchState, error)
 	InstallWebSearch(ctx context.Context, id, apiKey string) error
+	// PerplexityOptions lists the configured providers that offer
+	// Perplexity/Sonar models. It queries every provider and can be slow.
+	PerplexityOptions(ctx context.Context) ([]PerplexityOption, error)
 	ConfigurePerplexity(ctx context.Context, provider, model string) error
 	ClearWebSearch(ctx context.Context) error
 
@@ -276,6 +283,7 @@ func (s *server) registerExtensionsRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET "+pathSettingsWeb, x(s.handleWebSearch))
 	mux.HandleFunc("POST "+pathSettingsWeb+"/install", x(s.handleInstallWebSearch))
+	mux.HandleFunc("GET "+pathSettingsWeb+"/perplexity", x(s.handlePerplexityOptions))
 	mux.HandleFunc("POST "+pathSettingsWeb+"/perplexity", x(s.handlePerplexity))
 	mux.HandleFunc("DELETE "+pathSettingsWeb, x(s.handleClearWebSearch))
 
@@ -441,10 +449,21 @@ func (s *server) handleWebSearch(w http.ResponseWriter, r *http.Request) {
 	if st.Providers == nil {
 		st.Providers = []WebSearchProvider{}
 	}
-	if st.Perplexity == nil {
-		st.Perplexity = []PerplexityOption{}
-	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *server) handlePerplexityOptions(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), webSearchLimit)
+	defer cancel()
+	opts, err := s.extensions.PerplexityOptions(ctx)
+	if err != nil {
+		writeExtensionsError(w, err)
+		return
+	}
+	if opts == nil {
+		opts = []PerplexityOption{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"options": opts})
 }
 
 func (s *server) handleInstallWebSearch(w http.ResponseWriter, r *http.Request) {

@@ -16,6 +16,7 @@ import (
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/desktop/engine"
 	"github.com/SAP/astonish/pkg/mcp"
+	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/skills"
 	"github.com/SAP/astonish/pkg/tui"
 )
@@ -372,7 +373,11 @@ func (s *DesktopSettings) WebSearch(ctx context.Context) (engine.WebSearchState,
 	if err != nil {
 		return engine.WebSearchState{}, err
 	}
-	st := engine.WebSearchState{Active: a.cfg.General.WebSearchTool}
+	st := engine.WebSearchState{
+		Active:             a.cfg.General.WebSearchTool,
+		PerplexityProvider: a.cfg.PerplexityWebSearch.Provider,
+		PerplexityModel:    a.cfg.PerplexityWebSearch.Model,
+	}
 	for _, p := range list {
 		installed := p.Installed
 		if p.RequiresKey {
@@ -384,13 +389,68 @@ func (s *DesktopSettings) WebSearch(ctx context.Context) (engine.WebSearchState,
 			Installed: installed, Active: p.Active, RequiresKey: p.RequiresKey,
 		})
 	}
-	// Perplexity options need the stored provider keys.
-	a.b.appConfig = a.resolved()
-	opts, _ := a.b.ListPerplexityOptions(ctx)
-	for _, o := range opts {
-		st.Perplexity = append(st.Perplexity, engine.PerplexityOption{Provider: o.Provider, Models: o.Models})
-	}
 	return st, nil
+}
+
+// perplexityProbeLimit bounds one provider's model listing, so one slow or
+// unreachable provider cannot hold up the others.
+const perplexityProbeLimit = 12 * time.Second
+
+// isSonarModel matches the model ids /websearch accepts for Perplexity.
+func isSonarModel(id string) bool {
+	m := strings.ToLower(id)
+	return strings.Contains(m, "perplexity") || strings.Contains(m, "sonar") || strings.Contains(m, "pplx")
+}
+
+// PerplexityOptions lists providers offering Sonar models, querying all
+// providers in parallel (the TUI's ListPerplexityOptions queries them one by
+// one, which takes tens of seconds with several remote providers).
+func (s *DesktopSettings) PerplexityOptions(ctx context.Context) ([]engine.PerplexityOption, error) {
+	s.mu.Lock()
+	a, err := s.load()
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	cfg := a.resolved()
+	s.mu.Unlock()
+
+	var (
+		wg  sync.WaitGroup
+		mu  sync.Mutex
+		out []engine.PerplexityOption
+	)
+	for name := range cfg.Providers {
+		if name == "" || strings.HasPrefix(name, "__") {
+			continue
+		}
+		wg.Add(1)
+		go func(name string) {
+			defer wg.Done()
+			pctx, cancel := context.WithTimeout(ctx, perplexityProbeLimit)
+			defer cancel()
+			ids, err := provider.ListModelsForProvider(pctx, name, cfg)
+			if err != nil {
+				return
+			}
+			var models []string
+			for _, id := range ids {
+				if isSonarModel(id) {
+					models = append(models, id)
+				}
+			}
+			if len(models) == 0 {
+				return
+			}
+			sort.Strings(models)
+			mu.Lock()
+			out = append(out, engine.PerplexityOption{Provider: name, Models: models})
+			mu.Unlock()
+		}(name)
+	}
+	wg.Wait()
+	sort.Slice(out, func(i, j int) bool { return out[i].Provider < out[j].Provider })
+	return out, nil
 }
 
 func (s *DesktopSettings) InstallWebSearch(ctx context.Context, id, apiKey string) error {

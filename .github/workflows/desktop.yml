@@ -117,6 +117,11 @@ jobs:
             echo "::error::capabilities/default.json grants a removed plugin permission"
             exit 1
           fi
+          # The signing key may only reach the signer step, never the build.
+          if awk '/- name: Build universal dmg/{b=1;next} /- name:/{b=0} b' .github/workflows/desktop-release.yml | grep -q TAURI_SIGNING_PRIVATE_KEY; then
+            echo "::error::the dmg build step of desktop-release.yml must not receive the signing key"
+            exit 1
+          fi
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

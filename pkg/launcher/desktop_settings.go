@@ -406,25 +406,38 @@ func (s *DesktopSettings) TestProvider(ctx context.Context, name string, draft *
 	return engine.ProviderTest{OK: true, Message: msg}, nil
 }
 
-// sameEndpoint reports whether a draft targets the same provider type and
-// base URL as the saved provider cur. An empty base_url is the type default.
+// sameEndpoint reports whether a draft targets the same provider type and the
+// same endpoints as the saved provider cur: every URL field of the type
+// (base_url, and for SAP AI Core the auth_url its client credentials are
+// posted to) must match. An empty value is the field's default.
 func sameEndpoint(t *backend.ProviderTypeInfo, name string, cur, draft config.ProviderConfig) bool {
 	if config.GetProviderType(name, cur) != t.ID {
 		return false
 	}
-	def := ""
+	urlKeys := map[string]string{"base_url": ""}
 	for _, f := range t.Fields {
-		if f.Key == "base_url" {
-			def = f.Default
+		if isURLField(f.Key) {
+			urlKeys[f.Key] = f.Default
 		}
 	}
-	or := func(v string) string {
-		if strings.TrimSpace(v) == "" {
-			return def
+	for k, def := range urlKeys {
+		or := func(v string) string {
+			if strings.TrimSpace(v) == "" {
+				return def
+			}
+			return v
 		}
-		return v
+		if normalizeURL(or(draft[k])) != normalizeURL(or(cur[k])) {
+			return false
+		}
 	}
-	return normalizeURL(or(draft["base_url"])) == normalizeURL(or(cur["base_url"]))
+	return true
+}
+
+// isURLField reports whether a provider field holds an endpoint URL.
+func isURLField(key string) bool {
+	k := strings.ToLower(key)
+	return strings.HasSuffix(k, "_url") || strings.HasSuffix(k, "_endpoint") || k == "endpoint" || k == "url"
 }
 
 // normalizeURL trims spaces and a trailing slash and lowercases the scheme

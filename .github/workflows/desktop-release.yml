@@ -16,8 +16,9 @@ name: Desktop Release
 # Security: the build job is read-only and runs in the `desktop-release`
 # environment, which must be protected (required reviewers, deployment
 # restricted to main and desktop-v* tags) because it holds the signing key.
-# Only the "Build universal dmg" step receives the signing secrets. The
-# separate publish job has contents: write and never sees them.
+# Only the "Sign the updater archive" step receives the signing secrets; it
+# runs the Tauri signer on the finished archive and no npm install or build
+# script. The separate publish job has contents: write and never sees them.
 #
 # Secrets (environment desktop-release): TAURI_SIGNING_PRIVATE_KEY,
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
@@ -90,13 +91,23 @@ jobs:
             exit 1
           fi
 
+      # No secrets here: this step runs npm installs and the web build, whose
+      # dependency scripts must never see the signing key. With the pubkey set
+      # it also writes the unsigned updater archive.
       - name: Build universal dmg
         env:
           DESKTOP_UNIVERSAL: '1'
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
         run: make desktop-dmg
+
+      # The only step with the signing key: it runs the Tauri signer installed
+      # above on the finished archive and nothing else.
+      - name: Sign the updater archive
+        if: vars.TAURI_UPDATER_PUBKEY != ''
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bash desktop/scripts/sign-updater.sh desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/Astonish.app.tar.gz
 
       - name: dmg smoke
         run: bash tests/desktopsmoke/dmg.sh

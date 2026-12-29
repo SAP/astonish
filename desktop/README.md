@@ -59,10 +59,14 @@ Updates use the Tauri updater with the feed
 They are only active in builds made with `TAURI_UPDATER_PUBKEY` set:
 
 - `desktop/scripts/build-dmg.sh` then passes a temporary `--config` with the
-  public key and `createUpdaterArtifacts: true`, and compiles the shell with
-  `ASTONISH_UPDATER_CONFIGURED=1`. The private key
-  (`TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) is read
-  from the environment only.
+  public key, compiles the shell with `ASTONISH_UPDATER_CONFIGURED=1` and
+  writes the updater archive `Astonish.app.tar.gz` **unsigned**. The build
+  runs npm installs and the web build, so it refuses to run while
+  `TAURI_SIGNING_PRIVATE_KEY` is set.
+- `desktop/scripts/sign-updater.sh` signs the archive afterwards
+  (`Astonish.app.tar.gz.sig`, bound to the app version). It reads
+  `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` and runs
+  only the Tauri signer.
 - Builds without a key never contact the network; **Check for Updates…** says
   "Updates are not configured in this build."
 - **Check for Updates…** reports "up to date" or offers **Install and
@@ -79,7 +83,9 @@ They are only active in builds made with `TAURI_UPDATER_PUBKEY` set:
   GitHub environment, which holds `TAURI_SIGNING_PRIVATE_KEY` and
   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Protect that environment with
   required reviewers and restrict its deployments to `main` and `desktop-v*`
-  tags. Only the dmg build step receives the signing key.
+  tags. Only the *Sign the updater archive* step receives the signing key; it
+  runs after the build and executes nothing but the Tauri signer, so npm
+  dependency scripts never see the key.
 - A separate **publish** job (`contents: write`, no secrets) creates a
   **draft** prerelease with the universal dmg, `Astonish.app.tar.gz` + `.sig`
   and `latest-desktop.json`, using `--prerelease --latest=false`.

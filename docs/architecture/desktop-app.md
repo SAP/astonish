@@ -701,8 +701,9 @@ folder as the session children.
   again and kept in the store. Hidden fields (secret-looking keys, and SAP AI
   Core's `client_id`/`client_secret`/`auth_url` in the store) are kept.
 - A draft connection test reuses a saved provider's secrets only when the draft
-  has the same type and the same `base_url` (normalized; empty means the type's
-  default), so a key is never sent to another host.
+  has the same type and every endpoint field is unchanged (`base_url`, and for
+  SAP AI Core the `auth_url` its client credentials are posted to; normalized,
+  empty means the field's default), so a key is never sent to another host.
 - Test and model-list errors drop the URL of a failed request and mask every
   secret value of the provider; Gemini sends its key in the `x-goog-api-key`
   header, not the query string.
@@ -815,12 +816,18 @@ gains `logDir`.
   `.github/workflows/desktop-release.yml` (on `desktop-v*` tags, or a manual
   run from `main` / a `desktop-v*` tag whose version matches `tauri.conf.json`)
   builds in a read-only job that runs in the protected `desktop-release`
-  environment (signing secrets only on the build step, `persist-credentials:
-  false`, `npm ci`), and a separate `contents: write` job creates the draft
+  environment (`persist-credentials: false`, `npm ci`), and a separate
+  `contents: write` job creates the draft
   as `--prerelease --latest=false`. Publishing it runs
   `.github/workflows/desktop-feed.yml`, which copies its `latest-desktop.json`
   to the `desktop-latest` release (`--clobber`), so drafts never reach
   installed apps and a desktop release is never "latest".
+- The signing key never reaches a step that runs npm or build scripts:
+  `build-dmg.sh` refuses to run with `TAURI_SIGNING_PRIVATE_KEY` set and writes
+  the updater archive unsigned; a separate step runs
+  `desktop/scripts/sign-updater.sh` (only the installed Tauri signer, with
+  `--app-version`) to write `Astonish.app.tar.gz.sig`. A CI guard in
+  `desktop.yml` fails if the dmg build step gets the key.
 - The app menu has About, Settings… (⌘,), Check for Updates…, Show Logs and
   Quit; Settings and updates reach the UI as `app://open-settings` and
   `app://check-updates`. The app is single-instance and restores its window

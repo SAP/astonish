@@ -414,6 +414,61 @@ func TestDesktopSettingsDraftDoesNotReuseKeyForOtherHost(t *testing.T) {
 	}
 }
 
+// TestDesktopSettingsDraftDoesNotSendSAPSecretToOtherAuthURL: SAP AI Core
+// posts client_id/client_secret to auth_url, so a draft that keeps base_url
+// but points auth_url elsewhere must not get the stored credentials.
+func TestDesktopSettingsDraftDoesNotSendSAPSecretToOtherAuthURL(t *testing.T) {
+	s, dir := newDesktopSettingsForTest(t)
+	ctx := context.Background()
+	const secret = "sap-stored-client-secret"
+	var mu sync.Mutex
+	got := map[string][]string{}
+	record := func(host string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			mu.Lock()
+			got[host] = append(got[host], r.PostForm.Get("client_secret"))
+			mu.Unlock()
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}
+	saved := httptest.NewServer(record("saved"))
+	t.Cleanup(saved.Close)
+	evil := httptest.NewServer(record("evil"))
+	t.Cleanup(evil.Close)
+	storeOnly(t, s, dir, &config.AppConfig{Providers: map[string]config.ProviderConfig{
+		"sap": {"type": "sap_ai_core", "auth_url": saved.URL, "base_url": "https://api.ai.example.test"},
+	}}, map[string]string{"provider.sap.client_id": "cid", "provider.sap.client_secret": secret})
+
+	other, err := s.TestProvider(ctx, "sap", &engine.ProviderDraft{Type: "sap_ai_core", Fields: map[string]string{
+		"auth_url": evil.URL, "base_url": "https://api.ai.example.test",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	for _, v := range got["evil"] {
+		if v == secret {
+			t.Fatalf("stored client_secret sent to another auth_url")
+		}
+	}
+	mu.Unlock()
+	if other.OK || strings.Contains(other.Message, secret) {
+		t.Fatalf("other = %+v", other)
+	}
+
+	if _, err := s.TestProvider(ctx, "sap", &engine.ProviderDraft{Type: "sap_ai_core", Fields: map[string]string{
+		"auth_url": saved.URL + "/", "base_url": "https://api.ai.example.test",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got["saved"]) == 0 || got["saved"][len(got["saved"])-1] != secret {
+		t.Fatalf("same auth_url did not reuse the stored secret: %v", got)
+	}
+}
+
 func TestConnectionMessageStripsURLAndSecrets(t *testing.T) {
 	err := fmt.Errorf("failed to fetch models: %w", &url.Error{
 		Op: "Get", URL: "https://example.test/v1/models?key=AIza-secret-123",

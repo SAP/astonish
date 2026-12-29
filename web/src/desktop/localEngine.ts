@@ -36,6 +36,9 @@ export interface ConfigSummary {
   defaultModel: string
   configured: boolean
   providers: string[]
+  /** No usable default model: the app opens its guided setup. */
+  needsSetup: boolean
+  defaultProviderType: string
 }
 
 export interface CliStatus {

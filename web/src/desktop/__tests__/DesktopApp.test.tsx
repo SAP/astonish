@@ -63,7 +63,7 @@ const repo = (over: Partial<Repository> = {}): Repository => ({
 
 const configured: ConfigSummary = {
   configDir: '/c', configFile: '/c/config.yaml', configExists: true,
-  defaultProvider: 'openai', defaultModel: 'gpt-4o', configured: true, providers: ['openai'],
+  defaultProvider: 'openai', defaultModel: 'gpt-4o', configured: true, providers: ['openai'], needsSetup: false, defaultProviderType: 'openai',
 }
 
 const session = (over: Partial<LocalSession> = {}): LocalSession => ({

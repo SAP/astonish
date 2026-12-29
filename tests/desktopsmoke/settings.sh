@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Live smoke test of the desktop engine's settings routes (Astonish Desktop
+# Phase 3): providers with write-only secrets, connection tests, model lists,
+# the default model, guided setup, session model switching and the agent's
+# extensions. Builds the real binary, runs the engine against a throwaway
+# config base and a local fake OpenAI-compatible model server. Never touches
+# the user's config.
+#
+#   bash tests/desktopsmoke/settings.sh [providers|setup|auth|turn|extensions|all]
+set -euo pipefail
+
+# Modes `all` runs (later phases add theirs).
+IMPLEMENTED=(providers)
+
+MODE="${1:-all}"
+case "$MODE" in
+  providers|setup|auth|turn|extensions|all) ;;
+  *) echo "usage: $0 [providers|setup|auth|turn|extensions|all]"; exit 2 ;;
+esac
+
+for cmd in go jq curl git; do
+  command -v "$cmd" >/dev/null || { echo "FAIL: $cmd is required"; exit 1; }
+done
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TMP="$(mktemp -d)"
+ENGINE_PID=""
+MODEL_PID=""
+FIFO="$TMP/stdin.fifo"
+KEY="sk-smoke-$(date +%s)-secret"
+
+cleanup() {
+  exec 9>&- 2>/dev/null || true
+  for pid in "$ENGINE_PID" "$MODEL_PID"; do
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null || true; fi
+  done
+  sleep 0.3
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+LOG() { echo "$TMP/cfg/astonish/logs/desktop-engine.log"; }
+fail() { echo "FAIL: $*"; [[ -f "$(LOG)" ]] && tail -30 "$(LOG)"; exit 1; }
+pass() { echo "ok   $*"; }
+
+echo "==> building astonish and the fake model"
+(cd "$ROOT" && go build -o "$TMP/astonish" . && go build -o "$TMP/fakemodel" ./tests/desktopsmoke/fakemodel)
+BIN="$TMP/astonish"
+TOKEN="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | xxd -p -c 64)"
+AUTH=(-H "Authorization: Bearer $TOKEN")
+BASE=""
+CFG="$TMP/cfg/astonish"
+
+start_model() {
+  REQUIRE_KEY="$KEY" "$TMP/fakemodel" >"$TMP/model.out" 2>"$TMP/model.err" &
+  MODEL_PID=$!
+  for _ in $(seq 1 100); do
+    [[ -s "$TMP/model.out" ]] && break
+    sleep 0.05
+  done
+  MODEL_URL="http://127.0.0.1:$(jq -r .port "$TMP/model.out")/v1"
+  pass "fake model on $MODEL_URL"
+}
+
+start_engine() {
+  rm -f "$FIFO" "$TMP/ready.out"
+  mkfifo "$FIFO"
+  "$BIN" desktop-engine --config-base "$TMP/cfg" <"$FIFO" >"$TMP/ready.out" 2>"$TMP/engine.err" &
+  ENGINE_PID=$!
+  exec 9>"$FIFO"
+  printf '%s\n' "$TOKEN" >&9
+  for _ in $(seq 1 100); do
+    [[ -s "$TMP/ready.out" ]] && break
+    kill -0 "$ENGINE_PID" 2>/dev/null || fail "engine exited: $(cat "$TMP/engine.err")"
+    sleep 0.1
+  done
+  BASE="http://127.0.0.1:$(head -n1 "$TMP/ready.out" | jq -r .port)/local/v1"
+  pass "engine ready"
+}
+
+# api METHOD PATH [JSON] -> body on stdout, status in $TMP/status
+api() {
+  local method="$1" path="$2" data="${3:-}"
+  local args=(-s --max-time 60 -X "$method" -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}")
+  [[ -n "$data" ]] && args+=(-H 'Content-Type: application/json' -d "$data")
+  curl "${args[@]}" "$BASE$path" >"$TMP/status" || echo 000 >"$TMP/status"
+  cat "$TMP/body"
+}
+code() { cat "$TMP/status"; }
+expect_code() { [[ "$(code)" == "$1" ]] || fail "$2: got $(code), want $1: $(cat "$TMP/body")"; }
+no_key() { ! grep -q "$KEY" "$1" || fail "$2 contains the API key"; }
+
+mode_providers() {
+  echo "==> providers"
+  out="$(api GET /providers/types)"; expect_code 200 "types"
+  jq -e '.types[] | select(.id=="openai_compat" and .auth=="api_key")' <<<"$out" >/dev/null || fail "openai_compat not in types"
+  pass "provider types include openai_compat"
+
+  out="$(api POST /providers "{\"name\":\"fake\",\"type\":\"openai_compat\",\"fields\":{\"base_url\":\"$MODEL_URL\",\"api_key\":\"$KEY\"}}")"
+  expect_code 201 "create provider"; no_key "$TMP/body" "create response"
+  pass "create openai_compat provider 201"
+
+  out="$(api GET /providers)"; expect_code 200 "list"; no_key "$TMP/body" "provider list"
+  [[ "$(jq -r '.providers[0].secretsSet.api_key' <<<"$out")" == "true" ]] || fail "secretsSet.api_key: $out"
+  [[ "$(jq -r '.providers[0].fields.api_key // "none"' <<<"$out")" == "none" ]] || fail "key in fields: $out"
+  pass "list shows secretsSet.api_key and no key"
+
+  [[ -f "$CFG/config.yaml" ]] || fail "config.yaml not written"
+  no_key "$CFG/config.yaml" "config.yaml"
+  grep -q "$MODEL_URL" "$CFG/config.yaml" || fail "config.yaml lacks base_url"
+  [[ -f "$CFG/credentials.enc" ]] || fail "credentials.enc missing"
+  no_key "$CFG/credentials.enc" "credentials.enc (not encrypted)"
+  pass "key only in the encrypted credential store"
+
+  out="$(api POST /providers/test '{"name":"fake"}')"; expect_code 200 "test"
+  [[ "$(jq -r .ok <<<"$out")" == "true" ]] || fail "test: $out"
+  pass "connection test ok"
+  out="$(api POST /providers/test "{\"type\":\"openai_compat\",\"fields\":{\"base_url\":\"$MODEL_URL\",\"api_key\":\"wrong\"}}")"; expect_code 200 "bad test"
+  [[ "$(jq -r .ok <<<"$out")" == "false" ]] || fail "wrong key test: $out"
+  pass "wrong key test reports ok:false"
+
+  out="$(api GET /providers/fake/models)"; expect_code 200 "models"
+  jq -e '.models[] | select(.id=="fake-a")' <<<"$out" >/dev/null || fail "models: $out"
+  pass "models list fake-a"
+
+  out="$(api PUT /config/default '{"provider":"fake","model":"fake-a"}')"; expect_code 200 "default"
+  [[ "$(jq -r .configured <<<"$out")" == "true" && "$(jq -r .needsSetup <<<"$out")" == "false" ]] || fail "summary: $out"
+  pass "default model saved, configured"
+
+  api PUT /providers/fake "{\"fields\":{\"base_url\":\"$MODEL_URL\",\"api_key\":\"\"}}" >/dev/null; expect_code 200 "edit"
+  out="$(api POST /providers/test '{"name":"fake"}')"
+  [[ "$(jq -r .ok <<<"$out")" == "true" ]] || fail "test after blank edit: $out"
+  pass "edit with an empty key keeps the stored key"
+
+  api DELETE /providers/fake >/dev/null; expect_code 204 "delete"
+  out="$(api GET /config/summary)"
+  [[ "$(jq -r .configured <<<"$out")" == "false" && "$(jq -r .needsSetup <<<"$out")" == "true" ]] || fail "summary after delete: $out"
+  pass "delete 204, no longer configured"
+}
+
+run_mode() {
+  case "$1" in
+    providers) mode_providers ;;
+    *) echo "skip $1: not implemented yet" ;;
+  esac
+}
+
+start_model
+start_engine
+if [[ "$MODE" == all ]]; then
+  for m in "${IMPLEMENTED[@]}"; do run_mode "$m"; done
+else
+  run_mode "$MODE"
+fi
+echo "PASS settings smoke ($MODE)"

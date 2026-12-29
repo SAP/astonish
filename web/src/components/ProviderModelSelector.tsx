@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { Check, Database, DollarSign, Loader2, Search, Zap } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
@@ -13,7 +13,7 @@ interface ModelPricing {
   completion?: string
 }
 
-interface Model {
+export interface Model {
   id: string
   name?: string
   pricing?: ModelPricing
@@ -27,6 +27,8 @@ interface ProviderModelSelectorProps {
   onSelect: (modelId: string) => void
   currentModel?: string
   provider?: string
+  /** Loads the models instead of the Studio API (the desktop app's local engine). */
+  loadModels?: () => Promise<Model[]>
 }
 
 const providerTitles: Record<string, string> = {
@@ -47,16 +49,25 @@ const providerTitles: Record<string, string> = {
 /**
  * Enhanced model selector with search for various providers
  */
-export default function ProviderModelSelector({ isOpen, onClose, onSelect, currentModel, provider = 'openrouter' }: ProviderModelSelectorProps) {
+export default function ProviderModelSelector({ isOpen, onClose, onSelect, currentModel, provider = 'openrouter', loadModels }: ProviderModelSelectorProps) {
   const [models, setModels] = useState<Model[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
+  // Kept in a ref so a new function identity per parent render does not refetch.
+  const loadModelsRef = useRef(loadModels)
+  loadModelsRef.current = loadModels
+  const hasLoader = !!loadModels
 
   const fetchModels = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
+      const load = loadModelsRef.current
+      if (hasLoader && load) {
+        setModels(await load())
+        return
+      }
       const res = await teamFetch(`/api/providers/${provider}/models-metadata`)
       if (!res.ok) throw new Error('Failed to fetch models')
       const data = await res.json() as { models?: Model[] }
@@ -66,7 +77,7 @@ export default function ProviderModelSelector({ isOpen, onClose, onSelect, curre
     } finally {
       setLoading(false)
     }
-  }, [provider])
+  }, [provider, hasLoader])
 
   useEffect(() => {
     if (isOpen) {

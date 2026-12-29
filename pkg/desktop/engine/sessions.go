@@ -149,7 +149,9 @@ type child struct {
 	exited  chan struct{}
 	started time.Time
 
-	streams  atomic.Int32
+	streams atomic.Int32
+	// gen is the config generation the child was spawned under.
+	gen      uint64
 	mu       sync.Mutex
 	lastUsed time.Time
 	// title is a manual title set through this engine before the session
@@ -239,7 +241,14 @@ func (c *child) idleFor() time.Duration {
 
 // childStatus is the child's /session/v1/status reply.
 type childStatus struct {
-	Running bool `json:"running"`
+	Running         bool            `json:"running"`
+	PendingApproval json.RawMessage `json:"pendingApproval"`
+}
+
+// hasPending reports whether the child waits on an approval.
+func (st childStatus) hasPending() bool {
+	p := strings.TrimSpace(string(st.PendingApproval))
+	return p != "" && p != "null"
 }
 
 func (c *child) status(ctx context.Context) (childStatus, error) {
@@ -286,6 +295,9 @@ type sessionManager struct {
 	// for an idle session share one child instead of racing for its lock.
 	starting map[string]*startCall
 	closed   bool
+	// gen is the config generation; a child spawned under an older one is
+	// restarted (when idle) before its next turn.
+	gen atomic.Uint64
 }
 
 type startCall struct {
@@ -442,6 +454,9 @@ func (m *sessionManager) spawn(repo Repository, sid string, ws *WorkspaceRequest
 		_ = os.RemoveAll(sockDir)
 		return nil, err
 	}
+	// Read the generation before the child loads config, so a change made
+	// while it starts makes it stale rather than lost.
+	gen := m.gen.Load()
 	sock := filepath.Join(sockDir, "s.sock")
 	args := []string{"desktop-session", "--dir", repo.Path, "--socket", sock}
 	if sid != "" {
@@ -527,7 +542,8 @@ func (m *sessionManager) spawn(repo Repository, sid string, ws *WorkspaceRequest
 		id = ready.SessionID
 	}
 	c := &child{
-		id: id, repoID: repo.ID, cmd: cmd, stdin: stdin, sockDir: sockDir,
+		gen: gen,
+		id:  id, repoID: repo.ID, cmd: cmd, stdin: stdin, sockDir: sockDir,
 		token: token, stderr: stderr, exited: exited, started: time.Now(), lastUsed: time.Now(),
 	}
 	transport := &http.Transport{
@@ -940,7 +956,34 @@ func (s *server) handleSessionTurn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	c = s.refreshStaleChild(r.Context(), repo, c)
 	c.serve(w, r, "turn")
+}
+
+// refreshStaleChild restarts c when the shared config changed after it
+// started and it is idle: no turn, no pending approval, no proxied stream.
+// The session id is unchanged (resume). On any failure the old child is
+// kept, so a turn is never lost to a restart attempt.
+func (s *server) refreshStaleChild(ctx context.Context, repo Repository, c *child) *child {
+	if c.gen >= s.sessions.gen.Load() || c.streams.Load() > 0 {
+		return c
+	}
+	st, err := c.status(ctx)
+	if err != nil || st.Running || st.hasPending() {
+		return c
+	}
+	log.Printf("desktop-engine: restarting session %s for new settings", c.id)
+	title := c.freshTitle()
+	s.sessions.stop(c.id)
+	nc, err := s.sessions.start(ctx, repo, c.id)
+	if err != nil {
+		log.Printf("desktop-engine: restart session %s: %v", c.id, err)
+		return c
+	}
+	if title != newSessionTitle {
+		nc.setTitle(title)
+	}
+	return nc
 }
 
 func (s *server) handleSessionProxy(suffix string) http.HandlerFunc {

@@ -19,6 +19,11 @@ type ConfigSummary struct {
 	DefaultModel    string   `json:"defaultModel"`
 	Configured      bool     `json:"configured"`
 	Providers       []string `json:"providers"`
+	// NeedsSetup is true when no usable default model is configured: the
+	// app opens its guided setup.
+	NeedsSetup bool `json:"needsSetup"`
+	// DefaultProviderType is the type of the default provider ("" if none).
+	DefaultProviderType string `json:"defaultProviderType"`
 }
 
 // LoadConfigSummary resolves and summarizes the shared config. base == ""
@@ -49,7 +54,12 @@ func LoadConfigSummary(base string) (ConfigSummary, error) {
 	s.DefaultProvider = strings.TrimSpace(cfg.General.DefaultProvider)
 	s.DefaultModel = strings.TrimSpace(cfg.General.DefaultModel)
 	if s.DefaultProvider != "" {
-		_, s.Configured = cfg.Providers[s.DefaultProvider]
+		var inst config.ProviderConfig
+		inst, s.Configured = cfg.Providers[s.DefaultProvider]
+		if s.Configured {
+			s.DefaultProviderType = config.GetProviderType(s.DefaultProvider, inst)
+		}
 	}
+	s.NeedsSetup = !s.Configured
 	return s, nil
 }

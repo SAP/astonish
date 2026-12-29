@@ -56,6 +56,13 @@ func handleDesktopEngineCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	if flags.ConfigBase != "" {
+		// The base-less config helpers (MCP config, skills, credential and
+		// session paths) must resolve the same folder as the session children.
+		if err := os.Setenv("XDG_CONFIG_HOME", flags.ConfigBase); err != nil {
+			return err
+		}
+	}
 	configDir, err := config.ConfigDirFromBase(flags.ConfigBase)
 	if err != nil {
 		return err
@@ -78,5 +85,6 @@ func handleDesktopEngineCommand(args []string) error {
 		ConfigBase: flags.ConfigBase,
 		Version:    version.GetVersion(),
 		Sessions:   launcher.NewDesktopSessionStore(),
+		Settings:   launcher.NewDesktopSettings(flags.ConfigBase, engine.LoginEnvFunc),
 	})
 }

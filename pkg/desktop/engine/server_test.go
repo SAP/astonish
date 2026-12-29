@@ -167,7 +167,7 @@ func TestEngineHealthAndConfigSummary(t *testing.T) {
 	if err := json.NewDecoder(e.do(t, http.MethodGet, pathConfigSummary, nil, auth()).Body).Decode(&s); err != nil {
 		t.Fatal(err)
 	}
-	if s.ConfigExists || s.Configured || len(s.Providers) != 0 {
+	if s.ConfigExists || s.Configured || !s.NeedsSetup || len(s.Providers) != 0 {
 		t.Fatalf("empty config summary = %+v", s)
 	}
 }

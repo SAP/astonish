@@ -4663,8 +4663,9 @@ var _ backend.RollbackBackend = (*localAgentBackend)(nil)
 // never touch a platform database — code mode is file-only by design.
 
 // codeProviderTypes is the catalog of provider types offerable via /provider in
-// code mode, with the fields each one needs. API keys are stored directly in
-// config.yaml (plaintext) per the local-mode configuration model.
+// code mode, with the fields each one needs. Secret fields (API keys, client
+// secrets) and OAuth tokens are stored in the encrypted credential store as
+// provider.<instance>.<field>, never in config.yaml, when a store is available.
 func codeProviderTypes() []backend.ProviderTypeInfo {
 	apiKey := backend.ProviderField{Key: "api_key", Label: "API Key", Secret: true}
 	return []backend.ProviderTypeInfo{
@@ -4830,36 +4831,44 @@ func (b *localAgentBackend) AddProvider(ctx context.Context, name, typeID string
 	b.appConfig.Providers[name] = inst
 	b.mu.Unlock()
 
-	var accessToken, refreshToken, expiresAt string
-	if typeID == "xai_oauth" && b.result != nil && b.result.CredentialStore != nil {
-		accessToken, refreshToken, expiresAt = inst["access_token"], inst["refresh_token"], inst["expires_at"]
-		if err := b.result.CredentialStore.SetSecretBatch(map[string]string{
-			"provider." + name + ".access_token":  accessToken,
-			"provider." + name + ".refresh_token": refreshToken,
-			"provider." + name + ".expires_at":    expiresAt,
-		}); err != nil {
-			b.mu.Lock()
-			delete(b.appConfig.Providers, name)
-			b.mu.Unlock()
-			return fmt.Errorf("failed to save OAuth credentials: %w", err)
+	// Move secret values (catalog secret fields and OAuth tokens) into the
+	// encrypted credential store so config.yaml never holds them. They are
+	// restored into the in-memory instance after the save so the running
+	// process keeps working.
+	moved := map[string]string{}
+	if b.result != nil && b.result.CredentialStore != nil {
+		for _, f := range typeInfo.Fields {
+			if f.Secret && inst[f.Key] != "" {
+				moved[f.Key] = inst[f.Key]
+			}
 		}
-		delete(inst, "access_token")
-		delete(inst, "refresh_token")
-		delete(inst, "expires_at")
-	}
-
-	var githubToken string
-	if typeID == "copilot_oauth" && b.result != nil && b.result.CredentialStore != nil {
-		githubToken = inst["github_token"]
-		if err := b.result.CredentialStore.SetSecretBatch(map[string]string{
-			"provider." + name + ".github_token": githubToken,
-		}); err != nil {
-			b.mu.Lock()
-			delete(b.appConfig.Providers, name)
-			b.mu.Unlock()
-			return fmt.Errorf("failed to save Copilot OAuth credentials: %w", err)
+		switch typeID {
+		case "xai_oauth":
+			for _, k := range []string{"access_token", "refresh_token", "expires_at"} {
+				if inst[k] != "" {
+					moved[k] = inst[k]
+				}
+			}
+		case "copilot_oauth":
+			if inst["github_token"] != "" {
+				moved["github_token"] = inst["github_token"]
+			}
 		}
-		delete(inst, "github_token")
+		if len(moved) > 0 {
+			batch := make(map[string]string, len(moved))
+			for k, v := range moved {
+				batch["provider."+name+"."+k] = v
+			}
+			if err := b.result.CredentialStore.SetSecretBatch(batch); err != nil {
+				b.mu.Lock()
+				delete(b.appConfig.Providers, name)
+				b.mu.Unlock()
+				return fmt.Errorf("failed to save credentials: %w", err)
+			}
+			for k := range moved {
+				delete(inst, k)
+			}
+		}
 	}
 
 	if err := b.saveAppConfig(); err != nil {
@@ -4869,17 +4878,8 @@ func (b *localAgentBackend) AddProvider(ctx context.Context, name, typeID string
 		b.mu.Unlock()
 		return fmt.Errorf("failed to save config: %w", err)
 	}
-	if accessToken != "" {
-		inst["access_token"] = accessToken
-	}
-	if refreshToken != "" {
-		inst["refresh_token"] = refreshToken
-	}
-	if expiresAt != "" {
-		inst["expires_at"] = expiresAt
-	}
-	if githubToken != "" {
-		inst["github_token"] = githubToken
+	for k, v := range moved {
+		inst[k] = v
 	}
 	return nil
 }
@@ -5050,6 +5050,11 @@ func (b *localAgentBackend) RemoveProvider(ctx context.Context, name string) err
 		b.appConfig.Providers[name] = removed
 		b.mu.Unlock()
 		return fmt.Errorf("failed to save config: %w", err)
+	}
+	if b.result != nil && b.result.CredentialStore != nil {
+		if _, err := b.result.CredentialStore.DeleteSecretsWithPrefix("provider." + name + "."); err != nil {
+			return fmt.Errorf("provider removed, but its stored credentials could not be deleted: %w", err)
+		}
 	}
 	return nil
 }

@@ -249,6 +249,7 @@ func (e *sessionEngine) pids() []int {
 
 type sessionEngineOpts struct {
 	store     SessionStore
+	settings  SettingsService
 	opener    opener
 	repoDir   string
 	fail      bool
@@ -268,7 +269,7 @@ func startSessionEngine(t *testing.T, o sessionEngineOpts) *sessionEngine {
 	done := make(chan error, 1)
 	opts := Options{
 		Stdin: pr, Stdout: out, ConfigBase: base, Version: "test", Sessions: o.store,
-		sessionIdle: o.idle, sessionReapEvery: o.reapEvery, opener: o.opener,
+		sessionIdle: o.idle, sessionReapEvery: o.reapEvery, opener: o.opener, Settings: o.settings,
 		ChildCommand: func(args []string) *exec.Cmd {
 			cmd := exec.Command(os.Args[0], args...)
 			cmd.Env = append(os.Environ(), envSessionChild+"=1", envSessionPIDDir+"="+se.pidDir)
@@ -969,5 +970,72 @@ func TestEngineReintegrateHeldElsewhere(t *testing.T) {
 	r := e.do(t, http.MethodPost, e.sessionURL("held", "reintegrate/prepare"), nil, auth())
 	if r.StatusCode != http.StatusLocked {
 		t.Fatalf("held = %d", r.StatusCode)
+	}
+}
+
+func TestEngineRestartsStaleIdleChildBeforeTurn(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}, settings: newFakeSettings()})
+	id := e.create(t)
+	if evs := sseEvents(e.turn(t, id, "one").Body, nil); !endsWithDone(evs) {
+		t.Fatalf("first turn = %v", evs)
+	}
+	if n := len(e.pids()); n != 1 {
+		t.Fatalf("children = %d", n)
+	}
+	bump := func() {
+		t.Helper()
+		resp := e.do(t, http.MethodPost, pathProviders, strings.NewReader(fmt.Sprintf(`{"name":"p%d","type":"openai_compat","fields":{}}`, time.Now().UnixNano())), auth())
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("settings write = %d", resp.StatusCode)
+		}
+	}
+	// A running child is never restarted by a settings change.
+	resp := e.turn(t, id, "block")
+	first := make(chan struct{})
+	go func() {
+		once := sync.Once{}
+		sseEvents(resp.Body, func(string) { once.Do(func() { close(first) }) })
+	}()
+	<-first
+	bump()
+	if r := e.turn(t, id, "two"); r.StatusCode != http.StatusConflict {
+		t.Fatalf("turn while running = %d", r.StatusCode)
+	}
+	if n := len(e.pids()); n != 1 {
+		t.Fatalf("running child restarted: %d children", n)
+	}
+	if r := e.do(t, http.MethodPost, e.sessionsPath()+"/"+id+"/stop", nil, auth()); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("stop = %d", r.StatusCode)
+	}
+	waitUntil(t, func() bool {
+		var st map[string]any
+		_ = json.NewDecoder(e.do(t, http.MethodGet, e.sessionsPath()+"/"+id+"/status", nil, auth()).Body).Decode(&st)
+		return st["running"] == false
+	})
+	// Idle and stale: the next turn runs in a fresh child with the same id.
+	if evs := sseEvents(e.turn(t, id, "three").Body, nil); !endsWithDone(evs) {
+		t.Fatalf("turn after restart = %v", evs)
+	}
+	if n := len(e.pids()); n != 2 {
+		t.Fatalf("children after restart = %d", n)
+	}
+	// Not stale any more: no further restart.
+	if evs := sseEvents(e.turn(t, id, "four").Body, nil); !endsWithDone(evs) {
+		t.Fatalf("turn = %v", evs)
+	}
+	if n := len(e.pids()); n != 2 {
+		t.Fatalf("children = %d", n)
+	}
+}
+
+func TestChildStatusPending(t *testing.T) {
+	for raw, want := range map[string]bool{`{"running":false}`: false, `{"pendingApproval":null}`: false, `{"pendingApproval":{"kind":"tool"}}`: true} {
+		var st childStatus
+		if err := json.Unmarshal([]byte(raw), &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.hasPending() != want {
+			t.Errorf("%s pending = %v", raw, !want)
+		}
 	}
 }

@@ -106,11 +106,9 @@ mode_providers() {
   pass "list shows secretsSet.api_key and no key"
 
   [[ -f "$CFG/config.yaml" ]] || fail "config.yaml not written"
-  no_key "$CFG/config.yaml" "config.yaml"
   grep -q "$MODEL_URL" "$CFG/config.yaml" || fail "config.yaml lacks base_url"
-  [[ -f "$CFG/credentials.enc" ]] || fail "credentials.enc missing"
-  no_key "$CFG/credentials.enc" "credentials.enc (not encrypted)"
-  pass "key only in the encrypted credential store"
+  grep -q "$KEY" "$CFG/config.yaml" || fail "config.yaml lacks the key (same storage as /provider in astonish code)"
+  pass "provider saved to config.yaml, as by /provider in astonish code"
 
   out="$(api POST /providers/test '{"name":"fake"}')"; expect_code 200 "test"
   [[ "$(jq -r .ok <<<"$out")" == "true" ]] || fail "test: $out"
@@ -194,8 +192,7 @@ mode_setup() {
   [[ "$(jq -r .needsSetup <<<"$out")" == "false" ]] || fail "after setup: $out"
   grep -q "default_provider: setup-fake" "$CFG/config.yaml" || fail "config.yaml default_provider"
   grep -q "default_model: fake-b" "$CFG/config.yaml" || fail "config.yaml default_model"
-  no_key "$CFG/config.yaml" "config.yaml"
-  pass "setup sequence: needsSetup false, config.yaml has the default and no key"
+  pass "setup sequence: needsSetup false, config.yaml has the default"
   api DELETE /providers/setup-fake >/dev/null; expect_code 204 "cleanup"
 }
 

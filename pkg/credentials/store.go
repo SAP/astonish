@@ -460,41 +460,6 @@ func (s *Store) RemoveSecret(key string) error {
 	return nil
 }
 
-// DeleteSecretsWithPrefix deletes every flat secret whose key starts with
-// prefix and persists the store once. It returns how many were deleted. An
-// empty prefix is rejected so a caller can never wipe the whole store.
-func (s *Store) DeleteSecretsWithPrefix(prefix string) (int, error) {
-	if prefix == "" {
-		return 0, fmt.Errorf("delete secrets: empty prefix")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var keys []string
-	for key := range s.data.Secrets {
-		if strings.HasPrefix(key, prefix) {
-			keys = append(keys, key)
-		}
-	}
-	if len(keys) == 0 {
-		return 0, nil
-	}
-	removed := make(map[string]string, len(keys))
-	for _, key := range keys {
-		removed[key] = s.data.Secrets[key]
-		delete(s.data.Secrets, key)
-	}
-	if err := s.save(); err != nil {
-		for k, v := range removed {
-			s.data.Secrets[k] = v
-		}
-		return 0, err
-	}
-	for _, key := range keys {
-		s.redactor.RemoveByName("secret/" + key)
-	}
-	return len(keys), nil
-}
-
 // HasSecrets returns true if any flat secrets are stored.
 func (s *Store) HasSecrets() bool {
 	s.mu.RLock()

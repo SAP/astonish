@@ -5,14 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/config"
-	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/provider"
 	copilot_oauth "github.com/SAP/astonish/pkg/provider/copilot_oauth"
 	"github.com/SAP/astonish/pkg/tui/backend"
@@ -440,60 +436,4 @@ func fieldMap(ti backend.ProviderTypeInfo) map[string]backend.ProviderField {
 		m[f.Key] = f
 	}
 	return m
-}
-
-// TestAddProviderStoresAPIKeyInCredentialStore checks that a secret catalog
-// field is written to the credential store, not to config.yaml, while the
-// running process keeps the value in memory.
-func TestAddProviderStoresAPIKeyInCredentialStore(t *testing.T) {
-	base := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", base)
-	dir, err := config.ConfigDirFromBase(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cs, err := credentials.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := &localAgentBackend{appConfig: &config.AppConfig{}, result: &ChatFactoryResult{CredentialStore: cs}}
-	if err := b.AddProvider(context.Background(), "p", "openai_compat", map[string]string{"base_url": "http://x/v1", "api_key": "sk-secret-123"}); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "sk-secret-123") || strings.Contains(string(data), "api_key") {
-		t.Fatalf("config.yaml holds the key:\n%s", data)
-	}
-	if !strings.Contains(string(data), "http://x/v1") {
-		t.Fatalf("config.yaml lost the base url:\n%s", data)
-	}
-	if got := cs.GetSecret("provider.p.api_key"); got != "sk-secret-123" {
-		t.Fatalf("store = %q", got)
-	}
-	if got := b.appConfig.Providers["p"]["api_key"]; got != "sk-secret-123" {
-		t.Fatalf("in-memory = %q", got)
-	}
-}
-
-func TestRemoveProviderDeletesSecrets(t *testing.T) {
-	base := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", base)
-	dir, _ := config.ConfigDirFromBase(base)
-	cs, err := credentials.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := &localAgentBackend{appConfig: &config.AppConfig{}, result: &ChatFactoryResult{CredentialStore: cs}}
-	if err := b.AddProvider(context.Background(), "p", "openai", map[string]string{"api_key": "sk-1"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.RemoveProvider(context.Background(), "p"); err != nil {
-		t.Fatal(err)
-	}
-	if cs.GetSecret("provider.p.api_key") != "" {
-		t.Fatal("secret survived removal")
-	}
 }

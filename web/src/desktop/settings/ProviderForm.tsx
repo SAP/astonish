@@ -199,7 +199,7 @@ export default function ProviderForm({ open, mode, types, entry, onClose, onSave
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>{mode === 'create' ? (type ? `Add ${type.displayName}` : 'Add provider') : `Edit ${entry?.name}`}</DialogTitle>
-          <DialogDescription>Keys are stored encrypted on this Mac and never shown again.</DialogDescription>
+          <DialogDescription>Saved in your Astonish config on this Mac, shared with astonish code. Keys are never shown again.</DialogDescription>
         </DialogHeader>
         {!type ? (
           <ProviderTypePicker types={types} onPick={pick} />

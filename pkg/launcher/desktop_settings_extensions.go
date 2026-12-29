@@ -414,9 +414,6 @@ func (s *DesktopSettings) InstallWebSearch(ctx context.Context, id, apiKey strin
 		a.cfg.General.WebExtractTool = srv.WebExtractTool
 		return a.b.saveAppConfig()
 	}
-	if err := a.requireStore(); err != nil {
-		return err
-	}
 	if err := a.b.InstallWebSearch(ctx, id, apiKey); err != nil {
 		return invalidSetting(err)
 	}

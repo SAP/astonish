@@ -600,8 +600,8 @@ folder as the session children.
 
 | File (in the config folder) | Written by | Read by |
 |---|---|---|
-| `config.yaml` | providers (non-secret fields), default model, web search selection, skills on/off, `codeintel.enabled` | engine, children, `astonish code` |
-| encrypted credential store | `provider.<name>.<field>`, `web_servers.<id>.api_key` | children and `astonish code` at agent build |
+| `config.yaml` | providers (including API keys, as `/provider` writes them), default model, web search selection, skills on/off, `codeintel.enabled` | engine, children, `astonish code` |
+| encrypted credential store (optional) | only what `astonish code` already puts there: Copilot/xAI OAuth tokens and web search keys, when the store opens | children and `astonish code` at agent build |
 | `mcp_config.json` | user MCP servers, enable flags of built-in servers | children, `astonish code` |
 | `code-ui-preferences.json` | terminal theme | `astonish code` |
 | `skills/<name>/SKILL.md` | New skill / Delete | children, `astonish code` |
@@ -609,30 +609,23 @@ folder as the session children.
 
 ### Secrets
 
+- The app stores secrets exactly where `astonish code` does, because it runs
+  the same `localAgentBackend` code (`AddProvider`, `InstallWebSearch`,
+  `RemoveProvider`). Provider API keys go to `config.yaml`. Copilot/xAI OAuth
+  tokens and web search keys go to the encrypted credential store when it
+  opens, and to `config.yaml` otherwise.
+- The encrypted store is optional, as in `astonish code`: when it is missing or
+  cannot be opened (for example it was encrypted with another key), Settings
+  works normally, reads secrets from `config.yaml` only, and never rewrites the
+  unreadable file.
 - Secrets are **write-only** from the UI. No engine response carries a secret
   value; providers report `secretsSet: {field: bool}`, MCP servers report only
-  `envKeys`. There is no reveal route and no master-key prompt.
-- `localAgentBackend.AddProvider` stores every `Secret` field of the provider
-  type (and the OAuth tokens) in the encrypted credential store as
-  `provider.<name>.<field>`, in one batch, and removes them from `config.yaml`
-  before saving. This applies to the TUI's `/provider` too. `RemoveProvider`
-  deletes `provider.<name>.*` (`Store.DeleteSecretsWithPrefix`).
-- Editing with an empty secret keeps the stored value. A legacy plaintext key in
-  `config.yaml` keeps working and moves into the store when the provider is
-  edited from the app.
-- Web search keys go to `web_servers.<id>.api_key`, as with `/websearch`.
+  `envKeys`. There is no reveal route.
+- Editing with an empty secret keeps the current value (from `config.yaml`, or
+  from the store when `astonish setup` put it there).
 - MCP environment values stay in `mcp_config.json` (unchanged format). The UI
   shows them as "Stored"; an edit sends `{key, keep: true}` to retain a value.
-- The credential store format and master-key source are unchanged. A later
-  phase may add other master-key sources (macOS Keychain locally,
-  Vault/OpenBao Transit or a KMS in the cloud) behind the same store.
-- If the store exists but cannot be decrypted (it was encrypted with another
-  key), Settings still loads: providers list without stored secrets,
-  `GET providers` carries `credentialStoreError`, and writes that need the
-  store (keyed providers, provider delete, web search keys) answer 409
-  `credential_store_unavailable` so the unreadable file is never overwritten
-  and no key falls back to `config.yaml`. This matches `astonish code`, which
-  also continues without the store.
+- The credential store format and master-key source are unchanged.
 
 ### Provider sign-in (device code)
 

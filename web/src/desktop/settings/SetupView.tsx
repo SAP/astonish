@@ -158,7 +158,7 @@ export default function SetupView({ onDefer, onFinish, onAdd }: SetupViewProps) 
         <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-primary/10 text-primary"><Sparkles className="size-7" aria-hidden /></div>
         <div className="space-y-2">
           <h1 className="text-3xl font-semibold tracking-tight text-foreground">Welcome to Astonish</h1>
-          <p className="text-sm text-muted-foreground">Set up a model to start coding. Your keys stay on this Mac, encrypted.</p>
+          <p className="text-sm text-muted-foreground">Set up a model to start coding. Your keys stay on this Mac.</p>
         </div>
         <div className="flex justify-center gap-2">
           <Button onClick={() => setStep(SetupStep.Provider)}>Get started</Button>

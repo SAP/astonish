@@ -132,22 +132,7 @@ var (
 	ErrProviderNotFound = errors.New("provider not found")
 	// ErrInvalidProvider wraps a validation message.
 	ErrInvalidProvider = errors.New("invalid provider")
-	// ErrCredentialStoreUnavailable refuses a write that needs the encrypted
-	// credential store when the store cannot be opened (wraps the cause).
-	ErrCredentialStoreUnavailable = errors.New("the encrypted credential store cannot be opened")
 )
-
-// CredentialStoreChecker is an optional SettingsService extension that
-// reports why the credential store cannot be used (nil when it is usable).
-type CredentialStoreChecker interface {
-	CredentialStoreError() error
-}
-
-// CredentialStoreHelp explains an unusable credential store to the user.
-const CredentialStoreHelp = "The encrypted credential store in your Astonish config folder can't be read: it was encrypted with a different key " +
-	"than the one this Mac uses now (the store key file, or ASTONISH_MASTER_KEY when set). Keys saved in it are ignored, " +
-	"by the app and by astonish code. Keys still written in config.yaml keep working. Adding or editing a provider " +
-	"that needs a key is blocked until the store can be read again, so the store is never overwritten."
 
 // providerNameRE is the accepted provider instance name.
 var providerNameRE = regexp.MustCompile(`^[A-Za-z0-9 ._-]{1,64}$`)
@@ -209,9 +194,6 @@ func writeSettingsError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, ErrProviderExists.Error())
 	case errors.Is(err, ErrProviderNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, ErrCredentialStoreUnavailable):
-		log.Printf("desktop-engine: settings: %v", err)
-		writeJSON(w, http.StatusConflict, map[string]string{"error": CredentialStoreHelp, "code": "credential_store_unavailable"})
 	case errors.Is(err, ErrInvalidProvider):
 		writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), ErrInvalidProvider.Error()+": "))
 	default:
@@ -237,14 +219,7 @@ func (s *server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []ProviderEntry{}
 	}
-	body := map[string]any{"providers": list}
-	if c, ok := s.settings.(CredentialStoreChecker); ok {
-		if cerr := c.CredentialStoreError(); cerr != nil {
-			log.Printf("desktop-engine: credential store: %v", cerr)
-			body["credentialStoreError"] = CredentialStoreHelp
-		}
-	}
-	writeJSON(w, http.StatusOK, body)
+	writeJSON(w, http.StatusOK, map[string]any{"providers": list})
 }
 
 // providerEntry returns the listed entry for name (nil when absent).

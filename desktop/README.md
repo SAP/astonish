@@ -123,8 +123,9 @@ kept in sync with `web/package.json`.
 - Settings smoke (real binary, temp config, a local fake OpenAI-compatible model
   `tests/desktopsmoke/fakemodel`): `bash tests/desktopsmoke/settings.sh [providers|setup|auth|turn|extensions|all]`
   (default `all`)
-  - `providers` — add/edit/test/delete a provider; the API key is in neither
-    `config.yaml` nor any response; models list; default model
+  - `providers` — add/edit/test/delete a provider; it is saved to
+    `config.yaml` like `/provider` does, and the key is in no response; models
+    list; default model
   - `setup` — a fresh config goes from `needsSetup` to a configured default
   - `auth` — device-code sign-in states (engine tests with injected flows)
   - `turn` — a fake-model turn, a live model switch, the next turn on the new

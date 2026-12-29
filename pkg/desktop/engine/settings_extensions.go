@@ -320,9 +320,6 @@ func writeExtensionsError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrSkillReadOnly):
 		writeError(w, http.StatusForbidden, ErrSkillReadOnly.Error())
-	case errors.Is(err, ErrCredentialStoreUnavailable):
-		log.Printf("desktop-engine: settings: %v", err)
-		writeJSON(w, http.StatusConflict, map[string]string{"error": CredentialStoreHelp, "code": "credential_store_unavailable"})
 	case errors.Is(err, ErrInvalidSetting):
 		writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), ErrInvalidSetting.Error()+": "))
 	default:

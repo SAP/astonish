@@ -1479,35 +1479,3 @@ func TestSanitizeSecretValue(t *testing.T) {
 		}
 	}
 }
-
-func TestDeleteSecretsWithPrefix(t *testing.T) {
-	dir := t.TempDir()
-	store, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SetSecretBatch(map[string]string{
-		"provider.p.api_key":  "k1",
-		"provider.p.other":    "k2",
-		"provider.pq.api_key": "k3",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.DeleteSecretsWithPrefix(""); err == nil {
-		t.Fatal("empty prefix accepted")
-	}
-	n, err := store.DeleteSecretsWithPrefix("provider.p.")
-	if err != nil || n != 2 {
-		t.Fatalf("n=%d err=%v", n, err)
-	}
-	reopened, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reopened.GetSecret("provider.p.api_key") != "" || reopened.GetSecret("provider.pq.api_key") != "k3" {
-		t.Fatal("wrong secrets deleted")
-	}
-	if n, _ := store.DeleteSecretsWithPrefix("provider.none."); n != 0 {
-		t.Fatalf("n=%d", n)
-	}
-}

@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -88,8 +89,9 @@ func TestDesktopSettingsProviderLifecycle(t *testing.T) {
 	if err := s.SaveProvider(ctx, "fake", "openai_compat", map[string]string{"base_url": srv.URL + "/v1", "api_key": "x"}, true); !errors.Is(err, engine.ErrProviderExists) {
 		t.Fatalf("duplicate = %v", err)
 	}
-	if y := readConfigYAML(t, dir); strings.Contains(y, desktopTestKey) || strings.Contains(y, "api_key") {
-		t.Fatalf("config.yaml holds the key:\n%s", y)
+	// Same as /provider in astonish code: the API key lives in config.yaml.
+	if y := readConfigYAML(t, dir); !strings.Contains(y, desktopTestKey) {
+		t.Fatalf("config.yaml lacks the key:\n%s", y)
 	}
 	list, err := s.ListProviders(ctx)
 	if err != nil || len(list) != 1 {
@@ -144,41 +146,119 @@ func TestDesktopSettingsProviderLifecycle(t *testing.T) {
 	if err := s.DeleteProvider(ctx, "fake"); !errors.Is(err, engine.ErrProviderNotFound) {
 		t.Fatalf("delete again = %v", err)
 	}
-	cs, err := credentials.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cs.GetSecret("provider.fake.api_key") != "" {
-		t.Fatal("secret survived delete")
+	if y := readConfigYAML(t, dir); strings.Contains(y, desktopTestKey) {
+		t.Fatalf("key survived delete:\n%s", y)
 	}
 	if sum, _ := engine.LoadConfigSummary(s.base); !sum.NeedsSetup {
 		t.Fatalf("summary after delete = %+v", sum)
 	}
 }
 
-func TestDesktopSettingsMigratesPlaintextKeyOnEdit(t *testing.T) {
+func TestDesktopSettingsEditKeepsStoredKey(t *testing.T) {
 	s, dir := newDesktopSettingsForTest(t)
 	srv := fakeOpenAIModels(t)
-	legacy := &config.AppConfig{Providers: map[string]config.ProviderConfig{
+	ctx := context.Background()
+	// A key in config.yaml (the usual local setup) is kept by a blank edit.
+	plain := &config.AppConfig{Providers: map[string]config.ProviderConfig{
 		"old": {"type": "openai_compat", "base_url": srv.URL + "/v1", "api_key": desktopTestKey},
 	}}
-	if err := config.SaveAppConfigTo(s.base, legacy); err != nil {
+	if err := config.SaveAppConfigTo(s.base, plain); err != nil {
 		t.Fatal(err)
 	}
-	list, _ := s.ListProviders(context.Background())
+	list, _ := s.ListProviders(ctx)
 	if len(list) != 1 || !list[0].SecretsSet["api_key"] || list[0].Fields["api_key"] != "" {
-		t.Fatalf("legacy list = %+v", list)
+		t.Fatalf("list = %+v", list)
 	}
-	if err := s.SaveProvider(context.Background(), "old", "openai_compat", map[string]string{"base_url": srv.URL + "/v1"}, false); err != nil {
+	if err := s.SaveProvider(ctx, "old", "openai_compat", map[string]string{"base_url": srv.URL + "/v1"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if y := readConfigYAML(t, dir); strings.Contains(y, desktopTestKey) {
-		t.Fatalf("plaintext key not migrated:\n%s", y)
+	if res, _ := s.TestProvider(ctx, "old", nil); !res.OK {
+		t.Fatalf("after blank edit: %+v", res)
 	}
-	cs, _ := credentials.Open(dir)
-	if cs.GetSecret("provider.old.api_key") != desktopTestKey {
-		t.Fatal("key not in store")
+	if !strings.Contains(readConfigYAML(t, dir), desktopTestKey) {
+		t.Fatal("blank edit dropped the key")
 	}
+	// A key that astonish setup put in the encrypted store is also kept and
+	// used, and is not copied into config.yaml.
+	cs, err := credentials.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.SetSecret("provider.stored.api_key", desktopTestKey); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := config.LoadAppConfigFromBase(s.base)
+	cfg.Providers["stored"] = config.ProviderConfig{"type": "openai_compat", "base_url": srv.URL + "/v1"}
+	delete(cfg.Providers, "old")
+	if err := config.SaveAppConfigTo(s.base, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := s.ListProviders(ctx); len(list) != 1 || !list[0].SecretsSet["api_key"] {
+		t.Fatalf("stored list = %+v", list)
+	}
+	if res, _ := s.TestProvider(ctx, "stored", nil); !res.OK {
+		t.Fatalf("stored test: %+v", res)
+	}
+}
+
+// TestDesktopSettingsUnreadableCredentialStore: like astonish code, an
+// encrypted store that cannot be opened is ignored. Settings works and keys
+// are saved in config.yaml; the unreadable file is left untouched.
+func TestDesktopSettingsUnreadableCredentialStore(t *testing.T) {
+	s, dir := newDesktopSettingsForTest(t)
+	srv := fakeOpenAIModels(t)
+	ctx := context.Background()
+	cs, err := credentials.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.SetSecret("provider.other.api_key", "x"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := credentials.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ASTONISH_MASTER_KEY", hex.EncodeToString(other))
+	before := encryptedFiles(t, dir)
+
+	if err := s.SaveProvider(ctx, "p", "openai_compat", map[string]string{"base_url": srv.URL + "/v1", "api_key": desktopTestKey}, true); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	list, err := s.ListProviders(ctx)
+	if err != nil || len(list) != 1 || !list[0].SecretsSet["api_key"] {
+		t.Fatalf("list = %+v %v", list, err)
+	}
+	if res, _ := s.TestProvider(ctx, "p", nil); !res.OK {
+		t.Fatalf("test: %+v", res)
+	}
+	if err := s.InstallWebSearch(ctx, "tavily", "tv-key"); err != nil {
+		t.Fatalf("web search: %v", err)
+	}
+	if err := s.DeleteProvider(ctx, "p"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if after := encryptedFiles(t, dir); after != before {
+		t.Fatal("the unreadable credential store was rewritten")
+	}
+}
+
+// encryptedFiles returns the concatenated contents of dir/*.enc.
+func encryptedFiles(t *testing.T, dir string) string {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(dir, "*.enc"))
+	var b strings.Builder
+	for _, f := range files {
+		data, err := os.ReadFile(f) // #nosec G304 -- test temp dir
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(data)
+	}
+	if b.Len() == 0 {
+		t.Fatal("no encrypted store was written")
+	}
+	return b.String()
 }
 
 func TestDesktopSettingsDeviceAuthInjected(t *testing.T) {

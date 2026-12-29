@@ -234,6 +234,7 @@ export default function LocalSessionView({ repository, session, onChanged, trans
             isStreaming={chat.isStreaming}
             loading={chat.loading}
             emptyText={LOCAL_EMPTY_TEXT}
+            workingText={ws ? `Astonish is working in the workspace checkout (${branch}) on this Mac…` : `Astonish is working in ${repository.name} on this Mac…`}
             onApprovePlan={approvePlan}
             onShowPlan={showPlan}
             onApproval={onApproval}

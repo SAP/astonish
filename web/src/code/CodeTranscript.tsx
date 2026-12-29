@@ -24,6 +24,11 @@ export interface CodeTranscriptProps {
   loading: boolean
   starting?: boolean
   container?: string
+  /**
+   * Replaces the "working in <container>" status line, e.g. the desktop
+   * app's "working in this folder on your Mac". Code Cloud leaves it unset.
+   */
+  workingText?: string
   /** What the container is built from, e.g. "Env v1" or "@base". */
   source?: string
   /** Absent in read-only views (role sessions): plans show without Approve. */
@@ -152,7 +157,7 @@ function ApprovalArgs({ toolName, args }: { toolName: string; args?: Record<stri
 /** Messages rendered at first; earlier ones load in pages of this size. */
 export const TRANSCRIPT_PAGE = 150
 
-function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace, onOpenFile, onOpenDossier }: CodeTranscriptProps) {
+function CodeTranscript({ messages, isStreaming, loading, starting = false, container, workingText, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace, onOpenFile, onOpenDossier }: CodeTranscriptProps) {
   const files = useMemo<FileLinkOptions | null>(() => (onDownloadFile || onOpenFile || onOpenDossier ? { download: onDownloadFile, workspace, onOpenFile, onOpenDossier } : null), [onDownloadFile, workspace, onOpenFile, onOpenDossier])
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
@@ -382,7 +387,7 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
           {isStreaming && (
             <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
               <span className="relative flex size-2"><span className="absolute inline-flex size-full animate-ping rounded-full bg-primary/60" /><span className="relative inline-flex size-2 rounded-full bg-primary" /></span>
-              Astonish is working in <span className="font-mono">{container || 'the container'}</span>…
+              {workingText ?? <>Astonish is working in <span className="font-mono">{container || 'the container'}</span>…</>}
             </p>
           )}
         </div>

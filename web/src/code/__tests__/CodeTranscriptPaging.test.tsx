@@ -68,3 +68,16 @@ describe('CodeTranscript answered approval', () => {
     expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled()
   })
 })
+
+describe('CodeTranscript working line', () => {
+  it('uses the host text when given (desktop: this Mac)', () => {
+    render(<CodeTranscript messages={[{ type: 'user', content: 'hi' }] as ChatMsg[]} isStreaming loading={false} workingText="Astonish is working in astonish on this Mac…" />)
+    expect(screen.getByRole('status')).toHaveTextContent('Astonish is working in astonish on this Mac…')
+    expect(screen.getByRole('status')).not.toHaveTextContent('container')
+  })
+
+  it('keeps the container text in Code Cloud', () => {
+    render(<CodeTranscript messages={[{ type: 'user', content: 'hi' }] as ChatMsg[]} isStreaming loading={false} container="sbx-1" />)
+    expect(screen.getByRole('status')).toHaveTextContent('Astonish is working in sbx-1…')
+  })
+})

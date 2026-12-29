@@ -565,7 +565,174 @@ so the per-folder git lock is released.
 
 The Cloud "Run on" picker and the Computer (container browser) tab return with
 platform connection (Part B). Services and Process tabs, editing files in the
-app, a Windows terminal and transcript search are not in Phase 2.
+app, a Windows terminal and transcript search are not in Phase 2. Model and
+provider setup, Settings and the installable macOS build arrived in Phase 3
+(see "Self-sufficient local app (Phase 3)").
+
+## Self-sufficient local app (Phase 3)
+
+Phase 3 makes the app usable without a terminal: a new user installs the dmg,
+sets up a provider in the app and starts coding. Everything the app configures
+is the same configuration `astonish code` reads.
+
+### Settings service
+
+The engine owns HTTP routing and validation only. Two interfaces, injected
+through `engine.Options` like `SessionStore`, do the work:
+
+- `engine.SettingsService` (`pkg/desktop/engine/settings.go`): providers, the
+  default model, provider sign-in.
+- `engine.ExtensionsService` (`pkg/desktop/engine/settings_extensions.go`): MCP
+  servers, web search, skills, code intelligence, the terminal theme and the
+  fixed folders.
+
+`pkg/launcher.DesktopSettings` implements both (`desktop_settings.go`,
+`desktop_settings_extensions.go`). Every operation runs under one mutex and
+**reloads the configuration from disk first**, so edits made by
+`astonish code` meanwhile are never overwritten. Provider, OAuth and
+web-search writes go through a short-lived `localAgentBackend` built over the
+reloaded config and the credential store, i.e. the exact code behind the TUI's
+`/provider` and `/websearch`. Without a service, the routes answer 501.
+
+The engine sets `XDG_CONFIG_HOME` to `--config-base` when one is given, so the
+base-less config helpers (MCP config, skills, preferences) resolve the same
+folder as the session children.
+
+| File (in the config folder) | Written by | Read by |
+|---|---|---|
+| `config.yaml` | providers (non-secret fields), default model, web search selection, skills on/off, `codeintel.enabled` | engine, children, `astonish code` |
+| encrypted credential store | `provider.<name>.<field>`, `web_servers.<id>.api_key` | children and `astonish code` at agent build |
+| `mcp_config.json` | user MCP servers, enable flags of built-in servers | children, `astonish code` |
+| `code-ui-preferences.json` | terminal theme | `astonish code` |
+| `skills/<name>/SKILL.md` | New skill / Delete | children, `astonish code` |
+| `<repo>/.codegraph/` | Build index (`npx @colbymchenry/codegraph init`) | CodeGraph MCP server |
+
+### Secrets
+
+- Secrets are **write-only** from the UI. No engine response carries a secret
+  value; providers report `secretsSet: {field: bool}`, MCP servers report only
+  `envKeys`. There is no reveal route and no master-key prompt.
+- `localAgentBackend.AddProvider` stores every `Secret` field of the provider
+  type (and the OAuth tokens) in the encrypted credential store as
+  `provider.<name>.<field>`, in one batch, and removes them from `config.yaml`
+  before saving. This applies to the TUI's `/provider` too. `RemoveProvider`
+  deletes `provider.<name>.*` (`Store.DeleteSecretsWithPrefix`).
+- Editing with an empty secret keeps the stored value. A legacy plaintext key in
+  `config.yaml` keeps working and moves into the store when the provider is
+  edited from the app.
+- Web search keys go to `web_servers.<id>.api_key`, as with `/websearch`.
+- MCP environment values stay in `mcp_config.json` (unchanged format). The UI
+  shows them as "Stored"; an edit sends `{key, keep: true}` to retain a value.
+- The credential store format and master-key source are unchanged. A later
+  phase may add other master-key sources (macOS Keychain locally,
+  Vault/OpenBao Transit or a KMS in the cloud) behind the same store.
+
+### Provider sign-in (device code)
+
+GitHub Copilot and xAI use the OAuth device-code flow, driven by the engine:
+
+1. `POST /local/v1/provider-auth {kind: copilot|xai, name}` validates the name
+   (409 if a provider exists), calls `StartDeviceAuth` and requires an `https`
+   verification URL. The browser is opened once (by the launcher helper, else
+   by the engine); the response is
+   `{flowId, userCode, verificationUrl, expiresIn, opened}`.
+2. A goroutine, bounded by `expiresIn`, waits for approval and saves the
+   provider (`copilot_oauth` / `xai_oauth`) with the tokens through
+   `AddProvider`.
+3. The UI polls `GET /local/v1/provider-auth/{id}`: `pending`, `done`,
+   `failed` (message), `expired` or `cancelled`. `DELETE` cancels. Finished
+   flows are swept after 15 minutes.
+
+The sign-in prefix is `provider-auth` rather than `providers/auth/{id}`, which
+would clash with `providers/{name}/models` in the Go router.
+
+### Settings changes and running sessions
+
+Every successful settings write bumps a config generation (`bumpConfig`).
+Before a turn is proxied, a child spawned at an older generation that is idle,
+has no pending approval and no open stream is stopped and resumed (log line
+`restarting session <id> for new settings`); the session id is unchanged. A
+running turn or a waiting approval is never interrupted. The terminal theme and
+an index build do not bump the generation.
+
+### Model and permissions per session
+
+- The child host has two optional interfaces (`pkg/desktop/sessionhost`):
+  `ModelSetter` (`POST /session/v1/model`) and `PermissionsController`
+  (`GET`/`POST /session/v1/permissions`). The `Agent` interface is unchanged.
+- `SetModel` reloads config and stored secrets, then calls `SetModelPin`, which
+  switches the live model and persists it as the default, as `/model` does.
+- The engine's `PUT .../sessions/{sid}/model` proxies to our child (409 while a
+  turn runs, 423 when another process holds the session). Without a child, or
+  when the child cannot switch, it sets the default and restarts the idle
+  child.
+- Permissions map to the TUI's grants: access to all folders, run all tools,
+  revoke plan full access; a CLI auto-approve override locks the switches
+  (409).
+- The default auto-approve for new sessions is a desktop preference
+  (`localStorage`), not a config value.
+
+### Routes
+
+All routes are under `/local/v1` behind the Phase 0 bearer/Origin/Host guard.
+
+| Route | Purpose |
+|---|---|
+| `GET providers/types`, `GET`/`POST providers`, `PUT`/`DELETE providers/{name}` | provider catalog and CRUD (201, 409 `exists`, 400, 404) |
+| `POST providers/test` | `{name}` or a draft `{type, fields}`; always 200 `{ok, message}` |
+| `GET providers/{name}/models` | model list (502 on upstream failure) |
+| `PUT config/default` | default provider and model; returns the config summary |
+| `POST provider-auth`, `GET`/`DELETE provider-auth/{id}` | device-code sign-in |
+| `GET`/`POST settings/mcp`, `PUT`/`DELETE settings/mcp/{name}`, `POST settings/mcp/{name}/enabled`, `POST settings/mcp/{name}/test` | MCP servers; built-in servers can only be toggled (409) |
+| `GET`/`DELETE settings/websearch`, `POST settings/websearch/install`, `POST settings/websearch/perplexity` | web search |
+| `GET`/`POST settings/skills`, `GET settings/skills/{name}/content`, `DELETE settings/skills/{name}`, `PUT settings/skills/enabled` | skills; only user skills can be deleted (403) |
+| `GET`/`PUT settings/codeintel`, `GET repositories/{id}/codegraph`, `POST repositories/{id}/codegraph/build` | code intelligence and per-repository index (202; 409 while building) |
+| `GET`/`PUT settings/terminal-theme` | `astonish code` palette |
+| `POST settings/open {target}` | opens one fixed folder (`skills`, `config`, `logs`); caller paths are rejected |
+| `GET`/`PUT repositories/{rid}/sessions/{sid}/model`, `GET`/`POST .../permissions` | per-session model and grants |
+
+`config/summary` gains `needsSetup` and `defaultProviderType`. The ready line
+gains `logDir`.
+
+### First-run setup and Settings UI
+
+- With `needsSetup` the app opens on Setup (Welcome → Provider → Connect →
+  Model → Done); "Set up later" leaves a sidebar banner with **Set up**.
+- Settings opens from the sidebar gear, ⌘, or the app menu, with sections
+  Models & providers, Web search, MCP servers, Skills, Code intelligence,
+  Permissions, Appearance (mode, brand theme, terminal theme) and About. Each
+  pane has loading, error-with-Retry and empty states.
+- The composer's model chip and the session header's shield button use the
+  per-session routes. `ProviderModelSelector` takes an optional `loadModels`
+  and `CodeComposer` an optional `toolbarSlot`; Studio and Code Cloud pass
+  neither and are unchanged.
+
+### macOS beta
+
+- `make desktop-dmg` builds an ad-hoc signed (`signingIdentity: "-"`) dmg for
+  the host architecture; `DESKTOP_UNIVERSAL=1` builds an arm64 + x86_64
+  universal app (sidecars merged with `lipo`). `tests/desktopsmoke/dmg.sh`
+  mounts it, checks the signature and architectures and launches it through
+  `app.sh`.
+- The Tauri updater is active only in builds made with `TAURI_UPDATER_PUBKEY`
+  (compile-time `ASTONISH_UPDATER_CONFIGURED`); other builds answer "Updates
+  are not configured in this build" without network access. The feed is
+  `latest-desktop.json` on the latest GitHub release, produced by
+  `.github/workflows/desktop-release.yml` on `desktop-v*` tags (draft release).
+- The app menu has About, Settings… (⌘,), Check for Updates…, Show Logs and
+  Quit; Settings and updates reach the UI as `app://open-settings` and
+  `app://check-updates`. The app is single-instance and restores its window
+  size and position.
+- Apple Developer ID signing and notarization are not part of this phase: the
+  first launch of a downloaded build needs Control-click → Open (or removing
+  the quarantine attribute).
+
+### What later phases add
+
+Connecting to a platform (Phase 4), Code "Run on: This Mac / Cloud", Apple
+signing and notarization, a Keychain-backed master key, Windows and Linux
+packages, model routing (Auto) setup, per-skill toggles and editing skill files
+in the app.
 
 ## Spike findings (Phase 0)
 
@@ -597,7 +764,9 @@ Not verified in Phase 0:
 1. Local Code sessions in the app — done, see "Local Code sessions (Phase 1)".
 2. Local workbench: files, git, terminal, preview, workspaces; sessions shared
    with `astonish code` — done, see "Local workbench (Phase 2)".
-3. Local provider/model setup in the UI.
+3. Local provider/model setup, Settings and a macOS beta build — done, see
+   "Self-sufficient local app (Phase 3)".
 4. Connect to a platform (gateway, OAuth PKCE, keychain, version handshake).
 5. Code "Run on: This Mac / Cloud", then full platform parity.
-6. Distribution: signing, notarization, auto-update, Windows and Linux.
+6. Distribution: signing, notarization, Windows and Linux (auto-update and an
+   ad-hoc signed macOS dmg arrived in Phase 3).

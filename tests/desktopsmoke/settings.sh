@@ -10,7 +10,7 @@
 set -euo pipefail
 
 # Modes `all` runs (later phases add theirs).
-IMPLEMENTED=(setup providers turn extensions)
+IMPLEMENTED=(setup providers auth turn extensions)
 
 MODE="${1:-all}"
 case "$MODE" in
@@ -257,8 +257,18 @@ mode_extensions() {
   pass "settings open refuses caller paths"
 }
 
+# Device-code sign-in needs GitHub/xAI; the engine has no production test
+# hook, so its states are proven by the engine tests with injected flows.
+mode_auth() {
+  echo "==> auth"
+  (cd "$ROOT" && go test ./pkg/desktop/engine -run AuthFlow -count=1) || fail "auth flow tests"
+  (cd "$ROOT" && go test ./pkg/launcher -run DesktopSettingsDeviceAuth -count=1) || fail "launcher device auth tests"
+  pass "device-code flows: done, failed, expired, cancelled, bad input"
+}
+
 run_mode() {
   case "$1" in
+    auth) mode_auth ;;
     extensions) mode_extensions ;;
     setup) mode_setup ;;
     providers) mode_providers ;;

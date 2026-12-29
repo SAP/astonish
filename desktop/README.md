@@ -120,6 +120,18 @@ kept in sync with `web/package.json`.
   - `terminal` — the login shell runs in the session folder over the
     WebSocket (`tests/desktopsmoke/wsprobe`); no token 401, foreign Origin 403
   - `open` — outside paths and non-local URLs are rejected
+- Settings smoke (real binary, temp config, a local fake OpenAI-compatible model
+  `tests/desktopsmoke/fakemodel`): `bash tests/desktopsmoke/settings.sh [providers|setup|auth|turn|extensions|all]`
+  (default `all`)
+  - `providers` — add/edit/test/delete a provider; the API key is in neither
+    `config.yaml` nor any response; models list; default model
+  - `setup` — a fresh config goes from `needsSetup` to a configured default
+  - `auth` — device-code sign-in states (engine tests with injected flows)
+  - `turn` — a fake-model turn, a live model switch, the next turn on the new
+    model, and an idle session restarting after a settings change
+  - `extensions` — MCP add/test/disable/delete, skills, CodeGraph status,
+    terminal theme, code intelligence
+- dmg smoke (macOS): `make desktop-dmg && bash tests/desktopsmoke/dmg.sh`
 - The app offers to install the `astonish` command (a link in `/usr/local/bin`
   to the bundled binary) so `astonish code` in a terminal uses the same binary
   and configuration.

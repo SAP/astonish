@@ -122,10 +122,13 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Desktop engine tests
-        run: go test ./pkg/desktop/... ./cmd/astonish -run 'Desktop|Engine|Repositor|CLI|Install' -count=1
+        run: go test ./pkg/desktop/... ./cmd/astonish -run 'Desktop|Engine|Repositor|CLI|Install|Settings|AuthFlow|Model|Permission|Extensions' -count=1
 
       - name: Engine smoke (real binary)
         run: bash tests/desktopsmoke/engine.sh
+
+      - name: Settings smoke (real binary, fake model)
+        run: bash tests/desktopsmoke/settings.sh all
 
   dmg:
     name: Universal dmg + smoke (macOS)

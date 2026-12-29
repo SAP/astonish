@@ -1,4 +1,5 @@
 import type { CodeProcessTrack } from '@/api/code'
+import type { AttachmentPayload } from '@/api/studioChat'
 import type { CodeModeId } from './codeModes'
 
 /**
@@ -12,6 +13,8 @@ export interface PendingTurn {
   text: string
   mode: CodeModeId
   autoApprove: boolean
+  /** Images pasted on the start page (the desktop app). */
+  attachments?: AttachmentPayload[]
 }
 
 const pending = new Map<string, PendingTurn>()

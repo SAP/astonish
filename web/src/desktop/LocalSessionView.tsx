@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Code2, FolderOpen, GitBranch, GitMerge, Lock, PanelRight } from 'lucide-react'
 
 import type { AgentChatTransport } from '@/agents/useAgentChat'
+import type { AttachmentPayload } from '@/api/studioChat'
 import { Button } from '@/components/ui/button'
 import type { PlanMessage } from '@/components/chat/chatTypes'
 import CodeComposer from '@/code/CodeComposer'
@@ -171,11 +172,13 @@ export default function LocalSessionView({ repository, session, onChanged, trans
     }
   }, [currentKey, chat.loading, showPlan])
 
+  const [images, setImages] = useState<AttachmentPayload[]>([])
   const submit = useCallback(() => {
-    if (!input.trim()) return
-    chat.send(input, { mode, autoApprove })
+    if (!input.trim() && images.length === 0) return
+    chat.send(input, { mode, autoApprove, attachments: images })
     setInput('')
-  }, [chat, input, mode, autoApprove])
+    setImages([])
+  }, [chat, input, images, mode, autoApprove])
 
   const actions = !readOnly
   const approvePlan = actions ? () => chat.approvePlan(autoApprove) : undefined
@@ -248,6 +251,8 @@ export default function LocalSessionView({ repository, session, onChanged, trans
               disabled={readOnly}
               disabledReason={READ_ONLY_TEXT}
               busy={chat.isStreaming}
+              images={images}
+              onImagesChange={setImages}
               onStop={chat.stop}
               autoFocus
               toolbarSlot={(

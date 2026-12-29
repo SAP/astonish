@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ArrowUp, Cloud, FolderGit2, Layers, ListChecks, MessageSquare, Square, Workflow, type LucideIcon } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { ArrowUp, Cloud, FolderGit2, Layers, ListChecks, MessageSquare, Square, Workflow, X, type LucideIcon } from 'lucide-react'
 
+import type { AttachmentPayload } from '@/api/studioChat'
 import { listCodeProcessPacks, type CodeProcessPacks, type CodeProcessTrack, type CodeProcessTrackInfo, type CodeProject } from '@/api/code'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
+import { imagesFromClipboard, MAX_PASTED_IMAGES } from './pastedImages'
 import { CodeMode, availableCodeModes, codeModeInfo, nextCodeMode, type CodeModeId } from './codeModes'
 
 export type CodeComposerVariant = 'hero' | 'docked'
@@ -43,6 +45,13 @@ export interface CodeComposerProps {
   autoApproveHint?: string
   /** Extra toolbar controls before the spacer (the desktop app's model chip). */
   toolbarSlot?: ReactNode
+  /**
+   * Pasted images (the desktop app). When onImagesChange is set, pasting an
+   * image adds it here and the composer shows removable thumbnails; a message
+   * may then be only images. Code Cloud passes neither.
+   */
+  images?: AttachmentPayload[]
+  onImagesChange?: (images: AttachmentPayload[]) => void
 }
 
 /** The processes offered for a target (the project's, or all for a standalone session). */
@@ -200,10 +209,26 @@ export default function CodeComposer({
   projects = [], projectId = '', onProjectChange,
   allowFactory, track = '', onTrackChange, pack = '', onPackChange, modeSlot, placeholder: placeholderOverride,
   autoApproveHint = 'Tools run inside the isolated container', toolbarSlot,
+  images = [], onImagesChange,
 }: CodeComposerProps) {
   const factory = allowFactory && mode === CodeMode.Factory
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const canSend = !disabled && !busy && value.trim().length > 0
+  const [pasteNote, setPasteNote] = useState<string | null>(null)
+  const imageCount = useRef(0)
+  const canSend = !disabled && !busy && (value.trim().length > 0 || images.length > 0)
+
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onImagesChange) return
+    const hasImage = Array.from(e.clipboardData?.items ?? []).some(i => i.kind === 'file' && i.type.startsWith('image/'))
+    if (!hasImage) return
+    e.preventDefault()
+    const current = images
+    void imagesFromClipboard(e.clipboardData, imageCount.current, MAX_PASTED_IMAGES - current.length).then(res => {
+      imageCount.current += res.images.length
+      if (res.images.length) onImagesChange([...current, ...res.images])
+      setPasteNote(res.rejected[0] ?? null)
+    }, err => setPasteNote(err instanceof Error ? err.message : String(err)))
+  }
 
   useLayoutEffect(() => {
     const el = textareaRef.current
@@ -263,12 +288,28 @@ export default function CodeComposer({
           placeholder={placeholder}
           onChange={e => onChange(e.target.value)}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
           style={{ lineHeight: `${LINE_HEIGHT_PX}px` }}
           className={cn(
             'block w-full resize-none bg-transparent px-4 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed',
             variant === 'hero' ? 'pt-4 pb-2 min-h-[56px]' : 'pt-3 pb-1',
           )}
         />
+        {(images.length > 0 || pasteNote) && (
+          <div className="flex flex-wrap items-center gap-2 px-3 pt-1" aria-label="Pasted images">
+            {images.map((img, i) => (
+              <div key={`${img.filename}-${i}`} className="group relative size-14 overflow-hidden rounded-lg border border-border bg-muted">
+                <img src={`data:${img.mimeType};base64,${img.data}`} alt={img.filename} className="size-full object-cover" />
+                <button type="button" aria-label={`Remove ${img.filename}`} title="Remove"
+                  onClick={() => onImagesChange?.(images.filter((_, j) => j !== i))}
+                  className="absolute right-0.5 top-0.5 inline-flex size-4 items-center justify-center rounded-full bg-foreground/80 text-background opacity-90 hover:opacity-100">
+                  <X className="size-3" aria-hidden />
+                </button>
+              </div>
+            ))}
+            {pasteNote && <span role="alert" className="text-[11px] text-destructive">{pasteNote}</span>}
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 pb-3 pt-1">
           {modeSlot ?? <ModeSegmentedControl mode={mode} onModeChange={onModeChange} disabled={disabled} allowFactory={allowFactory} />}
           {factory ? (

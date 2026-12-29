@@ -57,6 +57,14 @@ describe('makeLocalTransport', () => {
     expect(new Headers(init.headers).get('Authorization')).toBe('Bearer tok')
   })
 
+  it('sends pasted images with the turn', async () => {
+    fetchMock.mockResolvedValue(sse([['done', {}]]))
+    const t = makeLocalTransport('r1')
+    const img = { filename: 'image-1.png', mimeType: 'image/png', data: 'aGk=' }
+    await run(cb => t.connect({ sessionId: 's1', message: '', attachments: [img], ...cb }))
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).attachments).toEqual([img])
+  })
+
   it('maps 423 to the read-only text', async () => {
     fetchMock.mockResolvedValue(json(423, { error: 'read_only' }))
     const t = makeLocalTransport('r1')

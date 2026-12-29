@@ -174,6 +174,16 @@ mode_turn() {
   grep -q "restarting session $sid for new settings" "$(LOG)" || fail "no restart logged"
   pass "idle stale child restarted for new settings; turn still answers"
 
+  # A pasted image (1x1 PNG) reaches the model with the message.
+  local png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+  curl -s -N --max-time 90 -X POST "${AUTH[@]}" -H 'Content-Type: application/json' \
+    -d "$(jq -cn --arg d "$png" '{message:"what is in this image?",attachments:[{filename:"image-1.png",mimeType:"image/png",data:$d}]}')" \
+    "$BASE/repositories/$rid/sessions/$sid/turn" >"$TMP/sse" || true
+  grep -q "saw image" "$TMP/sse" || fail "pasted image did not reach the model: $(tail -c 1500 "$TMP/sse")"
+  out="$(api GET "/repositories/$rid/sessions/$sid/history")"
+  jq -e '[.messages[]? // .[]? | select(.type=="user") | .attachments[]? | select(.mimeType=="image/png")] | length > 0' <<<"$out" >/dev/null || fail "history lacks the image: $(head -c 600 <<<"$out")"
+  pass "pasted image sent with the turn, seen by the model and kept in history"
+
   out="$(api GET "/repositories/$rid/sessions/$sid/permissions")"; expect_code 200 "permissions"
   [[ "$(jq -r .allFolders <<<"$out")" == "false" ]] || fail "permissions: $out"
   pass "session permissions: allFolders false"

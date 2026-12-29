@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, FolderGit2, GitBranchPlus, Loader2, Monitor } from 'lucide-react'
 
+import type { AttachmentPayload } from '@/api/studioChat'
 import CodeComposer from '@/code/CodeComposer'
 import { loadCodeMode, saveCodeMode, type CodeModeId } from '@/code/codeModes'
 import { loadAutoApproveDefault } from './desktopPrefs'
@@ -15,6 +16,8 @@ export interface LocalStartRequest {
   text: string
   mode: CodeModeId
   autoApprove: boolean
+  /** Images pasted into the start page composer. */
+  attachments?: AttachmentPayload[]
   /** Start in a new managed workspace instead of the current branch. */
   workspace?: { copy: WorkspaceCopyId }
 }
@@ -61,11 +64,14 @@ export default function LocalHome({ repository, onStart, starting, error, focusS
   const setMode = (m: CodeModeId) => { setModeState(m); saveCodeMode(m) }
   const inWorkspace = repository.isGit && where === SessionWhere.Workspace
 
+  const [images, setImages] = useState<AttachmentPayload[]>([])
   const start = () => {
     const value = text.trim()
-    if (!value || starting) return
-    onStart(inWorkspace ? { text: value, mode, autoApprove, workspace: { copy } } : { text: value, mode, autoApprove })
+    if ((!value && images.length === 0) || starting) return
+    const base = { text: value, mode, autoApprove, ...(images.length ? { attachments: images } : {}) }
+    onStart(inWorkspace ? { ...base, workspace: { copy } } : base)
     setText('')
+    setImages([])
   }
   const option = 'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/50'
   const optionOn = 'border-primary/40 bg-primary/10 text-foreground'
@@ -140,6 +146,8 @@ export default function LocalHome({ repository, onStart, starting, error, focusS
                 allowFactory={false}
                 autoApproveHint={LOCAL_AUTO_APPROVE_HINT}
                 busy={starting}
+                images={images}
+                onImagesChange={setImages}
                 autoFocus
                 placeholder={`Describe what you want to change in ${repository.name}…`}
                 toolbarSlot={(

@@ -20,12 +20,25 @@ type Event struct {
 	Data json.RawMessage `json:"data"`
 }
 
+// Attachment is one file sent with a turn. Data is base64 (standard).
+type Attachment struct {
+	Filename string `json:"filename"`
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+// MaxAttachments bounds the attachments of one turn.
+const MaxAttachments = 8
+
 // TurnRequest is one user turn.
 type TurnRequest struct {
 	Message               string `json:"message"`
 	GraphPlanMode         bool   `json:"graphPlanMode"`
 	ApprovedPlanExecution bool   `json:"approvedPlanExecution"`
 	AutoApprove           bool   `json:"autoApprove"`
+	// Attachments are images pasted into the composer, sent to the model
+	// with the message (like pasted images in astonish code).
+	Attachments []Attachment `json:"attachments,omitempty"`
 	// PendingApproval is the approval the previous run ended with, if any.
 	// Set by the Host (never decoded from a client) so the agent can tell an
 	// approval reply from a fresh message.

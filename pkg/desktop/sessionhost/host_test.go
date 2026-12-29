@@ -752,3 +752,25 @@ func TestServePermissionsRoutes(t *testing.T) {
 		t.Fatalf("locked: %d", resp.StatusCode)
 	}
 }
+
+func TestServeTurnAttachments(t *testing.T) {
+	a := &fakeAgent{}
+	s := startServe(t, a)
+	img := `{"filename":"image-1.png","mimeType":"image/png","data":"iVBORw0KGgo="}`
+	if resp, body := s.do(t, "POST", pathTurn, `{"message":"","attachments":[`+img+`]}`, nil); resp.StatusCode != 200 {
+		t.Fatalf("image-only turn: %d %s", resp.StatusCode, body)
+	}
+	a.mu.Lock()
+	got := a.reqs[len(a.reqs)-1].Attachments
+	a.mu.Unlock()
+	if len(got) != 1 || got[0].MimeType != "image/png" || got[0].Filename != "image-1.png" {
+		t.Fatalf("attachments = %+v", got)
+	}
+	if resp, _ := s.do(t, "POST", pathTurn, `{"message":"x","attachments":[{"mimeType":"application/pdf","data":"AA=="}]}`, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("non-image: %d", resp.StatusCode)
+	}
+	many := strings.TrimSuffix(strings.Repeat(img+",", MaxAttachments+1), ",")
+	if resp, _ := s.do(t, "POST", pathTurn, `{"message":"x","attachments":[`+many+`]}`, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("too many: %d", resp.StatusCode)
+	}
+}

@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -234,6 +235,13 @@ func (a *desktopAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, em
 	b.autoApprove = req.AutoApprove
 	b.mu.Unlock()
 
+	atts, err := desktopAttachments(req.Attachments)
+	if err != nil {
+		emit(desktopEvent("error", map[string]any{"error": err.Error()}))
+		emit(desktopEvent("done", map[string]any{"done": true}))
+		return nil
+	}
+	plan.opts.Attachments = append(plan.opts.Attachments, atts...)
 	ch, err := b.RunTurn(ctx, plan.message, plan.opts)
 	if err != nil {
 		return err
@@ -246,6 +254,23 @@ func (a *desktopAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, em
 	return nil
 }
 
+// desktopAttachments decodes the base64 images of a turn request.
+func desktopAttachments(in []sessionhost.Attachment) ([]backend.Attachment, error) {
+	out := make([]backend.Attachment, 0, len(in))
+	for i, a := range in {
+		data, err := base64.StdEncoding.DecodeString(a.Data)
+		if err != nil || len(data) == 0 {
+			return nil, fmt.Errorf("attachment %d is not valid base64 image data", i+1)
+		}
+		name := a.Filename
+		if name == "" {
+			name = fmt.Sprintf("image-%d", i+1)
+		}
+		out = append(out, backend.Attachment{Filename: name, MimeType: a.MimeType, Data: data})
+	}
+	return out, nil
+}
+
 func (a *desktopAgent) RespondSubAgent(choice string) bool { return a.b.RespondSubAgentAuth(choice) }
 
 func (a *desktopAgent) History(ctx context.Context) (json.RawMessage, error) {
@@ -256,21 +281,31 @@ func (a *desktopAgent) History(ctx context.Context) (json.RawMessage, error) {
 	if id == "" || b.sessionSvc == nil {
 		return json.RawMessage("[]"), nil
 	}
+	var sess session.Session
 	if b.fileStore != nil {
 		id = b.fileStore.LatestDescendant(id)
+		s, err := codeLineageSession(ctx, b.fileStore, b.effectiveUserID(), id)
+		if err != nil {
+			return nil, fmt.Errorf("load session: %w", err)
+		}
+		sess = s
+	} else {
+		resp, err := b.sessionSvc.Get(ctx, &session.GetRequest{AppName: codeAppName, UserID: b.effectiveUserID(), SessionID: id})
+		if err != nil {
+			return nil, fmt.Errorf("load session: %w", err)
+		}
+		if resp != nil {
+			sess = resp.Session
+		}
 	}
-	resp, err := b.sessionSvc.Get(ctx, &session.GetRequest{AppName: codeAppName, UserID: b.effectiveUserID(), SessionID: id})
-	if err != nil {
-		return nil, fmt.Errorf("load session: %w", err)
-	}
-	if resp == nil || resp.Session == nil {
+	if sess == nil {
 		return json.RawMessage("[]"), nil
 	}
 	var redactor *credentials.Redactor
 	if b.result != nil && b.result.ChatAgent != nil {
 		redactor = b.result.ChatAgent.Redactor
 	}
-	msgs := api.SessionHistoryMessages(resp.Session, redactor)
+	msgs := api.SessionHistoryMessages(sess, redactor)
 	if msgs == nil {
 		msgs = []api.StudioMessage{}
 	}

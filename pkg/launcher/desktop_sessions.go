@@ -17,7 +17,6 @@ import (
 	"github.com/SAP/astonish/pkg/desktop/engine"
 	"github.com/SAP/astonish/pkg/gitutil"
 	persistentsession "github.com/SAP/astonish/pkg/session"
-	"google.golang.org/adk/session"
 )
 
 // desktopSessionStore serves the desktop engine's session list and history
@@ -239,11 +238,11 @@ func (s *desktopSessionStore) History(ctx context.Context, dir, id string) (json
 		return nil, err
 	}
 	tip := store.LatestDescendant(id)
-	resp, err := store.Get(ctx, &session.GetRequest{AppName: codeAppName, UserID: meta.UserID, SessionID: tip})
-	if err != nil || resp == nil || resp.Session == nil {
+	sess, err := codeLineageSession(ctx, store, meta.UserID, tip)
+	if err != nil || sess == nil {
 		return nil, engine.ErrSessionNotFound
 	}
-	msgs := api.SessionHistoryMessages(resp.Session, s.historyRedactor())
+	msgs := api.SessionHistoryMessages(sess, s.historyRedactor())
 	if msgs == nil {
 		msgs = []api.StudioMessage{}
 	}

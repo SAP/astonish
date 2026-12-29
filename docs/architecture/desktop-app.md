@@ -292,6 +292,20 @@ that dies mid-request yields 502 "session exited: <stderr tail>".
   same one `StudioSessionHandler` serves, with the session's redactor. Both the
   child and the engine's store use it, so a restored transcript renders the same
   messages as the live stream (`historyToAgentMessages` in the web UI).
+- History covers the whole compaction lineage (`codeLineageSession`,
+  `pkg/launcher/desktop_history.go`): the events of every session in the
+  chain, root first, deduplicated by event id, without compaction's synthetic
+  "[Context Summary" messages. The compacted tip alone only holds a summary
+  and the latest turns, so its plans (kept in state) would otherwise all stack
+  at the top; with the lineage each plan sits where it was announced. (The
+  TUI's resume still shows only the tip's window.)
+- **Pasted images.** The composer takes pasted images (PNG, JPEG, GIF, WebP,
+  up to 5 MB each, 8 per message) and shows removable thumbnails. The turn
+  body carries `attachments: [{filename, mimeType, data(base64)}]`; the child
+  decodes them into `backend.TurnOptions.Attachments`, the same path as the
+  TUI's pasted images, so the model receives them as inline image parts. The
+  child accepts image types only and up to `sessionhost.MaxAttachments`; its
+  turn body limit is 48 MiB. Restored history shows them on the user message.
 
 ### Approval mapping (mirrors the TUI)
 

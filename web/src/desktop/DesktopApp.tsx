@@ -262,7 +262,7 @@ export default function DesktopApp() {
     setStartError(null)
     try {
       const s = first?.workspace ? await createSession(repoId, { workspace: first.workspace }) : await createSession(repoId)
-      if (first) setPendingTurn({ sessionId: s.id, text: first.text, mode: first.mode, autoApprove: first.autoApprove })
+      if (first) setPendingTurn({ sessionId: s.id, text: first.text, mode: first.mode, autoApprove: first.autoApprove, attachments: first.attachments })
       sessions.add(repoId, s)
       setSelection({ repoId, sessionId: s.id })
     } catch (err) {

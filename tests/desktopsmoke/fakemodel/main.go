@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -40,11 +41,19 @@ func main() {
 			return
 		}
 		var req struct {
-			Model  string `json:"model"`
-			Stream bool   `json:"stream"`
+			Model    string `json:"model"`
+			Stream   bool   `json:"stream"`
+			Messages []struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		text := "pong from " + req.Model
+		// Report images in the last message, so smokes can prove a pasted
+		// image reached the model.
+		if n := len(req.Messages); n > 0 && strings.Contains(string(req.Messages[n-1].Content), `"image_url"`) {
+			text += " (saw image)"
+		}
 		created := time.Now().Unix()
 		if !req.Stream {
 			w.Header().Set("Content-Type", "application/json")

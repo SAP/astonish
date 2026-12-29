@@ -39,7 +39,8 @@ const (
 	pathPermissions = "/session/v1/permissions"
 	maxTitleBody    = 4 << 10
 	minTokenLength  = 32
-	maxTurnBody     = 4 << 20
+	// maxTurnBody fits a message and a few pasted screenshots (base64).
+	maxTurnBody = 48 << 20
 )
 
 // ServeOptions configures Serve.
@@ -189,9 +190,19 @@ func routes(h *Host) http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		if strings.TrimSpace(req.Message) == "" {
+		if strings.TrimSpace(req.Message) == "" && len(req.Attachments) == 0 {
 			writeError(w, http.StatusBadRequest, "message is required")
 			return
+		}
+		if len(req.Attachments) > MaxAttachments {
+			writeError(w, http.StatusBadRequest, "too many attachments")
+			return
+		}
+		for _, a := range req.Attachments {
+			if !strings.HasPrefix(a.MimeType, "image/") || a.Data == "" {
+				writeError(w, http.StatusBadRequest, "only image attachments are supported")
+				return
+			}
 		}
 		req.PendingApproval = nil
 		sub, err := h.StartTurn(req)

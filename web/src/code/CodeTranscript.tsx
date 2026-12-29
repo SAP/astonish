@@ -9,7 +9,7 @@ import ToolActivityBlock from '@/components/chat/ToolActivityBlock'
 import QuestionCard from '@/components/chat/questions/QuestionCard'
 import { isChatQuestionAnswered } from '@/components/chat/chatQuestions'
 import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
-import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage } from '@/components/chat/chatTypes'
+import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage, UserMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
 import { fileLinkComponents, type FileLinkOptions } from './fileLinks'
 import { planAwaitingApproval, planProgress } from './planProgress'
@@ -160,12 +160,22 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
     }
     if (skipIndices.has(index)) return null
     switch (msg.type) {
-      case 'user':
+      case 'user': {
+        const images = ((msg as UserMessage).attachments ?? []).filter(a => a.data && a.mimeType.startsWith('image/'))
         return (
-          <div key={index} className="flex justify-end">
-            <div className="chat-bubble-user max-w-[85%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap">{msg.content}</div>
+          <div key={index} className="flex flex-col items-end gap-1.5">
+            {images.length > 0 && (
+              <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+                {images.map((a, i) => (
+                  <img key={i} src={`data:${a.mimeType};base64,${a.data}`} alt={a.filename || 'Pasted image'}
+                    className="max-h-40 max-w-[240px] rounded-lg border border-border object-contain" />
+                ))}
+              </div>
+            )}
+            {msg.content && <div className="chat-bubble-user max-w-[85%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap">{msg.content}</div>}
           </div>
         )
+      }
       case 'agent':
         return (msg as AgentMessage).content ? <AgentBubble key={index} content={(msg as AgentMessage).content} /> : null
       case 'plan':

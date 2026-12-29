@@ -13,12 +13,17 @@ name: Desktop Release
 # repository's latest release is the CLI release that install.sh, the CLI
 # update check and the router-weights download rely on.
 #
-# Security: the build job is read-only and runs in the `desktop-release`
-# environment, which must be protected (required reviewers, deployment
-# restricted to main and desktop-v* tags) because it holds the signing key.
-# Only the "Sign the updater archive" step receives the signing secrets; it
-# runs the Tauri signer on the finished archive and no npm install or build
-# script. The separate publish job has contents: write and never sees them.
+# Security (three jobs):
+#   build   read-only, no secrets; runs npm installs and the build and writes
+#           the dmg and the UNSIGNED updater archive as artifacts.
+#   sign    the only job with the signing key, in the `desktop-release`
+#           environment, which must be protected (required reviewers,
+#           deployment restricted to main and desktop-v* tags). Fresh runner,
+#           no checkout: it downloads only the archive, installs the pinned
+#           @tauri-apps/cli from the registry with --ignore-scripts and signs.
+#           Nothing from the build workspace runs next to the key. (It cannot
+#           detect an archive tampered with during the build.)
+#   publish contents: write, no secrets; creates the draft prerelease.
 #
 # Secrets (environment desktop-release): TAURI_SIGNING_PRIVATE_KEY,
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
@@ -36,12 +41,13 @@ jobs:
   build:
     name: Build the desktop release (macOS)
     runs-on: macos-latest
-    environment: desktop-release
     permissions:
       contents: read
     outputs:
       tag: ${{ steps.assets.outputs.tag }}
       version: ${{ steps.assets.outputs.version }}
+      cli: ${{ steps.assets.outputs.cli }}
+      updater: ${{ steps.assets.outputs.updater }}
     steps:
       - name: Dispatch guard (main or a desktop-v* tag only)
         if: github.event_name == 'workflow_dispatch'
@@ -91,7 +97,7 @@ jobs:
             exit 1
           fi
 
-      # No secrets here: this step runs npm installs and the web build, whose
+      # No secrets in this job: it runs npm installs and the web build, whose
       # dependency scripts must never see the signing key. With the pubkey set
       # it also writes the unsigned updater archive.
       - name: Build universal dmg
@@ -100,71 +106,145 @@ jobs:
           TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
         run: make desktop-dmg
 
-      # The only step with the signing key: it runs the Tauri signer installed
-      # above on the finished archive and nothing else.
-      - name: Sign the updater archive
-        if: vars.TAURI_UPDATER_PUBKEY != ''
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: bash desktop/scripts/sign-updater.sh desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/Astonish.app.tar.gz
-
       - name: dmg smoke
         run: bash tests/desktopsmoke/dmg.sh
 
-      - name: Collect assets and latest-desktop.json
+      - name: Collect build outputs
         id: assets
         env:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+          cli="$(node -p "require('./desktop/package-lock.json').packages['node_modules/@tauri-apps/cli'].version")"
           tag="$REF_NAME"
           [[ "$tag" == desktop-v* ]] || tag="desktop-v$version"
           bundle=desktop/src-tauri/target/universal-apple-darwin/release/bundle
-          mkdir -p dist-desktop
-          cp "$bundle"/dmg/*.dmg dist-desktop/
-          tarball="$bundle/macos/Astonish.app.tar.gz"
-          if [[ -f "$tarball" && -f "$tarball.sig" ]]; then
-            cp "$tarball" "$tarball.sig" dist-desktop/
-            url="https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag/Astonish.app.tar.gz"
-            jq -n \
-              --arg version "$version" \
-              --arg notes "Astonish Desktop $version" \
-              --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-              --arg url "$url" \
-              --rawfile sig "$tarball.sig" \
-              '{version: $version, notes: $notes, pub_date: $pub_date,
-                platforms: {
-                  "darwin-aarch64": {signature: $sig, url: $url},
-                  "darwin-x86_64": {signature: $sig, url: $url}}}' \
-              > dist-desktop/latest-desktop.json
+          mkdir -p dist-dmg dist-updater
+          cp "$bundle"/dmg/*.dmg dist-dmg/
+          if [[ -f "$bundle/macos/Astonish.app.tar.gz" ]]; then
+            cp "$bundle/macos/Astonish.app.tar.gz" dist-updater/
+            echo "updater=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::No updater artifacts (TAURI_UPDATER_PUBKEY or signing key missing); releasing the dmg only"
+            echo "::warning::No updater archive (TAURI_UPDATER_PUBKEY unset); releasing the dmg only"
+            echo "updater=false" >> "$GITHUB_OUTPUT"
           fi
-          ls -la dist-desktop
+          ls -la dist-dmg dist-updater
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "cli=$cli" >> "$GITHUB_OUTPUT"
 
-      - name: Upload release assets
+      - name: Upload the dmg
         uses: actions/upload-artifact@v7
         with:
-          name: desktop-release
-          path: dist-desktop
+          name: desktop-dmg
+          path: dist-dmg
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the unsigned updater archive
+        if: steps.assets.outputs.updater == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-updater-unsigned
+          path: dist-updater
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job with the signing key. It runs on a fresh runner, never
+  # checks out or runs anything from the build job's workspace (no npm ci, no
+  # node_modules): it downloads only the archive, installs the pinned
+  # @tauri-apps/cli from the registry with --ignore-scripts, and runs the
+  # signer. It cannot detect an archive that was tampered with during the
+  # build; it keeps the key away from build-time code.
+  sign:
+    name: Sign the updater archive
+    needs: build
+    if: needs.build.outputs.updater == 'true'
+    runs-on: ubuntu-latest
+    environment: desktop-release
+    permissions:
+      contents: read
+    outputs:
+      signed: ${{ steps.feed.outputs.signed }}
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install the pinned Tauri signer (no install scripts)
+        env:
+          CLI_VERSION: ${{ needs.build.outputs.cli }}
+        run: |
+          set -euo pipefail
+          [[ "$CLI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad CLI version '$CLI_VERSION'"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/signer"
+          npm install --prefix "$RUNNER_TEMP/signer" --ignore-scripts --no-audit --no-fund "@tauri-apps/cli@$CLI_VERSION"
+          "$RUNNER_TEMP/signer/node_modules/.bin/tauri" --version
+
+      - name: Download the unsigned updater archive
+        uses: actions/download-artifact@v7
+        with:
+          name: desktop-updater-unsigned
+          path: dist-updater
+
+      - name: Sign and write latest-desktop.json
+        id: feed
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set in the desktop-release environment"; exit 1; }
+          archive=dist-updater/Astonish.app.tar.gz
+          "$RUNNER_TEMP/signer/node_modules/.bin/tauri" signer sign --app-version "$VERSION" "$archive" >/dev/null
+          [[ -s "$archive.sig" ]] || { echo "::error::no signature written"; exit 1; }
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/Astonish.app.tar.gz"
+          jq -n \
+            --arg version "$VERSION" \
+            --arg notes "Astonish Desktop $VERSION" \
+            --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg url "$url" \
+            --rawfile sig "$archive.sig" \
+            '{version: $version, notes: $notes, pub_date: $pub_date,
+              platforms: {
+                "darwin-aarch64": {signature: $sig, url: $url},
+                "darwin-x86_64": {signature: $sig, url: $url}}}' \
+            > dist-updater/latest-desktop.json
+          ls -la dist-updater
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the signed updater files
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-updater-signed
+          path: dist-updater
           if-no-files-found: error
           retention-days: 7
 
   publish:
     name: Create the draft desktop prerelease
-    needs: build
+    needs: [build, sign]
+    # sign is skipped when the build has no updater pubkey (dmg-only release).
+    if: always() && needs.build.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download release assets
+      - name: Download the dmg
         uses: actions/download-artifact@v7
         with:
-          name: desktop-release
+          name: desktop-dmg
+          path: dist-desktop
+
+      - name: Download the signed updater files
+        if: needs.sign.result == 'success'
+        uses: actions/download-artifact@v7
+        with:
+          name: desktop-updater-signed
           path: dist-desktop
 
       - name: Write release notes

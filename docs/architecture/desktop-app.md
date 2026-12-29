@@ -815,19 +815,23 @@ gains `logDir`.
   weights download use): `releases/download/desktop-latest/latest-desktop.json`.
   `.github/workflows/desktop-release.yml` (on `desktop-v*` tags, or a manual
   run from `main` / a `desktop-v*` tag whose version matches `tauri.conf.json`)
-  builds in a read-only job that runs in the protected `desktop-release`
-  environment (`persist-credentials: false`, `npm ci`), and a separate
-  `contents: write` job creates the draft
+  builds in a read-only job without secrets (`persist-credentials: false`,
+  `npm ci`), signs in a separate job in the protected `desktop-release`
+  environment, and a third `contents: write` job creates the draft
   as `--prerelease --latest=false`. Publishing it runs
   `.github/workflows/desktop-feed.yml`, which copies its `latest-desktop.json`
   to the `desktop-latest` release (`--clobber`), so drafts never reach
   installed apps and a desktop release is never "latest".
-- The signing key never reaches a step that runs npm or build scripts:
-  `build-dmg.sh` refuses to run with `TAURI_SIGNING_PRIVATE_KEY` set and writes
-  the updater archive unsigned; a separate step runs
-  `desktop/scripts/sign-updater.sh` (only the installed Tauri signer, with
-  `--app-version`) to write `Astonish.app.tar.gz.sig`. A CI guard in
-  `desktop.yml` fails if the dmg build step gets the key.
+- The signing key never reaches code from the build: `build-dmg.sh` refuses to
+  run with `TAURI_SIGNING_PRIVATE_KEY` set and writes the updater archive
+  unsigned. A separate `sign` job (the only one in the `desktop-release`
+  environment) runs on a fresh runner without a checkout, downloads only the
+  archive, installs the `@tauri-apps/cli` version pinned in
+  `desktop/package-lock.json` with `--ignore-scripts`, signs it
+  (`--app-version`) and writes `latest-desktop.json`. A CI guard in
+  `desktop.yml` fails if the build or publish job gets the key or the sign job
+  drops `--ignore-scripts`. Signing does not detect an archive tampered with
+  during the build; it protects the key.
 - The app menu has About, Settings… (⌘,), Check for Updates…, Show Logs and
   Quit; Settings and updates reach the UI as `app://open-settings` and
   `app://check-updates`. The app is single-instance and restores its window

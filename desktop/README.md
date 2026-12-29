@@ -78,17 +78,25 @@ They are only active in builds made with `TAURI_UPDATER_PUBKEY` set:
   workflow manually from `main` or a `desktop-v*` tag) runs
   `.github/workflows/desktop-release.yml`. The tag must equal
   `desktop-v<version in tauri.conf.json>`.
-- The **build** job is read-only (`contents: read`, checkout with
-  `persist-credentials: false`, `npm ci`) and runs in the `desktop-release`
-  GitHub environment, which holds `TAURI_SIGNING_PRIVATE_KEY` and
-  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Protect that environment with
-  required reviewers and restrict its deployments to `main` and `desktop-v*`
-  tags. Only the *Sign the updater archive* step receives the signing key; it
-  runs after the build and executes nothing but the Tauri signer, so npm
-  dependency scripts never see the key.
-- A separate **publish** job (`contents: write`, no secrets) creates a
-  **draft** prerelease with the universal dmg, `Astonish.app.tar.gz` + `.sig`
-  and `latest-desktop.json`, using `--prerelease --latest=false`.
+- The workflow has three jobs:
+  - **build**: read-only (`contents: read`, checkout with
+    `persist-credentials: false`, `npm ci`) and **no secrets**. It runs the npm
+    installs and the build, then uploads the dmg and the unsigned updater
+    archive as artifacts.
+  - **sign**: the only job with `TAURI_SIGNING_PRIVATE_KEY` /
+    `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, in the `desktop-release` GitHub
+    environment. Protect that environment with required reviewers and restrict
+    its deployments to `main` and `desktop-v*` tags. It runs on a fresh runner
+    without a checkout: it downloads only the archive, installs the
+    `@tauri-apps/cli` version pinned in `desktop/package-lock.json` from the
+    registry with `--ignore-scripts`, signs (`--app-version`) and writes
+    `latest-desktop.json`. Nothing from the build workspace runs next to the
+    key. It does not detect an archive tampered with during the build.
+  - **publish**: `contents: write`, no secrets. It creates a **draft**
+    prerelease with the dmg, `Astonish.app.tar.gz` + `.sig` and
+    `latest-desktop.json`, using `--prerelease --latest=false`.
+- To sign by hand, `desktop/scripts/sign-updater.sh` (set `TAURI_SIGNER` to a
+  separately installed signer) does the same as the sign job.
 - Publishing the draft triggers `.github/workflows/desktop-feed.yml`, which
   copies its `latest-desktop.json` to the fixed `desktop-latest` release
   (created on first use; do not delete it). That is what installed apps read.

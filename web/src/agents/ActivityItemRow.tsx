@@ -1,7 +1,7 @@
 import { Ban, Bot, CheckCircle2, Circle, CircleDot, Code2, ExternalLink, Hourglass, Loader2, OctagonPause } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
-import { AgentExternalKind, kindLabel, roleName, type AgentItemInterrupt, type AgentItemView, type AgentPackView } from './types'
+import { AgentCodeMode, AgentCodeState, AgentExternalKind, kindLabel, roleName, type AgentItemInterrupt, type AgentItemView, type AgentPackView } from './types'
 
 const ICONS = {
   done: { Icon: CheckCircle2, className: 'text-[color:var(--success)]', label: 'done' },
@@ -28,24 +28,53 @@ export interface ActivityItemRowProps {
   onOpenFile?: (path: string) => void
 }
 
+const CODE_STATES: Record<AgentCodeState, { label: string; className: string }> = {
+  [AgentCodeState.Starting]: { label: 'Starting', className: 'bg-primary/10 text-primary' },
+  [AgentCodeState.Working]: { label: 'Working', className: 'bg-primary/10 text-primary animate-pulse' },
+  [AgentCodeState.NeedsApproval]: { label: 'Needs your approval', className: 'bg-[color:var(--warning,var(--destructive))]/15 text-[color:var(--warning,var(--destructive))]' },
+  [AgentCodeState.Done]: { label: 'Done', className: 'bg-[color:var(--success)]/15 text-[color:var(--success)]' },
+  [AgentCodeState.Delivered]: { label: 'Delivered', className: 'bg-[color:var(--success)]/15 text-[color:var(--success)]' },
+  [AgentCodeState.Failed]: { label: 'Failed', className: 'bg-destructive/10 text-destructive' },
+}
+
+const chip = 'rounded-full px-2 py-0.5 text-[10px] font-medium'
+
 /** Link card of work handled outside the team (another Bot, a Code Cloud run). */
 function ExternalCard({ item }: { item: AgentItemView }) {
   const ext = item.external
   if (!ext) return null
   const code = ext.type === AgentExternalKind.Code
   const Icon = code ? Code2 : Bot
-  const label = code ? `Code Cloud${ext.name ? ` · ${ext.name}` : ''}` : ext.name || 'Another Bot'
+  const label = code ? 'Open in Code Cloud' : ext.name || 'Another Bot'
   const href = code
     ? ext.sessionId ? `#/code/s/${encodeURIComponent(ext.sessionId)}` : undefined
     : ext.botId && ext.scope ? `#/bots/${ext.scope}/${encodeURIComponent(ext.botId)}` : undefined
+  const state = code && ext.state ? CODE_STATES[ext.state] : undefined
   return (
     <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid={`process-item-external-${item.id}`} data-external={ext.type}>
+      {code && (
+        <>
+          <span className={cn(chip, 'bg-muted text-foreground')} data-testid={`process-item-external-target-${item.id}`}>
+            {ext.projectId ? ext.name || 'Project' : 'New session'}
+          </span>
+          {ext.mode && (
+            <span className={cn(chip, 'bg-muted text-foreground')} data-testid={`process-item-external-mode-${item.id}`}>
+              {ext.mode === AgentCodeMode.Factory ? `Factory${ext.process ? ` · ${ext.process}` : ''}` : 'Normal'}
+            </span>
+          )}
+          {state && (
+            <span className={cn(chip, state.className)} data-testid={`process-item-external-state-${item.id}`} data-state={ext.state} title={ext.note && !ext.note.startsWith('gates:') ? ext.note : undefined}>
+              {state.label}
+            </span>
+          )}
+        </>
+      )}
       {href ? (
         <a href={href} className="inline-flex items-center gap-1 rounded-md border border-[color:var(--border-soft)] px-1.5 py-0.5 text-[11px] text-foreground hover:bg-[color:var(--item-hover)]">
           <Icon className="size-3" aria-hidden /> {label}
         </a>
       ) : (
-        <span className="inline-flex items-center gap-1 rounded-md border border-[color:var(--border-soft)] px-1.5 py-0.5 text-[11px] text-foreground"><Icon className="size-3" aria-hidden /> {label}</span>
+        <span className="inline-flex items-center gap-1 rounded-md border border-[color:var(--border-soft)] px-1.5 py-0.5 text-[11px] text-foreground"><Icon className="size-3" aria-hidden /> {code ? `Code Cloud${ext.name ? ` · ${ext.name}` : ''}` : label}</span>
       )}
       {ext.url && (
         <a href={ext.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline" data-testid={`process-item-external-url-${item.id}`}>

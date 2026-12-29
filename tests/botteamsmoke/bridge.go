@@ -15,6 +15,7 @@ import (
 func init() {
 	register("handoff", handoffStage)
 	register("code-bridge", codeBridgeStage)
+	register("code-bridge-new", codeBridgeNewStage)
 }
 
 type teamItemExternal struct {
@@ -23,6 +24,10 @@ type teamItemExternal struct {
 	SessionID string `json:"sessionId"`
 	ProjectID string `json:"projectId"`
 	URL       string `json:"url"`
+	Mode      string `json:"mode"`
+	Process   string `json:"process"`
+	State     string `json:"state"`
+	Note      string `json:"note"`
 }
 
 type teamItem struct {
@@ -251,7 +256,7 @@ func codeBridgeStage(h *harness) error {
 
 	script := json.RawMessage(fmt.Sprintf(`[
   {"op":"reply","text":"I found the bug; I am asking Code Cloud to fix it."},
-  {"op":"code_request","project":%q,"text":"Add a coupon field to the checkout page"},
+  {"op":"code_request","project":%q,"mode":"factory","text":"Add a coupon field to the checkout page"},
   {"op":"wait"},
   {"op":"deliver","text":"Code Cloud opened a pull request with the fix."}
 ]`, p.Name))
@@ -298,12 +303,18 @@ func codeBridgeStage(h *harness) error {
 				Status string `json:"status"`
 				PRURL  string `json:"prUrl"`
 				Error  string `json:"error"`
+				Gates  []struct {
+					ID     string `json:"id"`
+					Status string `json:"status"`
+				} `json:"gates"`
 			} `json:"run"`
 		}
 		_ = json.Unmarshal(data, &v)
 		if v.Run == nil {
 			return false, fmt.Errorf("no run yet")
 		}
+		// The user approves in Code Cloud, as on the approval card.
+		h.approvePending(sid, v.Run.Gates)
 		if v.Run.Status == "failed" || v.Run.Status == "cancelled" {
 			return false, fmt.Errorf("code run %s: %s", v.Run.Status, v.Run.Error)
 		}
@@ -331,4 +342,216 @@ func codeBridgeStage(h *harness) error {
 	}
 	h.pass("pr-link-in-bot")
 	return nil
+}
+
+// approvePending approves every pending gate of a Code Cloud run (the user's
+// decision on the approval card).
+func (h *harness) approvePending(sid string, gates []struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}) int {
+	n := 0
+	for _, g := range gates {
+		if g.Status == "pending" {
+			if code, _, _ := h.request(http.MethodPost, "/api/code/sessions/"+sid+"/process/gates/"+g.ID, map[string]string{"decision": "approve"}); code == http.StatusOK {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// --- code bridge: new sessions --------------------------------------------
+
+// codeItem waits for the Bot's Code Cloud item that satisfies ok.
+func (h *harness) codeItem(botID string, timeout time.Duration, ok func(teamItem) bool) (teamItem, error) {
+	var found teamItem
+	err := waitFor(timeout, func() (bool, error) {
+		items, _, err := h.teamItems(botID)
+		if err != nil {
+			return false, err
+		}
+		for _, it := range items {
+			if it.External != nil && it.External.Type == "code" && it.External.SessionID != "" && ok(it) {
+				found = it
+				return true, nil
+			}
+		}
+		return false, fmt.Errorf("no matching Code Cloud item: %s", itemsBrief(items))
+	})
+	return found, err
+}
+
+func itemsBrief(items []teamItem) string {
+	var b strings.Builder
+	for _, it := range items {
+		fmt.Fprintf(&b, "[%s %s", it.ID, it.Status)
+		if it.External != nil {
+			fmt.Fprintf(&b, " %s/%s/%s %q", it.External.Mode, it.External.State, it.External.SessionID, it.External.Note)
+		}
+		b.WriteString("] ")
+	}
+	return b.String()
+}
+
+// waitMessage waits until the Bot conversation contains every want.
+func (h *harness) waitMessage(sid string, timeout time.Duration, want ...string) (string, error) {
+	var msgs string
+	err := waitFor(timeout, func() (bool, error) {
+		m, err := h.messages(sid)
+		if err != nil {
+			return false, err
+		}
+		msgs = m
+		for _, w := range want {
+			if !strings.Contains(m, w) {
+				return false, fmt.Errorf("transcript lacks %q: %s", w, m)
+			}
+		}
+		return true, nil
+	})
+	return msgs, err
+}
+
+// codeBridgeNewStage proves a Bot's code_request with target "new" opens a
+// standalone Code Cloud session (no project): in Normal mode the coding
+// turn's reply comes back as "finished" with a link; in Factory mode the
+// Bot is told when approval is needed, and after the user approves in Code
+// Cloud the delivery reaches it.
+func codeBridgeNewStage(h *harness) error {
+	tok := randToken()
+	normal := json.RawMessage(`[
+  {"op":"reply","text":"I am asking Code Cloud to build it."},
+  {"op":"code_request","target":"new","text":"Build a hello page"},
+  {"op":"wait"},
+  {"op":"reply","text":"Code Cloud finished; I am asking it to adjust the page."},
+  {"op":"code_request","target":"TK-1","text":"Make the heading blue"},
+  {"op":"wait"},
+  {"op":"deliver","text":"Code Cloud built and adjusted the page."}
+]`)
+	b, err := h.createBot("Builder "+tok, "Build me a hello page.", normal)
+	if err != nil {
+		return h.fail("normal-new-session", err)
+	}
+	defer h.deleteBot(b.ID)
+	if err := h.waitBotRunning(b.ID, 180*time.Second); err != nil {
+		return h.fail("normal-new-session", err)
+	}
+	it, err := h.codeItem(b.ID, 300*time.Second, func(it teamItem) bool { return it.External.State == "done" })
+	if err != nil {
+		return h.fail("normal-new-session", err)
+	}
+	sid := it.External.SessionID
+	firstID := it.ID
+	tracked0 := func(teamItem, string) string { return firstID }
+	defer func() { _, _, _ = h.request(http.MethodDelete, "/api/code/sessions/"+sid, nil) }()
+	if it.External.ProjectID != "" || it.External.Mode != "normal" || it.Status != "done" {
+		return h.fail("normal-new-session", fmt.Errorf("item %+v ext %+v", it, it.External))
+	}
+	h.pass("normal-new-session")
+	if _, err := h.waitMessage(b.SessionID, 60*time.Second, "**Code Cloud** finished: Scripted Code Cloud reply: Build a hello page", "[Open in Code Cloud](#/code/s/"+sid+")"); err != nil {
+		return h.fail("normal-finished-in-bot", err)
+	}
+	h.pass("normal-finished-in-bot")
+
+	// The follow-up goes to the same session: a second item, same session,
+	// no new session opened.
+	follow, err := h.codeItem(b.ID, 300*time.Second, func(it teamItem) bool {
+		return it.ID != tracked0(it, sid) && it.External.SessionID == sid && it.External.State == "done"
+	})
+	if err != nil {
+		return h.fail("normal-follow-up-same-session", err)
+	}
+	if !strings.Contains(follow.Title, "follow-up") {
+		return h.fail("normal-follow-up-same-session", fmt.Errorf("item %+v", follow))
+	}
+	if _, err := h.waitMessage(b.SessionID, 60*time.Second, "**Code Cloud** finished: Scripted Code Cloud reply: Make the heading blue · [Open in Code Cloud](#/code/s/"+sid+")"); err != nil {
+		return h.fail("normal-follow-up-same-session", err)
+	}
+	items, _, _ := h.teamItems(b.ID)
+	n := 0
+	for _, x := range items {
+		if x.External != nil && x.External.Type == "code" {
+			n++
+			if x.External.SessionID != sid {
+				return h.fail("normal-follow-up-same-session", fmt.Errorf("a second session was opened: %s", itemsBrief(items)))
+			}
+		}
+	}
+	if n != 2 {
+		return h.fail("normal-follow-up-same-session", fmt.Errorf("want 2 Code Cloud items: %s", itemsBrief(items)))
+	}
+	h.pass("normal-follow-up-same-session")
+
+	factory := json.RawMessage(`[
+  {"op":"reply","text":"I am filing this with the Code Cloud Factory."},
+  {"op":"code_request","target":"new","mode":"factory","process":"software-dev","text":"Add a contact page"},
+  {"op":"wait"},
+  {"op":"reply","text":"Code Cloud needs your approval; open it with the link above."},
+  {"op":"wait"},
+  {"op":"deliver","text":"Code Cloud delivered the contact page."}
+]`)
+	fb, err := h.createBot("Planner "+tok, "We need a contact page.", factory)
+	if err != nil {
+		return h.fail("factory-needs-approval", err)
+	}
+	defer h.deleteBot(fb.ID)
+	if err := h.waitBotRunning(fb.ID, 180*time.Second); err != nil {
+		return h.fail("factory-needs-approval", err)
+	}
+	it, err = h.codeItem(fb.ID, 480*time.Second, func(it teamItem) bool { return it.External.State == "needs_approval" })
+	if err != nil {
+		return h.fail("factory-needs-approval", err)
+	}
+	fsid := it.External.SessionID
+	defer func() { _, _, _ = h.request(http.MethodDelete, "/api/code/sessions/"+fsid, nil) }()
+	if it.External.ProjectID != "" || it.External.Mode != "factory" || it.External.Process != "software-dev" {
+		return h.fail("factory-needs-approval", fmt.Errorf("item ext %+v", it.External))
+	}
+	if _, err := h.waitMessage(fb.SessionID, 60*time.Second, "**Code Cloud** needs your approval", "[Open in Code Cloud](#/code/s/"+fsid+")"); err != nil {
+		return h.fail("factory-needs-approval", err)
+	}
+	h.pass("factory-needs-approval")
+
+	// The user approves in Code Cloud until the run delivers.
+	if err := waitFor(480*time.Second, func() (bool, error) {
+		code, data, err := h.request(http.MethodGet, "/api/code/sessions/"+fsid+"/process", nil)
+		if err != nil || code != http.StatusOK {
+			return false, fmt.Errorf("process: HTTP %d %s %v", code, data, err)
+		}
+		var v struct {
+			Run *struct {
+				Status string `json:"status"`
+				Error  string `json:"error"`
+				Gates  []struct {
+					ID     string `json:"id"`
+					Status string `json:"status"`
+				} `json:"gates"`
+			} `json:"run"`
+		}
+		_ = json.Unmarshal(data, &v)
+		if v.Run == nil {
+			return false, fmt.Errorf("no run")
+		}
+		h.approvePending(fsid, v.Run.Gates)
+		if v.Run.Status == "failed" || v.Run.Status == "cancelled" {
+			return false, fmt.Errorf("code run %s: %s", v.Run.Status, v.Run.Error)
+		}
+		return v.Run.Status == "delivered", fmt.Errorf("code run %s", v.Run.Status)
+	}); err != nil {
+		return h.fail("factory-delivered-in-bot", err)
+	}
+	if _, err := h.codeItemAny(fb.ID, fsid, 120*time.Second, func(it teamItem) bool { return it.External.State == "delivered" && it.Status == "done" }); err != nil {
+		return h.fail("factory-delivered-in-bot", err)
+	}
+	if _, err := h.waitMessage(fb.SessionID, 60*time.Second, "**Code Cloud** delivered in the sandbox · [Open in Code Cloud](#/code/s/"+fsid+")"); err != nil {
+		return h.fail("factory-delivered-in-bot", err)
+	}
+	h.pass("factory-delivered-in-bot")
+	return nil
+}
+
+// codeItemAny waits for the item tracking sid (open or closed) to satisfy ok.
+func (h *harness) codeItemAny(botID, sid string, timeout time.Duration, ok func(teamItem) bool) (teamItem, error) {
+	return h.codeItem(botID, timeout, func(it teamItem) bool { return it.External.SessionID == sid && ok(it) })
 }

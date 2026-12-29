@@ -1162,3 +1162,22 @@ func TestBotOrchestratorMessageTagsWork(t *testing.T) {
 		t.Fatalf("result line lacks its work:\n%s", msg)
 	}
 }
+
+func TestBotLeadContextCodeCloudRules(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Dev", false, nil)
+	ctx := f.request(f.user).Context()
+	saved := codeCloudEnabledFn
+	t.Cleanup(func() { codeCloudEnabledFn = saved })
+	codeCloudEnabledFn = func() bool { return true }
+	got := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", "", nil)
+	for _, want := range []string{"## Code Cloud", `target "new"`, `mode "factory"`, "memory_save", "Never pick a project", "approvals are made in Code Cloud"} {
+		if !strings.Contains(strings.ToLower(got), strings.ToLower(want)) {
+			t.Fatalf("context lacks %q:\n%s", want, got)
+		}
+	}
+	codeCloudEnabledFn = func() bool { return false }
+	if got := botOrchestratorSystemContext(ctx, bt, f.run(bt), "", "", "", nil); strings.Contains(got, "## Code Cloud") || strings.Contains(got, "code_request") {
+		t.Fatalf("Code Cloud rules without Code Cloud:\n%s", got)
+	}
+}

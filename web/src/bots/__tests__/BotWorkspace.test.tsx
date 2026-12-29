@@ -247,8 +247,10 @@ describe('BotWorkspace', () => {
     const bot = await screen.findByTestId('process-item-external-TK-1')
     expect(bot.querySelector('a')).toHaveAttribute('href', '#/bots/team/b2')
     expect(bot).toHaveTextContent('Expenses')
-    const code = screen.getByTestId('process-item-external-TK-2')
+    // The Code Cloud request is listed on top and in its work card.
+    const code = within(screen.getByTestId('bot-code-requests')).getByTestId('process-item-external-TK-2')
     expect(code.querySelector('a')).toHaveAttribute('href', '#/code/s/cs1')
-    expect(screen.getByTestId('process-item-external-url-TK-2')).toHaveAttribute('href', 'https://gh.example/t/shop/pull/7')
+    expect(within(screen.getByTestId('bot-code-requests')).getByTestId('process-item-external-url-TK-2')).toHaveAttribute('href', 'https://gh.example/t/shop/pull/7')
+    expect(screen.getAllByTestId('process-item-TK-2')).toHaveLength(2)
   })
 })

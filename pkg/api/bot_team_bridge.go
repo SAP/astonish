@@ -22,6 +22,7 @@ import (
 
 	"github.com/SAP/astonish/pkg/agentteam"
 	"github.com/SAP/astonish/pkg/process"
+	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/scheduler"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -432,7 +433,7 @@ func codeNotifyRequesters(ctx context.Context, sessionID string, run *process.Ru
 		if err != nil || b == nil || b.OwnerID != owner || b.Status == store.BotStatusDeleted {
 			continue
 		}
-		text := "**Code Cloud** " + status
+		text := "**Code Cloud** " + status + " · [Open in Code Cloud](" + botCodeLink(sessionID) + ")"
 		if summary != "" {
 			text += "\n\n" + summary
 		}
@@ -500,13 +501,27 @@ func botCodeMissingSecrets(r *http.Request, p *store.CodeProject) []string {
 	return codeMissingRequired(codeResolveSecrets(r.Context(), personal, team, p.SecretRequirements))
 }
 
-// botOpenCodeSession creates a project session (as POST
-// /api/code/projects/{id}/sessions does) and starts its computer.
+// botOpenCodeSession creates a Code Cloud session and starts its computer:
+// a project session (as POST /api/code/projects/{id}/sessions does) or,
+// with a nil project, a standalone session with no repository (as POST
+// /api/code/sessions does).
 var botOpenCodeSession func(r *http.Request, p *store.CodeProject, title string) (string, error)
 
 func init() { botOpenCodeSession = botOpenCodeSessionDefault }
 
 func botOpenCodeSessionDefault(r *http.Request, p *store.CodeProject, title string) (string, error) {
+	if p == nil {
+		pool, err := codeSandboxPool(r)
+		if err != nil {
+			return "", err
+		}
+		meta, err := codeCreateChatSession(r, title)
+		if err != nil {
+			return "", err
+		}
+		codeStartSessionAsync(r, pool, meta.ID, codeStartupPlan{})
+		return meta.ID, nil
+	}
 	ps := codeProjectStore(r)
 	if ps == nil {
 		return "", errors.New(codeProjectStoreMissing)
@@ -529,14 +544,22 @@ func botOpenCodeSessionDefault(r *http.Request, p *store.CodeProject, title stri
 	return meta.ID, nil
 }
 
-// botStartCodeRun waits for the session's computer and starts a Factory
-// run in it (as POST /api/code/sessions/{id}/process does), with the Bot as
-// requester.
-var botStartCodeRun func(ctx context.Context, sessionID, request, track string, scripted bool, requester process.ExternalRef) error
+// botCodeStart is what a Bot asks Code Cloud to start in a session.
+type botCodeStart struct {
+	SessionID string
+	Request   string
+	Track     string
+	PackID    string
+	Mode      process.ExternalCodeMode
+	Scripted  bool
+	// FollowUp is set for a request in a session the Bot opened earlier:
+	// the session's computer is resumed first when it was paused.
+	FollowUp  bool
+	Requester process.ExternalRef
+}
 
-func init() { botStartCodeRun = botStartCodeRunDefault }
-
-func botStartCodeRunDefault(ctx context.Context, sessionID, request, track string, scripted bool, requester process.ExternalRef) error {
+// botWaitCodeReady waits until the session's computer has started.
+func botWaitCodeReady(ctx context.Context, sessionID string) error {
 	deadline := time.Now().Add(3 * codeProvisionTimeout)
 	for {
 		v, running, ok := codeStartup.get(sessionID)
@@ -544,10 +567,10 @@ func botStartCodeRunDefault(ctx context.Context, sessionID, request, track strin
 			if v.Error != "" {
 				return fmt.Errorf("the Code Cloud session did not start: %s", v.Error)
 			}
-			break
+			return nil
 		}
 		if !ok {
-			break
+			return nil
 		}
 		if time.Now().After(deadline) {
 			return errors.New("the Code Cloud session did not start in time")
@@ -558,8 +581,22 @@ func botStartCodeRunDefault(ctx context.Context, sessionID, request, track strin
 		case <-time.After(time.Second):
 		}
 	}
-	body, _ := json.Marshal(codeProcessStartRequest{Request: request, Track: track, Scripted: scripted})
-	req, err := http.NewRequestWithContext(withCodeRunRequester(ctx, requester), http.MethodPost, "/api/code/sessions/"+sessionID+"/process", bytes.NewReader(body))
+}
+
+// botStartCodeRun waits for the session's computer and starts a Factory
+// run in it (as POST /api/code/sessions/{id}/process does), with the Bot as
+// requester.
+var botStartCodeRun func(ctx context.Context, s botCodeStart) error
+
+func init() { botStartCodeRun = botStartCodeRunDefault }
+
+func botStartCodeRunDefault(ctx context.Context, s botCodeStart) error {
+	if err := botWaitCodeReady(ctx, s.SessionID); err != nil {
+		return err
+	}
+	sessionID := s.SessionID
+	body, _ := json.Marshal(codeProcessStartRequest{Request: s.Request, Track: s.Track, PackID: s.PackID, Scripted: s.Scripted})
+	req, err := http.NewRequestWithContext(withCodeRunRequester(ctx, s.Requester), http.MethodPost, "/api/code/sessions/"+sessionID+"/process", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -579,10 +616,28 @@ func botStartCodeRunDefault(ctx context.Context, sessionID, request, track strin
 	return nil
 }
 
-// botCodeRequest opens a Code Cloud session on the project and starts a
-// Factory run for request in the background, tracked on t's board.
-func botCodeRequest(ctx context.Context, t *botTeam, project, request, track string) (*process.Item, string, error) {
-	request = strings.TrimSpace(request)
+// botCodeTargetNew is the code_request target of a new session with no
+// repository.
+const botCodeTargetNew = "new"
+
+// botCodeReq is a Bot's request to Code Cloud.
+type botCodeReq struct {
+	Target  string
+	Mode    string
+	Process string
+	Request string
+	Track   string
+}
+
+// botCodeLink is the Studio link to a Code Cloud session.
+func botCodeLink(sessionID string) string { return "#/code/s/" + sessionID }
+
+// botCodeRequest opens a Code Cloud session (a new standalone one or a
+// project session) and starts the request in the background: one coding
+// agent turn (normal) or a Factory run (factory). It is tracked on t's
+// board as an external item.
+func botCodeRequest(ctx context.Context, t *botTeam, req botCodeReq) (*process.Item, string, error) {
+	request := strings.TrimSpace(req.Request)
 	if request == "" {
 		return nil, "", errors.New("the request is empty")
 	}
@@ -592,41 +647,552 @@ func botCodeRequest(ctx context.Context, t *botTeam, project, request, track str
 	if !CodeCloudEnabled() {
 		return nil, "", errors.New("Code Cloud is not enabled")
 	}
-	p, err := botFindProject(ctx, project)
-	if err != nil {
-		return nil, "", err
+	mode := process.ExternalCodeMode(strings.ToLower(strings.TrimSpace(req.Mode)))
+	switch mode {
+	case "":
+		mode = process.ExternalModeNormal
+	case process.ExternalModeNormal, process.ExternalModeFactory:
+	default:
+		return nil, "", errors.New("mode must be normal or factory")
 	}
-	r := botRequestCtx(ctx, "/internal/bots/code")
-	if missing := botCodeMissingSecrets(r, p); len(missing) > 0 {
-		return nil, "", fmt.Errorf("the project needs secrets you have not provided: %s (add them in Project settings)", strings.Join(missing, ", "))
+	if mode == process.ExternalModeNormal && strings.TrimSpace(req.Process) != "" {
+		return nil, "", errors.New("a process applies to factory runs only (mode \"factory\")")
+	}
+	target := strings.TrimSpace(req.Target)
+	if target == "" {
+		return nil, "", errors.New("target is required: \"new\" for a new session or a project name")
 	}
 	run, _, err := t.runStore().Load(ctx, t.bot.SessionID)
 	if err != nil {
 		return nil, "", err
 	}
-	sid, err := botOpenCodeSession(r, p, botClip(request, 80))
-	if err != nil {
-		return nil, "", fmt.Errorf("open a Code Cloud session: %w", err)
-	}
-	item, err := botTrackExternal(ctx, t, "Code Cloud · "+p.Name+": "+request,
-		process.ExternalRef{Type: process.ExternalCode, SessionID: sid, ProjectID: p.ID, Name: p.Name})
+	var p *store.CodeProject
+	// A follow-up in a session this Bot opened (by session id or item id).
+	prior, err := botCodePriorSession(run, target)
 	if err != nil {
 		return nil, "", err
 	}
-	scripted := run != nil && run.Scripted
-	requester := process.ExternalRef{Type: process.ExternalBot, BotID: t.bot.ID, Scope: string(t.stores.Scope), Name: t.bot.Name}
-	bctx := context.WithoutCancel(ctx)
-	go func() {
-		if err := botStartCodeRun(bctx, sid, request, track, scripted, requester); err != nil {
-			slog.Warn("code request: start run", "bot", t.bot.ID, "session", sid, "error", err)
-			msg := "**Code Cloud** could not start the run: " + err.Error()
-			_ = botInputWith(botRequestCtx(bctx, "/internal/bots/code"), t, msg, func(r *process.Run) bool {
-				_ = r.CancelItems([]string{item.ID}, "the Code Cloud run did not start: "+err.Error(), time.Now())
-				return true
-			})
+	switch {
+	case prior != nil:
+		if prior.ProjectID != "" {
+			found, err := botFindProject(ctx, prior.ProjectID)
+			if err != nil {
+				return nil, "", fmt.Errorf("the project of that Code Cloud session is gone: %w", err)
+			}
+			p = found
 		}
+	case !strings.EqualFold(target, botCodeTargetNew):
+		found, err := botFindProject(ctx, target)
+		if err != nil {
+			return nil, "", fmt.Errorf("%w; or use target \"new\" for a new session, or the item or session id of a Code Cloud session you opened", err)
+		}
+		p = found
+	}
+	r := botRequestCtx(ctx, "/internal/bots/code")
+	packID := ""
+	if mode == process.ExternalModeFactory {
+		pack, err := codeResolvePack(r, req.Process, p)
+		if err != nil {
+			return nil, "", err
+		}
+		packID = pack.ID
+	}
+	if missing := botCodeMissingSecrets(r, p); len(missing) > 0 {
+		return nil, "", fmt.Errorf("the project needs secrets you have not provided: %s (add them in Project settings)", strings.Join(missing, ", "))
+	}
+	var sid string
+	if prior != nil {
+		if mode == process.ExternalModeFactory {
+			if cur, _, err := codeLoadRun(ctx, codeProjectStore(r), prior.SessionID); err == nil && cur != nil && !cur.Status.Terminal() {
+				return nil, "", errors.New("a Factory run is still open in that Code Cloud session; finish, approve or cancel it in Code Cloud first")
+			}
+		}
+		sid = prior.SessionID
+	} else {
+		sid, err = botOpenCodeSession(r, p, botClip(request, 80))
+		if err != nil {
+			return nil, "", fmt.Errorf("open a Code Cloud session: %w", err)
+		}
+	}
+	ext := process.ExternalRef{Type: process.ExternalCode, SessionID: sid, Name: "new session", Mode: mode, Process: packID, State: process.ExternalStarting}
+	where := "new session"
+	if p != nil {
+		ext.ProjectID, ext.Name, where = p.ID, p.Name, p.Name
+	}
+	if prior != nil {
+		ext.Name = prior.Name
+		where = prior.Name + " (follow-up)"
+	}
+	if mode == process.ExternalModeNormal {
+		// The running turn is followed by botStartCodeNormal, not by a
+		// watcher; the entry tells a re-arm that it still runs.
+		botCodeWatchers.Store(sid, struct{}{})
+	}
+	item, err := botTrackExternal(ctx, t, "Code Cloud · "+where+": "+request, ext)
+	if err != nil {
+		botCodeWatchers.Delete(sid)
+		return nil, "", err
+	}
+	start := botCodeStart{SessionID: sid, Request: request, Track: req.Track, PackID: packID, Mode: mode, FollowUp: prior != nil,
+		Scripted:  run != nil && run.Scripted,
+		Requester: process.ExternalRef{Type: process.ExternalBot, BotID: t.bot.ID, Scope: string(t.stores.Scope), Name: t.bot.Name}}
+	bctx := botCodeWorkCtx(ctx)
+	botCodeWork.Add(1)
+	go func() {
+		defer botCodeWork.Done()
+		botStartCodeWork(bctx, t, item.ID, start)
 	}()
 	return item, sid, nil
+}
+
+// botCodePriorSession returns the Code Cloud session this Bot opened that
+// target names (its session id or the id of one of its items), or nil when
+// target names none. A session with an open request is refused: one request
+// at a time per session.
+func botCodePriorSession(run *process.Run, target string) (*process.ExternalRef, error) {
+	if run == nil || target == "" || strings.EqualFold(target, botCodeTargetNew) {
+		return nil, nil
+	}
+	var found *process.ExternalRef
+	for i := len(run.Items) - 1; i >= 0; i-- {
+		it := run.Items[i]
+		e := it.External
+		if e == nil || e.Type != process.ExternalCode || e.SessionID == "" {
+			continue
+		}
+		if e.SessionID == target || strings.EqualFold(it.ID, target) {
+			cp := *e
+			found = &cp
+			break
+		}
+	}
+	if found == nil {
+		return nil, nil
+	}
+	if open := run.ExternalItem(botCodeMatch(found.SessionID)); open != nil {
+		return nil, fmt.Errorf("Code Cloud is still working on %s in that session (%s); wait until it finishes, or approve it in Code Cloud", open.ID, botCodeLink(found.SessionID))
+	}
+	return found, nil
+}
+
+// botCodeSessions lists the Code Cloud sessions this Bot opened, newest
+// first: the targets of follow-ups.
+func botCodeSessions(run *process.Run) []map[string]any {
+	out := []map[string]any{}
+	if run == nil {
+		return out
+	}
+	seen := map[string]bool{}
+	for i := len(run.Items) - 1; i >= 0; i-- {
+		it := run.Items[i]
+		e := it.External
+		if e == nil || e.Type != process.ExternalCode || e.SessionID == "" || seen[e.SessionID] {
+			continue
+		}
+		seen[e.SessionID] = true
+		out = append(out, map[string]any{"session": e.SessionID, "item": it.ID, "title": it.Title, "where": e.Name,
+			"state": e.State, "busy": !it.Status.Closed(), "link": botCodeLink(e.SessionID)})
+	}
+	return out
+}
+
+// botEnsureCodeSession makes sure a Code Cloud session the Bot opened
+// earlier exists and its computer runs (resuming it as POST
+// /api/code/sessions/{id}/resume does). Tests swap it.
+var botEnsureCodeSession func(ctx context.Context, sessionID string) error
+
+func init() { botEnsureCodeSession = botEnsureCodeSessionDefault }
+
+func botEnsureCodeSessionDefault(ctx context.Context, sessionID string) error {
+	r := botRequestCtx(ctx, "/internal/bots/code")
+	if pool, err := codeSandboxPool(r); err == nil {
+		if state, err := pool.GetBackend().SessionState(ctx, sessionID); err == nil && state == sandbox.SessionStateRunning {
+			return nil
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/api/code/sessions/"+sessionID+"/resume", nil)
+	if err != nil {
+		return err
+	}
+	req = mux.SetURLVars(req, map[string]string{"id": sessionID})
+	rec := httptest.NewRecorder()
+	CodeSessionResumeHandler(rec, req)
+	if rec.Code == http.StatusNotFound {
+		return errors.New("the Code Cloud session no longer exists")
+	}
+	var v struct {
+		Status string `json:"status"`
+		Error  string `json:"error"`
+		Sess   struct {
+			Error string `json:"error"`
+		} `json:"session"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &v)
+	if rec.Code != http.StatusOK || v.Status == string(CodeSessionError) {
+		msg := v.Error
+		if msg == "" {
+			msg = v.Sess.Error
+		}
+		if msg == "" {
+			msg = strings.TrimSpace(rec.Body.String())
+		}
+		return fmt.Errorf("resume the Code Cloud session: HTTP %d: %s", rec.Code, msg)
+	}
+	return nil
+}
+
+// botStartCodeWork starts the request in its session and follows it.
+func botStartCodeWork(ctx context.Context, t *botTeam, itemID string, s botCodeStart) {
+	if s.FollowUp {
+		if err := botEnsureCodeSession(ctx, s.SessionID); err != nil {
+			botCodeWatchers.Delete(s.SessionID)
+			slog.Warn("code request: follow-up session", "bot", t.bot.ID, "session", s.SessionID, "error", err)
+			botCodeReport(ctx, t, s.SessionID, process.ExternalFailed, err.Error())
+			return
+		}
+	}
+	if s.Mode == process.ExternalModeNormal {
+		botStartCodeNormal(ctx, t, itemID, s)
+		return
+	}
+	if err := botStartCodeRun(ctx, s); err != nil {
+		slog.Warn("code request: start run", "bot", t.bot.ID, "session", s.SessionID, "error", err)
+		msg := "**Code Cloud** could not start: " + err.Error() + " · [Open in Code Cloud](" + botCodeLink(s.SessionID) + ")"
+		_ = botInputWith(botRequestCtx(ctx, "/internal/bots/code"), t, msg, func(r *process.Run) bool {
+			r.SetExternalState(botCodeMatch(s.SessionID), process.ExternalFailed, botClip(err.Error(), 200), time.Now())
+			_ = r.CancelItems([]string{itemID}, "the Code Cloud run did not start: "+err.Error(), time.Now())
+			return true
+		})
+		return
+	}
+	botCodeState(ctx, t, s.SessionID, process.ExternalWorking, "Factory run started")
+	botWatchCodeRun(ctx, t, s.SessionID)
+}
+
+var (
+	// botCodeWorkCtx detaches the background work of a request from the
+	// tool call (tests make it cancellable); botCodeWork counts it.
+	botCodeWorkCtx = context.WithoutCancel
+	botCodeWork    sync.WaitGroup
+	// botCodeWatchEvery is how often a Factory run is polled (tests lower it).
+	botCodeWatchEvery = 5 * time.Second
+	// botCodeWatchMax is how long a Factory run is followed.
+	botCodeWatchMax = 7 * 24 * time.Hour
+	// botCodeWatchers holds the Code Cloud sessions followed in this
+	// process: Factory watchers and running Normal turns.
+	botCodeWatchers sync.Map
+	// botCodeRearmed holds the Bot sessions whose watchers were re-armed.
+	botCodeRearmed sync.Map
+	// botCodeBusyRetry and botCodeBusyMax pace the retries of a Normal turn
+	// while the user's own turn runs in the session.
+	botCodeBusyRetry = 2 * time.Second
+	botCodeBusyMax   = 60 * time.Second
+)
+
+// botRunCodeNormal runs the request as one coding agent turn in the Code
+// Cloud session and returns its final text. A scripted Bot run appends a
+// scripted reply instead of calling the model (tests).
+func botRunCodeNormal(ctx context.Context, s botCodeStart) (string, error) {
+	if s.Scripted {
+		r := botRequestCtx(ctx, "/internal/bots/code")
+		svc, _ := codeSessionServices(r)
+		if svc == nil {
+			return "", errors.New("no session store")
+		}
+		reply := "Scripted Code Cloud reply: " + s.Request
+		if err := codeSeedMessage(r, svc, s.SessionID, "user", s.Request); err != nil {
+			return "", err
+		}
+		if err := codeSeedMessage(r, svc, s.SessionID, "model", reply); err != nil {
+			return "", err
+		}
+		return reply, nil
+	}
+	deadline := time.Now().Add(botCodeBusyMax)
+	for {
+		res := codeRunTurn(codeTurnContext{ctx: ctx, set: true}, codeTurnSpec{SessionID: s.SessionID, Message: s.Request, Kind: codeTurnNormal, AppName: CodeCloudAppName})
+		if errors.Is(res.Err, errCodeTurnBusy) && time.Now().Before(deadline) {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(botCodeBusyRetry):
+			}
+			continue
+		}
+		if errors.Is(res.Err, errCodeTurnBusy) {
+			return "", errors.New("the session stayed busy with another turn")
+		}
+		if res.Err != nil {
+			return "", res.Err
+		}
+		return strings.TrimSpace(res.FinalText), nil
+	}
+}
+
+// botStartCodeNormal runs the request as one coding agent turn and reports
+// its result to the Bot. The session is registered in botCodeWatchers
+// (by botCodeRequest) while the turn runs.
+func botStartCodeNormal(ctx context.Context, t *botTeam, _ string, s botCodeStart) {
+	defer botCodeWatchers.Delete(s.SessionID)
+	if err := botWaitCodeReady(ctx, s.SessionID); err != nil {
+		botCodeReport(ctx, t, s.SessionID, process.ExternalFailed, err.Error())
+		return
+	}
+	botCodeState(ctx, t, s.SessionID, process.ExternalWorking, "")
+	text, err := botRunCodeNormal(ctx, s)
+	if err != nil {
+		slog.Warn("code request: normal turn", "bot", t.bot.ID, "session", s.SessionID, "error", err)
+		botCodeReport(ctx, t, s.SessionID, process.ExternalFailed, err.Error())
+		return
+	}
+	text = codeClip(text, 1500)
+	if text == "" {
+		text = "Finished."
+	}
+	botCodeReport(ctx, t, s.SessionID, process.ExternalDone, text)
+}
+
+// botCodeLine is the first line of text, clipped (an item note).
+func botCodeLine(text string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	return botClip(strings.TrimSpace(line), 200)
+}
+
+// botCodeReport tells the Bot about its Code Cloud request (with the link)
+// and records the state on the tracked item: done closes it, failed
+// cancels it so delivery does not wait for it.
+func botCodeReport(ctx context.Context, t *botTeam, sessionID string, state process.ExternalCodeState, text string) {
+	botCodeReportNote(ctx, t, sessionID, state, text, botCodeLine(text))
+}
+
+func botCodeReportNote(ctx context.Context, t *botTeam, sessionID string, state process.ExternalCodeState, text, note string) {
+	var msg string
+	switch state {
+	case process.ExternalDone:
+		msg = "finished: " + text
+	case process.ExternalNeedsApproval:
+		msg = "needs your approval: " + text + " — review and approve in Code Cloud"
+	case process.ExternalFailed:
+		msg = "failed: " + text
+	default:
+		msg = text
+	}
+	msg = "**Code Cloud** " + msg + " · [Open in Code Cloud](" + botCodeLink(sessionID) + ")"
+	match := botCodeMatch(sessionID)
+	err := botInputWith(botRequestCtx(ctx, "/internal/bots/code"), t, msg, func(r *process.Run) bool {
+		now := time.Now()
+		it := r.ExternalItem(match)
+		r.SetExternalState(match, state, note, now)
+		switch state {
+		case process.ExternalDone:
+			r.CloseExternal(match, text, "", now)
+		case process.ExternalFailed:
+			if it != nil && r.Status.Open() {
+				_ = r.CancelItems([]string{it.ID}, "Code Cloud failed: "+botClip(text, 200), now)
+			}
+		}
+		return true
+	})
+	if err != nil {
+		slog.Warn("code request: report", "bot", t.bot.ID, "session", sessionID, "state", state, "error", err)
+	}
+}
+
+// botCodeItem returns a copy of the open item tracking sessionID, or nil.
+func botCodeItem(ctx context.Context, t *botTeam, sessionID string) *process.Item {
+	run, _, err := t.runStore().Load(ctx, t.bot.SessionID)
+	if err != nil || run == nil {
+		return nil
+	}
+	it := run.ExternalItem(botCodeMatch(sessionID))
+	if it == nil || it.External == nil {
+		return nil
+	}
+	cp := *it
+	ext := *it.External
+	cp.External = &ext
+	return &cp
+}
+
+const botCodeGatesNote = "gates:"
+
+// botReportedGates parses the gate ids recorded in an item note.
+func botReportedGates(note string) []string {
+	rest, ok := strings.CutPrefix(note, botCodeGatesNote)
+	if !ok || rest == "" {
+		return nil
+	}
+	return strings.Split(rest, ",")
+}
+
+// botWatchCodeRun follows a Factory run for the Bot that asked for it: a
+// newly raised gate is reported as needing approval (once), a failed or
+// cancelled run as failed. Delivery is reported by codeNotifyRequesters.
+// One watcher runs per session.
+func botWatchCodeRun(ctx context.Context, t *botTeam, sessionID string) {
+	if _, busy := botCodeWatchers.LoadOrStore(sessionID, struct{}{}); busy {
+		return
+	}
+	defer botCodeWatchers.Delete(sessionID)
+	ps := codeProjectStore(botRequestCtx(ctx, "/internal/bots/code"))
+	deadline := time.Now().Add(botCodeWatchMax)
+	fails := 0
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(botCodeWatchEvery):
+		}
+		item := botCodeItem(ctx, t, sessionID)
+		if item == nil {
+			return
+		}
+		run, _, err := codeLoadRun(ctx, ps, sessionID)
+		if err != nil || (run == nil && item.External.State != process.ExternalStarting) {
+			if fails++; fails >= 10 {
+				slog.Warn("code request: stop watching", "bot", t.bot.ID, "session", sessionID, "error", err)
+				return
+			}
+			continue
+		}
+		fails = 0
+		if run == nil {
+			continue
+		}
+		switch run.Status {
+		case process.RunDelivered:
+			return
+		case process.RunFailed, process.RunCancelled:
+			msg := strings.TrimSpace(run.Error)
+			if msg == "" {
+				msg = "the Factory run was " + string(run.Status)
+			}
+			botCodeReport(ctx, t, sessionID, process.ExternalFailed, msg)
+			return
+		}
+		pending := run.PendingGates()
+		reported := botReportedGates(item.External.Note)
+		seen := map[string]bool{}
+		for _, id := range reported {
+			seen[id] = true
+		}
+		var labels []string
+		ids := append([]string(nil), reported...)
+		for _, g := range pending {
+			if seen[g.ID] {
+				continue
+			}
+			ids = append(ids, g.ID)
+			labels = append(labels, run.Pack.KindLabel(g.Kind))
+		}
+		switch {
+		case len(labels) > 0:
+			botCodeReportNote(ctx, t, sessionID, process.ExternalNeedsApproval, strings.Join(labels, ", "), botCodeGatesNote+strings.Join(ids, ","))
+		case len(pending) == 0 && item.External.State == process.ExternalNeedsApproval:
+			botCodeState(ctx, t, sessionID, process.ExternalWorking, "approved, continuing")
+		}
+	}
+}
+
+// botRearmCodeWatchers resumes following a Bot's Code Cloud requests after
+// a restart (once per process and Bot): Factory runs are watched again; a
+// Normal turn that no longer runs was cut off and is reported as failed.
+func botRearmCodeWatchers(ctx context.Context, t *botTeam) {
+	if t == nil || t.bot.SessionID == "" || !CodeCloudEnabled() {
+		return
+	}
+	if _, done := botCodeRearmed.LoadOrStore(t.bot.SessionID, struct{}{}); done {
+		return
+	}
+	run, _, err := t.runStore().Load(ctx, t.bot.SessionID)
+	if err != nil || run == nil {
+		return
+	}
+	for _, it := range run.Items {
+		e := it.External
+		if e == nil || e.Type != process.ExternalCode || e.SessionID == "" || it.Status.Closed() {
+			continue
+		}
+		sid := e.SessionID
+		if e.Mode == process.ExternalModeNormal {
+			if e.State != process.ExternalStarting && e.State != process.ExternalWorking {
+				continue
+			}
+			if _, running := botCodeWatchers.Load(sid); running || codeRunnerActive(sid) {
+				continue
+			}
+			go botCodeReport(ctx, t, sid, process.ExternalFailed, "the Code Cloud turn was cut off by a server restart; open the session to see where it stopped")
+			continue
+		}
+		go botWatchCodeRun(ctx, t, sid)
+	}
+}
+
+// botCodeMatch matches the external item of a Code Cloud session.
+func botCodeMatch(sessionID string) func(process.ExternalRef) bool {
+	return func(e process.ExternalRef) bool { return e.Type == process.ExternalCode && e.SessionID == sessionID }
+}
+
+// botCodeState updates the state of a tracked Code Cloud request (no chat
+// message).
+func botCodeState(ctx context.Context, t *botTeam, sessionID string, state process.ExternalCodeState, note string) {
+	_, _ = agentteam.Update(ctx, t.runStore(), t.bot.SessionID, func(run *process.Run) (bool, error) {
+		return run.SetExternalState(botCodeMatch(sessionID), state, note, time.Now()), nil
+	})
+}
+
+// botCodeOptions lists where a Bot can send Code Cloud work: a new session
+// and the owner's projects, with the processes each offers.
+func botCodeOptions(ctx context.Context) map[string]any {
+	return botCodeOptionsFor(ctx, nil)
+}
+
+// botCodeOptionsFor is botCodeOptions plus the sessions t opened.
+func botCodeOptionsFor(ctx context.Context, t *botTeam) map[string]any {
+	r := botRequestCtx(ctx, "/internal/bots/code")
+	type proc struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	var all []proc
+	if infos, err := codePackSourceFor(r).List(ctx); err == nil {
+		for _, in := range infos {
+			all = append(all, proc{ID: in.ID, Name: in.Name})
+		}
+	}
+	offered := func(c store.CodeProcessConfig) []proc {
+		out := []proc{}
+		for _, p := range all {
+			if c.Offers(p.ID) {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	projects := []map[string]any{}
+	for _, p := range botCodeProjects(ctx) {
+		projects = append(projects, map[string]any{
+			"name": p.Name, "repo": p.RepoOwner + "/" + p.RepoName,
+			"processes": offered(p.Process), "defaultProcess": codeEffectivePackID(p.Process),
+		})
+	}
+	if all == nil {
+		all = []proc{}
+	}
+	sessions := []map[string]any{}
+	if t != nil {
+		if run, _, err := t.runStore().Load(ctx, t.bot.SessionID); err == nil {
+			sessions = botCodeSessions(run)
+		}
+	}
+	return map[string]any{
+		"newSession": map[string]any{"processes": all, "defaultProcess": process.DefaultPackID},
+		"projects":   projects,
+		"sessions":   sessions,
+		"note": "target \"new\" is a fresh Code Cloud session with no repository; a project target works in that project's repository; " +
+			"a session you opened (its session or item id, from sessions) continues there: use it to change what Code Cloud built for that request. " +
+			"mode \"normal\" is one coding agent; \"factory\" runs the team process (requirements, design, code, review) with approvals the user makes in Code Cloud.",
+	}
 }
 
 // --- Lead tools ----------------------------------------------------------
@@ -640,10 +1206,17 @@ type BotHandoffArgs struct {
 
 // CodeRequestArgs asks Code Cloud for a development change.
 type CodeRequestArgs struct {
-	Project string `json:"project" jsonschema:"The Code Cloud project (its name)."`
+	Target  string `json:"target,omitempty" jsonschema:"\"new\" for a new session with no repository (the default for a new request); the item id (e.g. TK-1) or session id of a Code Cloud session you opened, to change what it built; or the name of one of the user's projects (only when the user or your memory names it)."`
+	Mode    string `json:"mode,omitempty" jsonschema:"\"normal\" (default: one coding agent) or \"factory\" (the team process with requirements and approvals; only when the user or your memory asks for it)."`
+	Process string `json:"process,omitempty" jsonschema:"Factory only: the process to run (see code_options; default: the target's default)."`
 	Request string `json:"request" jsonschema:"The change to build, as a precise development request."`
 	Track   string `json:"track,omitempty" jsonschema:"Optional Factory track."`
+	// Project is the former name of target (a project name).
+	Project string `json:"project,omitempty" jsonschema:"Deprecated: use target."`
 }
+
+// CodeOptionsArgs lists the Code Cloud targets and processes.
+type CodeOptionsArgs struct{}
 
 // botBridgeTools are the Lead's bot_handoff and code_request tools.
 func botBridgeTools(ctx context.Context, t *botTeam) []tool.Tool {
@@ -675,23 +1248,31 @@ func botBridgeTools(ctx context.Context, t *botTeam) []tool.Tool {
 		}
 		return res, nil
 	}))
-	if projects := botCodeProjects(ctx); len(projects) > 0 {
-		var names []string
-		for _, p := range projects {
-			names = append(names, p.Name)
-		}
+	if CodeCloudEnabled() {
+		add(functiontool.New(functiontool.Config{
+			Name:        "code_options",
+			Description: "List where you can send Code Cloud work: a new session, the user's projects with the Factory processes each offers and its default, and the Code Cloud sessions you opened (for follow-ups).",
+		}, func(_ tool.Context, _ CodeOptionsArgs) (map[string]any, error) {
+			return botCodeOptionsFor(base, t), nil
+		}))
 		add(functiontool.New(functiontool.Config{
 			Name: "code_request",
-			Description: "Ask Code Cloud to build a change in one of the user's projects (" + strings.Join(names, ", ") + "): " +
-				"it opens a session and starts a Factory run (requirements, design, code, review, pull request). " +
-				"Use it for bugs you investigated or features worth building; you get the pull request back as a message.",
+			Description: "Send development work (code changes, bug fixes, new apps) to Code Cloud. " +
+				"target: \"new\" for a new session with no repository (the default for a new request); the item id (e.g. TK-1) or session id of a Code Cloud session you opened, to change what Code Cloud already built there (a follow-up the user asked for); or the name of one of the user's projects only when the user or your memory names it. " +
+				"mode: \"normal\" (default, one coding agent) or \"factory\" (the team process with requirements and approvals; only when the user or your memory asks for it); process: the factory process (see code_options). " +
+				"You are told when it finishes, needs approval or fails; tell the user with the Code Cloud link.",
 		}, func(_ tool.Context, args CodeRequestArgs) (map[string]any, error) {
-			item, sid, err := botCodeRequest(base, t, args.Project, args.Request, args.Track)
+			target := args.Target
+			if strings.TrimSpace(target) == "" {
+				target = args.Project
+			}
+			item, sid, err := botCodeRequest(base, t, botCodeReq{Target: target, Mode: args.Mode, Process: args.Process, Request: args.Request, Track: args.Track})
 			if err != nil {
 				return map[string]any{"ok": false, "refused": true, "reason": err.Error()}, nil
 			}
-			return map[string]any{"ok": true, "item": item.ID, "codeSession": sid,
-				"next": "Tell the user Code Cloud is on it; the pull request arrives as a message."}, nil
+			link := botCodeLink(sid)
+			return map[string]any{"ok": true, "item": item.ID, "codeSession": sid, "link": link,
+				"next": "Tell the user Code Cloud is on it with [Open in Code Cloud](" + link + "); you are told when it finishes, needs approval or fails."}, nil
 		}))
 	}
 	return out
@@ -703,8 +1284,12 @@ func botBridgeHooks(env *codeProcessEnv, t *botTeam) {
 		_, _, err := botHandoff(ctx, t, bot, request, true)
 		return err
 	}
-	env.codeRequest = func(ctx context.Context, project, request string) error {
-		_, _, err := botCodeRequest(ctx, t, project, request, "")
+	env.codeRequest = func(ctx context.Context, s codeScriptStep) error {
+		target := s.Target
+		if strings.TrimSpace(target) == "" {
+			target = s.Project
+		}
+		_, _, err := botCodeRequest(ctx, t, botCodeReq{Target: target, Mode: s.Mode, Process: s.Process, Request: s.Text})
 		return err
 	}
 }

@@ -81,9 +81,12 @@ const (
 	platformRevokeLimit = 5 * time.Second
 	platformLoginLimit  = 10 * time.Minute
 	platformRefreshSkew = 60 * time.Second
-	connectFlowKeep     = 15 * time.Minute
-	maxPlatformBody     = 1 << 20
-	platformSuccessHTML = "<html><body><p>Signed in to Astonish. You can close this tab and return to the app.</p></body></html>"
+	// platformRefreshLimit bounds one refresh request, which runs detached
+	// from the caller (see accessToken).
+	platformRefreshLimit = 30 * time.Second
+	connectFlowKeep      = 15 * time.Minute
+	maxPlatformBody      = 1 << 20
+	platformSuccessHTML  = "<html><body><p>Signed in to Astonish. You can close this tab and return to the app.</p></body></html>"
 )
 
 var (
@@ -362,16 +365,47 @@ func (m *platformManager) setExpiredLocked(meta *platformMeta) {
 // accessToken returns a valid access token for the connected platform,
 // refreshing (and storing the rotated refresh token) when the cached one is
 // missing or within platformRefreshSkew of expiry. Refreshes are serialized
-// by refreshSem; concurrent callers share one refresh. A rejected refresh
-// marks the connection expired. The refresh itself runs without mu.
+// by refreshSem; callers that waited get the refreshed cached token. A
+// rejected refresh marks the connection expired. The refresh itself runs
+// without mu.
+//
+// ctx only bounds how long this caller waits. Once a refresh is sent it runs
+// to completion on a detached context (bounded by platformRefreshLimit) and
+// its result is stored even if the caller has gone: the server consumes the
+// old refresh token as soon as it accepts the request, so abandoning the
+// response would lose the rotated token and sign the user out.
 func (m *platformManager) accessToken(ctx context.Context) (string, string, error) {
 	select {
 	case m.refreshSem <- struct{}{}:
 	case <-ctx.Done():
 		return "", "", ctx.Err()
 	}
-	defer func() { <-m.refreshSem }()
+	if err := ctx.Err(); err != nil {
+		<-m.refreshSem
+		return "", "", err
+	}
+	type result struct {
+		url, token string
+		err        error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() { <-m.refreshSem }()
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), platformRefreshLimit)
+		defer cancel()
+		u, tok, err := m.accessTokenHeld(rctx)
+		done <- result{u, tok, err}
+	}()
+	select {
+	case r := <-done:
+		return r.url, r.token, r.err
+	case <-ctx.Done():
+		return "", "", ctx.Err()
+	}
+}
 
+// accessTokenHeld is accessToken's body; the caller holds refreshSem.
+func (m *platformManager) accessTokenHeld(ctx context.Context) (string, string, error) {
 	m.mu.Lock()
 	meta, err := m.loadMeta()
 	if err != nil {
@@ -404,9 +438,6 @@ func (m *platformManager) accessToken(ctx context.Context) (string, string, erro
 	gen, platformURL := m.gen, meta.URL
 	m.mu.Unlock()
 
-	if err := ctx.Err(); err != nil {
-		return "", "", err
-	}
 	fresh, rerr := client.RefreshOAuthTokenContext(ctx, platformURL, t.RefreshToken)
 
 	m.mu.Lock()

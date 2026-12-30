@@ -1055,6 +1055,56 @@ func TestPlatformAccessTokenContextCancel(t *testing.T) {
 	}
 }
 
+// A caller that gives up while its refresh is in flight must not lose the
+// rotated refresh token: the server already consumed the old one, so the
+// refresh finishes detached and its result is stored.
+func TestPlatformCancelledRefreshKeepsRotatedToken(t *testing.T) {
+	fp := newFakePlatform(t)
+	sec := newMemSecrets()
+	m := newTestManager(t, fp, sec)
+	started, release := gateRefresh(t, fp)
+	ctx, cancel := context.WithCancel(context.Background())
+	res := make(chan error, 1)
+	go func() {
+		_, _, err := m.accessToken(ctx)
+		res <- err
+	}()
+	waitStarted(t, started)
+	cancel()
+	select {
+	case err := <-res:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled caller: %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled accessToken did not return within 1s")
+	}
+	// The platform answers after the caller left; the answer is kept.
+	release()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		tokens, err := m.loadTokens(fp.srv.URL)
+		if err == nil && tokens.RefreshToken != "refresh-seed" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("rotated refresh token was not stored (err %v)", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	fp.set(func(f *fakePlatform) { f.refreshGate, f.refreshStarted = nil, nil })
+	_, tok, err := m.accessToken(context.Background())
+	if err != nil || !strings.HasPrefix(tok, "access-") || tok == "access-seed" {
+		t.Fatalf("after a cancelled refresh: %q %v (signed out?)", tok, err)
+	}
+	if info := m.info(); info.State != PlatformConnected {
+		t.Fatalf("state %s, want connected", info.State)
+	}
+	if n := fp.refreshCount(); n != 1 {
+		t.Fatalf("refreshes %d, want 1 (the cached token is reused)", n)
+	}
+}
+
 func TestPlatformConcurrentAccessTokenSingleRefresh(t *testing.T) {
 	fp := newFakePlatform(t)
 	m := newTestManager(t, fp, newMemSecrets())

@@ -940,9 +940,12 @@ Title bar ── account pill (email) ── menu: org/team, server, Sign out �
   access token, a generation counter); no network call runs under it, so
   `GET /platform` and Sign out never wait on the platform.
 - Refresh (`accessToken(ctx)`, used from P4b): one refresh at a time (a
-  1-slot semaphore that honors `ctx`); a caller that waited gets the fresh
-  cached token instead of refreshing again. The request uses `ctx`
-  (`client.RefreshOAuthTokenContext`). If a disconnect or new sign-in
+  1-slot semaphore); a caller that waited gets the fresh cached token
+  instead of refreshing again. `ctx` only bounds how long the caller waits:
+  once sent, the refresh runs to completion on a detached context
+  (`platformRefreshLimit`, 30 s) and its rotated refresh token is stored
+  even if the caller gave up, because the server consumes the old token as
+  soon as it accepts the request. If a disconnect or new sign-in
   happened meanwhile (generation changed), the result is discarded and its
   refresh token revoked. `invalid_grant` marks the connection `expired`.
 - Revocation is best effort: sign-out, replacing a sign-in (also to the same

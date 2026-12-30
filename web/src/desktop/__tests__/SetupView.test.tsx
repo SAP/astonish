@@ -98,7 +98,8 @@ describe('SetupView', () => {
     api.listProviders.mockResolvedValue([{ name: 'p', type: 'openai_compat', displayName: '', fields: {}, secretsSet: {}, isDefault: false }])
     render(<SetupView onDefer={vi.fn()} onFinish={vi.fn()} onAdd={vi.fn()} />)
     expect(await screen.findByRole('heading', { name: 'Choose a model' })).toBeInTheDocument()
-    expect(api.listProviderModels).toHaveBeenCalledWith('p')
+    // The model list loads in an effect after the step renders.
+    await waitFor(() => expect(api.listProviderModels).toHaveBeenCalledWith('p'))
   })
 
   it('takes a manual model id when the provider lists none', async () => {

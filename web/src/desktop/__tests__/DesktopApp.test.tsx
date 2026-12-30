@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -230,12 +230,38 @@ describe('DesktopApp', () => {
     expect(within(bar).queryByRole('button', { name: 'Connect to a platform' })).toBeNull()
   })
 
-  it('a fetchPlatform failure leaves Home working without Connect', async () => {
+  it('a generic fetchPlatform failure still offers Connect', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     platformApi.fetchPlatform.mockRejectedValue(new Error('boom'))
     render(<DesktopApp />)
     expect(await screen.findByRole('heading', { name: 'Add a folder to start' })).toBeInTheDocument()
+    const bar = await screen.findByTestId('title-bar')
+    expect(await within(bar).findByRole('button', { name: 'Connect to a platform' })).toBeInTheDocument()
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('a 501 from fetchPlatform (no platform support) shows no Connect', async () => {
+    const { EngineError } = await vi.importActual<typeof import('../localEngine')>('../localEngine')
+    platformApi.fetchPlatform.mockRejectedValue(new EngineError(501, 'not implemented'))
+    render(<DesktopApp />)
+    expect(await screen.findByRole('heading', { name: 'Add a folder to start' })).toBeInTheDocument()
     await waitFor(() => expect(platformApi.fetchPlatform).toHaveBeenCalled())
+    await act(async () => { await Promise.resolve() })
     expect(screen.queryByRole('button', { name: 'Connect to a platform' })).toBeNull()
+  })
+
+  it('closing the Connect dialog refetches the platform', async () => {
+    render(<DesktopApp />)
+    const bar = await screen.findByTestId('title-bar')
+    await userEvent.click(await within(bar).findByRole('button', { name: 'Connect to a platform' }))
+    await screen.findByRole('heading', { name: 'Connect to an Astonish platform' })
+    expect(platformApi.fetchPlatform).toHaveBeenCalledTimes(1)
+    // A sign-in that finished in the browser despite a late cancel.
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(platformApi.fetchPlatform).toHaveBeenCalledTimes(2))
+    expect(await within(bar).findByRole('button', { name: 'Account: dev@astonish.local' })).toBeInTheDocument()
   })
 
   it('the Connecting screen shows no Connect', async () => {

@@ -32,6 +32,10 @@ const (
 	pathPlatformConnect    = pathPlatform + "/connect"
 	pathPlatformDisconnect = pathPlatform + "/disconnect"
 	pathPlatformCLILogin   = pathPlatform + "/cli-login"
+	// pathPlatformConnectOpen (POST, with the flow id) opens a pending
+	// flow's authorize URL in the system browser again ("Open again"; the
+	// webview cannot open windows itself).
+	pathPlatformConnectOpen = "/open"
 )
 
 // PlatformState is the engine's platform connection state.
@@ -85,13 +89,17 @@ const (
 var (
 	errPlatformExpired      = errors.New("the platform sign-in expired; sign in again")
 	errPlatformNotConnected = errors.New("not connected to a platform")
+	// errConnectCancelled is returned by store when the flow was cancelled
+	// before the sign-in could be saved.
+	errConnectCancelled = errors.New("the sign-in was cancelled")
 )
 
-// platformTokens is the secret value stored per platform URL.
+// platformTokens is the secret value stored per platform URL. Only the
+// refresh token is kept (Keychain items stay small); the access token lives
+// in memory only, so the first accessToken after an engine restart refreshes.
+// Unknown fields (the older format also stored the access token) are ignored.
 type platformTokens struct {
-	AccessToken      string    `json:"accessToken"`
 	RefreshToken     string    `json:"refreshToken"`
-	AccessExpiresAt  time.Time `json:"accessExpiresAt"`
 	RefreshExpiresAt time.Time `json:"refreshExpiresAt"`
 }
 
@@ -106,6 +114,10 @@ type platformMeta struct {
 	ServerVersion string    `json:"serverVersion"`
 	DesktopAPI    int       `json:"desktopApi"`
 	ConnectedAt   time.Time `json:"connectedAt"`
+	// Expired is set when the platform rejected the stored refresh token;
+	// it survives an engine restart and is cleared by a new sign-in or a
+	// disconnect.
+	Expired bool `json:"expired,omitempty"`
 }
 
 // PlatformInfo is the GET /local/v1/platform response.
@@ -120,9 +132,15 @@ type PlatformInfo struct {
 }
 
 type connectFlow struct {
-	id       string
-	url      string
-	cancel   context.CancelFunc
+	id           string
+	url          string
+	authorizeURL string
+	cancel       context.CancelFunc
+	// stored is set (under platformManager.mu) once the sign-in is saved;
+	// from then on the flow can no longer be cancelled.
+	stored bool
+
+	// Guarded by platformManager.flowMu.
 	status   ConnectStatus
 	code     ConnectError
 	err      string
@@ -143,9 +161,14 @@ func failWith(code ConnectError, msg string) *connectFailure {
 	return &connectFailure{status: ConnectFailed, code: code, msg: msg}
 }
 
-// platformManager owns the platform connection. mu serializes every change
-// of the stored sign-in (connect, refresh, disconnect), so exactly one
-// refresh of the rotating refresh token runs at a time.
+// platformManager owns the platform connection.
+//
+// mu guards only local state: platform.json, the secret store, the
+// in-memory access token and gen. No network call runs while mu is held, so
+// info() never waits on the platform. refreshSem serializes refreshes of the
+// rotating refresh token (exactly one in flight); gen is bumped by every
+// store and disconnect so a refresh that raced one of them is discarded.
+// Lock order: mu before flowMu.
 type platformManager struct {
 	mu         sync.Mutex
 	secrets    PlatformSecrets
@@ -153,14 +176,23 @@ type platformManager struct {
 	remotePath string
 	opener     opener
 	httpClient *http.Client
-	// expired is set when the platform rejected the stored refresh token.
-	expired bool
+
+	gen       uint64
+	access    string
+	accessURL string
+	accessExp time.Time
+
+	refreshSem chan struct{}
 
 	flowMu sync.Mutex
 	flows  map[string]*connectFlow
 
 	// loginTimeout bounds the browser sign-in (tests shorten it).
 	loginTimeout time.Duration
+
+	// Test hooks run by complete right before / after store.
+	beforeStore func()
+	afterStore  func()
 }
 
 func newPlatformManager(secrets PlatformSecrets, configDir string, op opener) *platformManager {
@@ -171,6 +203,7 @@ func newPlatformManager(secrets PlatformSecrets, configDir string, op opener) *p
 		opener:       op,
 		httpClient:   &http.Client{Timeout: platformHTTPTimeout},
 		flows:        map[string]*connectFlow{},
+		refreshSem:   make(chan struct{}, 1),
 		loginTimeout: platformLoginLimit,
 	}
 }
@@ -282,7 +315,7 @@ func (m *platformManager) infoLocked() PlatformInfo {
 		return PlatformInfo{State: PlatformDisconnected}
 	}
 	st := PlatformConnected
-	if m.expired {
+	if meta.Expired {
 		st = PlatformExpired
 	}
 	return infoFromMeta(meta, st)
@@ -313,56 +346,99 @@ func (m *platformManager) revoke(platformURL, refresh string) {
 	}
 }
 
+// setExpiredLocked marks the stored sign-in rejected and persists it.
+// Callers hold mu.
+func (m *platformManager) setExpiredLocked(meta *platformMeta) {
+	m.access, m.accessURL, m.accessExp = "", "", time.Time{}
+	if meta.Expired {
+		return
+	}
+	meta.Expired = true
+	if err := m.saveMeta(meta); err != nil {
+		log.Printf("desktop-engine: save platform metadata: %v", err)
+	}
+}
+
 // accessToken returns a valid access token for the connected platform,
-// refreshing (and storing the rotated pair) when it is within
-// platformRefreshSkew of expiry. A rejected refresh marks the connection
-// expired.
+// refreshing (and storing the rotated refresh token) when the cached one is
+// missing or within platformRefreshSkew of expiry. Refreshes are serialized
+// by refreshSem; concurrent callers share one refresh. A rejected refresh
+// marks the connection expired. The refresh itself runs without mu.
 func (m *platformManager) accessToken(ctx context.Context) (string, string, error) {
+	select {
+	case m.refreshSem <- struct{}{}:
+	case <-ctx.Done():
+		return "", "", ctx.Err()
+	}
+	defer func() { <-m.refreshSem }()
+
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	meta, err := m.loadMeta()
 	if err != nil {
+		m.mu.Unlock()
 		return "", "", err
 	}
 	if meta == nil {
+		m.mu.Unlock()
 		return "", "", errPlatformNotConnected
 	}
-	if m.expired {
+	if meta.Expired {
+		m.mu.Unlock()
 		return "", "", errPlatformExpired
+	}
+	if m.access != "" && m.accessURL == meta.URL && time.Until(m.accessExp) > platformRefreshSkew {
+		tok := m.access
+		m.mu.Unlock()
+		return meta.URL, tok, nil
 	}
 	t, err := m.loadTokens(meta.URL)
 	if errors.Is(err, ErrSecretNotFound) {
-		m.expired = true
+		m.setExpiredLocked(meta)
+		m.mu.Unlock()
 		return "", "", errPlatformExpired
 	}
 	if err != nil {
+		m.mu.Unlock()
 		return "", "", err
 	}
-	if t.AccessToken != "" && time.Until(t.AccessExpiresAt) > platformRefreshSkew {
-		return meta.URL, t.AccessToken, nil
-	}
+	gen, platformURL := m.gen, meta.URL
+	m.mu.Unlock()
+
 	if err := ctx.Err(); err != nil {
 		return "", "", err
 	}
-	fresh, err := client.RefreshOAuthToken(meta.URL, t.RefreshToken)
-	if err != nil {
-		if client.IsOAuthInvalidGrant(err) {
-			m.expired = true
+	fresh, rerr := client.RefreshOAuthTokenContext(ctx, platformURL, t.RefreshToken)
+
+	m.mu.Lock()
+	cur, _ := m.loadMeta()
+	if m.gen != gen || cur == nil || cur.URL != platformURL {
+		// A disconnect or a new sign-in happened meanwhile: drop the result.
+		m.mu.Unlock()
+		if rerr == nil {
+			m.revoke(platformURL, fresh.RefreshToken)
+		}
+		return "", "", errPlatformNotConnected
+	}
+	if rerr != nil {
+		if client.IsOAuthInvalidGrant(rerr) {
+			m.setExpiredLocked(cur)
+			m.mu.Unlock()
 			return "", "", errPlatformExpired
 		}
-		return "", "", fmt.Errorf("refresh the platform sign-in: %w", err)
+		m.mu.Unlock()
+		return "", "", fmt.Errorf("refresh the platform sign-in: %w", rerr)
 	}
-	next := &platformTokens{
-		AccessToken: fresh.AccessToken, RefreshToken: fresh.RefreshToken,
-		AccessExpiresAt: fresh.AccessExpiresAt, RefreshExpiresAt: fresh.RefreshExpiresAt,
-	}
+	next := &platformTokens{RefreshToken: fresh.RefreshToken, RefreshExpiresAt: fresh.RefreshExpiresAt}
 	if next.RefreshToken == "" {
 		next.RefreshToken, next.RefreshExpiresAt = t.RefreshToken, t.RefreshExpiresAt
 	}
-	if err := m.storeTokens(meta.URL, next); err != nil {
+	if err := m.storeTokens(platformURL, next); err != nil {
+		m.mu.Unlock()
 		return "", "", fmt.Errorf("save the refreshed platform sign-in: %w", err)
 	}
-	return meta.URL, next.AccessToken, nil
+	m.access, m.accessURL, m.accessExp = fresh.AccessToken, platformURL, fresh.AccessExpiresAt
+	m.mu.Unlock()
+	return platformURL, fresh.AccessToken, nil
 }
 
 // discover checks that platformURL serves OAuth authorization server metadata.
@@ -430,7 +506,7 @@ func (m *platformManager) whoami(ctx context.Context, platformURL, access string
 	}
 	defer resp.Body.Close()
 	switch {
-	case resp.StatusCode == http.StatusNotFound:
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
 		return nil, tooOld(host)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return nil, failWith(ConnectFailure, host+": the server rejected the new sign-in.")
@@ -439,7 +515,7 @@ func (m *platformManager) whoami(ctx context.Context, platformURL, access string
 	}
 	var who whoAmIResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxPlatformBody)).Decode(&who); err != nil {
-		return nil, failWith(ConnectFailure, host+" sent an invalid account description.")
+		return nil, failWith(ConnectNotAstonish, host+" is not an Astonish platform.")
 	}
 	if who.Server.DesktopAPI < minDesktopAPI {
 		return nil, tooOld(host)
@@ -456,12 +532,13 @@ func (m *platformManager) sweepFlows(now time.Time) {
 	}
 }
 
-// finishFlow records f's final status once; done wins over a racing cancel
-// (the sign-in was stored).
+// finishFlow records f's final status; the first final status wins.
+// cancelFlow never cancels a stored sign-in, so a flow is never reported
+// cancelled while its sign-in was kept.
 func (m *platformManager) finishFlow(f *connectFlow, st ConnectStatus, code ConnectError, msg string, info *PlatformInfo) {
 	m.flowMu.Lock()
 	defer m.flowMu.Unlock()
-	if f.status != ConnectPending && (st != ConnectDone || f.status != ConnectCancelled) {
+	if f.status != ConnectPending {
 		return
 	}
 	f.status, f.code, f.err, f.platform, f.finished = st, code, msg, info, time.Now()
@@ -482,6 +559,19 @@ func waitFailure(ctx context.Context, err error) *connectFailure {
 	default:
 		return failWith(ConnectFailure, tailString(err.Error(), maxAuthError))
 	}
+}
+
+// cancelFlow cancels f unless its sign-in is already stored (then the flow
+// reports done). It holds mu, which store also holds while it checks the
+// flow's context, so a sign-in is either stored or cancelled, never both.
+func (m *platformManager) cancelFlow(f *connectFlow) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if f.stored {
+		return
+	}
+	f.cancel()
+	m.finishFlow(f, ConnectCancelled, "", "", nil)
 }
 
 // complete runs a started sign-in to its end.
@@ -515,64 +605,104 @@ func (m *platformManager) complete(ctx context.Context, f *connectFlow, pending 
 		Org: who.Org, Team: who.Team, ServerVersion: who.Server.Version,
 		DesktopAPI: who.Server.DesktopAPI, ConnectedAt: time.Now().UTC(),
 	}
-	info, err := m.store(meta, &platformTokens{
-		AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken,
-		AccessExpiresAt: tokens.AccessExpiresAt, RefreshExpiresAt: tokens.RefreshExpiresAt,
-	})
+	if m.beforeStore != nil {
+		m.beforeStore()
+	}
+	info, err := m.store(ctx, f, meta, tokens)
+	if errors.Is(err, errConnectCancelled) {
+		revokeNew()
+		m.finishFlow(f, ConnectCancelled, "", "", nil)
+		return
+	}
 	if err != nil {
 		log.Printf("desktop-engine: store platform sign-in: %v", err)
 		revokeNew()
 		m.finishFlow(f, ConnectFailed, ConnectFailure, err.Error(), nil)
 		return
 	}
+	if m.afterStore != nil {
+		m.afterStore()
+	}
 	log.Printf("desktop-engine: connected to platform %s", hostOf(f.url))
 	m.finishFlow(f, ConnectDone, "", "", &info)
 }
 
-// store saves a successful sign-in, replacing (and revoking) a sign-in to
-// another platform.
-func (m *platformManager) store(meta *platformMeta, t *platformTokens) (PlatformInfo, error) {
+// store saves a successful sign-in (refresh token to the secret store,
+// access token in memory), replacing any previous sign-in, to this or
+// another platform; the previous refresh token is revoked afterwards. f
+// (nil in tests) is marked stored. When ctx is already cancelled nothing is
+// stored and errConnectCancelled is returned.
+func (m *platformManager) store(ctx context.Context, f *connectFlow, meta *platformMeta, t *client.Tokens) (PlatformInfo, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if old, _ := m.loadMeta(); old != nil && old.URL != meta.URL {
+	if ctx != nil && ctx.Err() != nil {
+		m.mu.Unlock()
+		return PlatformInfo{}, errConnectCancelled
+	}
+	var prevURL, prevRefresh string
+	if old, _ := m.loadMeta(); old != nil {
+		prevURL = old.URL
 		if ot, err := m.loadTokens(old.URL); err == nil {
-			m.revoke(old.URL, ot.RefreshToken)
+			prevRefresh = ot.RefreshToken
 		}
-		if err := m.secrets.Delete(old.URL); err != nil {
-			log.Printf("desktop-engine: delete previous platform sign-in: %v", err)
+		if old.URL != meta.URL {
+			if err := m.secrets.Delete(old.URL); err != nil {
+				log.Printf("desktop-engine: delete previous platform sign-in: %v", err)
+			}
 		}
 	}
-	if err := m.storeTokens(meta.URL, t); err != nil {
+	if err := m.storeTokens(meta.URL, &platformTokens{RefreshToken: t.RefreshToken, RefreshExpiresAt: t.RefreshExpiresAt}); err != nil {
+		m.mu.Unlock()
 		log.Printf("desktop-engine: keychain: %v", err)
 		return PlatformInfo{}, errors.New("could not save the sign-in to the Keychain")
 	}
+	meta.Expired = false
 	if err := m.saveMeta(meta); err != nil {
 		_ = m.secrets.Delete(meta.URL)
+		m.mu.Unlock()
 		return PlatformInfo{}, fmt.Errorf("could not save the platform settings: %w", err)
 	}
-	m.expired = false
+	m.gen++
+	m.access, m.accessURL, m.accessExp = t.AccessToken, meta.URL, t.AccessExpiresAt
+	if f != nil {
+		f.stored = true
+	}
+	m.mu.Unlock()
+	if prevRefresh != "" && prevRefresh != t.RefreshToken {
+		m.revoke(prevURL, prevRefresh)
+	}
 	return infoFromMeta(meta, PlatformConnected), nil
 }
 
-// disconnect revokes and deletes the stored sign-in. It is idempotent.
+// disconnect deletes the stored sign-in and then revokes it (best effort).
+// It is idempotent.
 func (m *platformManager) disconnect() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	meta, err := m.loadMeta()
 	if err != nil {
 		log.Printf("desktop-engine: platform metadata: %v", err)
 	}
+	var refresh string
 	if meta != nil {
 		if t, err := m.loadTokens(meta.URL); err == nil {
-			m.revoke(meta.URL, t.RefreshToken)
+			refresh = t.RefreshToken
 		}
 		if err := m.secrets.Delete(meta.URL); err != nil {
+			m.mu.Unlock()
 			return fmt.Errorf("could not delete the sign-in from the Keychain: %w", err)
 		}
+	}
+	m.gen++
+	m.access, m.accessURL, m.accessExp = "", "", time.Time{}
+	err = m.removeMeta()
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if meta != nil {
+		m.revoke(meta.URL, refresh)
 		log.Printf("desktop-engine: disconnected from platform %s", hostOf(meta.URL))
 	}
-	m.expired = false
-	return m.removeMeta()
+	return nil
 }
 
 // cliLogin reads the platform URL and email of the CLI's `astonish login`
@@ -599,6 +729,7 @@ func (s *server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+pathPlatformConnect, s.needPlatform(s.handlePlatformConnect))
 	mux.HandleFunc("GET "+pathPlatformConnect+"/{id}", s.needPlatform(s.handlePlatformConnectStatus))
 	mux.HandleFunc("DELETE "+pathPlatformConnect+"/{id}", s.needPlatform(s.handlePlatformConnectCancel))
+	mux.HandleFunc("POST "+pathPlatformConnect+"/{id}"+pathPlatformConnectOpen, s.needPlatform(s.handlePlatformConnectOpen))
 	mux.HandleFunc("POST "+pathPlatformDisconnect, s.needPlatform(s.handlePlatformDisconnect))
 }
 
@@ -650,7 +781,7 @@ func (s *server) handlePlatformConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	f := &connectFlow{id: newFlowID(), url: platformURL, cancel: cancel, status: ConnectPending}
+	f := &connectFlow{id: newFlowID(), url: platformURL, authorizeURL: pending.AuthorizeURL, cancel: cancel, status: ConnectPending}
 
 	// A new connect replaces any pending one.
 	m.flowMu.Lock()
@@ -664,21 +795,12 @@ func (s *server) handlePlatformConnect(w http.ResponseWriter, r *http.Request) {
 	m.flows[f.id] = f
 	m.flowMu.Unlock()
 	for _, other := range stale {
-		m.finishFlow(other, ConnectCancelled, "", "", nil)
-		other.cancel()
+		m.cancelFlow(other)
 	}
 
 	opened := false
 	if body.Open == nil || *body.Open {
-		open := m.opener
-		if open == nil {
-			open = startDetached
-		}
-		prog := "open"
-		if runtime.GOOS != "darwin" {
-			prog = "xdg-open"
-		}
-		opened = open(prog, []string{pending.AuthorizeURL}, LoginEnv(r.Context())) == nil
+		opened = m.openBrowser(r.Context(), pending.AuthorizeURL)
 	}
 	go func() {
 		defer cancel()
@@ -722,9 +844,44 @@ func (s *server) handlePlatformConnectCancel(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusNotFound, "sign-in not found")
 		return
 	}
-	m.finishFlow(f, ConnectCancelled, "", "", nil)
-	f.cancel()
+	m.cancelFlow(f)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// openBrowser opens u in the system browser and reports whether the launch
+// succeeded.
+func (m *platformManager) openBrowser(ctx context.Context, u string) bool {
+	open := m.opener
+	if open == nil {
+		open = startDetached
+	}
+	prog := "open"
+	if runtime.GOOS != "darwin" {
+		prog = "xdg-open"
+	}
+	return open(prog, []string{u}, LoginEnv(ctx)) == nil
+}
+
+// handlePlatformConnectOpen opens a pending flow's authorize URL again.
+func (s *server) handlePlatformConnectOpen(w http.ResponseWriter, r *http.Request) {
+	m := s.platform
+	m.flowMu.Lock()
+	f := m.flows[r.PathValue("id")]
+	var pending bool
+	var u string
+	if f != nil {
+		pending, u = f.status == ConnectPending, f.authorizeURL
+	}
+	m.flowMu.Unlock()
+	if f == nil {
+		writeError(w, http.StatusNotFound, "sign-in not found")
+		return
+	}
+	if !pending || u == "" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "this sign-in is no longer waiting for the browser", "code": "not_pending"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"opened": m.openBrowser(r.Context(), u)})
 }
 
 func (s *server) handlePlatformDisconnect(w http.ResponseWriter, _ *http.Request) {

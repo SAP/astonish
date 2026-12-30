@@ -7,7 +7,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
 import { resetEngineInfo } from '../localEngine'
 import {
   cancelConnect, ConnectError, ConnectErrorCode, connectErrorText, disconnectPlatform, fetchCliLogin, fetchPlatform, hostOf,
-  pollConnect, startConnect,
+  pollConnect, reopenConnect, startConnect,
 } from '../localPlatform'
 
 const BASE = 'http://127.0.0.1:4321/local/v1/platform'
@@ -57,6 +57,10 @@ describe('localPlatform', () => {
     fetchMock.mockResolvedValueOnce(json(200, { status: 'pending' }))
     expect((await pollConnect('f1')).status).toBe('pending')
     expect(last()).toMatchObject({ url: `${BASE}/connect/f1`, method: 'GET' })
+
+    fetchMock.mockResolvedValueOnce(json(200, { opened: false }))
+    expect(await reopenConnect('f 1')).toEqual({ opened: false })
+    expect(last()).toMatchObject({ url: `${BASE}/connect/f%201/open`, method: 'POST' })
 
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
     await cancelConnect('f1')

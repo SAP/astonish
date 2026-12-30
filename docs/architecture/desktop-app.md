@@ -913,17 +913,22 @@ Title bar ── account pill (email) ── menu: org/team, server, Sign out �
   app's OAuth bearer; browser sessions (cookie) work too. A platform bearer
   JWT in `Authorization` is rejected there, as on every `/api/studio/` route.
 - The engine requires `desktopApi >= minDesktopAPI` (1). A server without the
-  route (404) or with a lower level is `too_old`: the new tokens are revoked
+  route (404/405) or with a lower level is `too_old`; a 200 that is not JSON
+  (a proxy page) is `not_astonish`: the new tokens are revoked
   and nothing is stored. `DesktopAPILevel` is bumped only for a breaking
   `/api/studio/*` change the app relies on.
 
 ### Storage
 
-- Tokens (`{accessToken, refreshToken, accessExpiresAt, refreshExpiresAt}`)
-  live in the macOS Keychain through `github.com/zalando/go-keyring`: service
-  `com.sap.astonish.desktop.platform`, account = the normalized URL.
+- Only the refresh token (`{refreshToken, refreshExpiresAt}`) is stored, in
+  the macOS Keychain through `github.com/zalando/go-keyring`: service
+  `com.sap.astonish.desktop.platform`, account = the normalized URL. The
+  access token is kept in memory (the first use after an engine restart
+  refreshes), which keeps the item well under go-keyring's darwin size limit.
 - `<configDir>/desktop/platform.json` (0600, folder 0700) holds only display
-  metadata: URL, email, name, org, team, server version, connect time.
+  metadata (URL, email, name, org, team, server version, connect time) and
+  `expired`, so an expired session still shows "Sign in again" after a
+  restart.
 - With `--config-base` (tests, smokes) an encrypted file store
   `<configDir>/desktop/platform-secrets.enc` replaces the Keychain, so tests
   never touch it.
@@ -931,9 +936,19 @@ Title bar ── account pill (email) ── menu: org/team, server, Sign out �
   access list trusts that tool, not the app's signature. Binding the item to
   the app (Security.framework) would prompt after every update while builds
   are ad-hoc signed; revisit with Apple signing (Phase 6).
-- Refresh (`accessToken`, used from P4b): under one mutex, an access token
-  within 60 s of expiry is refreshed and the rotated pair stored before use;
-  `invalid_grant` marks the connection `expired`.
+- Locking: `mu` guards local state only (metadata, secret store, the cached
+  access token, a generation counter); no network call runs under it, so
+  `GET /platform` and Sign out never wait on the platform.
+- Refresh (`accessToken(ctx)`, used from P4b): one refresh at a time (a
+  1-slot semaphore that honors `ctx`); a caller that waited gets the fresh
+  cached token instead of refreshing again. The request uses `ctx`
+  (`client.RefreshOAuthTokenContext`). If a disconnect or new sign-in
+  happened meanwhile (generation changed), the result is discarded and its
+  refresh token revoked. `invalid_grant` marks the connection `expired`.
+- Revocation is best effort: sign-out, replacing a sign-in (also to the same
+  URL) and failed sign-ins revoke the refresh token after releasing `mu`; if
+  the platform cannot be reached the local copy is still deleted and the
+  server-side token expires on its own (30 days by default).
 
 ### Routes
 
@@ -943,11 +958,14 @@ Title bar ── account pill (email) ── menu: org/team, server, Sign out �
 | `GET /local/v1/platform/cli-login` | `{url, email}` from the CLI's `remote.yaml` (never its token file), or `{}` |
 | `POST /local/v1/platform/connect` | `{url, open?}` → 201 `{flowId, authorizeUrl, opened}`; 400 `invalid_url`, 502 `unreachable`/`not_astonish` |
 | `GET /local/v1/platform/connect/{id}` | `{status, code?, error?, platform?}`; status `pending`/`done`/`failed`/`cancelled`/`expired`; codes `denied`, `timeout`, `too_old`, `unreachable`, `failed` |
-| `DELETE /local/v1/platform/connect/{id}` | cancels (204); `done` wins over a racing cancel |
+| `DELETE /local/v1/platform/connect/{id}` | cancels (204). A cancel and the final store are serialized: either the sign-in was stored (the flow ends `done`) or it is cancelled and its tokens revoked, never both |
+| `POST /local/v1/platform/connect/{id}/open` | opens the sign-in page in the system browser again (the dialog's "Open again"; the webview has no opener) → `{opened}`; 409 `not_pending` once the flow ended |
 | `POST /local/v1/platform/disconnect` | revokes the refresh token (best effort), deletes the secret and `platform.json`; idempotent |
 
 All answer 501 when the engine has no secret store. A new connect cancels any
-pending one; finished flows are kept 15 minutes. Connecting to a different
+pending one; finished flows are kept 15 minutes. The UI re-reads
+`GET /platform` whenever the Connect dialog closes, and shows Connect when
+that read fails for any reason other than 501. Connecting to a different
 URL revokes and removes the previous connection (one platform at a time).
 
 ### States
@@ -957,7 +975,8 @@ URL revokes and removes the previous connection (one platform at a time).
 - `connected`: both present. The title bar shows the account pill; its menu
   lists name and email, org / team, `host · version` and **Sign out…**
   (confirmation: "Sign out of host? Local projects are not affected.").
-- `expired`: a refresh was rejected (`invalid_grant`). The pill shows an amber
+- `expired`: a refresh was rejected (`invalid_grant`); persisted in
+  `platform.json`. The pill shows an amber
   dot and **Sign in again**, which opens the dialog pre-filled with the URL.
 
 The Connecting and Failed engine screens show no Connect. Dialog errors are

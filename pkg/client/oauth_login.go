@@ -278,21 +278,34 @@ func exchangeCLIAuthorizationCode(serverURL, redirectURI, code, verifier string)
 	form.Set("code", code)
 	form.Set("redirect_uri", redirectURI)
 	form.Set("code_verifier", verifier)
-	return requestOAuthToken(serverURL, form)
+	return requestOAuthToken(context.Background(), serverURL, form)
 }
 
 func refreshOAuthToken(serverURL, refreshToken string) (*Tokens, error) {
+	return refreshOAuthTokenContext(context.Background(), serverURL, refreshToken)
+}
+
+func refreshOAuthTokenContext(ctx context.Context, serverURL, refreshToken string) (*Tokens, error) {
 	form := url.Values{}
 	form.Set("grant_type", oauthserver.GrantRefreshToken)
 	form.Set("client_id", oauthserver.CLIClientID)
 	form.Set("refresh_token", refreshToken)
-	return requestOAuthToken(serverURL, form)
+	return requestOAuthToken(ctx, serverURL, form)
 }
 
 // RefreshOAuthToken exchanges a refresh token for a new token pair. Refresh
 // tokens rotate: the returned RefreshToken replaces the one passed in.
 func RefreshOAuthToken(serverURL, refreshToken string) (*Tokens, error) {
 	return refreshOAuthToken(serverURL, refreshToken)
+}
+
+// RefreshOAuthTokenContext is RefreshOAuthToken bounded by ctx: cancelling
+// ctx aborts the token request.
+func RefreshOAuthTokenContext(ctx context.Context, serverURL, refreshToken string) (*Tokens, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return refreshOAuthTokenContext(ctx, serverURL, refreshToken)
 }
 
 // RevokeOAuthToken revokes a refresh token (and its token family) at
@@ -347,8 +360,8 @@ func IsOAuthInvalidGrant(err error) bool {
 	return errors.As(err, &tokenErr) && tokenErr.Code == "invalid_grant"
 }
 
-func requestOAuthToken(serverURL string, form url.Values) (*Tokens, error) {
-	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(serverURL, "/")+"/oauth/token", strings.NewReader(form.Encode()))
+func requestOAuthToken(ctx context.Context, serverURL string, form url.Values) (*Tokens, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(serverURL, "/")+"/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
 	}

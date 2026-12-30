@@ -13,7 +13,8 @@ import { PILL } from './TitleBar'
 export interface AccountMenuProps {
   platform: PlatformInfo
   onSignOut: () => Promise<void>
-  onReconnect: () => void
+  /** Opens the Connect dialog pre-filled; without it "Sign in again" is disabled. */
+  onReconnect?: () => void
 }
 
 /** Up to two initials from the name, else the email. */
@@ -37,7 +38,7 @@ export default function AccountMenu({ platform, onSignOut, onReconnect }: Accoun
   if (platform.state === PlatformState.Expired) {
     return (
       <button type="button" className={cn(PILL, 'border border-[color:var(--border-soft)] text-foreground hover:bg-[color:var(--item-hover)]')}
-        title={`Your session on ${host} has expired`} onClick={onReconnect}>
+        title={`Your session on ${host} has expired`} disabled={!onReconnect} onClick={onReconnect}>
         <span className="size-1.5 shrink-0 rounded-full bg-[color:var(--warning)]" aria-hidden />
         Sign in again
       </button>

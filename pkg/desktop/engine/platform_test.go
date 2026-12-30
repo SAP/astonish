@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/client"
 	"github.com/SAP/astonish/pkg/config"
 )
 
@@ -41,6 +42,13 @@ type fakePlatform struct {
 	revoked   []string
 	seq       int
 	refreshes int
+	// whoamiStatus/whoamiBody, when set, replace the whoami answer.
+	whoamiStatus int
+	whoamiBody   string
+	// refreshGate, when set, holds a refresh answer (already computed)
+	// until it is closed; refreshStarted is signalled per refresh.
+	refreshGate    chan struct{}
+	refreshStarted chan struct{}
 }
 
 func newFakePlatform(t *testing.T) *fakePlatform {
@@ -84,10 +92,11 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 	mux.HandleFunc("POST /oauth/token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		f.mu.Lock()
-		defer f.mu.Unlock()
 		bad := func() {
+			f.mu.Unlock()
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "invalid grant"})
 		}
+		var gate chan struct{}
 		switch r.Form.Get("grant_type") {
 		case "authorization_code":
 			ch, ok := f.codes[r.Form.Get("code")]
@@ -106,6 +115,13 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 			delete(f.refresh, rt)
 			f.used[rt] = true
 			f.refreshes++
+			gate = f.refreshGate
+			if f.refreshStarted != nil {
+				select {
+				case f.refreshStarted <- struct{}{}:
+				default:
+				}
+			}
 		default:
 			bad()
 			return
@@ -113,7 +129,16 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 		f.seq++
 		at, rt := fmt.Sprintf("access-%d", f.seq), fmt.Sprintf("refresh-%d", f.seq)
 		f.access[at], f.refresh[rt] = true, true
-		writeJSON(w, http.StatusOK, map[string]any{"access_token": at, "refresh_token": rt, "expires_in": f.accessTTL, "token_type": "Bearer"})
+		ttl := f.accessTTL
+		f.mu.Unlock()
+		if gate != nil {
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"access_token": at, "refresh_token": rt, "expires_in": ttl, "token_type": "Bearer"})
 	})
 	mux.HandleFunc("POST /oauth/revoke", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -127,9 +152,15 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 		f.mu.Lock()
 		off, level := f.noWhoAmI, f.desktop
 		ok := f.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+		status, body := f.whoamiStatus, f.whoamiBody
 		f.mu.Unlock()
 		if off {
 			http.NotFound(w, r)
+			return
+		}
+		if status != 0 {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
 			return
 		}
 		if !ok {
@@ -151,6 +182,18 @@ func (f *fakePlatform) revokedCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.revoked)
+}
+
+func (f *fakePlatform) revokedList() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.revoked...)
+}
+
+func (f *fakePlatform) refreshCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.refreshes
 }
 
 func (f *fakePlatform) set(fn func(f *fakePlatform)) {
@@ -408,7 +451,7 @@ func TestPlatformConnectFlowStoresTokensNotInResponse(t *testing.T) {
 		t.Fatalf("secret not stored: %v", err)
 	}
 	var tok platformTokens
-	if err := json.Unmarshal([]byte(raw), &tok); err != nil || !strings.HasPrefix(tok.AccessToken, "access-") || !strings.HasPrefix(tok.RefreshToken, "refresh-") {
+	if err := json.Unmarshal([]byte(raw), &tok); err != nil || !strings.HasPrefix(tok.RefreshToken, "refresh-") || strings.Contains(raw, "access-") {
 		t.Fatalf("stored secret: %v", err)
 	}
 	meta, err := os.ReadFile(e.metaPath(t))
@@ -639,7 +682,7 @@ func newTestManager(t *testing.T, fp *fakePlatform, sec PlatformSecrets) *platfo
 	m := newPlatformManager(sec, t.TempDir(), nil)
 	at, rt := "access-seed", "refresh-seed"
 	fp.set(func(f *fakePlatform) { f.access[at], f.refresh[rt] = true, true })
-	if _, err := m.store(&platformMeta{URL: fp.srv.URL, Email: "dev@astonish.local"}, &platformTokens{
+	if _, err := m.store(context.Background(), nil, &platformMeta{URL: fp.srv.URL, Email: "dev@astonish.local"}, &client.Tokens{
 		AccessToken: at, RefreshToken: rt, AccessExpiresAt: time.Now().Add(10 * time.Second), RefreshExpiresAt: time.Now().Add(time.Hour),
 	}); err != nil {
 		t.Fatal(err)
@@ -677,8 +720,8 @@ func TestPlatformAccessTokenRefreshRotates(t *testing.T) {
 		t.Fatalf("refreshes %d, want 1", n)
 	}
 	tok, _ := m.loadTokens(fp.srv.URL)
-	if tok.RefreshToken == "refresh-seed" || tok.AccessToken != toks[0] {
-		t.Fatal("rotated pair not stored")
+	if tok.RefreshToken == "refresh-seed" || !strings.HasPrefix(tok.RefreshToken, "refresh-") {
+		t.Fatal("rotated refresh token not stored")
 	}
 }
 
@@ -703,6 +746,7 @@ func TestPlatformRoutes501WithoutSecrets(t *testing.T) {
 		{http.MethodGet, pathPlatform}, {http.MethodGet, pathPlatformCLILogin},
 		{http.MethodPost, pathPlatformConnect}, {http.MethodGet, pathPlatformConnect + "/x"},
 		{http.MethodDelete, pathPlatformConnect + "/x"}, {http.MethodPost, pathPlatformDisconnect},
+		{http.MethodPost, pathPlatformConnect + "/x" + pathPlatformConnectOpen},
 	} {
 		if st, out := e.call(t, r[0], r[1], ""); st != http.StatusNotImplemented {
 			t.Fatalf("%s %s: %d %s", r[0], r[1], st, out)
@@ -752,5 +796,455 @@ func TestNormalizePlatformURL(t *testing.T) {
 		if got, err := normalizePlatformURL(in); err == nil {
 			t.Errorf("%q: accepted as %q", in, got)
 		}
+	}
+}
+
+// startManagerServer serves m's platform routes directly (no engine guard),
+// so tests can set m's hooks. opened records the browser launches.
+func startManagerServer(t *testing.T, m *platformManager) (*platformEngine, *[]string) {
+	t.Helper()
+	var mu sync.Mutex
+	opened := []string{}
+	m.opener = func(name string, args []string, _ []string) error {
+		mu.Lock()
+		opened = append(opened, name+" "+strings.Join(args, " "))
+		mu.Unlock()
+		return nil
+	}
+	mux := http.NewServeMux()
+	(&server{platform: m}).registerPlatformRoutes(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return &platformEngine{runningEngine: &runningEngine{base: srv.URL}, mu: &mu, opened: &opened}, &opened
+}
+
+// tryAuthorize is followAuthorize for a flow whose loopback may be gone.
+func tryAuthorize(authorizeURL string) {
+	if resp, err := http.Get(authorizeURL); err == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+}
+
+func newTestManagerIn(t *testing.T, fp *fakePlatform, sec PlatformSecrets, dir string) *platformManager {
+	t.Helper()
+	m := newPlatformManager(sec, dir, nil)
+	at, rt := "access-seed", "refresh-seed"
+	fp.set(func(f *fakePlatform) { f.access[at], f.refresh[rt] = true, true })
+	if _, err := m.store(context.Background(), nil, &platformMeta{URL: fp.srv.URL, Email: "dev@astonish.local"}, &client.Tokens{
+		AccessToken: at, RefreshToken: rt, AccessExpiresAt: time.Now().Add(10 * time.Second), RefreshExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func returnsWithin(t *testing.T, d time.Duration, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); fn() }()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("%s did not return within %v", what, d)
+	}
+}
+
+func TestPlatformCancelBeforeStoreRevokes(t *testing.T) {
+	fp := newFakePlatform(t)
+	sec := newMemSecrets()
+	m := newPlatformManager(sec, t.TempDir(), nil)
+	e, _ := startManagerServer(t, m)
+	var flowID string
+	m.beforeStore = func() {
+		if st, out := e.call(t, http.MethodDelete, pathPlatformConnect+"/"+flowID, ""); st != http.StatusNoContent {
+			t.Errorf("cancel: %d %s", st, out)
+		}
+	}
+	cs := e.startConnect(t, fp.srv.URL, false)
+	flowID = cs.FlowID
+	followAuthorize(t, cs.AuthorizeURL)
+	p, out := e.waitFlow(t, cs.FlowID)
+	if p.Status != ConnectCancelled {
+		t.Fatalf("flow: %s", out)
+	}
+	if info, iout := e.platform(t); info.State != PlatformDisconnected {
+		t.Fatalf("platform: %s", iout)
+	}
+	if sec.len() != 0 {
+		t.Fatal("cancelled sign-in stored")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for fp.revokedCount() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if fp.revokedCount() != 1 {
+		t.Fatalf("revoked %d, want 1", fp.revokedCount())
+	}
+}
+
+func TestPlatformCancelAfterStoreKeepsConnected(t *testing.T) {
+	fp := newFakePlatform(t)
+	sec := newMemSecrets()
+	m := newPlatformManager(sec, t.TempDir(), nil)
+	e, _ := startManagerServer(t, m)
+	var flowID string
+	m.afterStore = func() {
+		if st, out := e.call(t, http.MethodDelete, pathPlatformConnect+"/"+flowID, ""); st != http.StatusNoContent {
+			t.Errorf("cancel: %d %s", st, out)
+		}
+	}
+	cs := e.startConnect(t, fp.srv.URL, false)
+	flowID = cs.FlowID
+	followAuthorize(t, cs.AuthorizeURL)
+	p, out := e.waitFlow(t, cs.FlowID)
+	if p.Status != ConnectDone || p.Platform == nil || p.Platform.State != PlatformConnected {
+		t.Fatalf("flow: %s", out)
+	}
+	if info, iout := e.platform(t); info.State != PlatformConnected {
+		t.Fatalf("platform: %s", iout)
+	}
+	if sec.len() != 1 || fp.revokedCount() != 0 {
+		t.Fatalf("secrets %d revoked %d", sec.len(), fp.revokedCount())
+	}
+}
+
+func TestPlatformConnectSupersedesPending(t *testing.T) {
+	fp := newFakePlatform(t)
+	sec := newMemSecrets()
+	m := newPlatformManager(sec, t.TempDir(), nil)
+	e, _ := startManagerServer(t, m)
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	m.beforeStore = func() {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(reached)
+			<-release
+		}
+	}
+	a := e.startConnect(t, fp.srv.URL, false)
+	go tryAuthorize(a.AuthorizeURL)
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first flow never reached store")
+	}
+	b := e.startConnect(t, fp.srv.URL, false) // supersedes a
+	close(release)
+	if p, out := e.waitFlow(t, a.FlowID); p.Status != ConnectCancelled {
+		t.Fatalf("first flow: %s", out)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for fp.revokedCount() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if fp.revokedCount() != 1 || sec.len() != 0 {
+		t.Fatalf("first flow: revoked %d secrets %d", fp.revokedCount(), sec.len())
+	}
+	if info, _ := e.platform(t); info.State != PlatformDisconnected {
+		t.Fatalf("state %s after the superseded flow", info.State)
+	}
+	followAuthorize(t, b.AuthorizeURL)
+	if p, out := e.waitFlow(t, b.FlowID); p.Status != ConnectDone {
+		t.Fatalf("second flow: %s", out)
+	}
+	if sec.len() != 1 || fp.revokedCount() != 1 {
+		t.Fatalf("after second: secrets %d revoked %d", sec.len(), fp.revokedCount())
+	}
+}
+
+func TestPlatformReconnectSameURLRevokesPrevious(t *testing.T) {
+	fp := newFakePlatform(t)
+	sec := newMemSecrets()
+	e := startPlatformEngine(t, sec, "")
+	connectOK(t, e, fp)
+	raw, _ := sec.Get(fp.srv.URL)
+	var first platformTokens
+	_ = json.Unmarshal([]byte(raw), &first)
+	connectOK(t, e, fp)
+	revoked := fp.revokedList()
+	if len(revoked) != 1 || revoked[0] != first.RefreshToken {
+		t.Fatalf("revoked %v, want [%s]", revoked, first.RefreshToken)
+	}
+	raw, _ = sec.Get(fp.srv.URL)
+	var second platformTokens
+	_ = json.Unmarshal([]byte(raw), &second)
+	if second.RefreshToken == first.RefreshToken || sec.len() != 1 {
+		t.Fatal("second sign-in not stored")
+	}
+	if info, out := e.platform(t); info.State != PlatformConnected {
+		t.Fatalf("platform: %s", out)
+	}
+}
+
+// gateRefresh makes the fake hold refresh answers until the returned
+// release is called (also on cleanup).
+func gateRefresh(t *testing.T, fp *fakePlatform) (started chan struct{}, release func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	started = make(chan struct{}, 16)
+	fp.set(func(f *fakePlatform) { f.refreshGate, f.refreshStarted = gate, started })
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	return started, release
+}
+
+func waitStarted(t *testing.T, started chan struct{}) {
+	t.Helper()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh never reached the platform")
+	}
+}
+
+func TestPlatformInfoNotBlockedByRefresh(t *testing.T) {
+	fp := newFakePlatform(t)
+	m := newTestManager(t, fp, newMemSecrets())
+	e, _ := startManagerServer(t, m)
+	started, release := gateRefresh(t, fp)
+	res := make(chan error, 1)
+	go func() {
+		_, _, err := m.accessToken(context.Background())
+		res <- err
+	}()
+	waitStarted(t, started)
+	returnsWithin(t, time.Second, "info()", func() {
+		if info := m.info(); info.State != PlatformConnected {
+			t.Errorf("info %+v", info)
+		}
+	})
+	returnsWithin(t, time.Second, "GET /platform", func() { e.platform(t) })
+	release()
+	if err := <-res; err != nil {
+		t.Fatalf("accessToken: %v", err)
+	}
+}
+
+func TestPlatformAccessTokenContextCancel(t *testing.T) {
+	fp := newFakePlatform(t)
+	m := newTestManager(t, fp, newMemSecrets())
+	started, _ := gateRefresh(t, fp)
+	ctx, cancel := context.WithCancel(context.Background())
+	res := make(chan error, 2)
+	go func() {
+		_, _, err := m.accessToken(ctx)
+		res <- err
+	}()
+	waitStarted(t, started)
+	// A second caller queues on the refresh semaphore.
+	go func() {
+		_, _, err := m.accessToken(ctx)
+		res <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-res:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("caller %d: %v, want context.Canceled", i, err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("cancelled accessToken did not return within 1s")
+		}
+	}
+}
+
+func TestPlatformConcurrentAccessTokenSingleRefresh(t *testing.T) {
+	fp := newFakePlatform(t)
+	m := newTestManager(t, fp, newMemSecrets())
+	started, release := gateRefresh(t, fp)
+	const n = 16
+	var wg sync.WaitGroup
+	toks := make([]string, n)
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, toks[i], errs[i] = m.accessToken(context.Background())
+		}(i)
+	}
+	waitStarted(t, started)
+	time.Sleep(50 * time.Millisecond)
+	release()
+	wg.Wait()
+	for i := range toks {
+		if errs[i] != nil || toks[i] != toks[0] || toks[i] == "access-seed" {
+			t.Fatalf("caller %d: %q %v", i, toks[i], errs[i])
+		}
+	}
+	if n := fp.refreshCount(); n != 1 {
+		t.Fatalf("refreshes %d, want 1", n)
+	}
+}
+
+func TestPlatformDisconnectDuringRefreshDiscards(t *testing.T) {
+	fp := newFakePlatform(t)
+	sec := newMemSecrets()
+	m := newTestManager(t, fp, sec)
+	started, release := gateRefresh(t, fp)
+	res := make(chan error, 1)
+	go func() {
+		_, _, err := m.accessToken(context.Background())
+		res <- err
+	}()
+	waitStarted(t, started)
+	returnsWithin(t, 2*time.Second, "disconnect", func() {
+		if err := m.disconnect(); err != nil {
+			t.Errorf("disconnect: %v", err)
+		}
+	})
+	release()
+	if err := <-res; !errors.Is(err, errPlatformNotConnected) {
+		t.Fatalf("accessToken: %v, want errPlatformNotConnected", err)
+	}
+	if sec.len() != 0 {
+		t.Fatal("refreshed sign-in stored after disconnect")
+	}
+	if info := m.info(); info.State != PlatformDisconnected {
+		t.Fatalf("info %+v", info)
+	}
+	// The seed (disconnect) and the discarded rotated token are revoked.
+	revoked := fp.revokedList()
+	if len(revoked) != 2 || revoked[0] != "refresh-seed" || !strings.HasPrefix(revoked[1], "refresh-") || revoked[1] == "refresh-seed" {
+		t.Fatalf("revoked %v", revoked)
+	}
+}
+
+func TestPlatformSecretHoldsOnlyRefreshToken(t *testing.T) {
+	fp := newFakePlatform(t)
+	sec := newMemSecrets()
+	dir := t.TempDir()
+	m := newTestManagerIn(t, fp, sec, dir)
+	check := func() {
+		t.Helper()
+		raw, err := sec.Get(fp.srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 || got["refreshToken"] == nil || got["refreshExpiresAt"] == nil || strings.Contains(raw, "access") {
+			t.Fatalf("secret %s, want only the refresh token", raw)
+		}
+	}
+	check()
+	if _, tok, err := m.accessToken(context.Background()); err != nil || tok == "access-seed" {
+		t.Fatalf("refresh: %q %v", tok, err)
+	}
+	check()
+
+	// The older format (with the access token) still loads; a new manager
+	// has no access token in memory and refreshes first.
+	raw, _ := sec.Get(fp.srv.URL)
+	var cur platformTokens
+	_ = json.Unmarshal([]byte(raw), &cur)
+	old, _ := json.Marshal(map[string]any{"accessToken": "access-old", "accessExpiresAt": time.Now().Add(time.Hour), "refreshToken": cur.RefreshToken, "refreshExpiresAt": cur.RefreshExpiresAt})
+	if err := sec.Set(fp.srv.URL, string(old)); err != nil {
+		t.Fatal(err)
+	}
+	before := fp.refreshCount()
+	m2 := newPlatformManager(sec, dir, nil)
+	if _, tok, err := m2.accessToken(context.Background()); err != nil || tok == "access-old" || !strings.HasPrefix(tok, "access-") {
+		t.Fatalf("after restart: %q %v", tok, err)
+	}
+	if fp.refreshCount() != before+1 {
+		t.Fatal("restarted manager did not refresh")
+	}
+	check()
+}
+
+func TestPlatformExpiredPersistsAcrossManagers(t *testing.T) {
+	fp := newFakePlatform(t)
+	sec := newMemSecrets()
+	dir := t.TempDir()
+	m := newTestManagerIn(t, fp, sec, dir)
+	fp.set(func(f *fakePlatform) { f.used["refresh-seed"] = true })
+	if _, _, err := m.accessToken(context.Background()); !errors.Is(err, errPlatformExpired) {
+		t.Fatalf("err %v", err)
+	}
+	m2 := newPlatformManager(sec, dir, nil)
+	if info := m2.info(); info.State != PlatformExpired || info.Email != "dev@astonish.local" {
+		t.Fatalf("restarted info %+v", info)
+	}
+	if _, _, err := m2.accessToken(context.Background()); !errors.Is(err, errPlatformExpired) {
+		t.Fatalf("restarted accessToken: %v", err)
+	}
+	// A new sign-in clears it.
+	fp.set(func(f *fakePlatform) { f.access["access-2"], f.refresh["refresh-2"] = true, true })
+	if _, err := m2.store(context.Background(), nil, &platformMeta{URL: fp.srv.URL, Email: "dev@astonish.local"}, &client.Tokens{
+		AccessToken: "access-2", RefreshToken: "refresh-2", AccessExpiresAt: time.Now().Add(time.Hour), RefreshExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if info := newPlatformManager(sec, dir, nil).info(); info.State != PlatformConnected {
+		t.Fatalf("after re-sign-in %+v", info)
+	}
+}
+
+func TestPlatformReopenFlow(t *testing.T) {
+	fp := newFakePlatform(t)
+	m := newPlatformManager(newMemSecrets(), t.TempDir(), nil)
+	e, opened := startManagerServer(t, m)
+	cs := e.startConnect(t, fp.srv.URL, false)
+	st, out := e.call(t, http.MethodPost, pathPlatformConnect+"/"+cs.FlowID+pathPlatformConnectOpen, "")
+	if st != http.StatusOK || !strings.Contains(out, `"opened":true`) {
+		t.Fatalf("reopen: %d %s", st, out)
+	}
+	e.mu.Lock()
+	got := append([]string{}, *opened...)
+	e.mu.Unlock()
+	if len(got) != 1 || !strings.Contains(got[0], cs.AuthorizeURL) {
+		t.Fatalf("opened %v", got)
+	}
+	if st, out := e.call(t, http.MethodPost, pathPlatformConnect+"/nope"+pathPlatformConnectOpen, ""); st != http.StatusNotFound {
+		t.Fatalf("unknown: %d %s", st, out)
+	}
+	followAuthorize(t, cs.AuthorizeURL)
+	if p, out := e.waitFlow(t, cs.FlowID); p.Status != ConnectDone {
+		t.Fatalf("flow: %s", out)
+	}
+	st, out = e.call(t, http.MethodPost, pathPlatformConnect+"/"+cs.FlowID+pathPlatformConnectOpen, "")
+	if st != http.StatusConflict || !strings.Contains(out, `"code":"not_pending"`) {
+		t.Fatalf("reopen done flow: %d %s", st, out)
+	}
+}
+
+func TestPlatformWhoAmINotJSONIsNotAstonish(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		code   ConnectError
+	}{
+		{"html 200", http.StatusOK, "<html>login</html>", ConnectNotAstonish},
+		{"405", http.StatusMethodNotAllowed, "", ConnectTooOld},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fp := newFakePlatform(t)
+			fp.set(func(f *fakePlatform) { f.whoamiStatus, f.whoamiBody = tc.status, tc.body })
+			sec := newMemSecrets()
+			e := startPlatformEngine(t, sec, "")
+			cs := e.startConnect(t, fp.srv.URL, false)
+			followAuthorize(t, cs.AuthorizeURL)
+			p, out := e.waitFlow(t, cs.FlowID)
+			if p.Status != ConnectFailed || p.Code != tc.code {
+				t.Fatalf("flow: %s", out)
+			}
+			if tc.code == ConnectNotAstonish && !strings.Contains(p.Error, "is not an Astonish platform") {
+				t.Fatalf("message: %s", out)
+			}
+			if sec.len() != 0 || fp.revokedCount() != 1 {
+				t.Fatalf("secrets %d revoked %d", sec.len(), fp.revokedCount())
+			}
+		})
 	}
 }

@@ -156,6 +156,11 @@ mode_connect() {
   [[ "$(jq -r .code "$TMP/body")" == invalid_url ]] || fail "invalid_url: $(cat "$TMP/body")"
   pass "http:// to a non-loopback host refused (invalid_url)"
 
+  # "Open again" route exists (unknown flow -> 404; a pending flow would
+  # launch the real browser, so it is not exercised here).
+  api POST /platform/connect/no-such-flow/open >/dev/null; expect_code 404 "reopen unknown flow"
+  pass "reopen of an unknown sign-in answers 404"
+
   sign_in "$PLATFORM_URL"
   [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "flow: $(cat "$TMP/flow")"
   [[ "$(jq -r .platform.email "$TMP/flow")" == dev@astonish.local ]] || fail "flow platform: $(cat "$TMP/flow")"

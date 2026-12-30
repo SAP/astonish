@@ -26,7 +26,7 @@ import { SettingsSection, SETTINGS_SECTIONS, type SettingsSectionId } from './se
 import SetupView from './settings/SetupView'
 import TitleBar from './TitleBar'
 import ConnectDialog from './ConnectDialog'
-import { disconnectPlatform, fetchPlatform, hostOf, type PlatformInfo } from './localPlatform'
+import { disconnectPlatform, fetchPlatform, hostOf, PlatformState, type PlatformInfo } from './localPlatform'
 
 // Light/dark and brand before the first render.
 applyAppearance(loadAppearance())
@@ -102,6 +102,18 @@ export default function DesktopApp() {
   }, [])
   const refreshConfig = useCallback(() => {
     fetchConfigSummary().then(c => { setConfig(c); setConfigError(null) }).catch(err => setConfigError(message(err)))
+  }, [])
+  // The platform connection is optional. A 501 (no platform support) keeps
+  // it unknown; any other failure shows Connect so the user can still sign in.
+  const refreshPlatform = useCallback((isCancelled: () => boolean = () => false) => {
+    fetchPlatform()
+      .then(p => { if (!isCancelled()) setPlatform(p) })
+      .catch(err => {
+        if (isCancelled()) return
+        if (err instanceof EngineError && err.status === 501) return
+        console.warn('Could not read the platform connection:', err)
+        setPlatform(prev => prev ?? { state: PlatformState.Disconnected })
+      })
   }, [])
 
   // Selecting a repository shows its start page; sessions open from the sidebar.
@@ -183,11 +195,8 @@ export default function DesktopApp() {
             if (c.needsSetup) setView(v => (v === AppView.Home ? AppView.Setup : v))
           })
           .catch(err => { if (!cancelled) setConfigError(message(err)) })
-        // The platform connection is optional: a failure keeps it unknown.
         setPlatform(null)
-        fetchPlatform()
-          .then(p => { if (!cancelled) setPlatform(p) })
-          .catch(() => {})
+        refreshPlatform(() => cancelled)
         void reload()
       } catch (err) {
         if (cancelled) return
@@ -197,7 +206,7 @@ export default function DesktopApp() {
       }
     })()
     return () => { cancelled = true }
-  }, [attempt, reload])
+  }, [attempt, reload, refreshPlatform])
 
   // ⌘, and the app menu's Settings… open Settings; Escape leaves it.
   useEffect(() => {
@@ -346,7 +355,8 @@ export default function DesktopApp() {
     />
   )
   const connectDialog = (
-    <ConnectDialog open={connectOpen} initialUrl={connectUrl} onOpenChange={setConnectOpen} onConnected={onConnected} />
+    <ConnectDialog open={connectOpen} initialUrl={connectUrl} onConnected={onConnected}
+      onOpenChange={o => { setConnectOpen(o); if (!o) refreshPlatform() }} />
   )
   const screen = (body: ReactNode, withConnect = false) => (
     <div className="flex h-screen flex-col bg-background text-foreground">

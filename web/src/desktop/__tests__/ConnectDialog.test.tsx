@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
   startConnect: vi.fn(),
   pollConnect: vi.fn(),
   cancelConnect: vi.fn(),
+  reopenConnect: vi.fn(),
 }))
 vi.mock('../localPlatform', async importOriginal => ({
   ...(await importOriginal<typeof import('../localPlatform')>()),
@@ -135,6 +136,7 @@ describe('ConnectDialog', () => {
 
   it('says when the browser did not open; Copy and Open again', async () => {
     api.startConnect.mockResolvedValue({ ...flow, opened: false })
+    api.reopenConnect.mockResolvedValue({ opened: true })
     const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
     const { user } = setup()
     // user-event installs its own clipboard stub in setup().
@@ -145,8 +147,38 @@ describe('ConnectDialog', () => {
     expect(writeText).toHaveBeenCalledWith(flow.authorizeUrl)
     expect(await screen.findByRole('button', { name: /Copied/ })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /Open again/ }))
-    expect(openSpy).toHaveBeenCalledWith(flow.authorizeUrl, '_blank')
+    expect(api.reopenConnect).toHaveBeenCalledWith('f1')
+    await waitFor(() => expect(screen.queryByText(/Your browser did not open/)).toBeNull())
+    expect(openSpy).not.toHaveBeenCalled()
     openSpy.mockRestore()
+  })
+
+  it('Open again shows the link text when the engine could not open the browser', async () => {
+    api.reopenConnect.mockResolvedValue({ opened: false })
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { user } = setup()
+    await connectTo(user)
+    await screen.findByText('Finish signing in in your browser…')
+    expect(screen.queryByText(/Your browser did not open/)).toBeNull()
+    await user.click(screen.getByRole('button', { name: /Open again/ }))
+    expect(api.reopenConnect).toHaveBeenCalledWith('f1')
+    expect(await screen.findByText('Your browser did not open. Open the sign-in page:')).toBeInTheDocument()
+    expect(openSpy).not.toHaveBeenCalled()
+    openSpy.mockRestore()
+  })
+
+  it('Open again ignores a finished flow (409) and shows other failures inline', async () => {
+    const { EngineError } = await vi.importActual<typeof import('../localEngine')>('../localEngine')
+    api.reopenConnect.mockRejectedValueOnce(new EngineError(409, 'flow is not pending', { code: 'not_pending' }))
+    const { user } = setup()
+    await connectTo(user)
+    await screen.findByText('Finish signing in in your browser…')
+    await user.click(screen.getByRole('button', { name: /Open again/ }))
+    await waitFor(() => expect(api.reopenConnect).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('alert')).toBeNull()
+    api.reopenConnect.mockRejectedValueOnce(new EngineError(500, 'boom'))
+    await user.click(screen.getByRole('button', { name: /Open again/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('boom')
   })
 
   it('closing while waiting cancels the flow', async () => {

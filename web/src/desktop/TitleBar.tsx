@@ -20,9 +20,9 @@ export interface TitleBarProps {
   platform?: PlatformInfo | null
   /** Opens the Connect dialog. */
   onConnect?: () => void
-  /** Signs out of the platform. */
+  /** Signs out of the platform; the account menu shows only when set. */
   onSignOut?: () => Promise<void>
-  /** Opens the Connect dialog pre-filled (expired session). */
+  /** Opens the Connect dialog pre-filled (expired session); falls back to onConnect. */
   onReconnect?: () => void
 }
 
@@ -83,8 +83,8 @@ export default function TitleBar({
             <Cloud className="size-3.5" aria-hidden /> Connect
           </button>
         )}
-        {platform && platform.state !== PlatformState.Disconnected && (
-          <AccountMenu platform={platform} onSignOut={onSignOut ?? (async () => {})} onReconnect={onReconnect ?? (() => {})} />
+        {platform && platform.state !== PlatformState.Disconnected && onSignOut && (
+          <AccountMenu platform={platform} onSignOut={onSignOut} onReconnect={onReconnect ?? onConnect} />
         )}
       </div>
     </header>

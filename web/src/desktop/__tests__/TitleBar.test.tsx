@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import TitleBar from '../TitleBar'
 import type { PlatformInfo } from '../localPlatform'
@@ -20,6 +20,24 @@ function Harness() {
     </>
   )
 }
+
+describe('TitleBar handlers', () => {
+  it('shows no account menu without onSignOut', () => {
+    render(<TitleBar platform={connected} />)
+    expect(screen.queryByRole('button', { name: /Account:/ })).toBeNull()
+  })
+
+  it('Sign in again falls back to onConnect and is disabled without either', async () => {
+    const expired: PlatformInfo = { ...connected, state: 'expired' }
+    const onConnect = vi.fn()
+    const { unmount } = render(<TitleBar platform={expired} onSignOut={async () => {}} onConnect={onConnect} />)
+    await userEvent.click(screen.getByRole('button', { name: /Sign in again/ }))
+    expect(onConnect).toHaveBeenCalled()
+    unmount()
+    render(<TitleBar platform={expired} onSignOut={async () => {}} />)
+    expect(screen.getByRole('button', { name: /Sign in again/ })).toBeDisabled()
+  })
+})
 
 describe('TitleBar sign out', () => {
   // Regression: signing out swapped the account pill for Connect while the

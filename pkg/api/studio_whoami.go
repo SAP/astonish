@@ -66,6 +66,12 @@ func StudioWhoAmIHandler(backend store.PlatformBackend) http.HandlerFunc {
 }
 
 // registerStudioWhoAmIRoute registers GET /api/studio/whoami.
+//
+// The route deliberately sits under /api/studio/, so an OAuth bearer reaches
+// it only through OAuthStudioBearerMiddleware, which requires the `chat`
+// scope. The desktop app's sign-in therefore needs `chat` just to identify
+// the user; the scope decisions of Desktop P4b/P4c depend on this (moving
+// whoami elsewhere or narrowing the scope changes what the app can request).
 func registerStudioWhoAmIRoute(router *mux.Router, backend store.PlatformBackend) {
 	router.HandleFunc("/api/studio/whoami", StudioWhoAmIHandler(backend)).Methods("GET")
 }

@@ -6,9 +6,10 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { isEngineLost } from './localEngine'
+import { EngineError, isEngineLost } from './localEngine'
 import {
-  cancelConnect, ConnectError, ConnectErrorCode, connectErrorText, ConnectStatus, fetchCliLogin, hostOf, pollConnect, startConnect,
+  cancelConnect, ConnectError, ConnectErrorCode, connectErrorText, ConnectStatus, fetchCliLogin, hostOf, pollConnect, reopenConnect,
+  startConnect,
   type CliLogin, type ConnectStart, type PlatformInfo,
 } from './localPlatform'
 
@@ -49,6 +50,7 @@ export default function ConnectDialog({ open, initialUrl, onOpenChange, onConnec
   const [error, setError] = useState<string | null>(null)
   const [flow, setFlow] = useState<ConnectStart | null>(null)
   const [copied, setCopied] = useState(false)
+  const [reopenError, setReopenError] = useState<string | null>(null)
   const flowRef = useRef<string | null>(null)
   const hostRef = useRef('')
   // Latest callbacks for the polling loop without restarting it.
@@ -133,6 +135,7 @@ export default function ConnectDialog({ open, initialUrl, onOpenChange, onConnec
       flowRef.current = f.flowId
       setFlow(f)
       setCopied(false)
+      setReopenError(null)
       setStep(ConnectStep.Waiting)
     } catch (err) {
       setError(failureText(err, hostRef.current))
@@ -157,6 +160,23 @@ export default function ConnectDialog({ open, initialUrl, onOpenChange, onConnec
   const copy = useCallback(() => {
     if (!flow) return
     navigator.clipboard?.writeText(flow.authorizeUrl).then(() => setCopied(true)).catch(() => {})
+  }, [flow])
+
+  // The engine opens the system browser; the webview cannot reach it itself.
+  const reopen = useCallback(async () => {
+    if (!flow) return
+    const id = flow.flowId
+    setReopenError(null)
+    try {
+      const { opened } = await reopenConnect(id)
+      if (flowRef.current !== id) return
+      setFlow(f => (f && f.flowId === id ? { ...f, opened } : f))
+    } catch (err) {
+      if (flowRef.current !== id) return
+      // 409: the flow already finished; the next poll reports how.
+      if (err instanceof EngineError && err.status === 409) return
+      setReopenError(failureText(err, hostRef.current))
+    }
   }, [flow])
 
   return (
@@ -208,11 +228,12 @@ export default function ConnectDialog({ open, initialUrl, onOpenChange, onConnec
                 <Button type="button" variant="outline" size="sm" onClick={copy}>
                   <Copy aria-hidden /> {copied ? 'Copied' : 'Copy'}
                 </Button>
-                <Button type="button" variant="outline" size="sm" onClick={() => window.open(flow.authorizeUrl, '_blank')}>
+                <Button type="button" variant="outline" size="sm" onClick={() => { void reopen() }}>
                   <ExternalLink aria-hidden /> Open again
                 </Button>
               </div>
             )}
+            {reopenError && <p role="alert" className="text-sm text-destructive">{reopenError}</p>}
             <DialogFooter>
               <Button type="button" variant="ghost" onClick={cancel}>Cancel</Button>
             </DialogFooter>

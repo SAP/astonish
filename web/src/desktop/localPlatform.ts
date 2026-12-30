@@ -119,6 +119,11 @@ export async function pollConnect(flowId: string): Promise<ConnectPoll> {
   return (await engineFetch(`${API}/connect/${encodeURIComponent(flowId)}`)).json()
 }
 
+/** Asks the engine to open the flow's sign-in page in the system browser again. */
+export async function reopenConnect(flowId: string): Promise<{ opened: boolean }> {
+  return (await engineFetch(`${API}/connect/${encodeURIComponent(flowId)}/open`, { method: 'POST' })).json()
+}
+
 export async function cancelConnect(flowId: string): Promise<void> {
   await engineFetch(`${API}/connect/${encodeURIComponent(flowId)}`, { method: 'DELETE' })
 }

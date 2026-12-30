@@ -19,6 +19,10 @@ on:
       - '.github/workflows/desktop.yml'
       - '.github/workflows/desktop-release.yml'
       - '.github/workflows/desktop-feed.yml'
+      - 'scripts/set-version.sh'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/docker-images.yml'
+      - '.github/workflows/beta-release.yml'
   pull_request:
     branches: [main]
     paths:
@@ -35,6 +39,10 @@ on:
       - '.github/workflows/desktop.yml'
       - '.github/workflows/desktop-release.yml'
       - '.github/workflows/desktop-feed.yml'
+      - 'scripts/set-version.sh'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/docker-images.yml'
+      - '.github/workflows/beta-release.yml'
 
 permissions:
   contents: read
@@ -111,22 +119,57 @@ jobs:
         # webview must not get the updater/process/window-state plugin
         # permissions (they are used from Rust only).
         run: |
+          set -euo pipefail
           grep -q 'releases/download/desktop-latest/latest-desktop.json' desktop/src-tauri/tauri.conf.json
-          grep -q -- '--latest=false' .github/workflows/desktop-release.yml
+          # desktop-release.yml only uploads to the existing vX.Y.Z release; the
+          # only release it may create is the desktop-latest feed, never latest.
+          if grep -nE 'gh release (create|edit)' .github/workflows/desktop-release.yml; then
+            echo "::error::desktop-release.yml must not create or edit releases (upload only)"; exit 1
+          fi
+          grep -q -- '--latest=false' .github/workflows/desktop-feed.yml
+          grep -q -- '--clobber' .github/workflows/desktop-release.yml
           if grep -nE 'updater:default|process:allow-restart|window-state:default' desktop/src-tauri/capabilities/default.json; then
             echo "::error::capabilities/default.json grants a removed plugin permission"
             exit 1
           fi
+          # install.sh and Homebrew look up release assets named astonish-<os>-<arch>;
+          # desktop asset names derive from productName and must never match.
+          product="$(node -p "require('./desktop/src-tauri/tauri.conf.json').productName")"
+          case "$product" in
+            astonish-*|astonish) echo "::error::productName '$product' would produce astonish-* release assets"; exit 1 ;;
+          esac
           # The signing key may only reach the separate sign job, never the
-          # build job (npm installs, build scripts) or the publish job.
-          for job in build publish; do
+          # build job (npm installs, build scripts), the publish job or the feed.
+          for job in build publish feed; do
             if awk -v j="  $job:" '$0==j{b=1;next} /^  [a-z][a-z-]*:$/{b=0} b' .github/workflows/desktop-release.yml | grep -q TAURI_SIGNING_PRIVATE_KEY; then
               echo "::error::the $job job of desktop-release.yml must not receive the signing key"
               exit 1
             fi
           done
+          if grep -q TAURI_SIGNING_PRIVATE_KEY .github/workflows/desktop-feed.yml; then
+            echo "::error::desktop-feed.yml must not receive the signing key"; exit 1
+          fi
           awk '$0=="  sign:"{b=1;next} /^  [a-z][a-z-]*:$/{b=0} b' .github/workflows/desktop-release.yml | grep -q -- '--ignore-scripts' \
             || { echo "::error::the sign job must install the signer with --ignore-scripts"; exit 1; }
+          # Every release build stamps the tag version first.
+          for wf in release.yml docker-images.yml beta-release.yml desktop-release.yml; do
+            grep -q 'scripts/set-version.sh' ".github/workflows/$wf" \
+              || { echo "::error::$wf does not run scripts/set-version.sh"; exit 1; }
+          done
+
+      - name: set-version.sh round trip
+        run: |
+          set -euo pipefail
+          bash scripts/set-version.sh v9.8.7
+          bash desktop/scripts/check-version.sh
+          grep -q '"version": "9.8.7"' web/package-lock.json
+          grep -A1 '^name = "astonish-desktop"$' desktop/src-tauri/Cargo.lock | grep -q 'version = "9.8.7"'
+          files=(web/package.json web/package-lock.json desktop/package.json desktop/package-lock.json
+                 desktop/src-tauri/tauri.conf.json desktop/src-tauri/Cargo.toml desktop/src-tauri/Cargo.lock)
+          [[ "$(git diff --numstat -- "${files[@]}" | awk '{a+=$1; d+=$2} END {print a+0, d+0}')" == "9 9" ]] \
+            || { git diff --stat -- "${files[@]}"; echo "::error::set-version.sh changed more than the version lines"; exit 1; }
+          if bash scripts/set-version.sh 'v1.2' 2>/dev/null; then echo "::error::accepted a bad version"; exit 1; fi
+          git checkout -- "${files[@]}"
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

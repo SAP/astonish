@@ -69,6 +69,12 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
+      - name: Stamp the release version
+        if: needs.prepare.outputs.is_release == 'true'
+        env:
+          TAG: ${{ needs.prepare.outputs.version_tag }}
+        run: bash scripts/set-version.sh "$TAG"
+
       - name: Build frontend
         run: |
           cd web
@@ -171,6 +177,12 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
+      - name: Stamp the release version
+        if: needs.prepare.outputs.is_release == 'true'
+        env:
+          TAG: ${{ needs.prepare.outputs.version_tag }}
+        run: bash scripts/set-version.sh "$TAG"
+
       - name: Build frontend
         run: |
           cd web
@@ -270,6 +282,12 @@ jobs:
           node-version: '24'
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
+
+      - name: Stamp the release version
+        if: needs.prepare.outputs.is_release == 'true'
+        env:
+          TAG: ${{ needs.prepare.outputs.version_tag }}
+        run: bash scripts/set-version.sh "$TAG"
 
       - name: Build frontend
         run: |

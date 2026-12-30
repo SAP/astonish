@@ -77,6 +77,12 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
+      - name: Stamp the beta version
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.version_tag }}
+        run: bash scripts/set-version.sh "$TAG"
+
       - name: Build frontend
         shell: bash
         run: |
@@ -222,6 +228,12 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
+      - name: Stamp the beta version
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.version_tag }}
+        run: bash scripts/set-version.sh "$TAG"
+
       - name: Build frontend
         run: |
           cd web
@@ -315,6 +327,12 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
+      - name: Stamp the beta version
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.version_tag }}
+        run: bash scripts/set-version.sh "$TAG"
+
       - name: Build frontend
         run: |
           cd web
@@ -406,6 +424,12 @@ jobs:
           node-version: '24'
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
+
+      - name: Stamp the beta version
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.version_tag }}
+        run: bash scripts/set-version.sh "$TAG"
 
       - name: Build frontend
         run: |

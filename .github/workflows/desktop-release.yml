@@ -1,65 +1,113 @@
 name: Desktop Release
 
-# Builds the universal (arm64 + x86_64) ad-hoc signed Astonish.dmg, the
-# updater tarball + signature and latest-desktop.json, and creates a DRAFT
-# GitHub prerelease named desktop-v<version>.
+# Builds the universal (arm64 + x86_64) ad-hoc signed Astonish.dmg and the
+# signed updater archive, attaches them to the product release vX.Y.Z, then
+# points the desktop update feed at it. Fully automatic: pushing a vX.Y.Z tag
+# runs Release (CLI binaries); when it succeeds this workflow runs, next to
+# Docker Images / Homebrew. A desktop failure never blocks or fails those.
+#
+# One version: scripts/set-version.sh stamps the tag into web/, desktop/ and
+# Cargo files before every release build, so the CLI, web UI and desktop app
+# of a release report the same number.
 #
 # Update feed: installed apps read
 #   https://github.com/SAP/astonish/releases/download/desktop-latest/latest-desktop.json
 # (tauri.conf.json). desktop-latest is a fixed prerelease that only holds that
-# file; when a desktop-v* release is published, desktop-feed.yml copies its
-# latest-desktop.json there. Desktop releases are therefore created with
-# --prerelease --latest=false and must never be marked "latest": the
-# repository's latest release is the CLI release that install.sh, the CLI
-# update check and the router-weights download rely on.
+# file; desktop-feed.yml writes it, as the LAST step, so the feed only ever
+# points to a release that already has every file. The repository's latest
+# release stays the CLI release (install.sh, CLI update check, router
+# weights): this workflow never creates or edits a release, it only uploads
+# assets, none named astonish-* (install.sh and Homebrew look those up).
 #
-# Security (three jobs):
+# Triggers:
+#   workflow_run      Release succeeded for a vX.Y.Z tag -> build, sign, publish.
+#   workflow_dispatch from main. Input `tag` empty: dry run (build + sign, no
+#                     publish). Input `tag` = an existing vX.Y.Z release:
+#                     rebuild and re-publish it (re-runs use --clobber).
+#
+# Security (jobs):
 #   build   read-only, no secrets; runs npm installs and the build and writes
 #           the dmg and the UNSIGNED updater archive as artifacts.
 #   sign    the only job with the signing key, in the `desktop-release`
-#           environment, which must be protected (required reviewers,
-#           deployment restricted to main and desktop-v* tags). Fresh runner,
+#           environment (deployments only from main and v* tags; v* tags are
+#           restricted to admins/maintainers by a tag ruleset). Fresh runner,
 #           no checkout: it downloads only the archive, installs the pinned
 #           @tauri-apps/cli from the registry with --ignore-scripts and signs.
 #           Nothing from the build workspace runs next to the key. (It cannot
 #           detect an archive tampered with during the build.)
-#   publish contents: write, no secrets; creates the draft prerelease.
+#   publish contents: write, no secrets; uploads to the existing release.
+#   feed    desktop-feed.yml; contents: write, no secrets.
 #
 # Secrets (environment desktop-release): TAURI_SIGNING_PRIVATE_KEY,
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
 # Variable: TAURI_UPDATER_PUBKEY (without it the app is built with updates
 # disabled and no updater artifacts are produced).
 on:
-  push:
-    tags: ['desktop-v*']
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release to (re)publish, e.g. v3.9.8. Leave blank for a dry run (build + sign, nothing published).'
+        required: false
+        default: ''
 
 permissions:
   contents: read
+
+concurrency:
+  group: desktop-release-${{ github.event.workflow_run.head_branch || inputs.tag || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   build:
     name: Build the desktop release (macOS)
     runs-on: macos-latest
+    if: >-
+      github.repository == 'SAP/astonish' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        startsWith(github.event.workflow_run.head_branch, 'v')))
     permissions:
       contents: read
     outputs:
-      tag: ${{ steps.assets.outputs.tag }}
+      tag: ${{ steps.ctx.outputs.tag }}
+      publish: ${{ steps.ctx.outputs.publish }}
       version: ${{ steps.assets.outputs.version }}
       cli: ${{ steps.assets.outputs.cli }}
       updater: ${{ steps.assets.outputs.updater }}
     steps:
-      - name: Dispatch guard (main or a desktop-v* tag only)
-        if: github.event_name == 'workflow_dispatch'
+      - name: Determine the release
+        id: ctx
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          case "$GITHUB_REF" in
-            refs/heads/main|refs/tags/desktop-v*) ;;
-            *) echo "::error::Desktop releases can only be dispatched from main or a desktop-v* tag (got $GITHUB_REF)"; exit 1 ;;
-          esac
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::Run the Desktop Release workflow from main (got $GITHUB_REF)"; exit 1; }
+            tag="$INPUT_TAG"; ref="${INPUT_TAG:-$GITHUB_SHA}"
+          else
+            tag="$RUN_TAG"; ref="$RUN_SHA"
+          fi
+          if [[ -n "$tag" ]]; then
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::'$tag' is not a vX.Y.Z release tag"; exit 1; }
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Dry run: build and sign only, nothing is published"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout code
         uses: actions/checkout@v7
         with:
+          ref: ${{ steps.ctx.outputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -83,19 +131,14 @@ jobs:
           rustup default stable
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
+      - name: Stamp the release version
+        if: steps.ctx.outputs.tag != ''
+        env:
+          TAG: ${{ steps.ctx.outputs.tag }}
+        run: bash scripts/set-version.sh "$TAG"
+
       - name: Check desktop versions match web/package.json
         run: bash desktop/scripts/check-version.sh
-
-      - name: Tag matches the app version
-        env:
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
-          if [[ "$REF_NAME" == desktop-v* && "$REF_NAME" != "desktop-v$version" ]]; then
-            echo "::error::Tag $REF_NAME does not match tauri.conf.json version $version (expected desktop-v$version)"
-            exit 1
-          fi
 
       # No secrets in this job: it runs npm installs and the web build, whose
       # dependency scripts must never see the signing key. With the pubkey set
@@ -104,6 +147,7 @@ jobs:
         env:
           DESKTOP_UNIVERSAL: '1'
           TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          VERSION: ${{ steps.ctx.outputs.tag }}
         run: make desktop-dmg
 
       - name: dmg smoke
@@ -111,14 +155,10 @@ jobs:
 
       - name: Collect build outputs
         id: assets
-        env:
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
           cli="$(node -p "require('./desktop/package-lock.json').packages['node_modules/@tauri-apps/cli'].version")"
-          tag="$REF_NAME"
-          [[ "$tag" == desktop-v* ]] || tag="desktop-v$version"
           bundle=desktop/src-tauri/target/universal-apple-darwin/release/bundle
           mkdir -p dist-dmg dist-updater
           cp "$bundle"/dmg/*.dmg dist-dmg/
@@ -130,7 +170,6 @@ jobs:
             echo "updater=false" >> "$GITHUB_OUTPUT"
           fi
           ls -la dist-dmg dist-updater
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "cli=$cli" >> "$GITHUB_OUTPUT"
 
@@ -165,8 +204,6 @@ jobs:
     environment: desktop-release
     permissions:
       contents: read
-    outputs:
-      signed: ${{ steps.feed.outputs.signed }}
     steps:
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -190,7 +227,6 @@ jobs:
           path: dist-updater
 
       - name: Sign and write latest-desktop.json
-        id: feed
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -202,10 +238,10 @@ jobs:
           archive=dist-updater/Astonish.app.tar.gz
           "$RUNNER_TEMP/signer/node_modules/.bin/tauri" signer sign --app-version "$VERSION" "$archive" >/dev/null
           [[ -s "$archive.sig" ]] || { echo "::error::no signature written"; exit 1; }
-          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/Astonish.app.tar.gz"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG:-dry-run}/Astonish.app.tar.gz"
           jq -n \
             --arg version "$VERSION" \
-            --arg notes "Astonish Desktop $VERSION" \
+            --arg notes "Astonish $VERSION" \
             --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg url "$url" \
             --rawfile sig "$archive.sig" \
@@ -215,7 +251,6 @@ jobs:
                 "darwin-x86_64": {signature: $sig, url: $url}}}' \
             > dist-updater/latest-desktop.json
           ls -la dist-updater
-          echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload the signed updater files
         uses: actions/upload-artifact@v7
@@ -226,13 +261,18 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Create the draft desktop prerelease
+    name: Attach the desktop files to the release
     needs: [build, sign]
     # sign is skipped when the build has no updater pubkey (dmg-only release).
-    if: always() && needs.build.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped')
+    if: >-
+      always() && needs.build.result == 'success' &&
+      needs.build.outputs.publish == 'true' &&
+      (needs.sign.result == 'success' || needs.sign.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      feed: ${{ steps.upload.outputs.feed }}
     steps:
       - name: Download the dmg
         uses: actions/download-artifact@v7
@@ -247,34 +287,45 @@ jobs:
           name: desktop-updater-signed
           path: dist-desktop
 
-      - name: Write release notes
-        run: |
-          cat > notes.md <<'EOF'
-          Ad-hoc signed macOS beta (universal: Apple silicon and Intel). It is not
-          signed with an Apple Developer ID or notarized.
-
-          First launch on macOS 15 and later: open Astonish.app once (macOS blocks
-          it), then go to System Settings → Privacy & Security and click
-          **Open Anyway**. Alternatively remove the quarantine flag:
-
-              xattr -dr com.apple.quarantine /Applications/Astonish.app
-
-          Ad-hoc signatures change with every build, so macOS may ask again for
-          permissions (folders, notifications) after an update.
-          EOF
-
-      - name: Create draft release
+      - name: Upload to the release (re-runnable)
+        id: upload
         env:
           TAG: ${{ needs.build.outputs.tag }}
-          VERSION: ${{ needs.build.outputs.version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" dist-desktop/* \
-            --draft \
-            --prerelease \
-            --latest=false \
-            --target "$GITHUB_SHA" \
-            --title "Astonish Desktop $VERSION (beta)" \
-            --notes-file notes.md
+          # install.sh and Homebrew pick release assets named astonish-<os>-<arch>
+          # (install.sh by substring). Desktop files must never look like that.
+          for f in dist-desktop/*; do
+            case "$(basename "$f")" in
+              astonish-*|*astonish-darwin*|*astonish-linux*)
+                echo "::error::desktop asset '$(basename "$f")' collides with the CLI asset names"; exit 1 ;;
+            esac
+          done
+          gh release view "$TAG" --json tagName >/dev/null \
+            || { echo "::error::release $TAG does not exist (the Release workflow creates it)"; exit 1; }
+          # Upload the payload first and the feed manifest last: the feed job
+          # copies latest-desktop.json only after everything it points to exists.
+          shopt -s nullglob
+          payload=()
+          for f in dist-desktop/*; do [[ "$(basename "$f")" == latest-desktop.json ]] || payload+=("$f"); done
+          gh release upload "$TAG" "${payload[@]}" --clobber
+          if [[ -f dist-desktop/latest-desktop.json ]]; then
+            gh release upload "$TAG" dist-desktop/latest-desktop.json --clobber
+            echo "feed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No updater files; the update feed is unchanged"
+            echo "feed=false" >> "$GITHUB_OUTPUT"
+          fi
+          gh release view "$TAG" --json assets --jq '[.assets[].name]'
+
+  feed:
+    name: Point the update feed at the release
+    needs: [build, publish]
+    if: needs.publish.outputs.feed == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/desktop-feed.yml
+    with:
+      tag: ${{ needs.build.outputs.tag }}

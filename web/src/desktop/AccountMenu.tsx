@@ -61,7 +61,7 @@ export default function AccountMenu({ platform, onSignOut, onReconnect }: Accoun
   const server = [host, platform.serverVersion].filter(Boolean).join(' · ')
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <button type="button" aria-label={`Account: ${platform.email ?? ''}`}
             className={cn(PILL, 'text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground')}>

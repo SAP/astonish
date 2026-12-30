@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import EmbeddedFileViewer from './EmbeddedFileViewer'
+import FilePanel from './FilePanel'
 import type { SessionArtifact } from './chatTypes'
 
 const fetchArtifactContent = vi.fn()
@@ -25,28 +26,40 @@ const artifact: SessionArtifact = {
   isReport: true,
 }
 
+const MARKDOWN = '# Report\n\n| a | b |\n|---|---|\n| 1 | 2 |\n'
+
+async function expectDocxSaved() {
+  await waitFor(() => expect(saveAs).toHaveBeenCalledTimes(1), { timeout: 10000 })
+  const [blob, name] = saveAs.mock.calls[0]
+  expect(blob).toBeInstanceOf(Blob)
+  expect((blob as Blob).size).toBeGreaterThan(0)
+  expect(name).toBe('report.docx')
+  expect(screen.queryByText(/Download failed/)).not.toBeInTheDocument()
+}
+
 // Regression: @m2d/remark-docx 2.x defaults to a Uint8Array output. The
-// viewer passed that to saveAs as if it were a Blob, so "Download as DOCX"
-// silently produced nothing. The export must request (and save) a Blob.
-describe('EmbeddedFileViewer DOCX export', () => {
+// viewers passed that to saveAs as if it were a Blob, so "Download as DOCX"
+// silently produced nothing. Both download menus must save a real DOCX Blob.
+describe('DOCX export', () => {
   beforeEach(() => {
     fetchArtifactContent.mockReset()
+    fetchArtifactContent.mockResolvedValue(MARKDOWN)
     saveAs.mockReset()
   })
 
-  it('saves a DOCX Blob named after the report', async () => {
-    fetchArtifactContent.mockResolvedValue('# Report\n\n| a | b |\n|---|---|\n| 1 | 2 |\n')
+  it('EmbeddedFileViewer saves a DOCX Blob named after the report', async () => {
     render(<EmbeddedFileViewer artifact={artifact} sessionId="s1" />)
-
     await screen.findByText('Report')
     fireEvent.click(screen.getByText('Download').closest('button')!)
     fireEvent.click(await screen.findByText('Download as DOCX'))
+    await expectDocxSaved()
+  }, 20000)
 
-    await waitFor(() => expect(saveAs).toHaveBeenCalledTimes(1), { timeout: 10000 })
-    const [blob, name] = saveAs.mock.calls[0]
-    expect(blob).toBeInstanceOf(Blob)
-    expect((blob as Blob).size).toBeGreaterThan(0)
-    expect(name).toBe('report.docx')
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  it('FilePanel preview saves a DOCX Blob named after the report', async () => {
+    render(<FilePanel artifacts={[artifact]} initialPath={artifact.path} sessionId="s1" onClose={() => {}} />)
+    await screen.findByText('Report')
+    fireEvent.click(screen.getByText('Download').closest('button')!)
+    fireEvent.click(await screen.findByText('Download as DOCX'))
+    await expectDocxSaved()
   }, 20000)
 })

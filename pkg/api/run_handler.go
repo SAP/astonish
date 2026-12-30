@@ -64,17 +64,6 @@ var sessionOnce sync.Once
 var globalBrowserMgr *browser.Manager
 var browserOnce sync.Once
 
-// pdfBrowserMgr is a dedicated browser for PDF rendering only. Kept separate
-// from globalBrowserMgr so PDF generation doesn't interfere with the user's
-// active browsing session (EnsureSessionID is destructive — it closes the
-// existing browser when switching sessions).
-//
-// When sandbox is enabled, this manager runs Chrome inside the session container
-// (which has Chromium + emoji fonts pre-installed). When sandbox is disabled,
-// it falls back to a local headless Chrome.
-var pdfBrowserMgr *browser.Manager
-var pdfBrowserOnce sync.Once
-
 // localPDFBrowserMgr is a dedicated, always-local (non-sandbox) headless Chrome
 // used for session-less PDF exports such as the slides deck export, which is
 // triggered from the docs UI with no chat session to bind a container to. The
@@ -85,9 +74,8 @@ var localPDFBrowserOnce sync.Once
 
 // slidesPDFBrowserMgr is a dedicated, sandbox-aware PDF browser manager for the
 // slides deck export. Unlike localPDFBrowserMgr (host-only) it wires the same
-// container browser callbacks as GetPDFBrowserManager, and unlike the chat PDF
-// manager it is keyed separately so slides exports never thrash the chat PDF
-// manager's container/session state (EnsureSessionID is destructive). When the
+// registered container browser callbacks, and it is keyed separately from the
+// other managers because EnsureSessionID is destructive. When the
 // sandbox is enabled it runs Chrome inside a dedicated per-user session
 // container; when the sandbox is disabled it is unused (the handler selects
 // GetLocalPDFBrowserManager instead).
@@ -164,75 +152,12 @@ func GetBrowserManager() *browser.Manager {
 	return globalBrowserMgr
 }
 
-// GetPDFBrowserManager returns a dedicated browser manager for PDF rendering.
-// When sandbox is enabled, Chrome runs inside the session container (which has
-// emoji fonts + Chromium pre-installed). The sessionID identifies which
-// container to use. When sandbox is disabled, a local headless Chrome is used.
-//
-// This is separate from GetBrowserManager() because EnsureSessionID is
-// destructive — it closes the existing browser when switching sessions.
-// Using a dedicated manager prevents PDF generation from killing the user's
-// active browsing session.
-func GetPDFBrowserManager(sessionID string) *browser.Manager {
-	pdfBrowserOnce.Do(func() {
-		slog.Info("PDF browser: initializing dedicated PDF browser manager")
-		cfg := browser.DefaultConfig()
-		cfg.Headless = true
-		// Use a temp profile directory to avoid Chrome lock conflicts
-		// with the main browser manager's profile.
-		cfg.UserDataDir = ""
-
-		appCfg, cfgErr := config.LoadAppConfig()
-		if cfgErr == nil {
-			// Apply Chrome path override from config if set.
-			if appCfg.Browser.ChromePath != "" {
-				cfg.ChromePath = appCfg.Browser.ChromePath
-			}
-		}
-		pdfBrowserMgr = browser.NewManager(cfg)
-
-		slog.Info("PDF browser: initialized (sync.Once)", "sandboxEnabled", pdfBrowserMgr.SandboxEnabled)
-	})
-
-	// After sync.Once, always check if OpenShell/K8s callbacks were registered
-	// by chat_factory. These override the Incus callbacks set by
-	// wireSandboxBrowserCallbacks (which incorrectly enables sandbox on platforms
-	// where Incus isn't installed but sandbox config is enabled for OpenShell).
-	registeredPDFMu.RLock()
-	resolve := registeredPDFResolve
-	startBrowser := registeredPDFStartBrowser
-	dial := registeredPDFDial
-	backendLabel := registeredPDFBackend
-	registeredPDFMu.RUnlock()
-
-	if resolve != nil && dial != nil {
-		pdfBrowserMgr.SandboxEnabled = true
-		pdfBrowserMgr.ContainerResolveFunc = resolve
-		pdfBrowserMgr.ContainerStartBrowserFunc = startBrowser
-		pdfBrowserMgr.ContainerDialFunc = dial
-		if backendLabel == "" {
-			backendLabel = "registered"
-		}
-		slog.Info("PDF browser: using registered sandbox callbacks", "backend", backendLabel)
-	}
-
-	// Set the session ID so the manager knows which container to use.
-	// Safe to call on every request — it's a no-op if the session hasn't changed.
-	if sessionID != "" {
-		slog.Info("PDF browser: setting session ID", "sessionID", sessionID)
-		pdfBrowserMgr.EnsureSessionID(sessionID)
-		slog.Info("PDF browser: session ID set")
-	}
-
-	return pdfBrowserMgr
-}
-
 // GetLocalPDFBrowserManager returns a dedicated, always-local headless Chrome
-// manager for session-less PDF exports (e.g. the slides deck export). Unlike
-// GetPDFBrowserManager, it never enables the container sandbox, so it does not
-// require a chat session / running container to resolve. It honors the
-// Browser.ChromePath config override when set. The exported document is fully
-// self-contained and trusted, so a local Chrome is appropriate here.
+// manager for PDF exports when the sandbox is disabled (slides decks and chat
+// report PDFs). It never enables the container sandbox, so it does not require
+// a chat session / running container to resolve. It honors the
+// Browser.ChromePath config override when set. Report markdown rendered here is
+// confined by pdfgen's Content-Security-Policy.
 func GetLocalPDFBrowserManager() *browser.Manager {
 	localPDFBrowserOnce.Do(func() {
 		slog.Info("PDF browser (local): initializing dedicated local PDF browser manager")
@@ -285,11 +210,11 @@ func sandboxBrowserRequired() (required bool, backendLabel string) {
 var slidesPDFBrowserManagerFn = GetSlidesPDFBrowserManager
 
 // GetSlidesPDFBrowserManager returns the dedicated, sandbox-aware PDF browser
-// manager for slides deck export. It mirrors GetPDFBrowserManager's sandbox
+// manager for slides deck export. It applies the registered sandbox
 // wiring (Incus via wireSandboxBrowserCallbacks + an EnsureSessionContainer
 // ContainerResolveFunc that restarts a stopped container; K8s/OpenShell via the
 // process-global registeredPDF* callbacks set by chat_factory) but uses a
-// separate manager instance keyed for slides so it never thrashes the chat PDF
+// separate manager instance keyed for slides so it never thrashes another
 // manager's container/session state. The sessionID identifies the dedicated
 // per-user slides container ("slides-pdf-<user>").
 //

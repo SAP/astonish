@@ -8,6 +8,8 @@ package pdfgen
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"math"
@@ -104,7 +106,20 @@ func (o HTMLPrintOptions) printParams() *proto.PagePrintToPDF {
 //
 // The browser parameter provides access to a running Chrome instance. If nil
 // or if the browser is unavailable, returns an error.
+//
+// The markdown is untrusted (agent- or user-authored, often derived from fetched
+// web content). Raw HTML is passed through for layout fidelity, so the page is
+// locked down by a per-render Content-Security-Policy: only the template's own
+// Mermaid scripts run, and the page cannot make network requests other than
+// loading the Mermaid runtime and https/data images.
 func ConvertMarkdownToPDFChrome(source []byte, browser BrowserProvider) ([]byte, error) {
+	return ConvertMarkdownToPDFChromeWithTimeout(source, browser, defaultHTMLPrintTimeout)
+}
+
+// ConvertMarkdownToPDFChromeWithTimeout is ConvertMarkdownToPDFChrome with an
+// explicit bound on the complete page lifecycle. Callers rendering in a cold
+// sandbox browser should allow more than the 30s default. Zero uses the default.
+func ConvertMarkdownToPDFChromeWithTimeout(source []byte, browser BrowserProvider, timeout time.Duration) ([]byte, error) {
 	if browser == nil {
 		return nil, fmt.Errorf("no browser provider available")
 	}
@@ -115,8 +130,12 @@ func ConvertMarkdownToPDFChrome(source []byte, browser BrowserProvider) ([]byte,
 		return nil, fmt.Errorf("markdown to HTML conversion failed: %w", err)
 	}
 
-	// Step 2: Wrap in a full HTML document with CSS styling.
-	fullHTML := wrapInHTMLTemplate(htmlContent)
+	// Step 2: Wrap in a full, CSP-restricted HTML document with CSS styling.
+	nonce, err := newScriptNonce()
+	if err != nil {
+		return nil, fmt.Errorf("generate script nonce: %w", err)
+	}
+	fullHTML := wrapInRestrictedHTMLTemplate(htmlContent, nonce)
 
 	// Step 3: Render to PDF using Chrome. The readiness expression retains the
 	// existing bounded, best-effort Mermaid wait before printing.
@@ -129,8 +148,34 @@ func ConvertMarkdownToPDFChrome(source []byte, browser BrowserProvider) ([]byte,
 		MarginRight:         0.75,
 		PrintBackground:     true,
 		ReadinessExpression: mermaidReadinessExpression,
-		Timeout:             defaultHTMLPrintTimeout,
+		Timeout:             timeout,
 	}, false)
+}
+
+func newScriptNonce() (string, error) {
+	b := make([]byte, 18)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(b), nil
+}
+
+// mermaidRuntimeURL is the only external script a report page may load.
+const mermaidRuntimeURL = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"
+
+// reportContentSecurityPolicy returns the policy for a report page. Scripts
+// require the per-render nonce, so <script> tags and inline event handlers in
+// the markdown never run. connect/frame/object/form/base are denied, so the
+// page cannot fetch internal endpoints or embed other documents. Styles stay
+// inline-capable because the stylesheet and Mermaid's SVG output use them.
+func reportContentSecurityPolicy(nonce string) string {
+	return "default-src 'none'; " +
+		"script-src 'nonce-" + nonce + "'; " +
+		"style-src 'unsafe-inline'; " +
+		"img-src data: blob: https:; " +
+		"font-src data:; " +
+		"connect-src 'none'; frame-src 'none'; object-src 'none'; " +
+		"form-action 'none'; base-uri 'none'"
 }
 
 // markdownToHTML converts markdown bytes to an HTML string using goldmark.
@@ -357,10 +402,25 @@ func wrapInHTMLTemplate(body string) string {
 	return fmt.Sprintf("<!DOCTYPE html>\n"+
 		"<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n"+
 		"<style>\n%s\n</style>\n"+
-		"<script src=\"https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js\"></script>\n"+
+		"<script src=\""+mermaidRuntimeURL+"\"></script>\n"+
 		"<script>\n%s\n</script>\n"+
 		"</head>\n<body>\n%s\n</body>\n</html>",
 		pdfCSS, mermaidInitScript, body)
+}
+
+// wrapInRestrictedHTMLTemplate is wrapInHTMLTemplate for untrusted bodies. The
+// CSP meta tag is the first element in <head>, before any content it governs,
+// and the template's two scripts carry the nonce the policy allows.
+func wrapInRestrictedHTMLTemplate(body, nonce string) string {
+	return fmt.Sprintf("<!DOCTYPE html>\n"+
+		"<html lang=\"en\">\n<head>\n"+
+		"<meta http-equiv=\"Content-Security-Policy\" content=\"%s\">\n"+
+		"<meta charset=\"UTF-8\">\n"+
+		"<style>\n%s\n</style>\n"+
+		"<script nonce=\"%s\" src=\""+mermaidRuntimeURL+"\"></script>\n"+
+		"<script nonce=\"%s\">\n%s\n</script>\n"+
+		"</head>\n<body>\n%s\n</body>\n</html>",
+		reportContentSecurityPolicy(nonce), pdfCSS, nonce, nonce, mermaidInitScript, body)
 }
 
 // mermaidInitScript is the inline JavaScript that converts

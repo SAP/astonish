@@ -132,7 +132,7 @@ func TestListDocsHandlerExplicitScopeIsSingle(t *testing.T) {
 // TestGetLocalPDFBrowserManagerIsNotSandboxed guards the slides PDF export fix:
 // the dedicated local PDF browser manager must NEVER enable the container
 // sandbox. Session-less exports (the slides deck export is triggered from the
-// docs UI with no chat session) previously called GetPDFBrowserManager(""),
+// docs UI with no chat session) previously called the session-bound PDF manager with "",
 // which under sandbox mode tried to resolve a session container from an empty
 // session ID and failed with "failed to launch browser: failed to resolve
 // session container", surfacing as a 500. GetLocalPDFBrowserManager always uses

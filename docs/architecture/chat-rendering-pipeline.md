@@ -440,14 +440,16 @@ When the session is done streaming and has artifacts, the `embeddedArtifactPaths
 | Format | Mechanism | Speed |
 |--------|----------|-------|
 | **Markdown** | `<a>.click()` → `GET /api/studio/artifacts` → serve file from disk | Instant |
-| **DOCX** | Client-side: `@m2d/remark-docx` + `file-saver` `saveAs()` | ~1s |
+| **DOCX** | Client-side: `markdownToDocxBlob` (`web/src/utils/markdownDocx.ts`, `@m2d/remark-docx` with `'blob'` output) + `file-saver` `saveAs()` | ~1s |
 | **PDF** | `fetch()` → `GET /api/studio/artifacts/pdf` → headless Chrome (go-rod) → blob → `saveAs()` | 5-15s |
 
 PDF export uses `fetch()` + blob download (not `<a>.click()` navigation) because the backend PDF generation takes 5-15 seconds. The `<a>.click()` pattern causes the browser to show "Site wasn't available" for slow responses. The `fetch()` approach shows a loading spinner on the Download button during generation.
 
 DOCX export runs in the Studio browser via `@m2d/remark-docx`. That package's preprocessing path instantiates WebAssembly, so the Studio CSP permits `script-src 'wasm-unsafe-eval'` while still omitting general JavaScript `'unsafe-eval'`.
 
-PDF export is Chrome-only. When sandboxing is enabled, the dedicated PDF browser manager must use the active sandbox backend's Chrome tunnel: Docker OverlayFS for `sandbox.backend: docker` (legacy `incus` aliases to docker), OpenShell for `openshell`, and direct backend tunneling for `k8s`. It must not silently fall back to a missing backend, and it must not switch to the pure-Go PDF renderer when Chrome cannot launch. Host Chrome is used only when sandboxing is disabled.
+PDF export is Chrome-only. `StudioArtifactPDFHandler` reads the markdown through the same authorized sources as the content/download endpoints (shared-storage sessions: shared workspace or history-authorized transcript; unbound sessions: the three-tier fallback), accepts only text documents (415 otherwise, 413 over the artifact size cap), then renders with `reportPDFBrowser` (`pkg/api/report_pdf_browser.go`), the same browser policy as slides PDF export. When sandboxing is enabled it uses the caller's dedicated per-user PDF sandbox (`slides-pdf-<user>-<hash>`, reaped when idle) with a 90s render budget for cold starts, and never falls back to the host. It does **not** use the chat session's own container: managed chat compute refuses browser launches outside an admitted chat run. Host Chrome is used only when sandboxing is disabled, and the renderer never switches to the pure-Go PDF renderer when Chrome cannot launch.
+
+Report markdown is untrusted (agent-authored, often derived from fetched web content). `pdfgen.ConvertMarkdownToPDFChrome` passes raw HTML through for layout fidelity but prints it under a per-render Content-Security-Policy: only the template's nonce-bearing Mermaid scripts run, and `connect-src`, `frame-src`, `object-src`, `form-action` and `base-uri` are denied, so report content cannot run scripts or make requests from the shared PDF browser. Clients receive a generic error for renderer failures; details are logged server-side.
 
 Artifact content lookup is best-effort across three sources: local host path, live sandbox backend `PullFile`, then persisted transcript reconstruction. The live sandbox read is attempted before transcript fallback whenever a session ID is available; if the backend reports a stopped-but-preserved session, the handler resumes it and waits for readiness before pulling the file. Direct K8s backends should read live files through the backend abstraction first so `/root/foo.md` refers to the composed sandbox rootfs, then fall back only if the live sandbox is unavailable. The transcript fallback is a recovery/cache path for historical artifacts: it replays the latest known `write_file` content plus subsequent matching `edit_file` mutations for the same path, but it does not prove that the file currently exists in a resumed sandbox.
 
@@ -635,7 +637,7 @@ See `docs/architecture/testing-chat-scenarios.md` for the full testing infrastru
 
 ## Sandbox Container Lifecycle
 
-When the PDF export or browser tools need headless Chrome, they use the session's sandbox container. Containers can be in three states:
+When browser tools need headless Chrome, they use the session's sandbox container (report and slides PDF export use the dedicated PDF sandbox described above). Containers can be in three states:
 
 ```mermaid
 stateDiagram-v2
@@ -693,7 +695,8 @@ These rules were established through bugs and fixes. Violating them will break t
 | `pkg/api/chat_runner.go` | SSE event emission, tool execution, app preview detection |
 | `pkg/api/chat_handlers.go` | HTTP handler, slash commands, redirect events |
 | `pkg/api/session_handlers.go` | Artifact serving, PDF generation endpoint |
-| `pkg/api/run_handler.go` | PDF browser manager, sandbox container resolution |
+| `pkg/api/report_pdf_browser.go` | Report PDF browser selection (dedicated PDF sandbox or host Chrome) |
+| `pkg/api/run_handler.go` | Local and slides PDF browser managers, sandbox callback registration |
 | `pkg/agent/guidance_content.go` | System prompt (report rules, app rules) |
 | `pkg/pdfgen/chrome.go` | Headless Chrome PDF generation via go-rod |
 | `pkg/sandbox/lifecycle.go` | Container lifecycle, overlay mount management |

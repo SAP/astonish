@@ -415,10 +415,14 @@ func readSharedSessionArtifactBytes(r *http.Request, id string, b store.FileStor
 		return nil, closeErr
 	}
 	if int64(len(data)) > sandbox.MaxBotHomeArtifactBytes {
-		return nil, store.ErrSessionFileInvalid
+		return nil, errSharedArtifactTooLarge
 	}
 	return data, nil
 }
+
+// errSharedArtifactTooLarge reports a shared-session file over the artifact
+// size cap, so callers can answer 413 instead of a generic invalid request.
+var errSharedArtifactTooLarge = fmt.Errorf("%w: file exceeds the artifact size limit", store.ErrSessionFileInvalid)
 
 func serveSharedSessionArtifact(w http.ResponseWriter, r *http.Request, download bool) bool {
 	id := r.URL.Query().Get("session")

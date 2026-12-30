@@ -74,6 +74,10 @@ They are only active in builds made with `TAURI_UPDATER_PUBKEY` set:
 
 ## Releases
 
+Step-by-step release instructions, the one-time GitHub setup (signing key,
+`desktop-release` environment, secrets, variable), the dry run and key
+rotation are in [`RELEASING.md`](RELEASING.md).
+
 - Pushing a `desktop-v<version>` tag (or running the *Desktop Release*
   workflow manually from `main` or a `desktop-v*` tag) runs
   `.github/workflows/desktop-release.yml`. The tag must equal

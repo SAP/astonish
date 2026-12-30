@@ -822,6 +822,8 @@ gains `logDir`.
   `.github/workflows/desktop-feed.yml`, which copies its `latest-desktop.json`
   to the `desktop-latest` release (`--clobber`), so drafts never reach
   installed apps and a desktop release is never "latest".
+  The GitHub setup (environment, secrets, variable) and the release steps
+  are in `desktop/RELEASING.md`.
 - The signing key never reaches code from the build: `build-dmg.sh` refuses to
   run with `TAURI_SIGNING_PRIVATE_KEY` set and writes the updater archive
   unsigned. A separate `sign` job (the only one in the `desktop-release`

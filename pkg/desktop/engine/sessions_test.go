@@ -497,6 +497,56 @@ func TestEngineSessionTurnSSEThroughProxy(t *testing.T) {
 	}
 }
 
+// TestEngineTurnBodyFinishesAfterReplyStarts reproduces the race behind the
+// cut-off turn streams: the child decodes the JSON message and starts its
+// SSE reply while the rest of the request body is still on its way. Before
+// the engine buffered proxied bodies, net/http closed the incoming body once
+// the reply began, the proxy's body copy failed and the stream ended without
+// "done". The client here sends the message, then holds the body open.
+func TestEngineTurnBodyFinishesAfterReplyStarts(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}})
+	id := e.create(t)
+	pr, pw := io.Pipe()
+	req, err := http.NewRequest(http.MethodPost, e.base+e.sessionsPath()+"/"+id+"/turn", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range auth("Content-Type", "application/json") {
+		req.Header.Set(k, v)
+	}
+	// Content-Length is set, and the remainder (whitespace after the JSON
+	// value) is larger than net/http's 256 KiB post-handler read allowance, so
+	// the server closes the body as soon as the reply starts instead of
+	// draining it.
+	const tail = 1 << 20
+	msg := `{"message":"slow"}`
+	req.ContentLength = int64(len(msg) + tail)
+	go func() {
+		_, _ = io.WriteString(pw, msg)
+		time.Sleep(150 * time.Millisecond) // the child is already replying
+		_, _ = io.WriteString(pw, strings.Repeat(" ", tail))
+		_ = pw.Close()
+	}()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if evs := sseEvents(resp.Body, nil); resp.StatusCode != http.StatusOK || !endsWithDone(evs) || len(evs) != 3 {
+		t.Fatalf("turn = %d %v, want text, text, done", resp.StatusCode, evs)
+	}
+}
+
+func TestEngineProxyBodyTooLarge(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}})
+	id := e.create(t)
+	big := `{"message":"` + strings.Repeat("x", 48<<20) + `"}`
+	resp := e.do(t, http.MethodPost, e.sessionsPath()+"/"+id+"/turn", strings.NewReader(big), auth("Content-Type", "application/json"))
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized turn = %d", resp.StatusCode)
+	}
+}
+
 func TestEngineSessionsParallelAndActive(t *testing.T) {
 	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}})
 	a, b := e.create(t), e.create(t)

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -269,7 +270,17 @@ func (c *child) status(ctx context.Context) (childStatus, error) {
 	return st, err
 }
 
+// maxProxyBody bounds a request body proxied to a child (a turn with pasted
+// screenshots; the child itself accepts up to 48 MiB).
+const maxProxyBody = 48 << 20
+
 // serve proxies r to the child's /session/v1/<suffix>.
+//
+// The request body is read completely before proxying. Otherwise the child
+// can start its SSE reply (a turn's first event) while the proxy is still
+// copying the body; once the reply is being written, net/http closes the
+// incoming HTTP/1.1 request body, the body copy fails and the transport tears
+// down the connection, cutting the stream off before "done".
 func (c *child) serve(w http.ResponseWriter, r *http.Request, suffix string) {
 	c.streams.Add(1)
 	c.touch()
@@ -277,7 +288,27 @@ func (c *child) serve(w http.ResponseWriter, r *http.Request, suffix string) {
 		c.touch()
 		c.streams.Add(-1)
 	}()
+	var body []byte
+	if r.Body != nil && r.Body != http.NoBody {
+		var err error
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxProxyBody))
+		if err != nil {
+			var tooBig *http.MaxBytesError
+			if errors.As(err, &tooBig) {
+				writeError(w, http.StatusRequestEntityTooLarge, "request body is too large")
+				return
+			}
+			writeError(w, http.StatusBadRequest, "could not read the request body")
+			return
+		}
+	}
 	r2 := r.Clone(r.Context())
+	r2.Body = io.NopCloser(bytes.NewReader(body))
+	r2.ContentLength = int64(len(body))
+	r2.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	if len(body) == 0 {
+		r2.Body = http.NoBody
+	}
 	r2.URL.Path = "/session/v1/" + suffix
 	r2.URL.RawPath = ""
 	c.proxy.ServeHTTP(w, r2)

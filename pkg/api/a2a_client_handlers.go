@@ -134,6 +134,9 @@ func CreateA2AAgentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.URL = a2aclient.NormalizeBaseURL(req.URL)
+	if !validateA2ATimeout(w, req.Timeout) {
+		return
+	}
 	if req.AuthType == "" {
 		req.AuthType = "bearer"
 	}
@@ -197,6 +200,9 @@ func UpdateA2AAgentHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		req.URL = a2aclient.NormalizeBaseURL(req.URL)
 	}
+	if !validateA2ATimeout(w, req.Timeout) {
+		return
+	}
 
 	if req.AuthType == "" {
 		req.AuthType = "bearer"
@@ -225,6 +231,16 @@ func UpdateA2AAgentHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, map[string]string{"status": "ok", "name": agentName})
+}
+
+// validateA2ATimeout rejects timeouts the runtime cannot parse so a bad value
+// is never persisted. It writes a 400 and returns false on failure.
+func validateA2ATimeout(w http.ResponseWriter, timeout string) bool {
+	if _, err := a2aclient.ParseTimeout(timeout); err != nil {
+		respondError(w, http.StatusBadRequest, "Invalid timeout: "+err.Error())
+		return false
+	}
+	return true
 }
 
 // DeleteA2AAgentHandler handles DELETE /api/a2a-agents/{name}

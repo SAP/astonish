@@ -371,7 +371,7 @@ export default function A2AAgentsSettings({
                   style={inputStyle}
                   value={editForm.timeout || ''}
                   onChange={(e) => setEditForm(prev => ({ ...prev, timeout: e.target.value }))}
-                  placeholder="30s"
+                  placeholder="30s or 300 (seconds)"
                 />
               </div>
 
@@ -595,7 +595,7 @@ export default function A2AAgentsSettings({
                 style={inputStyle}
                 value={editForm.timeout || ''}
                 onChange={(e) => setEditForm(prev => ({ ...prev, timeout: e.target.value }))}
-                placeholder="30s"
+                placeholder="30s or 300 (seconds)"
               />
             </div>
 

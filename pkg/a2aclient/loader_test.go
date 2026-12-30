@@ -76,6 +76,46 @@ func TestStoreAgentToConfig(t *testing.T) {
 	}
 }
 
+func TestParseTimeout(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    time.Duration
+		wantErr bool
+	}{
+		{"", DefaultTimeout, false},
+		{"  ", DefaultTimeout, false},
+		{"30s", 30 * time.Second, false},
+		{"5m", 5 * time.Minute, false},
+		{"300", 300 * time.Second, false},
+		{" 300 ", 300 * time.Second, false},
+		{"0", 0, true},
+		{"-5", 0, true},
+		{"-1s", 0, true},
+		{"abc", 0, true},
+		{"300 seconds", 0, true},
+		{"99999999999999999", 0, true},
+	}
+	for _, tc := range cases {
+		got, err := ParseTimeout(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("ParseTimeout(%q) err=%v, wantErr=%v", tc.in, err, tc.wantErr)
+			continue
+		}
+		if !tc.wantErr && got != tc.want {
+			t.Errorf("ParseTimeout(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestStoreAgentToConfig_BareSecondsAndInvalid(t *testing.T) {
+	if cfg := storeAgentToConfig(store.A2AAgent{Name: "a", Timeout: "300"}); cfg.Timeout != 300*time.Second {
+		t.Errorf("bare seconds: got %v, want 5m", cfg.Timeout)
+	}
+	if cfg := storeAgentToConfig(store.A2AAgent{Name: "b", Timeout: "nope"}); cfg.Timeout != DefaultTimeout {
+		t.Errorf("invalid timeout: got %v, want default", cfg.Timeout)
+	}
+}
+
 func TestLoadA2AAgentConfig_PersonalMode(t *testing.T) {
 	// In personal mode with no config file, should return empty config
 	cfg, err := LoadA2AAgentConfig(context.Background(), false)

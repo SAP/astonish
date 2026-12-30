@@ -5,6 +5,10 @@
 // stdin and keeps stdin open. The engine prints exactly one JSON ready line on
 // stdout, serves /local/v1/* on 127.0.0.1, and shuts down when stdin reaches
 // EOF (the parent exited or closed it). See docs/architecture/desktop-app.md.
+//
+// With Options.PlatformSecrets set, the engine can also sign in to an Astonish
+// platform (/local/v1/platform*): it runs the browser sign-in, keeps the
+// tokens in the secret store and never returns a token to the webview.
 package engine
 
 import (
@@ -62,6 +66,10 @@ type Options struct {
 	// ChildCommand builds the `desktop-session` child command for args. The
 	// default re-executes this binary (with XDG_CONFIG_HOME=ConfigBase when set).
 	ChildCommand func(args []string) *exec.Cmd
+	// PlatformSecrets stores the platform sign-in tokens (the OS keychain in
+	// production, an encrypted file with ConfigBase); nil answers 501 on the
+	// platform routes.
+	PlatformSecrets PlatformSecrets
 
 	// opener overrides how editor/Finder/browser programs start (tests).
 	opener opener
@@ -139,6 +147,9 @@ func Run(ctx context.Context, opts Options) error {
 		hiddenPorts:   devOriginPorts(opts.DevOrigins),
 		authFlows:     newAuthFlows(),
 		configChanged: opts.configChanged,
+	}
+	if opts.PlatformSecrets != nil {
+		srv.platform = newPlatformManager(opts.PlatformSecrets, configDir, opts.opener)
 	}
 	// Session children and terminal shells never outlive the engine.
 	defer srv.sessions.stopAll()
@@ -223,6 +234,8 @@ type server struct {
 	hiddenPorts   map[int]bool
 	authFlows     *authFlows
 	configChanged func(gen uint64)
+	// platform is the platform connection (nil = platform routes answer 501).
+	platform *platformManager
 }
 
 // bumpConfig records that the shared configuration changed: idle session
@@ -248,6 +261,7 @@ func (s *server) routes() http.Handler {
 	s.registerSessionRoutes(mux)
 	s.registerSettingsRoutes(mux)
 	s.registerExtensionsRoutes(mux)
+	s.registerPlatformRoutes(mux)
 	return mux
 }
 

@@ -3,9 +3,10 @@ import { AlertTriangle, Bot, Cloud } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { ConfigSummary } from './localEngine'
 import { isTauri } from './localEngine'
+import AccountMenu from './AccountMenu'
+import { PlatformState, type PlatformInfo } from './localPlatform'
 
 export const TITLE_BAR_HEIGHT = 38
-export const CONNECT_SOON_TEXT = 'Connecting to an Astonish platform comes in a later version'
 
 export interface TitleBarProps {
   /** null while the configuration loads (nothing shown in the middle). */
@@ -15,16 +16,26 @@ export interface TitleBarProps {
   onOpenModels?: () => void
   /** Opens the guided setup (no model configured). */
   onSetup?: () => void
+  /** The platform connection; null while unknown (nothing shown on the right). */
+  platform?: PlatformInfo | null
+  /** Opens the Connect dialog. */
+  onConnect?: () => void
+  /** Signs out of the platform; the account menu shows only when set. */
+  onSignOut?: () => Promise<void>
+  /** Opens the Connect dialog pre-filled (expired session); falls back to onConnect. */
+  onReconnect?: () => void
 }
 
-const PILL = 'inline-flex h-6 max-w-full items-center gap-1.5 rounded-md px-2 text-xs transition outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+export const PILL = 'inline-flex h-6 max-w-full items-center gap-1.5 rounded-md px-2 text-xs transition outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
 
 /**
  * The window's title bar (the macOS window uses an overlay title bar): the
  * traffic lights on the left (the sidebar shows the app name), the default model in the middle and Connect on
  * the right. Empty space drags the window; a double-click zooms it.
  */
-export default function TitleBar({ config, configError, onOpenModels, onSetup }: TitleBarProps) {
+export default function TitleBar({
+  config, configError, onOpenModels, onSetup, platform = null, onConnect, onSignOut, onReconnect,
+}: TitleBarProps) {
   const tauri = isTauri()
   let middle = null
   if (configError) {
@@ -65,11 +76,16 @@ export default function TitleBar({ config, configError, onOpenModels, onSetup }:
       <div data-tauri-drag-region className="pointer-events-none absolute inset-y-0 left-1/2 flex w-1/2 -translate-x-1/2 items-center justify-center">
         <div className="pointer-events-auto flex min-w-0 max-w-full justify-center">{middle}</div>
       </div>
-      <div data-tauri-drag-region className="ml-auto flex items-center">
-        <button type="button" disabled title={CONNECT_SOON_TEXT} aria-label="Connect to a platform"
-          className={cn(PILL, 'border border-[color:var(--border-soft)] text-foreground disabled:cursor-not-allowed disabled:opacity-60')}>
-          <Cloud className="size-3.5" aria-hidden /> Connect
-        </button>
+      <div data-tauri-drag-region className="ml-auto flex min-w-0 items-center">
+        {platform && platform.state === PlatformState.Disconnected && (
+          <button type="button" title="Sign in to an Astonish platform" aria-label="Connect to a platform" onClick={onConnect}
+            className={cn(PILL, 'border border-[color:var(--border-soft)] text-foreground hover:bg-[color:var(--item-hover)]')}>
+            <Cloud className="size-3.5" aria-hidden /> Connect
+          </button>
+        )}
+        {platform && platform.state !== PlatformState.Disconnected && onSignOut && (
+          <AccountMenu platform={platform} onSignOut={onSignOut} onReconnect={onReconnect ?? onConnect} />
+        )}
       </div>
     </header>
   )

@@ -25,6 +25,8 @@ import SettingsView from './settings/SettingsView'
 import { SettingsSection, SETTINGS_SECTIONS, type SettingsSectionId } from './settings/settingsSections'
 import SetupView from './settings/SetupView'
 import TitleBar from './TitleBar'
+import ConnectDialog from './ConnectDialog'
+import { disconnectPlatform, fetchPlatform, hostOf, PlatformState, type PlatformInfo } from './localPlatform'
 
 // Light/dark and brand before the first render.
 applyAppearance(loadAppearance())
@@ -89,6 +91,9 @@ export default function DesktopApp() {
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(SettingsSection.Models)
   const [setupDeferred, setSetupDeferred] = useState(false)
   const [engineVersion, setEngineVersion] = useState('')
+  const [platform, setPlatform] = useState<PlatformInfo | null>(null)
+  const [connectOpen, setConnectOpen] = useState(false)
+  const [connectUrl, setConnectUrl] = useState<string | undefined>(undefined)
   useDesktopLifecycle()
 
   const openSettings = useCallback((section?: string) => {
@@ -97,6 +102,18 @@ export default function DesktopApp() {
   }, [])
   const refreshConfig = useCallback(() => {
     fetchConfigSummary().then(c => { setConfig(c); setConfigError(null) }).catch(err => setConfigError(message(err)))
+  }, [])
+  // The platform connection is optional. A 501 (no platform support) keeps
+  // it unknown; any other failure shows Connect so the user can still sign in.
+  const refreshPlatform = useCallback((isCancelled: () => boolean = () => false) => {
+    fetchPlatform()
+      .then(p => { if (!isCancelled()) setPlatform(p) })
+      .catch(err => {
+        if (isCancelled()) return
+        if (err instanceof EngineError && err.status === 501) return
+        console.warn('Could not read the platform connection:', err)
+        setPlatform(prev => prev ?? { state: PlatformState.Disconnected })
+      })
   }, [])
 
   // Selecting a repository shows its start page; sessions open from the sidebar.
@@ -178,6 +195,8 @@ export default function DesktopApp() {
             if (c.needsSetup) setView(v => (v === AppView.Home ? AppView.Setup : v))
           })
           .catch(err => { if (!cancelled) setConfigError(message(err)) })
+        setPlatform(null)
+        refreshPlatform(() => cancelled)
         void reload()
       } catch (err) {
         if (cancelled) return
@@ -187,7 +206,7 @@ export default function DesktopApp() {
       }
     })()
     return () => { cancelled = true }
-  }, [attempt, reload])
+  }, [attempt, reload, refreshPlatform])
 
   // ⌘, and the app menu's Settings… open Settings; Escape leaves it.
   useEffect(() => {
@@ -315,18 +334,35 @@ export default function DesktopApp() {
     }
   }, [reload, handleError])
 
+  const signOut = useCallback(async () => {
+    setPlatform(await disconnectPlatform())
+  }, [])
+  const onConnected = useCallback((p: PlatformInfo) => {
+    setPlatform(p)
+    showNotice(`Connected to ${hostOf(p.url ?? '')} as ${p.email ?? ''}`)
+  }, [showNotice])
+
   const titleBar = (
     <TitleBar
       config={status === EngineStatus.Ready ? config : null}
       configError={status === EngineStatus.Ready ? configError : null}
       onOpenModels={() => openSettings(SettingsSection.Models)}
       onSetup={() => { setSetupDeferred(false); setView(AppView.Setup) }}
+      platform={status === EngineStatus.Ready ? platform : null}
+      onConnect={() => { setConnectUrl(undefined); setConnectOpen(true) }}
+      onReconnect={() => { setConnectUrl(platform?.url || undefined); setConnectOpen(true) }}
+      onSignOut={signOut}
     />
   )
-  const screen = (body: ReactNode) => (
+  const connectDialog = (
+    <ConnectDialog open={connectOpen} initialUrl={connectUrl} onConnected={onConnected}
+      onOpenChange={o => { setConnectOpen(o); if (!o) refreshPlatform() }} />
+  )
+  const screen = (body: ReactNode, withConnect = false) => (
     <div className="flex h-screen flex-col bg-background text-foreground">
       {titleBar}
       <div className="flex min-h-0 flex-1">{body}</div>
+      {withConnect && connectDialog}
     </div>
   )
 
@@ -361,6 +397,7 @@ export default function DesktopApp() {
         onFinish={() => { setView(AppView.Home); refreshConfig() }}
         onAdd={() => { void add() }}
       />,
+      true,
     )
   }
   if (view === AppView.Settings) {
@@ -376,6 +413,7 @@ export default function DesktopApp() {
           engineVersion={engineVersion}
         />
       </div>,
+      true,
     )
   }
   return screen(
@@ -423,5 +461,6 @@ export default function DesktopApp() {
         </div>
       </main>
     </>,
+    true,
   )
 }

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -58,13 +58,21 @@ vi.mock('../localSettings', async importOriginal => ({
   ...settingsApi,
 }))
 
+const platformApi = vi.hoisted(() => ({
+  fetchPlatform: vi.fn(), fetchCliLogin: vi.fn(), startConnect: vi.fn(), pollConnect: vi.fn(),
+  cancelConnect: vi.fn(), disconnectPlatform: vi.fn(),
+}))
+vi.mock('../localPlatform', async importOriginal => ({
+  ...(await importOriginal<typeof import('../localPlatform')>()),
+  ...platformApi,
+}))
+
 vi.mock('../localEngine', async importOriginal => {
   const actual = await importOriginal<typeof import('../localEngine')>()
   return { ...actual, ...engine }
 })
 
 import DesktopApp from '../DesktopApp'
-import { CONNECT_SOON_TEXT } from '../TitleBar'
 
 const repo = (over: Partial<Repository> = {}): Repository => ({
   id: 'r1', name: 'anvil', path: '/src/anvil', branch: 'main', remote: '', isGit: true, missing: false, addedAt: '', ...over,
@@ -85,6 +93,10 @@ beforeEach(() => {
   settingsApi.listProviders.mockResolvedValue([])
   settingsApi.listProviderModels.mockResolvedValue([])
   window.localStorage.clear()
+  Object.values(platformApi).forEach(fn => fn.mockReset())
+  platformApi.fetchPlatform.mockResolvedValue({ state: 'disconnected' })
+  platformApi.fetchCliLogin.mockResolvedValue(null)
+  platformApi.cancelConnect.mockResolvedValue(undefined)
   tauri.invoke.mockReset()
   tauri.ask.mockReset()
   tauri.listeners.clear()
@@ -190,15 +202,73 @@ describe('DesktopApp', () => {
     render(<DesktopApp />)
     const bar = await screen.findByTestId('title-bar')
     const model = await within(bar).findByRole('button', { name: 'Model: openai · gpt-4o' })
-    const connect = within(bar).getByRole('button', { name: 'Connect to a platform' })
+    const connect = await within(bar).findByRole('button', { name: 'Connect to a platform' })
     expect(connect).toHaveTextContent('Connect')
-    expect(connect).toBeDisabled()
-    expect(connect).toHaveAttribute('title', CONNECT_SOON_TEXT)
+    expect(connect).toBeEnabled()
+    expect(connect).toHaveAttribute('title', 'Sign in to an Astonish platform')
+    expect(connect).not.toHaveAttribute('data-tauri-drag-region')
     expect(bar).toHaveAttribute('data-tauri-drag-region')
     expect(screen.getByRole('complementary', { name: 'Local sessions' })).not.toHaveTextContent('gpt-4o')
     await userEvent.click(model)
     expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Models & providers/ })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('Connect in the title bar opens the sign-in dialog', async () => {
+    render(<DesktopApp />)
+    const bar = await screen.findByTestId('title-bar')
+    await userEvent.click(await within(bar).findByRole('button', { name: 'Connect to a platform' }))
+    expect(await screen.findByRole('heading', { name: 'Connect to an Astonish platform' })).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Server address' })).toBeInTheDocument()
+  })
+
+  it('a connected platform shows its email in the title bar', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    render(<DesktopApp />)
+    const bar = await screen.findByTestId('title-bar')
+    expect(await within(bar).findByRole('button', { name: 'Account: dev@astonish.local' })).toBeInTheDocument()
+    expect(within(bar).queryByRole('button', { name: 'Connect to a platform' })).toBeNull()
+  })
+
+  it('a generic fetchPlatform failure still offers Connect', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    platformApi.fetchPlatform.mockRejectedValue(new Error('boom'))
+    render(<DesktopApp />)
+    expect(await screen.findByRole('heading', { name: 'Add a folder to start' })).toBeInTheDocument()
+    const bar = await screen.findByTestId('title-bar')
+    expect(await within(bar).findByRole('button', { name: 'Connect to a platform' })).toBeInTheDocument()
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('a 501 from fetchPlatform (no platform support) shows no Connect', async () => {
+    const { EngineError } = await vi.importActual<typeof import('../localEngine')>('../localEngine')
+    platformApi.fetchPlatform.mockRejectedValue(new EngineError(501, 'not implemented'))
+    render(<DesktopApp />)
+    expect(await screen.findByRole('heading', { name: 'Add a folder to start' })).toBeInTheDocument()
+    await waitFor(() => expect(platformApi.fetchPlatform).toHaveBeenCalled())
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('button', { name: 'Connect to a platform' })).toBeNull()
+  })
+
+  it('closing the Connect dialog refetches the platform', async () => {
+    render(<DesktopApp />)
+    const bar = await screen.findByTestId('title-bar')
+    await userEvent.click(await within(bar).findByRole('button', { name: 'Connect to a platform' }))
+    await screen.findByRole('heading', { name: 'Connect to an Astonish platform' })
+    expect(platformApi.fetchPlatform).toHaveBeenCalledTimes(1)
+    // A sign-in that finished in the browser despite a late cancel.
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(platformApi.fetchPlatform).toHaveBeenCalledTimes(2))
+    expect(await within(bar).findByRole('button', { name: 'Account: dev@astonish.local' })).toBeInTheDocument()
+  })
+
+  it('the Connecting screen shows no Connect', async () => {
+    engine.fetchHealth.mockReturnValue(new Promise(() => {}))
+    render(<DesktopApp />)
+    expect(screen.getByText('Starting local engine…')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Connect to a platform' })).toBeNull()
   })
 
   it('opens the guided setup when no model is configured; Set up later shows the banner', async () => {

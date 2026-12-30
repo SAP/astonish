@@ -168,8 +168,10 @@ The UI's single source of truth for this contract is
   app draws the 38 px bar itself on every screen. Middle: the default model
   `provider · model` (opens Settings › Models & providers), "No model
   configured · Set up" (opens the guided setup), or "The Astonish configuration
-  could not be read" when `config.yaml` exists but is invalid. Right: a
-  disabled cloud "Connect" (platform connection is Phase 4). Empty space has
+  could not be read" when `config.yaml` exists but is invalid. Right: nothing
+  until the engine is ready, then **Connect** (opens the Connect dialog) or,
+  once signed in, the account pill and menu (see "Connect to a platform
+  (Phase 4a)"). Empty space has
   `data-tauri-drag-region` (needs `core:window:allow-start-dragging`): it moves
   the window and a double-click zooms it.
 - Opening a session shows its end: the transcript stays pinned to the bottom
@@ -856,10 +858,129 @@ gains `logDir`.
 
 ### What later phases add
 
-Connecting to a platform (Phase 4), Code "Run on: This Mac / Cloud", Apple
+Using a platform from the app (Phase 4b–4e, after sign-in in 4a), Code "Run on: This Mac / Cloud", Apple
 signing and notarization, a Keychain-backed master key, Windows and Linux
 packages, model routing (Auto) setup, per-skill toggles and editing skill files
 in the app.
+
+## Connect to a platform (Phase 4a)
+
+The app can sign in to one Astonish platform. P4a delivers sign-in, sign-out,
+a compatibility check and Keychain storage; no remote feature uses the
+connection yet (that starts in P4b). Local work never depends on it.
+
+### Why the engine owns the login
+
+- OAuth refresh tokens rotate, and replaying an old one revokes the whole
+  token family (`ConsumeOAuthRefreshToken`). So exactly one process may hold
+  and refresh the app's tokens: the engine. The app never copies the CLI's
+  tokens, and the CLI never uses the app's.
+- Tokens never reach JavaScript (D2): no engine response, log line or file
+  outside the secret store contains one.
+- The webview CSP still allows only loopback (`connect-src`), so every
+  platform request is made by the engine.
+
+### Flow
+
+```
+Title bar ── Connect ──► ConnectDialog ── POST /local/v1/platform/connect {url}
+                                             │ engine: discovery check → StartOAuthLogin (loopback 127.0.0.1:N)
+                                             │ engine opens the system browser at /oauth/authorize
+            poll GET /platform/connect/{id} ◄┤ browser login (SSO/password) → redirect to loopback
+                                             │ code → /oauth/token → GET /api/studio/whoami (version + identity)
+                                             ▼ ok: tokens → Keychain, metadata → platform.json; too old: revoke, store nothing
+Title bar ── account pill (email) ── menu: org/team, server, Sign out ── POST /platform/disconnect (revoke + delete)
+```
+
+- The URL is normalized (`normalizePlatformURL`): `https` only, except `http`
+  for loopback hosts (local development stacks); no user info, query or
+  fragment.
+- Discovery: `GET /.well-known/oauth-authorization-server` must answer with an
+  `authorization_endpoint`, otherwise `not_astonish` (network errors:
+  `unreachable`).
+- Sign-in uses `client.StartOAuthLogin` (`pkg/client/oauth_login.go`), the same
+  first-party public client `astonish-cli`, PKCE S256 and RFC 8252 loopback
+  redirect `http://127.0.0.1:<port>/oauth/callback` as `astonish login`, but it
+  prints and persists nothing. `LoginWithOAuth` (the CLI) is built on it.
+- After the code exchange the engine calls `GET /api/studio/whoami` with the
+  new access token, then stores the tokens.
+
+### Compatibility
+
+- `GET /api/studio/whoami` (`pkg/api/studio_whoami.go`) returns the user, org,
+  team, `server.version` and `server.desktopApi` (`DesktopAPILevel`, now 1).
+  It is under `/api/studio/`, where `OAuthStudioBearerMiddleware` accepts the
+  app's OAuth bearer; browser sessions (cookie) work too. A platform bearer
+  JWT in `Authorization` is rejected there, as on every `/api/studio/` route.
+- The engine requires `desktopApi >= minDesktopAPI` (1). A server without the
+  route (404) or with a lower level is `too_old`: the new tokens are revoked
+  and nothing is stored. `DesktopAPILevel` is bumped only for a breaking
+  `/api/studio/*` change the app relies on.
+
+### Storage
+
+- Tokens (`{accessToken, refreshToken, accessExpiresAt, refreshExpiresAt}`)
+  live in the macOS Keychain through `github.com/zalando/go-keyring`: service
+  `com.sap.astonish.desktop.platform`, account = the normalized URL.
+- `<configDir>/desktop/platform.json` (0600, folder 0700) holds only display
+  metadata: URL, email, name, org, team, server version, connect time.
+- With `--config-base` (tests, smokes) an encrypted file store
+  `<configDir>/desktop/platform-secrets.enc` replaces the Keychain, so tests
+  never touch it.
+- Trade-off: go-keyring writes through `/usr/bin/security`, so the item's
+  access list trusts that tool, not the app's signature. Binding the item to
+  the app (Security.framework) would prompt after every update while builds
+  are ad-hoc signed; revisit with Apple signing (Phase 6).
+- Refresh (`accessToken`, used from P4b): under one mutex, an access token
+  within 60 s of expiry is refreshed and the rotated pair stored before use;
+  `invalid_grant` marks the connection `expired`.
+
+### Routes
+
+| Route | Behavior |
+|---|---|
+| `GET /local/v1/platform` | `{state, url, email, displayName, org, team, serverVersion}`; no network call |
+| `GET /local/v1/platform/cli-login` | `{url, email}` from the CLI's `remote.yaml` (never its token file), or `{}` |
+| `POST /local/v1/platform/connect` | `{url, open?}` → 201 `{flowId, authorizeUrl, opened}`; 400 `invalid_url`, 502 `unreachable`/`not_astonish` |
+| `GET /local/v1/platform/connect/{id}` | `{status, code?, error?, platform?}`; status `pending`/`done`/`failed`/`cancelled`/`expired`; codes `denied`, `timeout`, `too_old`, `unreachable`, `failed` |
+| `DELETE /local/v1/platform/connect/{id}` | cancels (204); `done` wins over a racing cancel |
+| `POST /local/v1/platform/disconnect` | revokes the refresh token (best effort), deletes the secret and `platform.json`; idempotent |
+
+All answer 501 when the engine has no secret store. A new connect cancels any
+pending one; finished flows are kept 15 minutes. Connecting to a different
+URL revokes and removes the previous connection (one platform at a time).
+
+### States
+
+- `disconnected`: no metadata or no secret (fresh install, after sign-out).
+  The title bar shows **Connect**.
+- `connected`: both present. The title bar shows the account pill; its menu
+  lists name and email, org / team, `host · version` and **Sign out…**
+  (confirmation: "Sign out of host? Local projects are not affected.").
+- `expired`: a refresh was rejected (`invalid_grant`). The pill shows an amber
+  dot and **Sign in again**, which opens the dialog pre-filled with the URL.
+
+The Connecting and Failed engine screens show no Connect. Dialog errors are
+shown in the Server step with **Try again** (texts in `localPlatform.ts`
+`connectErrorText`).
+
+### Continue as
+
+When the CLI is logged in, the dialog offers "Continue as {email} on {host}".
+It only reads the URL and email from `remote.yaml` and starts the normal
+browser sign-in for that URL (the server has no token exchange from an OAuth
+access token); a browser that is still signed in completes it without typing.
+The app and the CLI keep independent sessions: signing out of one does not
+affect the other.
+
+### Smoke
+
+`bash tests/desktopsmoke/connect.sh [connect|persist|refuse|disconnect|all]`
+runs the real engine against `tests/desktopsmoke/fakeplatform` (discovery,
+authorize, token with PKCE check and rotation, revoke, whoami; `-no-whoami`
+plays an older server): sign-in, no token in responses, logs or
+`platform.json`; still connected after an engine restart; an older server
+refused with `too_old` and its tokens revoked; disconnect revokes and clears.
 
 ## Spike findings (Phase 0)
 
@@ -893,7 +1014,16 @@ Not verified in Phase 0:
    with `astonish code` — done, see "Local workbench (Phase 2)".
 3. Local provider/model setup, Settings and a macOS beta build — done, see
    "Self-sufficient local app (Phase 3)".
-4. Connect to a platform (gateway, OAuth PKCE, keychain, version handshake).
+4. Connect to a platform, in sub-phases:
+   - P4a: sign in / sign out, Keychain, compatibility check — done, see
+     "Connect to a platform (Phase 4a)".
+   - P4b: engine gateway `/remote/v1` → `/api/studio/*` (token refresh, SSE).
+   - P4c: Studio chat in the app.
+   - P4d: Studio chat extras (models, network approvals, artifacts, fleet).
+   - P4e: team switcher and polish.
+
+   Code Cloud in the app needs the server to accept OAuth bearers on
+   `/api/code`; that is planned separately.
 5. Code "Run on: This Mac / Cloud", then full platform parity.
 6. Distribution: signing, notarization, Windows and Linux (auto-update and an
    ad-hoc signed macOS dmg arrived in Phase 3).

@@ -1,16 +1,19 @@
 package client
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -57,10 +60,50 @@ func randomOAuthState() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
-// LoginWithOAuth starts a first-party Authorization Code + PKCE flow for the CLI.
-// It opens the browser at /oauth/authorize. Studio authenticates the user (SSO or
-// password) and redirects the code to a loopback listener.
-func LoginWithOAuth(serverURL string, onStatus func(status string)) (*LoginResult, error) {
+// Sentinel errors returned by PendingOAuthLogin.Wait.
+var (
+	// ErrOAuthDenied is wrapped with the server's error_description when the
+	// user cancels or the authorization server denies the request.
+	ErrOAuthDenied = errors.New("authorization failed")
+	// ErrOAuthStateMismatch is returned when the callback state does not match.
+	ErrOAuthStateMismatch = errors.New("OAuth state mismatch")
+	// ErrOAuthTimeout is returned when no callback arrives in time.
+	ErrOAuthTimeout = errors.New("OAuth login timed out")
+)
+
+const cliLoginSuccessHTML = "<html><body><p>Astonish CLI login complete. You can close this window.</p></body></html>"
+
+// OAuthLoginOptions customizes StartOAuthLogin.
+type OAuthLoginOptions struct {
+	// SuccessHTML is written to the browser after a successful callback.
+	// Empty means the CLI text.
+	SuccessHTML string
+	// Timeout bounds Wait. Zero means oauthLoginTimeout (10 minutes).
+	Timeout time.Duration
+}
+
+// PendingOAuthLogin is a started first-party Authorization Code + PKCE flow
+// waiting for the browser to redirect to its loopback listener. It never
+// prints, opens a browser or persists anything.
+type PendingOAuthLogin struct {
+	AuthorizeURL string
+	RedirectURI  string
+
+	serverURL string
+	verifier  string
+	state     string
+	listener  net.Listener
+	server    *http.Server
+	codeCh    chan string
+	errCh     chan error
+	timeout   time.Duration
+	once      sync.Once
+}
+
+// StartOAuthLogin prepares PKCE and state, starts a loopback callback listener
+// on 127.0.0.1 and returns the authorize URL to open. Call Wait to obtain the
+// tokens, or Close to abandon the flow.
+func StartOAuthLogin(serverURL string, opts OAuthLoginOptions) (*PendingOAuthLogin, error) {
 	serverURL = strings.TrimRight(serverURL, "/")
 	pkce, err := newPKCEPair()
 	if err != nil {
@@ -78,8 +121,27 @@ func LoginWithOAuth(serverURL string, onStatus func(status string)) (*LoginResul
 	port := listener.Addr().(*net.TCPAddr).Port
 	redirectURI := fmt.Sprintf("http://127.0.0.1:%d%s", port, oauthserver.CLIRedirectPath)
 
-	codeCh := make(chan string, 1)
-	errCh := make(chan error, 1)
+	successHTML := opts.SuccessHTML
+	if successHTML == "" {
+		successHTML = cliLoginSuccessHTML
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = oauthLoginTimeout
+	}
+
+	p := &PendingOAuthLogin{
+		AuthorizeURL: buildCLIAuthorizeURL(serverURL, redirectURI, state, pkce.challenge),
+		RedirectURI:  redirectURI,
+		serverURL:    serverURL,
+		verifier:     pkce.verifier,
+		state:        state,
+		listener:     listener,
+		codeCh:       make(chan string, 1),
+		errCh:        make(chan error, 1),
+		timeout:      timeout,
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc(oauthserver.CLIRedirectPath, func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
@@ -89,32 +151,96 @@ func LoginWithOAuth(serverURL string, onStatus func(status string)) (*LoginResul
 				desc = query.Get("error")
 			}
 			http.Error(w, "Astonish login failed: "+desc, http.StatusBadRequest)
-			errCh <- fmt.Errorf("authorization failed: %s", desc)
+			p.sendErr(fmt.Errorf("%w: %s", ErrOAuthDenied, desc))
 			return
 		}
 		if query.Get("state") != state {
 			http.Error(w, "OAuth state mismatch", http.StatusBadRequest)
-			errCh <- fmt.Errorf("OAuth state mismatch")
+			p.sendErr(ErrOAuthStateMismatch)
 			return
 		}
 		code := query.Get("code")
 		if code == "" {
 			http.Error(w, "missing authorization code", http.StatusBadRequest)
-			errCh <- fmt.Errorf("authorization code is missing")
+			p.sendErr(fmt.Errorf("authorization code is missing"))
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, "<html><body><p>Astonish CLI login complete. You can close this window.</p></body></html>")
-		codeCh <- code
+		_, _ = io.WriteString(w, successHTML)
+		select {
+		case p.codeCh <- code:
+		default:
+		}
 	})
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go func() { _ = server.Serve(listener) }()
-	defer func() {
-		_ = server.Close()
-		_ = listener.Close()
-	}()
+	p.server = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = p.server.Serve(listener) }()
+	return p, nil
+}
 
-	authorizeURL := buildCLIAuthorizeURL(serverURL, redirectURI, state, pkce.challenge)
+func (p *PendingOAuthLogin) sendErr(err error) {
+	select {
+	case p.errCh <- err:
+	default:
+	}
+}
+
+// Wait blocks until the browser callback delivers a code (which is then
+// exchanged for tokens), the callback reports an error, ctx is done, or the
+// timeout elapses. The loopback listener is always closed before returning.
+func (p *PendingOAuthLogin) Wait(ctx context.Context) (*Tokens, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timer := time.NewTimer(p.timeout)
+	defer timer.Stop()
+
+	var code string
+	select {
+	case code = <-p.codeCh:
+	case err := <-p.errCh:
+		p.Close()
+		return nil, err
+	case <-ctx.Done():
+		p.Close()
+		return nil, ctx.Err()
+	case <-timer.C:
+		p.Close()
+		return nil, ErrOAuthTimeout
+	}
+	p.Close()
+	return exchangeCLIAuthorizationCode(p.serverURL, p.RedirectURI, code, p.verifier)
+}
+
+// Close stops the loopback listener. It is safe to call more than once. It
+// shuts the server down gracefully (bounded), so a callback whose handler has
+// just delivered the code still finishes writing its page to the browser.
+func (p *PendingOAuthLogin) Close() {
+	p.once.Do(func() {
+		if p.server != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			if err := p.server.Shutdown(ctx); err != nil {
+				_ = p.server.Close()
+			}
+			cancel()
+		}
+		if p.listener != nil {
+			_ = p.listener.Close()
+		}
+	})
+}
+
+// LoginWithOAuth starts a first-party Authorization Code + PKCE flow for the CLI.
+// It opens the browser at /oauth/authorize. Studio authenticates the user (SSO or
+// password) and redirects the code to a loopback listener.
+func LoginWithOAuth(serverURL string, onStatus func(status string)) (*LoginResult, error) {
+	serverURL = strings.TrimRight(serverURL, "/")
+	pending, err := StartOAuthLogin(serverURL, OAuthLoginOptions{})
+	if err != nil {
+		return nil, err
+	}
+	defer pending.Close()
+
+	authorizeURL := pending.AuthorizeURL
 	if onStatus != nil {
 		onStatus("opening_browser")
 	}
@@ -126,16 +252,7 @@ func LoginWithOAuth(serverURL string, onStatus func(status string)) (*LoginResul
 		onStatus("polling")
 	}
 
-	var code string
-	select {
-	case code = <-codeCh:
-	case err := <-errCh:
-		return nil, err
-	case <-time.After(oauthLoginTimeout):
-		return nil, fmt.Errorf("OAuth login timed out")
-	}
-
-	tokens, err := exchangeCLIAuthorizationCode(serverURL, redirectURI, code, pkce.verifier)
+	tokens, err := pending.Wait(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -172,6 +289,64 @@ func refreshOAuthToken(serverURL, refreshToken string) (*Tokens, error) {
 	return requestOAuthToken(serverURL, form)
 }
 
+// RefreshOAuthToken exchanges a refresh token for a new token pair. Refresh
+// tokens rotate: the returned RefreshToken replaces the one passed in.
+func RefreshOAuthToken(serverURL, refreshToken string) (*Tokens, error) {
+	return refreshOAuthToken(serverURL, refreshToken)
+}
+
+// RevokeOAuthToken revokes a refresh token (and its token family) at
+// serverURL/oauth/revoke.
+func RevokeOAuthToken(ctx context.Context, serverURL, refreshToken string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	form := url.Values{}
+	form.Set("token", refreshToken)
+	form.Set("token_type_hint", "refresh_token")
+	form.Set("client_id", oauthserver.CLIClientID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(serverURL, "/")+"/oauth/revoke", strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return fmt.Errorf("OAuth revoke request: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("OAuth revoke failed: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// OAuthTokenError is returned when the token endpoint rejects a request.
+type OAuthTokenError struct {
+	Code        string
+	Description string
+	Status      int
+}
+
+func (e *OAuthTokenError) Error() string {
+	msg := e.Description
+	if msg == "" {
+		msg = e.Code
+	}
+	if msg == "" {
+		msg = fmt.Sprintf("status %d", e.Status)
+	}
+	return "OAuth token exchange failed: " + msg
+}
+
+// IsOAuthInvalidGrant reports whether err is a token endpoint invalid_grant
+// rejection (for example an expired, revoked or replayed refresh token).
+func IsOAuthInvalidGrant(err error) bool {
+	var tokenErr *OAuthTokenError
+	return errors.As(err, &tokenErr) && tokenErr.Code == "invalid_grant"
+}
+
 func requestOAuthToken(serverURL string, form url.Values) (*Tokens, error) {
 	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(serverURL, "/")+"/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
@@ -188,14 +363,7 @@ func requestOAuthToken(serverURL string, form url.Values) (*Tokens, error) {
 		return nil, fmt.Errorf("decode OAuth token response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK || payload.AccessToken == "" {
-		msg := payload.Description
-		if msg == "" {
-			msg = payload.Error
-		}
-		if msg == "" {
-			msg = fmt.Sprintf("status %d", resp.StatusCode)
-		}
-		return nil, fmt.Errorf("OAuth token exchange failed: %s", msg)
+		return nil, &OAuthTokenError{Code: payload.Error, Description: payload.Description, Status: resp.StatusCode}
 	}
 	expiresIn := payload.ExpiresIn
 	if expiresIn <= 0 {

@@ -48,9 +48,11 @@ func parseDesktopEngineFlags(args []string) (desktopEngineFlags, error) {
 }
 
 // handleDesktopEngineCommand runs the local engine supervised by the Astonish
-// desktop app. It is local-only and ungated (like `code`): it never contacts
-// a platform. Stdout carries exactly one protocol line, so all logging goes to
-// <configDir>/logs/desktop-engine.log.
+// desktop app. It is ungated (like `code`) and local-first: it contacts an
+// Astonish platform only after the user signs in from the app, and keeps that
+// sign-in in the macOS Keychain (an encrypted file under --config-base, so
+// tests never touch the Keychain). Stdout carries exactly one protocol line,
+// so all logging goes to <configDir>/logs/desktop-engine.log.
 func handleDesktopEngineCommand(args []string) error {
 	flags, err := parseDesktopEngineFlags(args)
 	if err != nil {
@@ -79,6 +81,10 @@ func handleDesktopEngineCommand(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	settings := launcher.NewDesktopSettings(flags.ConfigBase, engine.LoginEnvFunc)
+	var secrets engine.PlatformSecrets = engine.KeychainSecrets{Service: engine.PlatformKeychainService}
+	if flags.ConfigBase != "" {
+		secrets = &engine.FileSecrets{Path: filepath.Join(configDir, "desktop", "platform-secrets.enc")}
+	}
 	return engine.Run(ctx, engine.Options{
 		Stdin:      os.Stdin,
 		Stdout:     os.Stdout,
@@ -88,5 +94,7 @@ func handleDesktopEngineCommand(args []string) error {
 		Sessions:   launcher.NewDesktopSessionStore(),
 		Settings:   settings,
 		Extensions: settings,
+
+		PlatformSecrets: secrets,
 	})
 }

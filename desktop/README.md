@@ -51,6 +51,17 @@ The app menu has **About Astonish**, **Settings… (⌘,)**, **Check for Updates
 `~/Library/Application Support/astonish/logs` on macOS, or
 `$XDG_CONFIG_HOME/astonish/logs` when `XDG_CONFIG_HOME` is set) and **Quit**.
 
+## Connect to a platform
+
+**Connect** in the title bar signs the app in to an Astonish platform through
+your browser (SSO or password). The engine keeps the login in the macOS
+Keychain (`com.sap.astonish.desktop.platform`); the web view never sees a
+token. When `astonish login` is already signed in, the dialog offers
+"Continue as …" with that server, but the app and the CLI keep separate
+sessions. Servers older than the desktop API are refused. Sign out from the
+account menu. Design: "Connect to a platform (Phase 4a)" in
+[`docs/architecture/desktop-app.md`](../docs/architecture/desktop-app.md).
+
 ## Updates
 
 Updates use the Tauri updater with the feed
@@ -144,6 +155,7 @@ themselves.
 - Architecture, protocol and security rules: [`docs/architecture/desktop-app.md`](../docs/architecture/desktop-app.md)
 - Engine smoke (real binary, temp config and CLI dir): `bash tests/desktopsmoke/engine.sh`
 - App smoke (macOS, launches the debug bundle): `bash tests/desktopsmoke/app.sh`
+- Connect smoke (real engine, fake platform): `bash tests/desktopsmoke/connect.sh [connect|persist|refuse|disconnect|all]`
 - Session smoke (real binary, temp config, no model):
   `bash tests/desktopsmoke/session.sh [child|lock|engine|manage|workspace|live|all]` (default `all`)
   - `child` — `astonish desktop-session` protocol over its Unix socket (ready

@@ -1309,6 +1309,7 @@ func RegisterRoutes(router *mux.Router, svc *store.Services, backend store.Platf
 	// Studio Chat endpoints
 	router.HandleFunc("/api/studio/chat", StudioChatHandler).Methods("POST")
 	router.HandleFunc("/api/studio/sessions", StudioSessionsHandler).Methods("GET")
+	registerStudioWhoAmIRoute(router, backend)
 	router.HandleFunc("/api/studio/sessions/{id}/files", StudioSessionFilesHandler).Methods("GET")
 	router.HandleFunc("/api/studio/sessions/{id}/files/{action:stat|preview|download}", StudioSessionFilesHandler).Methods("GET")
 	router.HandleFunc("/api/studio/sessions/{id}/files/{action:upload}", StudioSessionFilesHandler).Methods("POST", "PUT")

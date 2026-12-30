@@ -810,18 +810,30 @@ gains `logDir`.
 - The Tauri updater is active only in builds made with `TAURI_UPDATER_PUBKEY`
   (compile-time `ASTONISH_UPDATER_CONFIGURED`); other builds answer "Updates
   are not configured in this build" without network access.
+- One version for the product: `scripts/set-version.sh vX.Y.Z` writes the
+  release tag into `web/package.json`, `desktop/package.json` (and both
+  locks), `tauri.conf.json`, `Cargo.toml` and `Cargo.lock`. `release.yml`,
+  `docker-images.yml`, `beta-release.yml` and `desktop-release.yml` run it on
+  their checkout before building; the CLI gets the same tag via `-ldflags`.
+  A CI guard in `desktop.yml` checks every release workflow calls it.
 - The update feed is a fixed URL that does not depend on the repository's
   "latest" release (which `install.sh`, the CLI update check and the router
   weights download use): `releases/download/desktop-latest/latest-desktop.json`.
-  `.github/workflows/desktop-release.yml` (on `desktop-v*` tags, or a manual
-  run from `main` / a `desktop-v*` tag whose version matches `tauri.conf.json`)
-  builds in a read-only job without secrets (`persist-credentials: false`,
-  `npm ci`), signs in a separate job in the protected `desktop-release`
-  environment, and a third `contents: write` job creates the draft
-  as `--prerelease --latest=false`. Publishing it runs
-  `.github/workflows/desktop-feed.yml`, which copies its `latest-desktop.json`
-  to the `desktop-latest` release (`--clobber`), so drafts never reach
-  installed apps and a desktop release is never "latest".
+- Releases are fully automatic from one `vX.Y.Z` tag. `desktop-release.yml`
+  runs on `workflow_run` after *Release* succeeds (beside Docker Images and
+  Homebrew, so a desktop failure never blocks or fails them), or by hand from
+  `main` (no tag: dry run; `tag`: re-publish). It builds in a read-only job
+  without secrets (`persist-credentials: false`, `npm ci`, dmg smoke), signs
+  in a separate job in the `desktop-release` environment (deployments only
+  from `main`), uploads to the existing `vX.Y.Z` release with `--clobber`
+  (never creates or edits a release, assets never named `astonish-*`) and
+  calls `desktop-feed.yml` last, which copies `latest-desktop.json` to the
+  `desktop-latest` prerelease (`--latest=false`) after checking the archive
+  it points to exists. The feed only moves forward; a manual `force` run
+  rolls it back. With no reviewer, the tag ruleset *release tags* (only
+  admins and maintainers may create, move or delete `v*`) gates signing.
+  The GitHub setup and the release, re-run and rollback steps are in
+  `desktop/RELEASING.md`.
 - The signing key never reaches code from the build: `build-dmg.sh` refuses to
   run with `TAURI_SIGNING_PRIVATE_KEY` set and writes the updater archive
   unsigned. A separate `sign` job (the only one in the `desktop-release`

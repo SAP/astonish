@@ -43,6 +43,12 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
+      - name: Stamp the release version (web UI, desktop, CLI share one number)
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash scripts/set-version.sh "$TAG"
+
       - name: Build frontend
         shell: bash
         run: |

@@ -74,35 +74,47 @@ They are only active in builds made with `TAURI_UPDATER_PUBKEY` set:
 
 ## Releases
 
-- Pushing a `desktop-v<version>` tag (or running the *Desktop Release*
-  workflow manually from `main` or a `desktop-v*` tag) runs
-  `.github/workflows/desktop-release.yml`. The tag must equal
-  `desktop-v<version in tauri.conf.json>`.
-- The workflow has three jobs:
+Step-by-step release instructions, the one-time GitHub setup (signing key,
+`desktop-release` environment, secrets, variable), the dry run and key
+rotation are in [`RELEASING.md`](RELEASING.md).
+
+- One tag releases everything: pushing `vX.Y.Z` runs *Release* (CLI
+  binaries); when it succeeds, `.github/workflows/desktop-release.yml` builds
+  the app and attaches it to the same `vX.Y.Z` release, then updates the
+  feed. No approval or publish click. `scripts/set-version.sh` stamps the tag
+  into `web/`, `desktop/` and the Cargo files in every release build, so the
+  CLI, web UI and desktop app share one version.
+- The workflow has four jobs:
   - **build**: read-only (`contents: read`, checkout with
     `persist-credentials: false`, `npm ci`) and **no secrets**. It runs the npm
-    installs and the build, then uploads the dmg and the unsigned updater
-    archive as artifacts.
+    installs and the build and the dmg smoke, then uploads the dmg and the
+    unsigned updater archive as artifacts.
   - **sign**: the only job with `TAURI_SIGNING_PRIVATE_KEY` /
     `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, in the `desktop-release` GitHub
-    environment. Protect that environment with required reviewers and restrict
-    its deployments to `main` and `desktop-v*` tags. It runs on a fresh runner
+    environment (deployments only from `main`). It runs on a fresh runner
     without a checkout: it downloads only the archive, installs the
     `@tauri-apps/cli` version pinned in `desktop/package-lock.json` from the
     registry with `--ignore-scripts`, signs (`--app-version`) and writes
     `latest-desktop.json`. Nothing from the build workspace runs next to the
     key. It does not detect an archive tampered with during the build.
-  - **publish**: `contents: write`, no secrets. It creates a **draft**
-    prerelease with the dmg, `Astonish.app.tar.gz` + `.sig` and
-    `latest-desktop.json`, using `--prerelease --latest=false`.
+  - **publish**: `contents: write`, no secrets. It uploads the dmg,
+    `Astonish.app.tar.gz` + `.sig` and, last, `latest-desktop.json` to the
+    existing `vX.Y.Z` release with `--clobber` (re-runs are safe). It never
+    creates or edits a release.
+  - **feed** (`.github/workflows/desktop-feed.yml`): copies
+    `latest-desktop.json` to the fixed `desktop-latest` release (created on
+    first use; do not delete it) after checking that the files it points to
+    exist. It only moves forward; run it by hand with `force` to roll back.
+- A manual run from `main` without a tag is a dry run (build + sign, nothing
+  published).
+- Release tags (`v*`) can only be created by admins and maintainers (tag
+  ruleset), which is what protects the automatic signing.
 - To sign by hand, `desktop/scripts/sign-updater.sh` (set `TAURI_SIGNER` to a
   separately installed signer) does the same as the sign job.
-- Publishing the draft triggers `.github/workflows/desktop-feed.yml`, which
-  copies its `latest-desktop.json` to the fixed `desktop-latest` release
-  (created on first use; do not delete it). That is what installed apps read.
-- Desktop releases must **never** be marked as the repository's *latest*
-  release: `install.sh`, the CLI update check and the router-weights download
-  use `releases/latest` and expect the CLI release there.
+- `desktop-latest` is never marked as the repository's *latest* release:
+  `install.sh`, the CLI update check and the router-weights download use
+  `releases/latest` and expect the CLI release there. Desktop asset names
+  never start with `astonish-` (the CLI asset names those tools look up).
 
 Packaging smoke: `make desktop-dmg && bash tests/desktopsmoke/dmg.sh` mounts
 the dmg, checks the ad-hoc signature, the main executable and sidecar and their
@@ -122,8 +134,10 @@ architectures, and launches the app from it with a fresh config.
 | `web/desktop.html`, `web/src/desktop/` | Local-first UI, built to `web/dist-desktop` |
 | `pkg/desktop/engine` | The Go local engine (`/local/v1/*`) |
 
-The app version in `tauri.conf.json`, `Cargo.toml` and `package.json` must be
-kept in sync with `web/package.json`.
+The app version in `tauri.conf.json`, `Cargo.toml` and `package.json` must
+match `web/package.json` (`desktop/scripts/check-version.sh`); set all of them
+with `scripts/set-version.sh vX.Y.Z`. Release builds stamp the tag version
+themselves.
 
 ## Documentation and smoke tests
 

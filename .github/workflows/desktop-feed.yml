@@ -3,13 +3,35 @@ name: Desktop Update Feed
 # Installed desktop apps read their update feed from the fixed `desktop-latest`
 # release (tauri.conf.json plugins.updater.endpoints):
 #   https://github.com/SAP/astonish/releases/download/desktop-latest/latest-desktop.json
-# When a desktop-v* release is published (the draft created by
-# desktop-release.yml), this copies its latest-desktop.json there. Desktop
-# releases are never marked "latest", so the repository's latest release stays
-# the CLI release used by install.sh, the CLI update check and router weights.
+# This copies latest-desktop.json from a product release vX.Y.Z there.
+#
+#   - Called by desktop-release.yml as its last job, after every file the
+#     manifest points to is uploaded. It only moves the feed forward: a
+#     release older than the current feed (a patch on an older line) leaves
+#     it unchanged.
+#   - Run by hand with `force` to roll the feed back to an earlier release
+#     (see desktop/RELEASING.md, "Rollback"). The updater only installs newer
+#     versions, so a rollback stops the bad version from spreading; apps that
+#     already updated stay on it until a newer release ships.
+#
+# desktop-latest is a prerelease that is never "latest"; the repository's
+# latest release stays the CLI release used by install.sh, the CLI update
+# check and router weights.
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release whose latest-desktop.json the feed should serve, e.g. v3.9.7'
+        required: true
+      force:
+        description: 'Allow moving the feed to an older version (rollback)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -17,29 +39,47 @@ permissions:
 jobs:
   feed:
     name: Update the desktop-latest feed
-    if: startsWith(github.event.release.tag_name, 'desktop-v')
     runs-on: ubuntu-latest
+    # One feed update at a time (a release and a manual rollback never race).
+    concurrency:
+      group: desktop-feed
+      cancel-in-progress: false
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ inputs.tag }}
+      FORCE: ${{ inputs.force && 'true' || 'false' }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
       - name: Copy latest-desktop.json to the desktop-latest release
         run: |
           set -euo pipefail
-          mkdir -p feed
-          if ! gh release download "$TAG" -p latest-desktop.json -D feed; then
-            echo "::notice::$TAG has no latest-desktop.json (built without updater keys); the feed is unchanged"
-            exit 0
-          fi
-          if [[ ! -f feed/latest-desktop.json ]]; then
-            echo "::notice::$TAG has no latest-desktop.json; the feed is unchanged"
-            exit 0
-          fi
-          gh release view desktop-latest >/dev/null 2>&1 || \
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::'$TAG' is not a vX.Y.Z release tag"; exit 1; }
+          mkdir -p feed current
+          gh release download "$TAG" -p latest-desktop.json -D feed \
+            || { echo "::error::$TAG has no latest-desktop.json"; exit 1; }
+          new="$(jq -r .version feed/latest-desktop.json)"
+          [[ "v$new" == "$TAG" ]] || { echo "::error::$TAG/latest-desktop.json is for version $new"; exit 1; }
+          # Every file the manifest points to must exist before apps see it.
+          url="$(jq -r '.platforms["darwin-aarch64"].url' feed/latest-desktop.json)"
+          [[ "$url" == "https://github.com/$GH_REPO/releases/download/$TAG/"* ]] \
+            || { echo "::error::manifest URL $url is not in release $TAG"; exit 1; }
+          gh release view "$TAG" --json assets --jq '.assets[].name' > assets.txt
+          grep -qx "$(basename "$url")" assets.txt || { echo "::error::$TAG lacks $(basename "$url")"; exit 1; }
+          if gh release view desktop-latest >/dev/null 2>&1; then
+            if gh release download desktop-latest -p latest-desktop.json -D current 2>/dev/null; then
+              cur="$(jq -r .version current/latest-desktop.json)"
+              newest="$(printf '%s\n%s\n' "$cur" "$new" | sort -V | tail -1)"
+              if [[ "$newest" != "$new" && "$FORCE" != true ]]; then
+                echo "::notice::Feed serves $cur, newer than $new; unchanged (run with force to roll back)"
+                exit 0
+              fi
+            fi
+          else
             gh release create desktop-latest \
               --prerelease \
               --latest=false \
               --title 'Astonish Desktop update feed' \
               --notes 'Holds latest-desktop.json for installed apps. Do not delete.'
+          fi
           gh release upload desktop-latest feed/latest-desktop.json --clobber
+          echo "::notice::Update feed now serves $new ($TAG)"

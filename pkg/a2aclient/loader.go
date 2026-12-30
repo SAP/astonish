@@ -3,7 +3,6 @@ package a2aclient
 import (
 	"context"
 	"log/slog"
-	"time"
 
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/store"
@@ -110,12 +109,12 @@ func fileAgentToConfig(name string, fa config.A2AAgentFileConfig) A2AAgentConfig
 		AuthType:       fa.AuthType,
 		Enabled:        fa.Enabled,
 		Headers:        fa.Headers,
-		Timeout:        30 * time.Second, // default
+		Timeout:        DefaultTimeout,
 	}
-	if fa.Timeout != "" {
-		if d, err := time.ParseDuration(fa.Timeout); err == nil {
-			cfg.Timeout = d
-		}
+	if d, err := ParseTimeout(fa.Timeout); err == nil {
+		cfg.Timeout = d
+	} else {
+		slog.Warn("a2a: invalid agent timeout, using default", "agent", name, "error", err)
 	}
 	return cfg
 }
@@ -129,12 +128,12 @@ func storeAgentToConfig(a store.A2AAgent) A2AAgentConfig {
 		AuthType:       a.AuthType,
 		Enabled:        a.Enabled,
 		Headers:        a.Headers,
-		Timeout:        30 * time.Second, // default
+		Timeout:        DefaultTimeout,
 	}
-	if a.Timeout != "" {
-		if d, err := time.ParseDuration(a.Timeout); err == nil {
-			cfg.Timeout = d
-		}
+	if d, err := ParseTimeout(a.Timeout); err == nil {
+		cfg.Timeout = d
+	} else {
+		slog.Warn("a2a: invalid agent timeout, using default", "agent", a.Name, "error", err)
 	}
 	return cfg
 }

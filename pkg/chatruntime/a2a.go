@@ -3,7 +3,7 @@ package chatruntime
 import (
 	"context"
 	"fmt"
-	"time"
+	"log/slog"
 
 	"google.golang.org/adk/tool"
 
@@ -28,12 +28,14 @@ func strictA2ATools(ctx context.Context, s *store.Services, resolver credentials
 				delete(merged, a.Name)
 				continue
 			}
-			timeout := 30 * time.Second
-			if a.Timeout != "" {
-				timeout, err = time.ParseDuration(a.Timeout)
-				if err != nil {
-					return nil, fmt.Errorf("A2A %q timeout: %w", a.Name, err)
-				}
+			timeout, perr := a2aclient.ParseTimeout(a.Timeout)
+			if perr != nil {
+				// A malformed per-agent setting disables only that agent. The
+				// higher-tier entry still suppresses the inherited one so the
+				// runtime never silently runs a configuration the admin replaced.
+				slog.Warn("scoped A2A agent skipped: invalid configuration", "agent", a.Name, "error", perr)
+				delete(merged, a.Name)
+				continue
 			}
 			merged[a.Name] = a2aclient.A2AAgentConfig{Name: a.Name, URL: a.URL, CredentialName: a.CredentialName, AuthType: a.AuthType, Enabled: a.Enabled, Headers: a.Headers, Timeout: timeout}
 		}

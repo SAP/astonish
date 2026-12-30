@@ -38,12 +38,20 @@ const (
 	GatewayBadPath      GatewayError = "bad_path"
 	GatewayTooLarge     GatewayError = "too_large"
 	GatewayRedirect     GatewayError = "upstream_redirect"
+	// GatewayRetry: the platform rejected the token of a streamed (large)
+	// request whose body cannot be resent. The token was refreshed; sending
+	// the request again works.
+	GatewayRetry GatewayError = "retry"
 )
 
 // gatewayRequestHeaders are the only request headers copied to the platform.
 // The engine token (Authorization), Cookie, Origin, Referer and
 // X-Astonish-Team are never forwarded; the team is the token's team.
-var gatewayRequestHeaders = []string{"Accept", "Content-Type", "Last-Event-ID", "Accept-Language"}
+var gatewayRequestHeaders = []string{
+	"Accept", "Content-Type", "Last-Event-ID", "Accept-Language",
+	// Conditional requests, so the relayed ETag / Last-Modified can give 304s.
+	"If-None-Match", "If-Modified-Since",
+}
 
 // gatewayResponseHeaders are the only response headers copied back.
 // Set-Cookie and WWW-Authenticate in particular never reach the webview.
@@ -100,7 +108,33 @@ func gatewayPath(r *http.Request) (string, bool) {
 
 // isRemotePath reports whether r targets the gateway. The engine routes these
 // before the mux, which would otherwise redirect unclean paths instead of
-// refusing them.
+// refusing them. Both forms are checked: Path is decoded, so an encoded
+// separator such as /local/v1/remote%2F.. only shows the prefix in one of
+// them, and either way the request must reach gatewayPath to be refused.
+//
+// Bodies: up to gatewayBufferLimit they are buffered (a token rejection can
+// be retried). A larger body with a declared Content-Length, up to
+// gatewayBodyLimit, is streamed and not retried. A body without a
+// Content-Length (chunked) is buffered, so it is limited to
+// gatewayBufferLimit.
+//
+// tokenRejected reports whether a 401 means the platform refused the access
+// token, which the server signals with WWW-Authenticate: Bearer
+// error="invalid_token" (OAuthStudioBearerMiddleware). Any other 401 is a
+// route-level answer and is relayed unchanged: it must not refresh or
+// expire the sign-in.
+func tokenRejected(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusUnauthorized {
+		return false
+	}
+	for _, v := range resp.Header.Values("WWW-Authenticate") {
+		if strings.Contains(strings.ToLower(v), `error="invalid_token"`) {
+			return true
+		}
+	}
+	return false
+}
+
 func isRemotePath(r *http.Request) bool {
 	return strings.HasPrefix(r.URL.Path, pathRemote) || strings.HasPrefix(r.URL.EscapedPath(), pathRemote)
 }
@@ -128,8 +162,13 @@ func (s *server) handleRemote(w http.ResponseWriter, r *http.Request) {
 	if !streamed {
 		b, err := io.ReadAll(io.LimitReader(body, gatewayBufferLimit+1))
 		if err != nil {
-			if ctx.Err() == nil {
+			var tooBig *http.MaxBytesError
+			switch {
+			case ctx.Err() != nil:
+			case errors.As(err, &tooBig):
 				writeGatewayError(w, http.StatusRequestEntityTooLarge, GatewayTooLarge, "the request body is too large")
+			default:
+				writeError(w, http.StatusBadRequest, "could not read the request body")
 			}
 			return
 		}
@@ -175,7 +214,7 @@ func (s *server) handleRemote(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp, err := send(platformURL, token)
-	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+	if err == nil && tokenRejected(resp) {
 		resp.Body.Close()
 		resp = nil
 		var rerr error
@@ -187,13 +226,13 @@ func (s *server) handleRemote(w http.ResponseWriter, r *http.Request) {
 		if streamed {
 			// The body is gone; the next request uses the new token.
 			s.logRemote(r, target, http.StatusUnauthorized)
-			writeError(w, http.StatusUnauthorized, "the platform rejected the request; try again")
+			writeGatewayError(w, http.StatusUnauthorized, GatewayRetry, "the platform sign-in was refreshed; send the request again")
 			return
 		}
 		resp, err = send(platformURL, token)
-		if err == nil && resp.StatusCode == http.StatusUnauthorized {
+		if err == nil && tokenRejected(resp) {
 			resp.Body.Close()
-			m.markExpired()
+			m.markExpired(platformURL, token)
 			s.logRemote(r, target, http.StatusUnauthorized)
 			writeGatewayError(w, http.StatusUnauthorized, GatewayExpired, errPlatformExpired.Error())
 			return

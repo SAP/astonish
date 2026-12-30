@@ -383,7 +383,7 @@ func (m *platformManager) accessToken(ctx context.Context) (string, string, erro
 }
 
 // refreshAfterReject is called when the platform rejected the access token
-// rejected (401). Under the refresh semaphore it refreshes only if the
+// rejected (401 with error="invalid_token"). Under the refresh semaphore it refreshes only if the
 // cached token is still the rejected one; otherwise another caller already
 // refreshed and the newer cached token is returned. So concurrent 401s cause
 // one refresh. A rejected refresh marks the connection expired.
@@ -391,14 +391,22 @@ func (m *platformManager) refreshAfterReject(ctx context.Context, rejected strin
 	return m.refreshDetached(ctx, true, rejected)
 }
 
-// markExpired marks the stored sign-in rejected (the platform refused a
-// freshly refreshed access token).
-func (m *platformManager) markExpired() {
+// markExpired marks the sign-in to platformURL rejected after the platform
+// refused rejected, a freshly refreshed access token. It does nothing when
+// that sign-in is no longer the current one: a disconnect, a sign-in to
+// another platform, or a newer access token (a new sign-in or another
+// refresh) while the request was in flight.
+func (m *platformManager) markExpired(platformURL, rejected string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if meta, err := m.loadMeta(); err == nil && meta != nil {
-		m.setExpiredLocked(meta)
+	meta, err := m.loadMeta()
+	if err != nil || meta == nil || meta.URL != platformURL {
+		return
 	}
+	if m.access != "" && m.access != rejected {
+		return
+	}
+	m.setExpiredLocked(meta)
 }
 
 // refreshDetached runs accessTokenHeld under refreshSem on a detached
@@ -796,8 +804,10 @@ func (s *server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE "+pathPlatformConnect+"/{id}", s.needPlatform(s.handlePlatformConnectCancel))
 	mux.HandleFunc("POST "+pathPlatformConnect+"/{id}"+pathPlatformConnectOpen, s.needPlatform(s.handlePlatformConnectOpen))
 	mux.HandleFunc("POST "+pathPlatformDisconnect, s.needPlatform(s.handlePlatformDisconnect))
-	// The gateway (gateway.go). handleRemote checks the method; withRemote
-	// routes unclean remote paths here too instead of the mux's redirect.
+	// The gateway (gateway.go). withRemote (server routes) sends every
+	// /local/v1/remote/ request to handleRemote before the mux sees it; this
+	// registration is only a fallback for muxes built without withRemote
+	// (tests serving registerPlatformRoutes directly).
 	mux.HandleFunc(pathRemote, s.needPlatform(s.handleRemote))
 }
 

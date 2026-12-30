@@ -1024,7 +1024,8 @@ platform. Remote paths are routed before the engine's mux, which would
 otherwise answer unclean paths with a redirect to another engine route.
 
 **Headers.** Request allowlist: `Accept`, `Content-Type`, `Last-Event-ID`,
-`Accept-Language`; the engine sets `Authorization: Bearer <access>` and
+`Accept-Language`, `If-None-Match`, `If-Modified-Since` (so the relayed
+`ETag` / `Last-Modified` can produce a 304); the engine sets `Authorization: Bearer <access>` and
 `X-Requested-With`. The engine token, `Cookie`, `Origin`, `Referer` and
 `X-Astonish-Team` are never forwarded: the team is the token's team (the
 server ignores the header on OAuth requests). Response allowlist:
@@ -1033,23 +1034,34 @@ server ignores the header on OAuth requests). Response allowlist:
 `WWW-Authenticate` are dropped. Redirects are never followed (a 3xx becomes
 502 `upstream_redirect`), so the bearer cannot be carried elsewhere.
 
-**Bodies.** Up to 10 MB is buffered (so a 401 can be retried); above that,
-up to 110 MB, the body is streamed with its `Content-Length` and not retried
-(bot uploads). Larger bodies, or an unknown-length body over 10 MB, get 413
-`too_large`. The server's own limits still apply.
+**Bodies.** Up to 10 MB is buffered (so a token rejection can be retried).
+A larger body with a declared `Content-Length`, up to 110 MB, is streamed and
+not retried (bot uploads). A body without a `Content-Length` (chunked) is
+always buffered, so its limit is 10 MB. Larger bodies get 413 `too_large`; a
+body that cannot be read for another reason gets 400. The server's own limits
+still apply. On the web side `engineFetch` defaults `Content-Type` to JSON
+only for string bodies, so `FormData` and `Blob` bodies keep the type the
+browser derives (for example the multipart boundary).
 
 **Streaming.** The gateway client has no total timeout; only the wait for
 response headers is bounded (30 s). Every read is written and flushed at
 once, so SSE frames arrive one by one, and cancelling the webview request
 cancels the platform request.
 
-**401 handling.** On a platform 401 the engine calls
-`refreshAfterReject(ctx, rejected)`: under the refresh semaphore it refreshes
+**401 handling.** Only a 401 that rejects the token counts: the server marks
+those with `WWW-Authenticate: Bearer error="invalid_token"`
+(`OAuthStudioBearerMiddleware`). Any other 401 is a route-level answer and is
+relayed unchanged, without a refresh and without touching the sign-in. On a
+token rejection the engine calls `refreshAfterReject(ctx, rejected)`: under the refresh semaphore it refreshes
 only if the cached access token is still the rejected one, otherwise it
 returns the newer token, so concurrent 401s cause one refresh. The request is
-then sent once more; if that is also 401 the sign-in is marked expired. A
-refresh answered `invalid_grant` also marks it expired. A streamed body is
-not resent: the 401 is passed on and the next request uses the new token.
+then sent once more; if the refreshed token is rejected too, the sign-in is
+marked expired. `markExpired(platformURL, rejected)` only does that when the
+sign-in is still the one the request used (same platform URL, and the cached
+token is still the rejected one), so a disconnect, reconnect or newer refresh
+during a long stream is never expired by a late answer. A refresh answered
+`invalid_grant` also marks it expired. A streamed body is not resent: the
+answer is 401 `retry` and sending the request again uses the new token.
 
 | Code | Status | Meaning |
 |---|---|---|
@@ -1059,6 +1071,7 @@ not resent: the 401 is passed on and the next request uses the new token.
 | `bad_path` | 400 | the path would leave `/api/studio/` |
 | `too_large` | 413 | body over the limits above |
 | `upstream_redirect` | 502 | the platform answered 3xx |
+| `retry` | 401 | a streamed body's token was refreshed; send again |
 
 The engine logs `desktop-engine: remote <METHOD> <path> -> <status>`: no
 query string, header or token.

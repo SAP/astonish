@@ -53,6 +53,7 @@ func newStudio(fp *fakePlatform, handle http.HandlerFunc) *studioRecorder {
 			f.mu.Unlock()
 			w.Header().Set("Set-Cookie", "leak=1")
 			w.Header().Set("X-Secret", "1")
+			w.Header().Set("Access-Control-Allow-Origin", "*")
 			if !ok {
 				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 				writeError(w, http.StatusUnauthorized, "unauthorized")
@@ -119,6 +120,11 @@ func TestGatewayForwardsWithBearer(t *testing.T) {
 	body := readAll(t, resp)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"s1"`) || !strings.Contains(body, `"s2"`) {
 		t.Fatalf("got %d %s", resp.StatusCode, body)
+	}
+	// The engine's own CORS layer answers the allowed Origin; the platform's
+	// "*" must not come through.
+	if v := resp.Header.Get("Access-Control-Allow-Origin"); v == "*" {
+		t.Fatalf("platform Access-Control-Allow-Origin relayed: %q", v)
 	}
 	for _, h := range []string{"Set-Cookie", "X-Secret", "WWW-Authenticate"} {
 		if v := resp.Header.Get(h); v != "" {
@@ -379,6 +385,75 @@ func TestGatewayRevokedMarksExpired(t *testing.T) {
 	})
 }
 
+// A 401 that is not a token rejection (no WWW-Authenticate invalid_token) is
+// a route-level answer: relayed as is, no refresh, the sign-in stays.
+func TestGatewayRouteLevel401KeepsSignIn(t *testing.T) {
+	e, fp, st := connectedGateway(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not allowed here"})
+	})
+	before := fp.refreshCount()
+	for i := 0; i < 3; i++ {
+		resp := e.do(t, http.MethodGet, pathRemote+"sessions", nil, auth())
+		body := readAll(t, resp)
+		if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(body, "not allowed here") || strings.Contains(body, "platform_expired") {
+			t.Fatalf("got %d %s", resp.StatusCode, body)
+		}
+	}
+	if n := fp.refreshCount() - before; n != 0 {
+		t.Fatalf("refreshes %d, want 0", n)
+	}
+	if st.count() != 3 {
+		t.Fatalf("platform saw %d requests, want 3 (no retries)", st.count())
+	}
+	if info, _ := e.platform(t); info.State != PlatformConnected {
+		t.Fatalf("state %s, want connected", info.State)
+	}
+}
+
+// markExpired only expires the sign-in whose token was rejected.
+func TestGatewayMarkExpiredIgnoresNewerSignIn(t *testing.T) {
+	fp := newFakePlatform(t)
+	m := newTestManager(t, fp, newMemSecrets())
+	m.markExpired("http://other.example", "access-seed")
+	if info := m.info(); info.State != PlatformConnected {
+		t.Fatalf("other platform's rejection expired this sign-in: %s", info.State)
+	}
+	// A newer sign-in replaced the token the request was using.
+	if _, err := m.store(context.Background(), nil, &platformMeta{URL: fp.srv.URL, Email: "dev@astonish.local"}, &client.Tokens{
+		AccessToken: "access-new", RefreshToken: "refresh-new", AccessExpiresAt: time.Now().Add(time.Hour), RefreshExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.markExpired(fp.srv.URL, "access-seed")
+	if info := m.info(); info.State != PlatformConnected {
+		t.Fatalf("a stale rejection expired the new sign-in: %s", info.State)
+	}
+	m.markExpired(fp.srv.URL, "access-new")
+	if info := m.info(); info.State != PlatformExpired {
+		t.Fatalf("the current token's rejection did not expire: %s", info.State)
+	}
+}
+
+// Conditional request headers reach the platform and a 304 is relayed.
+func TestGatewayConditionalRequest(t *testing.T) {
+	e, _, st := connectedGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"v1"`)
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		writeJSON(w, http.StatusOK, []string{})
+	})
+	resp := e.do(t, http.MethodGet, pathRemote+"sessions", nil, auth("If-None-Match", `"v1"`))
+	_ = readAll(t, resp)
+	if resp.StatusCode != http.StatusNotModified || resp.Header.Get("ETag") != `"v1"` {
+		t.Fatalf("got %d %v", resp.StatusCode, resp.Header)
+	}
+	if st.last(t).header.Get("If-None-Match") != `"v1"` {
+		t.Fatal("If-None-Match not forwarded")
+	}
+}
+
 func TestGatewayNotConnected(t *testing.T) {
 	e := startPlatformEngine(t, newMemSecrets(), "")
 	resp := e.do(t, http.MethodGet, pathRemote+"sessions", nil, auth())
@@ -423,9 +498,12 @@ func TestGatewayBodyLimits(t *testing.T) {
 		e, fp, st := connectedGateway(t, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]bool{"ok": true}) })
 		invalidateAccess(fp)
 		resp := e.do(t, http.MethodPost, pathRemote+"bots/b1/upload", bytes.NewReader(big), auth())
-		_ = readAll(t, resp)
-		if resp.StatusCode != http.StatusUnauthorized || st.count() != 1 {
-			t.Fatalf("got %d, platform saw %d requests; want 401 and 1", resp.StatusCode, st.count())
+		body := readAll(t, resp)
+		if resp.StatusCode != http.StatusUnauthorized || st.count() != 1 || !strings.Contains(body, `"code":"retry"`) {
+			t.Fatalf("got %d %s, platform saw %d requests; want 401 retry and 1", resp.StatusCode, body, st.count())
+		}
+		if info, _ := e.platform(t); info.State != PlatformConnected {
+			t.Fatalf("state %s after a streamed 401", info.State)
 		}
 		// The refresh already happened: the next request works.
 		resp = e.do(t, http.MethodPost, pathRemote+"bots/b1/upload", bytes.NewReader(big), auth())

@@ -16,6 +16,8 @@ export const RemoteErrorCode = {
   BadPath: 'bad_path',
   TooLarge: 'too_large',
   Redirect: 'upstream_redirect',
+  /** A large streamed request was refused before the token refresh; send it again. */
+  Retry: 'retry',
 } as const
 export type RemoteErrorCodeId = typeof RemoteErrorCode[keyof typeof RemoteErrorCode]
 

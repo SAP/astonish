@@ -11,8 +11,9 @@
 #
 #   bash tests/desktopsmoke/connect-live.sh
 #
-# Inputs (defaults are the k8s-local dev login, see AGENTS.md):
-#   ASTONISH_K8S_URL, ASTONISH_K8S_EMAIL, ASTONISH_K8S_PASSWORD
+# Inputs (read from .k8s-local/credentials.env when present):
+#   ASTONISH_K8S_URL (default http://localhost:9494), ASTONISH_K8S_EMAIL
+#   (default dev@astonish.local), ASTONISH_K8S_PASSWORD (required)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -23,7 +24,14 @@ fi
 URL="${ASTONISH_K8S_URL:-http://localhost:9494}"
 URL="${URL%/}"
 EMAIL="${ASTONISH_K8S_EMAIL:-dev@astonish.local}"
-PASSWORD="${ASTONISH_K8S_PASSWORD:-AstonishDev123!}"
+# No default password, so the script cannot sign in to a platform other
+# than a dev stack with a well-known password by accident.
+PASSWORD="${ASTONISH_K8S_PASSWORD:-}"
+
+if [[ -z "$PASSWORD" ]]; then
+  echo "FAIL: set ASTONISH_K8S_PASSWORD (make k8s-local-seed writes it to .k8s-local/credentials.env)"
+  exit 1
+fi
 
 for cmd in go jq curl; do
   command -v "$cmd" >/dev/null || { echo "FAIL: $cmd is required"; exit 1; }

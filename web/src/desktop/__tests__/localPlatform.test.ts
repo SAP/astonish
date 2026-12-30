@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
 
 import { resetEngineInfo } from '../localEngine'
 import {
-  cancelConnect, ConnectError, ConnectErrorCode, connectErrorText, disconnectPlatform, fetchCliLogin, fetchPlatform, hostOf,
+  cancelConnect, ConnectError, ConnectErrorCode, connectErrorText, disconnectPlatform, fetchCliLogin, fetchPlatform, hostOf, lacksToolScope,
   pollConnect, reopenConnect, startConnect,
 } from '../localPlatform'
 
@@ -102,5 +102,13 @@ describe('localPlatform', () => {
     expect(connectErrorText(ConnectErrorCode.InvalidUrl, h)).toBe('Enter an https:// address (http:// only for this computer).')
     expect(connectErrorText(ConnectErrorCode.Failed, h, 'token exchange failed')).toBe('token exchange failed')
     expect(connectErrorText(ConnectErrorCode.Failed, h)).toBe('Sign-in failed.')
+  })
+
+  it('lacksToolScope: only a known scope list without tool:execute lacks tools', () => {
+    expect(lacksToolScope(null)).toBe(false)
+    expect(lacksToolScope({ state: 'connected' })).toBe(false)
+    expect(lacksToolScope({ state: 'connected', scopes: [] })).toBe(false)
+    expect(lacksToolScope({ state: 'connected', scopes: ['openid', 'chat'] })).toBe(true)
+    expect(lacksToolScope({ state: 'connected', scopes: ['chat', 'tool:execute'] })).toBe(false)
   })
 })

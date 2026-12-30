@@ -327,6 +327,49 @@ describe('DesktopApp', () => {
     expect(within(section).getByRole('button', { name: /Connect to a platform/ })).toBeInTheDocument()
   })
 
+  it('a sign-in without tool permission shows a notice over the chat; Sign in again opens Connect pre-filled', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['openid', 'offline_access', 'chat'] })
+    chatsApi.listPlatformChats.mockResolvedValue([
+      { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
+    ])
+    render(<DesktopApp />)
+    const list = await screen.findByRole('list', { name: 'Platform chats' })
+    await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
+    const notice = await screen.findByRole('status')
+    expect(notice).toHaveTextContent('Tools are turned off for this sign-in to p.example. Sign in again to let Astonish use tools (this needs an up-to-date platform).')
+    // Chat still works: the composer is enabled.
+    expect(screen.getByRole('textbox', { name: 'Message Astonish' })).not.toBeDisabled()
+    await userEvent.click(within(notice).getByRole('button', { name: 'Sign in again' }))
+    expect(await screen.findByRole('textbox', { name: 'Server address' })).toHaveValue('https://p.example')
+  })
+
+  it('a sign-in with tool permission shows no tools notice', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat', 'tool:execute'] })
+    chatsApi.listPlatformChats.mockResolvedValue([
+      { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
+    ])
+    render(<DesktopApp />)
+    const list = await screen.findByRole('list', { name: 'Platform chats' })
+    await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
+    await screen.findByRole('heading', { name: 'Release notes' })
+    expect(screen.queryByText(/Tools are turned off/)).toBeNull()
+  })
+
+  it('unknown scopes are re-read once after the chats load (an older sign-in learns them at its first refresh)', async () => {
+    platformApi.fetchPlatform
+      .mockResolvedValueOnce({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+      .mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat'] })
+    chatsApi.listPlatformChats.mockResolvedValue([
+      { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
+    ])
+    render(<DesktopApp />)
+    const list = await screen.findByRole('list', { name: 'Platform chats' })
+    await waitFor(() => expect(platformApi.fetchPlatform).toHaveBeenCalledTimes(2))
+    await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
+    expect(await screen.findByText(/Tools are turned off for this sign-in/)).toBeInTheDocument()
+    expect(platformApi.fetchPlatform).toHaveBeenCalledTimes(2)
+  })
+
   it('a 501 platform (no platform support) shows no Chats section', async () => {
     const { EngineError } = await vi.importActual<typeof import('../localEngine')>('../localEngine')
     platformApi.fetchPlatform.mockRejectedValue(new EngineError(501, 'not implemented'))
@@ -360,7 +403,7 @@ describe('DesktopApp', () => {
 
   it('a platform_expired answer from the gateway switches the title bar to Sign in again', async () => {
     const { PLATFORM_EXPIRED_EVENT } = await import('../remotePlatform')
-    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat', 'tool:execute'] })
     render(<DesktopApp />)
     const bar = await screen.findByTestId('title-bar')
     await within(bar).findByRole('button', { name: 'Account: dev@astonish.local' })
@@ -378,7 +421,7 @@ describe('DesktopApp', () => {
     await screen.findByRole('heading', { name: 'Connect to an Astonish platform' })
     expect(platformApi.fetchPlatform).toHaveBeenCalledTimes(1)
     // A sign-in that finished in the browser despite a late cancel.
-    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat', 'tool:execute'] })
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(platformApi.fetchPlatform).toHaveBeenCalledTimes(2))
     expect(await within(bar).findByRole('button', { name: 'Account: dev@astonish.local' })).toBeInTheDocument()

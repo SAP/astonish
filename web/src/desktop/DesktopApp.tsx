@@ -26,11 +26,11 @@ import { SettingsSection, SETTINGS_SECTIONS, type SettingsSectionId } from './se
 import SetupView from './settings/SetupView'
 import TitleBar from './TitleBar'
 import ConnectDialog from './ConnectDialog'
-import { disconnectPlatform, fetchPlatform, hostOf, PlatformState, type PlatformInfo } from './localPlatform'
+import { disconnectPlatform, fetchPlatform, hostOf, lacksToolScope, PlatformState, type PlatformInfo } from './localPlatform'
 import { PLATFORM_EXPIRED_EVENT } from './remotePlatform'
 import PlatformChatView from './PlatformChatView'
 import PlatformNewChatView from './PlatformNewChatView'
-import usePlatformChats from './usePlatformChats'
+import usePlatformChats, { PlatformChatsStatus } from './usePlatformChats'
 
 // Light/dark and brand before the first render.
 applyAppearance(loadAppearance())
@@ -375,6 +375,19 @@ export default function DesktopApp() {
   const signInAgain = useCallback(() => { setConnectUrl(platform?.url || undefined); setConnectOpen(true) }, [platform?.url])
   // Signing out (here or elsewhere) closes an open platform chat; an expired
   // sign-in keeps it open behind its banner so nothing typed is lost.
+  // A sign-in saved before the engine recorded scopes learns them at its
+  // first token refresh (the first chat call): re-read the platform then so
+  // a sign-in without tool permission shows its notice.
+  // Once per platform URL: an older server never reports scopes.
+  const scopesKnown = !!platform?.scopes
+  const chatsReady = platformChats.status === PlatformChatsStatus.Ready
+  const scopeProbe = useRef('')
+  const probeUrl = platform?.url ?? ''
+  useEffect(() => {
+    if (!chatsReady || scopesKnown || scopeProbe.current === probeUrl) return
+    scopeProbe.current = probeUrl
+    refreshPlatform()
+  }, [chatsReady, scopesKnown, probeUrl, refreshPlatform])
   const platformState = platform?.state
   useEffect(() => {
     if (platformState === PlatformState.Disconnected) setChatSel(null)
@@ -527,6 +540,7 @@ export default function DesktopApp() {
               title={openChatTitle}
               host={chatHost}
               expired={platform?.state === PlatformState.Expired}
+              noTools={lacksToolScope(platform)}
               onTurnDone={onChatTurnDone}
               onStreamingChange={onChatStreamingChange}
               onSignIn={signInAgain}
@@ -535,6 +549,7 @@ export default function DesktopApp() {
             <PlatformNewChatView
               host={chatHost}
               expired={platform?.state === PlatformState.Expired}
+              noTools={lacksToolScope(platform)}
               onCreated={onChatCreated}
               onSignIn={signInAgain}
             />

@@ -26,6 +26,9 @@ type Tokens struct {
 	RefreshExpiresAt time.Time `json:"refresh_expires_at"`
 	Kind             string    `json:"kind,omitempty"`
 	ClientID         string    `json:"client_id,omitempty"`
+	// Scopes are the scopes the token endpoint granted (OAuth only; empty
+	// when the server did not report them).
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 func (t *Tokens) isOAuth() bool {

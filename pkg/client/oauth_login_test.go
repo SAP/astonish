@@ -20,7 +20,7 @@ import (
 )
 
 func TestBuildCLIAuthorizeURLUsesFirstPartyClientAndPKCE(t *testing.T) {
-	got := buildCLIAuthorizeURL("https://astonish.example", "http://127.0.0.1:54321/oauth/callback", "state-1", "challenge-1")
+	got := buildCLIAuthorizeURL("https://astonish.example", "http://127.0.0.1:54321/oauth/callback", "state-1", "challenge-1", cliOAuthToolScopes)
 	parsed, err := url.Parse(got)
 	if err != nil {
 		t.Fatal(err)
@@ -38,8 +38,8 @@ func TestBuildCLIAuthorizeURLUsesFirstPartyClientAndPKCE(t *testing.T) {
 	if query.Get("redirect_uri") != "http://127.0.0.1:54321/oauth/callback" {
 		t.Fatalf("redirect_uri = %q", query.Get("redirect_uri"))
 	}
-	if got := query.Get("scope"); got != "openid offline_access chat" {
-		t.Fatalf("scope = %q, want exactly chat plus protocol scopes", got)
+	if got := query.Get("scope"); got != "openid offline_access chat tool:execute" {
+		t.Fatalf("scope = %q, want chat and tool:execute plus protocol scopes", got)
 	}
 }
 
@@ -316,5 +316,38 @@ func TestRefreshOAuthTokenContextCancel(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("cancelled refresh took %v", d)
+	}
+}
+
+// tool:execute is requested only from a server that lists it for the CLI
+// client; an older server (which answers invalid_scope to it) gets the
+// chat-only set.
+func TestCLIScopesForFollowsServerMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		meta string
+		want string
+	}{
+		{"current server", `{"authorization_endpoint":"x","astonish_cli_scopes":["chat","tool:execute"]}`, cliOAuthToolScopes},
+		{"older server", `{"authorization_endpoint":"x","scopes_supported":["openid","offline_access","tool:execute","chat"]}`, cliOAuthScopes},
+		{"chat only", `{"astonish_cli_scopes":["chat"]}`, cliOAuthScopes},
+		{"not json", `nope`, cliOAuthScopes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/.well-known/oauth-authorization-server" {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = io.WriteString(w, tc.meta)
+			}))
+			defer srv.Close()
+			if got := cliScopesFor(srv.URL + "/"); got != tc.want {
+				t.Fatalf("scopes = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := cliScopesFor("http://127.0.0.1:1"); got != cliOAuthScopes {
+		t.Fatalf("unreachable server: %q", got)
 	}
 }

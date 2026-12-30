@@ -23,13 +23,21 @@ import (
 
 const (
 	oauthLoginTimeout = 10 * time.Minute
-	cliOAuthScopes    = "openid offline_access chat"
+	// cliOAuthScopes is what the first-party CLI client asks for from a
+	// server that does not advertise more (older servers grant it only chat).
+	cliOAuthScopes = "openid offline_access chat"
+	// cliOAuthToolScopes adds tool:execute, which the agent of a chat turn
+	// needs to run any tool for an OAuth caller. It is requested only when the
+	// server lists it in astonish_cli_scopes: an older server answers
+	// invalid_scope to it.
+	cliOAuthToolScopes = "openid offline_access chat tool:execute"
 )
 
 type oauthTokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int    `json:"expires_in"`
+	Scope        string `json:"scope"`
 	Error        string `json:"error"`
 	Description  string `json:"error_description"`
 }
@@ -131,7 +139,7 @@ func StartOAuthLogin(serverURL string, opts OAuthLoginOptions) (*PendingOAuthLog
 	}
 
 	p := &PendingOAuthLogin{
-		AuthorizeURL: buildCLIAuthorizeURL(serverURL, redirectURI, state, pkce.challenge),
+		AuthorizeURL: buildCLIAuthorizeURL(serverURL, redirectURI, state, pkce.challenge, cliScopesFor(serverURL)),
 		RedirectURI:  redirectURI,
 		serverURL:    serverURL,
 		verifier:     pkce.verifier,
@@ -259,12 +267,44 @@ func LoginWithOAuth(serverURL string, onStatus func(status string)) (*LoginResul
 	return PersistOAuthLogin(serverURL, tokens)
 }
 
-func buildCLIAuthorizeURL(serverURL, redirectURI, state, challenge string) string {
+// cliScopesFor returns the scopes to request from serverURL: with
+// tool:execute when its authorization server metadata lists it for the CLI
+// client, else the chat-only set older servers accept.
+func cliScopesFor(serverURL string) string {
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(serverURL, "/")+"/.well-known/oauth-authorization-server", nil)
+	if err != nil {
+		return cliOAuthScopes
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return cliOAuthScopes
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return cliOAuthScopes
+	}
+	var meta map[string]json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
+		return cliOAuthScopes
+	}
+	var scopes []string
+	if err := json.Unmarshal(meta[oauthserver.CLIScopesMetadataKey], &scopes); err != nil {
+		return cliOAuthScopes
+	}
+	for _, s := range scopes {
+		if s == oauthserver.ScopeToolExecute {
+			return cliOAuthToolScopes
+		}
+	}
+	return cliOAuthScopes
+}
+
+func buildCLIAuthorizeURL(serverURL, redirectURI, state, challenge, scope string) string {
 	values := url.Values{}
 	values.Set("response_type", "code")
 	values.Set("client_id", oauthserver.CLIClientID)
 	values.Set("redirect_uri", redirectURI)
-	values.Set("scope", cliOAuthScopes)
+	values.Set("scope", scope)
 	values.Set("state", state)
 	values.Set("code_challenge_method", "S256")
 	values.Set("code_challenge", challenge)
@@ -389,6 +429,7 @@ func requestOAuthToken(ctx context.Context, serverURL string, form url.Values) (
 		RefreshExpiresAt: time.Now().Add(30 * 24 * time.Hour),
 		Kind:             TokenKindOAuth,
 		ClientID:         oauthserver.CLIClientID,
+		Scopes:           strings.Fields(payload.Scope),
 	}, nil
 }
 
@@ -476,7 +517,7 @@ func ExchangePlatformSessionForOAuth(serverURL, platformAccessToken string) (*To
 		_ = listener.Close()
 	}()
 
-	req, err := http.NewRequest(http.MethodGet, buildCLIAuthorizeURL(serverURL, redirectURI, state, pkce.challenge), nil)
+	req, err := http.NewRequest(http.MethodGet, buildCLIAuthorizeURL(serverURL, redirectURI, state, pkce.challenge, cliScopesFor(serverURL)), nil)
 	if err != nil {
 		return nil, err
 	}

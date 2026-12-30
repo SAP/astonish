@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +52,9 @@ type fakePlatform struct {
 	refreshStarted chan struct{}
 	// studio, when set, serves the other /api/studio/ routes (gateway tests).
 	studio http.HandlerFunc
+	// scope is the "scope" of token answers ("" omits it, like an older
+	// server).
+	scope string
 }
 
 func newFakePlatform(t *testing.T) *fakePlatform {
@@ -131,7 +135,7 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 		f.seq++
 		at, rt := fmt.Sprintf("access-%d", f.seq), fmt.Sprintf("refresh-%d", f.seq)
 		f.access[at], f.refresh[rt] = true, true
-		ttl := f.accessTTL
+		ttl, scope := f.accessTTL, f.scope
 		f.mu.Unlock()
 		if gate != nil {
 			select {
@@ -140,7 +144,11 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 				return
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"access_token": at, "refresh_token": rt, "expires_in": ttl, "token_type": "Bearer"})
+		answer := map[string]any{"access_token": at, "refresh_token": rt, "expires_in": ttl, "token_type": "Bearer"}
+		if scope != "" {
+			answer["scope"] = scope
+		}
+		writeJSON(w, http.StatusOK, answer)
 	})
 	mux.HandleFunc("POST /oauth/revoke", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -1308,5 +1316,39 @@ func TestPlatformWhoAmINotJSONIsNotAstonish(t *testing.T) {
 				t.Fatalf("secrets %d revoked %d", sec.len(), fp.revokedCount())
 			}
 		})
+	}
+}
+
+// The granted scopes are reported (so the UI can tell when tools are not
+// allowed) and never a token; an older sign-in learns them at the next
+// refresh.
+func TestPlatformScopesRecordedAtSignInAndRefresh(t *testing.T) {
+	fp := newFakePlatform(t)
+	fp.set(func(f *fakePlatform) { f.scope = "openid offline_access chat tool:execute" })
+	sec := newMemSecrets()
+	e := startPlatformEngine(t, sec, "")
+	cs := e.startConnect(t, fp.srv.URL, false)
+	followAuthorize(t, cs.AuthorizeURL)
+	if p, out := e.waitFlow(t, cs.FlowID); p.Status != ConnectDone {
+		t.Fatalf("flow: %s", out)
+	}
+	info, out := e.platform(t)
+	if !slices.Equal(info.Scopes, []string{"openid", "offline_access", "chat", "tool:execute"}) {
+		t.Fatalf("platform scopes: %s", out)
+	}
+	noToken(t, "platform", out)
+
+	// A sign-in saved without scopes (an older engine) learns them on refresh.
+	fp2 := newFakePlatform(t)
+	m := newTestManager(t, fp2, newMemSecrets())
+	if got := m.info().Scopes; len(got) != 0 {
+		t.Fatalf("seeded scopes = %v, want none", got)
+	}
+	fp2.set(func(f *fakePlatform) { f.scope = "chat" })
+	if _, _, err := m.refreshAfterReject(context.Background(), "access-seed"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.info().Scopes; !slices.Equal(got, []string{"chat"}) {
+		t.Fatalf("scopes after refresh = %v, want [chat]", got)
 	}
 }

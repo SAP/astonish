@@ -8,7 +8,7 @@ import CodeTranscript from '@/code/CodeTranscript'
 import { CodeMode } from '@/code/codeModes'
 import { loadAutoApproveDefault } from './desktopPrefs'
 import { makePlatformTransport, PLATFORM_CHAT_APP } from './platformChats'
-import { CHAT_MODE_PILL, PLATFORM_CHAT_EMPTY_TEXT, PlatformChatHeader, PlatformExpiredBanner, platformExpiredText } from './PlatformChatView'
+import { CHAT_MODE_PILL, PLATFORM_CHAT_EMPTY_TEXT, PlatformChatHeader, PlatformExpiredBanner, platformExpiredText, PlatformNoToolsBanner } from './PlatformChatView'
 
 /** States of the new-chat view. */
 export const NewChatState = {
@@ -24,6 +24,8 @@ export const NOT_STARTED_TEXT = 'The platform did not start the chat. Try again.
 export interface PlatformNewChatViewProps {
   host: string
   expired?: boolean
+  /** The sign-in lacks tool permission: chat works, tools are refused. */
+  noTools?: boolean
   /** The platform created the chat: open it (its view re-attaches to the turn). */
   onCreated: (sessionId: string) => void
   onSignIn?: () => void
@@ -38,7 +40,7 @@ export interface PlatformNewChatViewProps {
  * the chat view, which restores the history and re-attaches. So the
  * transcript is always built by the shared chat hook.
  */
-export default function PlatformNewChatView({ host, expired = false, onCreated, onSignIn, transport: override }: PlatformNewChatViewProps) {
+export default function PlatformNewChatView({ host, expired = false, noTools = false, onCreated, onSignIn, transport: override }: PlatformNewChatViewProps) {
   const transport = useMemo(() => override ?? makePlatformTransport(), [override])
   const [state, setState] = useState<NewChatStateId>(NewChatState.Idle)
   const [error, setError] = useState<string | null>(null)
@@ -116,6 +118,7 @@ export default function PlatformNewChatView({ host, expired = false, onCreated, 
     <div className="flex h-full min-h-0 flex-col">
       <PlatformChatHeader title={NEW_CHAT_TITLE} host={host} working={starting} />
       {expired && <PlatformExpiredBanner host={host} onSignIn={onSignIn} />}
+      {!expired && noTools && <PlatformNoToolsBanner host={host} onSignIn={onSignIn} />}
       <section className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <CodeTranscript
           messages={messages}

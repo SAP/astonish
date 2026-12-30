@@ -1167,6 +1167,23 @@ local session clears it. The sidebar search filters chats too.
   is disabled with that reason and keeps the typed text, which can be sent
   once signed in again.
 
+### Tool permission
+
+A chat turn whose agent uses tools needs the OAuth scope `tool:execute` next
+to `chat` (the agent refuses an OAuth caller's tool calls without it). The
+first-party CLI client may hold both, and the sign-in requests `tool:execute`
+when the platform advertises it in `astonish_cli_scopes` (see
+`oauth-authorization.md`). The engine records the granted scopes (token
+response `scope`) in `platform.json` and reports them as `scopes` in
+`GET /local/v1/platform`; a sign-in saved before that learns them at its next
+token refresh, and the app re-reads the platform once after the chat list
+loads. When the scopes are known and lack `tool:execute`, an open chat shows
+"Tools are turned off for this sign-in to <host>. Sign in again …"; chatting
+still works. The fake platform grants the requested scopes and refuses a
+`tool` turn's tool call with `authorization_denied` without `tool:execute`;
+`connect.sh chat-open` checks that a tool call runs, and `connect-live.sh`
+runs a real turn that writes and reads back a file.
+
 ### Not in P4c
 
 The model picker, network approvals, artifacts and reports, fleet and slash

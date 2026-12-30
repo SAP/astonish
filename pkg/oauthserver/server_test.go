@@ -367,7 +367,7 @@ func TestCLIAuthorizationAcceptsLoopbackRedirectAndAuthenticatedTenant(t *testin
 	}
 
 	redirect := "http://127.0.0.1:54321" + CLIRedirectPath
-	request := httptest.NewRequest(http.MethodGet, "/oauth/authorize?response_type=code&client_id="+CLIClientID+"&redirect_uri="+url.QueryEscape(redirect)+"&code_challenge_method=S256&code_challenge=test&scope=chat+offline_access", nil)
+	request := httptest.NewRequest(http.MethodGet, "/oauth/authorize?response_type=code&client_id="+CLIClientID+"&redirect_uri="+url.QueryEscape(redirect)+"&code_challenge_method=S256&code_challenge=test&scope=openid+offline_access+chat+tool%3Aexecute", nil)
 	result := httptest.NewRecorder()
 	server.Handler().ServeHTTP(result, request)
 	if result.Code != http.StatusFound {
@@ -379,6 +379,11 @@ func TestCLIAuthorizationAcceptsLoopbackRedirectAndAuthenticatedTenant(t *testin
 	for _, authorization := range backend.codes {
 		if authorization.ClientID != CLIClientID || authorization.OrgID != "org" || authorization.TeamID != "team" {
 			t.Fatalf("CLI authorization tenant binding = %#v", authorization)
+		}
+		// The CLI and the desktop app run agent turns whose tools need
+		// tool:execute next to chat.
+		if !contains(authorization.Scopes, ScopeChat) || !contains(authorization.Scopes, ScopeToolExecute) || !contains(authorization.Scopes, "offline_access") {
+			t.Fatalf("CLI authorization scopes = %v", authorization.Scopes)
 		}
 		if authorization.RedirectURI != redirect {
 			t.Fatalf("CLI authorization redirect = %q", authorization.RedirectURI)
@@ -431,4 +436,24 @@ func mustCode(t *testing.T, location string) string {
 		t.Fatalf("missing code in %q", location)
 	}
 	return code
+}
+
+// The CLI client's scopes are advertised so clients request tool:execute
+// only from a server that grants it.
+func TestDiscoveryAdvertisesCLIScopes(t *testing.T) {
+	backend := &memoryStore{clients: map[string]*store.OAuthClient{}, codes: map[string]store.OAuthAuthorization{}}
+	server, err := New(Config{Issuer: "https://issuer.example", Resource: "https://api.example"}, backend, func(context.Context, *http.Request) (Subject, error) { return Subject{}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := httptest.NewRecorder()
+	server.Handler().ServeHTTP(result, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil))
+	var doc map[string]any
+	if err := json.Unmarshal(result.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := doc[CLIScopesMetadataKey].([]any)
+	if len(got) != 2 || got[0] != ScopeChat || got[1] != ScopeToolExecute {
+		t.Fatalf("%s = %#v", CLIScopesMetadataKey, doc[CLIScopesMetadataKey])
+	}
 }

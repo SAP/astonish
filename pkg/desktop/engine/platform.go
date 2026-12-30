@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -121,6 +122,10 @@ type platformMeta struct {
 	// it survives an engine restart and is cleared by a new sign-in or a
 	// disconnect.
 	Expired bool `json:"expired,omitempty"`
+	// Scopes are the scopes the platform granted (token response "scope").
+	// Empty means unknown: a sign-in saved before the engine recorded them
+	// learns its scopes at the next token refresh.
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 // PlatformInfo is the GET /local/v1/platform response.
@@ -132,6 +137,9 @@ type PlatformInfo struct {
 	Org           string        `json:"org"`
 	Team          string        `json:"team"`
 	ServerVersion string        `json:"serverVersion"`
+	// Scopes the platform granted to this sign-in; omitted when unknown.
+	// Without "tool:execute" the platform's agent refuses every tool call.
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 type connectFlow struct {
@@ -332,6 +340,7 @@ func infoFromMeta(meta *platformMeta, st PlatformState) PlatformInfo {
 	return PlatformInfo{
 		State: st, URL: meta.URL, Email: meta.Email, DisplayName: meta.DisplayName,
 		Org: meta.Org, Team: meta.Team, ServerVersion: meta.ServerVersion,
+		Scopes: meta.Scopes,
 	}
 }
 
@@ -510,6 +519,14 @@ func (m *platformManager) accessTokenHeld(ctx context.Context, force bool, rejec
 		return "", "", fmt.Errorf("save the refreshed platform sign-in: %w", err)
 	}
 	m.access, m.accessURL, m.accessExp = fresh.AccessToken, platformURL, fresh.AccessExpiresAt
+	// A refresh reports the scopes the sign-in holds; record them so a
+	// sign-in saved before scopes were tracked learns them.
+	if len(fresh.Scopes) > 0 && !slices.Equal(cur.Scopes, fresh.Scopes) {
+		cur.Scopes = fresh.Scopes
+		if err := m.saveMeta(cur); err != nil {
+			log.Printf("desktop-engine: save platform scopes: %v", err)
+		}
+	}
 	m.mu.Unlock()
 	return platformURL, fresh.AccessToken, nil
 }
@@ -677,6 +694,7 @@ func (m *platformManager) complete(ctx context.Context, f *connectFlow, pending 
 		URL: f.url, Email: who.User.Email, DisplayName: who.User.DisplayName,
 		Org: who.Org, Team: who.Team, ServerVersion: who.Server.Version,
 		DesktopAPI: who.Server.DesktopAPI, ConnectedAt: time.Now().UTC(),
+		Scopes: tokens.Scopes,
 	}
 	if m.beforeStore != nil {
 		m.beforeStore()

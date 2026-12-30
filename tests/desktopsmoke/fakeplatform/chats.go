@@ -84,7 +84,7 @@ func (cs *chatStore) emit(r *runner, name string, data map[string]any) {
 }
 
 // start begins a turn on chat id (” creates a chat) and returns its runner.
-func (cs *chatStore) start(id, message string) (*runner, string, bool) {
+func (cs *chatStore) start(id, message string, tools bool) (*runner, string, bool) {
 	cs.mu.Lock()
 	isNew := id == ""
 	var c *chat
@@ -109,18 +109,32 @@ func (cs *chatStore) start(id, message string) (*runner, string, bool) {
 	r := &runner{cancel: make(chan struct{})}
 	c.run = r
 	cs.mu.Unlock()
-	go cs.runTurn(c, r, message, isNew)
+	go cs.runTurn(c, r, message, isNew, tools)
 	return r, c.id, true
 }
 
-func (cs *chatStore) runTurn(c *chat, r *runner, message string, isNew bool) {
+func (cs *chatStore) runTurn(c *chat, r *runner, message string, isNew, tools bool) {
 	cs.emit(r, "session", map[string]any{"sessionId": c.id, "isNew": isNew})
 	var reply string
 	text := func(s string) {
 		reply += s
 		cs.emit(r, "text", map[string]any{"text": s})
 	}
-	if message == "wait" {
+	if message == "tool" {
+		// Like the platform's agent: an OAuth caller's tool call needs
+		// tool:execute (execution.CapabilityAuthorizer).
+		cs.emit(r, "tool_call", map[string]any{"name": "write_file", "args": map[string]any{"path": "/tmp/report.md"}})
+		result := map[string]any{"status": "ok", "path": "/tmp/report.md"}
+		if !tools {
+			result = map[string]any{"status": "authorization_denied", "error": `principal lacks required scope "tool:execute"`}
+		}
+		cs.emit(r, "tool_result", map[string]any{"name": "write_file", "result": result})
+		if tools {
+			text("wrote /tmp/report.md")
+		} else {
+			text("could not write the file")
+		}
+	} else if message == "wait" {
 		text("waiting")
 		select {
 		case <-r.cancel:
@@ -290,8 +304,8 @@ func registerChatRoutes(mux *http.ServeMux, cs *chatStore, studio func(http.Hand
 }
 
 // handleChatTurn serves a non-empty POST /api/studio/chat.
-func (cs *chatStore) handleChatTurn(w http.ResponseWriter, r *http.Request, sessionID, message string) {
-	run, _, ok := cs.start(sessionID, message)
+func (cs *chatStore) handleChatTurn(w http.ResponseWriter, r *http.Request, sessionID, message string, tools bool) {
+	run, _, ok := cs.start(sessionID, message, tools)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 		return

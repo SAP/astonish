@@ -203,6 +203,22 @@ api GET "/remote/sessions/$LID?app=astonish" >/dev/null; expect_code 200 "GET th
 api GET /remote/sessions >/dev/null; expect_code 200 "list after the chat turn"
 jq -e --arg id "$LID" 'any(.[]; .id == $id)' "$TMP/body" >/dev/null || fail "new chat $LID not listed"
 pass "the new chat is listed and its history holds the turn"
+
+# 10. Tools: the sign-in must hold tool:execute, and a turn that has to use
+# a tool must not be refused (the platform's agent denies an OAuth caller's
+# tool calls without that scope).
+out="$(api GET /platform)"
+jq -e '.scopes | index("chat") and index("tool:execute")' <<<"$out" >/dev/null || fail "the sign-in lacks chat/tool:execute: $(jq -c '.scopes' <<<"$out")"
+pass "the sign-in was granted $(jq -r '.scopes | join(" ")' <<<"$out")"
+curl -sN --max-time 300 "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+  -d "$(jq -cn --arg id "$LID" '{sessionId:$id, appName:"astonish", message:"Use the write_file tool to write the text desktop-smoke-ok to the file desktop-smoke.txt, then use read_file to read it back and reply with its content."}')" \
+  "$BASE/remote/chat" >"$TMP/live-tool" || true
+! grep -q 'authorization_denied\|lacks required scope' "$TMP/live-tool" || fail "a tool call was refused: $(grep -m1 'authorization_denied\|lacks required scope' "$TMP/live-tool" | head -c 300)"
+NTOOL="$(grep -c '^event: tool_result' "$TMP/live-tool" || true)"
+[[ "$NTOOL" -ge 1 ]] || fail "the turn ran no tool: $(grep '^event:' "$TMP/live-tool" | sort | uniq -c | tr '\n' ' ')"
+[[ "$(grep '^event:' "$TMP/live-tool" | tail -1)" == "event: done" ]] || fail "the tool turn did not end with done: $(tail -c 300 "$TMP/live-tool")"
+grep -q 'desktop-smoke-ok' "$TMP/live-tool" || fail "the reply does not contain the file content: $(tail -c 400 "$TMP/live-tool")"
+pass "a turn that uses tools ran $NTOOL tool call(s) without authorization_denied and read the file back"
 api DELETE "/remote/sessions/$LID" >/dev/null
 [[ "$(code)" == 200 || "$(code)" == 204 ]] || fail "DELETE the new chat: got $(code): $(head -c 300 "$TMP/body")"
 api GET /remote/sessions >/dev/null; expect_code 200 "list after delete"
@@ -217,7 +233,7 @@ pass "encoded traversal refused (bad_path)"
 ! grep -q "$JWT" "$(LOG)" && ! grep -q 'eyJ' "$(LOG)" || fail "engine log contains a token"
 pass "engine log holds no tokens"
 
-# 10. Disconnect revokes the sign-in.
+# 11. Disconnect revokes the sign-in.
 out="$(api POST /platform/disconnect)"; expect_code 200 "disconnect"
 [[ "$(jq -r .state <<<"$out")" == disconnected ]] || fail "disconnect: $out"
 CONNECTED=0

@@ -26,6 +26,8 @@ export interface PlatformChatViewProps {
   /** The platform host (pill, hints). */
   host: string
   expired?: boolean
+  /** The sign-in lacks tool permission: chat works, tools are refused. */
+  noTools?: boolean
   onTurnDone?: () => void
   onStreamingChange?: (streaming: boolean) => void
   onSignIn?: () => void
@@ -61,6 +63,21 @@ export function PlatformExpiredBanner({ host, onSignIn }: { host: string; onSign
   )
 }
 
+/** The notice over a chat whose sign-in does not allow tools. */
+export function platformNoToolsText(host: string): string {
+  return `Tools are turned off for this sign-in to ${host}. Sign in again to let Astonish use tools (this needs an up-to-date platform).`
+}
+
+/** Shown under the header while the sign-in lacks tool permission. */
+export function PlatformNoToolsBanner({ host, onSignIn }: { host: string; onSignIn?: () => void }) {
+  return (
+    <div role="status" className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-muted px-4 py-2 text-xs text-foreground">
+      <span>{platformNoToolsText(host)}</span>
+      <Button size="sm" variant="outline" onClick={onSignIn}>Sign in again</Button>
+    </div>
+  )
+}
+
 /** The fixed mode pill of platform chats (Studio chats have no modes). */
 export const CHAT_MODE_PILL = (
   <span className="inline-flex items-center gap-1 rounded-full border border-[color:var(--border-soft)] px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
@@ -69,7 +86,7 @@ export const CHAT_MODE_PILL = (
 )
 
 /** One Studio chat on the platform: history, live turns, approvals, questions, stop. */
-export default function PlatformChatView({ sessionId, title, host, expired = false, onTurnDone, onStreamingChange, onSignIn, transport: override }: PlatformChatViewProps) {
+export default function PlatformChatView({ sessionId, title, host, expired = false, noTools = false, onTurnDone, onStreamingChange, onSignIn, transport: override }: PlatformChatViewProps) {
   const shown = title || UNTITLED_SESSION
   const titleRef = useRef(shown)
   useEffect(() => { titleRef.current = shown }, [shown])
@@ -102,6 +119,7 @@ export default function PlatformChatView({ sessionId, title, host, expired = fal
     <div className="flex h-full min-h-0 flex-col">
       <PlatformChatHeader title={shown} host={host} working={chat.isStreaming} />
       {expired && <PlatformExpiredBanner host={host} onSignIn={onSignIn} />}
+      {!expired && noTools && <PlatformNoToolsBanner host={host} onSignIn={onSignIn} />}
       <section className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <CodeTranscript
           messages={chat.messages}

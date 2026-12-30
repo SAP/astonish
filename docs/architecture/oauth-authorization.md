@@ -143,6 +143,7 @@ OAuth clients are user-owned platform records bound to an organization and optio
 - Public or confidential client type.
 - Secret hash for confidential clients; plaintext secrets are never persisted.
 - Exact redirect URI allowlist. The first-party CLI client (`astonish-cli`) is an exception: it is a public native client and may use an RFC 8252 loopback redirect of the form `http://127.0.0.1|localhost|::1:<ephemeral-port>/oauth/callback`. The first-party Chrome extension remains pinned to its packaged extension redirect URI.
+- First-party scopes. The Chrome extension and the CLI client (`astonish login`, remote `astonish chat` and the Astonish desktop app) may both hold `chat` and `tool:execute`. A Studio chat turn needs both: `/api/studio/*` admits a `chat` bearer, but the agent refuses every tool call of an OAuth caller without `tool:execute` (`execution.CapabilityAuthorizer`). The scopes stay separate for registered clients, so an administrator can still issue a chat-only client. Authorization server metadata lists the CLI client's scopes in `astonish_cli_scopes`; the CLI and desktop app request `tool:execute` only when it is listed there, because an older server answers `invalid_scope` to it. A sign-in made before a server granted `tool:execute` keeps its scopes through refreshes (a refresh can only narrow them) and must sign in again; the desktop app shows a "Tools are turned off" notice for such a sign-in.
 - Allowed grant types.
 - Allowed protected resources.
 - Allowed scopes.

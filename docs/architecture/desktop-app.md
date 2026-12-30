@@ -1010,8 +1010,8 @@ The webview cannot call the platform itself: its CSP allows only loopback,
 and platform tokens never reach JavaScript (D2). The engine therefore
 forwards `/local/v1/remote/<path>` (GET, POST, PUT, PATCH, DELETE) to
 `<platform>/api/studio/<path>`, query string unchanged, with the stored
-sign-in's access token (`pkg/desktop/engine/gateway.go`). Nothing calls it
-yet in the UI; Studio chat (P4c) builds on it.
+sign-in's access token (`pkg/desktop/engine/gateway.go`). Studio chat in
+the app (P4c) is built on it — see "Studio chat in the app (Phase 4c)".
 
 **Only `/api/studio/*`.** The server accepts OAuth bearers only there
 (`OAuthStudioBearerMiddleware`), so memories, settings and `/api/code` are
@@ -1095,6 +1095,102 @@ event and throws `PlatformExpiredError`; `DesktopApp` listens and re-reads
   followed with the dev user's session cookie), the sessions listed through
   the engine match the platform's own list, then disconnect.
 
+## Studio chat in the app (Phase 4c)
+
+With the engine signed in to a platform, the sidebar gets a **Chats** section
+listing the user's Studio chats there. The user can open and continue a chat,
+rejoin a running reply, start a new chat, stop a turn and delete chats. Every
+call goes through the P4b gateway, so the webview still never holds a
+platform token. The server, the gateway and the engine guard are unchanged.
+
+### Transport
+
+`web/src/desktop/platformChats.ts` implements the shared `AgentChatTransport`
+over `remoteFetch` / `remoteJSON` / `remoteStream`, with the app constant
+`PLATFORM_CHAT_APP = 'astonish'`:
+
+| Call | Route through `/local/v1/remote` |
+|---|---|
+| List (`listPlatformChats`) | `GET sessions` |
+| History | `GET sessions/{id}?app=astonish` |
+| Status | `GET sessions/{id}/status` |
+| Send a turn (`connect`) | `POST chat` `{sessionId, message, appName, autoApprove[, attachments]}` |
+| Re-attach (`attach`) | `GET sessions/{id}/stream` |
+| Stop | `POST sessions/{id}/stop` |
+| Delete (`deletePlatformChat`) | `DELETE sessions/{id}` |
+
+The body never carries `planMode`, `graphPlanMode` or `approvedPlanExecution`:
+plan modes are Code Cloud features and the server rejects `graphPlanMode`
+outside it. There is no rename endpoint, so platform rows have no Rename.
+
+### One reducer
+
+`PlatformChatView` drives the shared `useAgentChat` hook with that transport
+and renders the shared `CodeTranscript` and a docked `CodeComposer` (with a
+fixed "Chat" pill instead of the mode control). Restored history goes through
+`historyToAgentMessages` and live events through `applyAgentEvent`, exactly
+as for local sessions, so there is no second transcript reducer. Approvals,
+questions, Retry, pasted images, Stop and desktop notifications
+(`withNotifications`) work as in local sessions.
+
+### New chat handover
+
+A new chat has no id until the platform creates it. `PlatformNewChatView`
+sends the first turn with an empty `sessionId` and waits for the first SSE
+event, `session {sessionId, isNew}`. The platform's SSE stream is only a
+viewer: the turn runs on the platform and `/stream` replays it from the
+start. So on `session` the view aborts its own stream and hands the id to
+`DesktopApp`, which opens `PlatformChatView`; that view restores the history,
+sees `running: true` and re-attaches. A failure before the id (or a stream
+that ends without one) shows the error and puts the text back in the
+composer; Stop while starting returns to the empty composer with the text.
+
+### Sidebar and routing
+
+`usePlatformChats(platform)` gives a typed status: `hidden` (the engine has
+no platform support, 501), `disconnected`, `expired`, `loading`, `ready` or
+`failed` (with Retry). It refreshes on connect, on `refresh()`, on window
+focus and when the platform URL changes, and drops stale answers. At the end
+of each turn the list refreshes at once and again after 1.5 s, so the title
+the platform generates shows up. `DesktopApp` holds a typed
+`PlatformChatSelection` (`{kind:'chat', sessionId}` or `{kind:'new'}`) that
+replaces the repository home in the main area; selecting a repository or a
+local session clears it. The sidebar search filters chats too.
+
+### Signed out and expired
+
+- **Disconnected:** the section shows "Connect to a platform". Signing out
+  (from the account menu or elsewhere) closes an open platform chat.
+- **Expired:** the section shows "Signed out of <host>" with "Sign in again",
+  which opens Connect pre-filled. An open chat stays visible with the banner
+  "Your session on <host> expired. Sign in again to continue."; its composer
+  is disabled with that reason and keeps the typed text, which can be sent
+  once signed in again.
+
+### Not in P4c
+
+The model picker, network approvals, artifacts and reports, fleet and slash
+commands (P4d); the team switcher (P4e).
+
+Known risk: the gateway's 30 s response-header limit is unchanged. A cold
+platform's first chat can exceed it and answer `platform_unreachable`; Retry
+recovers.
+
+### Smoke
+
+- `bash tests/desktopsmoke/connect.sh chat` (fake platform, real engine) runs:
+  - `chat-open`: list, history, status, a continued turn streaming
+    `session → text → done`, and re-attaching to a running turn after its
+    viewer left;
+  - `chat-manage`: a new chat whose id arrives in the first `session` event,
+    stop of a running turn, delete, and a 404 for an unknown chat that keeps
+    the sign-in connected;
+  - `chat-expiry`: after a server-side revoke, list and chat answer 401
+    `platform_expired`; after signing in again the chats are reachable.
+- `bash tests/desktopsmoke/connect-live.sh` (k8s-local on :9494) also runs a
+  real chat turn ("Reply with just the word pong."), checks its history and
+  the list, then deletes it. It needs a model configured on the platform.
+
 ## Spike findings (Phase 0)
 
 Observed:
@@ -1132,7 +1228,8 @@ Not verified in Phase 0:
      "Connect to a platform (Phase 4a)".
    - P4b: engine gateway `/local/v1/remote/*` → `/api/studio/*` (token
      refresh, SSE) — done, see "Platform gateway (Phase 4b)".
-   - P4c: Studio chat in the app.
+   - P4c: Studio chat in the app — done, see "Studio chat in the app
+     (Phase 4c)".
    - P4d: Studio chat extras (models, network approvals, artifacts, fleet).
    - P4e: team switcher and polish.
 

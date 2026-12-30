@@ -67,6 +67,25 @@ vi.mock('../localPlatform', async importOriginal => ({
   ...platformApi,
 }))
 
+const chatsApi = vi.hoisted(() => ({
+  listPlatformChats: vi.fn(), deletePlatformChat: vi.fn(), makePlatformTransport: vi.fn(),
+}))
+vi.mock('../platformChats', async importOriginal => ({
+  ...(await importOriginal<typeof import('../platformChats')>()),
+  ...chatsApi,
+}))
+
+/** A platform chat transport whose history and status the tests set. */
+function fakeChatTransport(history: Array<Record<string, unknown>> = []) {
+  return {
+    connect: vi.fn(() => new AbortController()),
+    attach: vi.fn(() => new AbortController()),
+    status: vi.fn().mockResolvedValue({ running: false }),
+    stop: vi.fn().mockResolvedValue(undefined),
+    history: vi.fn().mockResolvedValue(history),
+  }
+}
+
 vi.mock('../localEngine', async importOriginal => {
   const actual = await importOriginal<typeof import('../localEngine')>()
   return { ...actual, ...engine }
@@ -95,6 +114,9 @@ beforeEach(() => {
   window.localStorage.clear()
   Object.values(platformApi).forEach(fn => fn.mockReset())
   platformApi.fetchPlatform.mockResolvedValue({ state: 'disconnected' })
+  Object.values(chatsApi).forEach(fn => fn.mockReset())
+  chatsApi.listPlatformChats.mockResolvedValue([])
+  chatsApi.makePlatformTransport.mockImplementation(() => fakeChatTransport())
   platformApi.fetchCliLogin.mockResolvedValue(null)
   platformApi.cancelConnect.mockResolvedValue(undefined)
   tauri.invoke.mockReset()
@@ -208,7 +230,7 @@ describe('DesktopApp', () => {
     expect(connect).toHaveAttribute('title', 'Sign in to an Astonish platform')
     expect(connect).not.toHaveAttribute('data-tauri-drag-region')
     expect(bar).toHaveAttribute('data-tauri-drag-region')
-    expect(screen.getByRole('complementary', { name: 'Local sessions' })).not.toHaveTextContent('gpt-4o')
+    expect(screen.getByRole('complementary', { name: 'Sessions' })).not.toHaveTextContent('gpt-4o')
     await userEvent.click(model)
     expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Models & providers/ })).toHaveAttribute('aria-current', 'page')
@@ -228,6 +250,91 @@ describe('DesktopApp', () => {
     const bar = await screen.findByTestId('title-bar')
     expect(await within(bar).findByRole('button', { name: 'Account: dev@astonish.local' })).toBeInTheDocument()
     expect(within(bar).queryByRole('button', { name: 'Connect to a platform' })).toBeNull()
+  })
+
+  it('a connected platform lists its chats; opening one shows it and no repository row is active', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    chatsApi.listPlatformChats.mockResolvedValue([
+      { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 2 },
+    ])
+    chatsApi.makePlatformTransport.mockImplementation(() => fakeChatTransport([
+      { type: 'user', content: 'draft the notes' }, { type: 'agent', content: 'here they are' },
+    ]))
+    render(<DesktopApp />)
+    const list = await screen.findByRole('list', { name: 'Platform chats' })
+    expect(within(list).getByRole('button', { name: 'session Release notes' })).toBeInTheDocument()
+    expect(screen.getByTitle('/src/anvil')).toHaveAttribute('aria-current', 'page')
+    await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
+    expect(await screen.findByRole('heading', { name: 'Release notes' })).toBeInTheDocument()
+    expect(screen.getByTestId('session-context')).toHaveTextContent('p.example')
+    expect(await screen.findByText('here they are')).toBeInTheDocument()
+    expect(within(list).getByRole('button', { name: 'session Release notes' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTitle('/src/anvil')).not.toHaveAttribute('aria-current')
+    // Selecting the repository again leaves the chat.
+    await userEvent.click(screen.getByTitle('/src/anvil'))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Release notes' })).toBeNull())
+  })
+
+  it('disconnected: the Chats section offers Connect, which opens the dialog', async () => {
+    render(<DesktopApp />)
+    const section = await screen.findByRole('region', { name: 'Chats' })
+    await userEvent.click(within(section).getByRole('button', { name: /Connect to a platform/ }))
+    expect(await screen.findByRole('heading', { name: 'Connect to an Astonish platform' })).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Server address' })).toHaveValue('')
+  })
+
+  it('an expired sign-in during an open chat keeps it with a banner; Sign in again opens Connect pre-filled', async () => {
+    const { PLATFORM_EXPIRED_EVENT } = await import('../remotePlatform')
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    chatsApi.listPlatformChats.mockResolvedValue([
+      { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
+    ])
+    render(<DesktopApp />)
+    const list = await screen.findByRole('list', { name: 'Platform chats' })
+    await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
+    await screen.findByRole('heading', { name: 'Release notes' })
+    await userEvent.type(screen.getByRole('textbox', { name: 'Message Astonish' }), 'half typed')
+
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'expired', url: 'https://p.example', email: 'dev@astonish.local' })
+    act(() => { window.dispatchEvent(new CustomEvent(PLATFORM_EXPIRED_EVENT)) })
+    expect(await screen.findByText('Your session on p.example expired. Sign in again to continue.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Release notes' })).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Message Astonish' })).toHaveValue('half typed')
+    const section = screen.getByRole('region', { name: 'Chats' })
+    expect(within(section).getByText('Signed out of p.example')).toBeInTheDocument()
+
+    await userEvent.click(within(section).getByRole('button', { name: 'Sign in again' }))
+    expect(await screen.findByRole('textbox', { name: 'Server address' })).toHaveValue('https://p.example')
+  })
+
+  it('signing out closes the open chat and the section shows Connect', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    platformApi.disconnectPlatform.mockResolvedValue({ state: 'disconnected' })
+    chatsApi.listPlatformChats.mockResolvedValue([
+      { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
+    ])
+    render(<DesktopApp />)
+    const list = await screen.findByRole('list', { name: 'Platform chats' })
+    await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
+    await screen.findByRole('heading', { name: 'Release notes' })
+    const bar = screen.getByTestId('title-bar')
+    await userEvent.click(within(bar).getByRole('button', { name: 'Account: dev@astonish.local' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Sign out…/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Release notes' })).toBeNull())
+    const section = screen.getByRole('region', { name: 'Chats' })
+    expect(within(section).getByRole('button', { name: /Connect to a platform/ })).toBeInTheDocument()
+  })
+
+  it('a 501 platform (no platform support) shows no Chats section', async () => {
+    const { EngineError } = await vi.importActual<typeof import('../localEngine')>('../localEngine')
+    platformApi.fetchPlatform.mockRejectedValue(new EngineError(501, 'not implemented'))
+    render(<DesktopApp />)
+    expect(await screen.findByRole('heading', { name: 'Add a folder to start' })).toBeInTheDocument()
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('region', { name: 'Chats' })).toBeNull()
+    expect(chatsApi.listPlatformChats).not.toHaveBeenCalled()
   })
 
   it('a generic fetchPlatform failure still offers Connect', async () => {

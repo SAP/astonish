@@ -13,6 +13,13 @@ import { READ_ONLY_TEXT } from './localTransport'
 /** Title shown for a session that has none yet. */
 export const UNTITLED_SESSION = 'New session'
 
+/** Items whose title (or the untitled label) contains query, case-insensitively. */
+export function filterSessions<T extends { title: string }>(list: T[], query: string): T[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return list
+  return list.filter(s => (s.title || UNTITLED_SESSION).toLowerCase().includes(q))
+}
+
 /** Tooltip of Delete while a turn is running. */
 export const STOP_FIRST_TEXT = 'Stop the session first'
 
@@ -32,10 +39,10 @@ export interface SidebarSessionRowProps {
   active: boolean
   working: boolean
   onOpen: () => void
-  /** Saves a new title; rejects with an Error whose message is shown inline. */
-  onRename: (title: string) => Promise<void>
-  /** Deletes the session; rejects with an Error whose message is shown inline. */
-  onDelete: () => Promise<void>
+  /** Saves a new title; rejects with an Error whose message is shown inline. Without it, no Rename item. */
+  onRename?: (title: string) => Promise<void>
+  /** Deletes the session; rejects with an Error whose message is shown inline. Without it, no Delete item. */
+  onDelete?: () => Promise<void>
 }
 
 // Row styles shared with the Code Cloud sidebar (web/src/code/CodeSidebar.tsx).
@@ -109,7 +116,7 @@ export default function SidebarSessionRow({ session, repoName, active, working, 
     setBusyFor('rename')
     setState(RowState.Busy)
     try {
-      await onRename(next)
+      await onRename?.(next)
       setState(RowState.Idle)
     } catch (err) {
       setError(errorText(err))
@@ -123,7 +130,7 @@ export default function SidebarSessionRow({ session, repoName, active, working, 
     setBusyFor('delete')
     setState(RowState.Busy)
     try {
-      await onDelete()
+      await onDelete?.()
       // The row is removed by the parent; reset in case it stays mounted.
       setState(RowState.Idle)
     } catch (err) {
@@ -201,7 +208,7 @@ export default function SidebarSessionRow({ session, repoName, active, working, 
             {formatTimeAgo(session.updatedAt)}
           </span>
         </button>
-        <DropdownMenu>
+        {(onRename || onDelete) && <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
               ref={triggerRef}
@@ -213,23 +220,23 @@ export default function SidebarSessionRow({ session, repoName, active, working, 
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-40">
-            <DropdownMenuItem
+            {onRename && <DropdownMenuItem
               disabled={readOnly}
               title={readOnly ? READ_ONLY_TEXT : undefined}
               onSelect={() => { startRename() }}
             >
               <Pencil /> Rename
-            </DropdownMenuItem>
-            <DropdownMenuItem
+            </DropdownMenuItem>}
+            {onDelete && <DropdownMenuItem
               variant="destructive"
               disabled={readOnly || working}
               title={readOnly ? READ_ONLY_TEXT : working ? STOP_FIRST_TEXT : undefined}
               onSelect={() => { setError(null); setState(RowState.ConfirmDelete) }}
             >
               <Trash2 /> Delete
-            </DropdownMenuItem>
+            </DropdownMenuItem>}
           </DropdownMenuContent>
-        </DropdownMenu>
+        </DropdownMenu>}
       </div>
       {state === RowState.Error && error && (
         <p role="alert" className="px-2.5 pb-1 text-[11px] leading-4 text-destructive">{error}</p>

@@ -50,7 +50,7 @@ export interface LocalSessionViewProps {
 type OnEvent = (type: string, data: Record<string, unknown>) => void
 
 /** Wraps a transport so approval and done events raise background notifications. */
-function withNotifications(base: AgentChatTransport, title: () => string): AgentChatTransport {
+export function withNotifications(base: AgentChatTransport, title: () => string): AgentChatTransport {
   const tap = (onEvent: OnEvent): OnEvent => (type, data) => {
     if (type === 'approval') void notify(`${title()}: needs your approval`)
     else if (type === 'done') void notify(`${title()}: finished`)

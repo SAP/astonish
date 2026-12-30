@@ -5,9 +5,14 @@
 // gateway smoke (P4b) it also serves, with a valid bearer only (otherwise
 // 401 with WWW-Authenticate like the real server):
 //
-//   - GET /api/studio/sessions: two sessions (s1, s2);
-//   - POST /api/studio/chat: three SSE frames 300 ms apart, with a
-//     Set-Cookie and an X-Secret header the gateway must not pass back.
+//   - GET /api/studio/sessions: the chats (seeded s1 "Hello", s2 "World");
+//   - GET/DELETE /api/studio/sessions/{id}, .../status, .../stop and
+//     .../stream (replay plus live follow of a running turn; 404 when idle);
+//   - POST /api/studio/chat: with a message, a turn on a detached runner
+//     (session, text "pong: <message>", done; "wait" waits for stop); an
+//     empty message answers three SSE frames 300 ms apart (P4b);
+//   - every Studio answer carries Set-Cookie and X-Secret, which the
+//     gateway must not pass back.
 //
 // Debug routes: GET /debug/revoked lists the revoked tokens, GET
 // /debug/last-request shows the last /api/studio request as received
@@ -24,6 +29,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -166,10 +172,19 @@ func main() {
 			h(w, r)
 		}
 	}
-	mux.HandleFunc("GET /api/studio/sessions", studio(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, []map[string]string{{"id": "s1", "title": "Hello"}, {"id": "s2", "title": "World"}})
-	}))
+	chats := newChatStore()
+	registerChatRoutes(mux, chats, studio)
 	mux.HandleFunc("POST /api/studio/chat", studio(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			SessionID string `json:"sessionId"`
+			Message   string `json:"message"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+		if req.Message != "" {
+			chats.handleChatTurn(w, r, req.SessionID, req.Message)
+			return
+		}
+		// An empty message: the P4b gateway smoke's three timed frames.
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)

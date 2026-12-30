@@ -47,6 +47,11 @@ spec:
               value: "worker"
             - name: ASTONISH_HOST
               value: "0.0.0.0"
+            {{- with .Values.codeCloud.previewDomain }}
+            # Code Cloud preview hosts live under this domain.
+            - name: ASTONISH_CODE_PREVIEW_DOMAIN
+              value: {{ . | quote }}
+            {{- end }}
             {{- if or .Values.secrets.masterKey .Values.secrets.existingSecret }}
             - name: ASTONISH_MASTER_KEY
               valueFrom:

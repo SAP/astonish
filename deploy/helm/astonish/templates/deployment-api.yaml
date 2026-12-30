@@ -47,6 +47,11 @@ spec:
               value: "api"
             - name: ASTONISH_HOST
               value: "0.0.0.0"
+            {{- with .Values.codeCloud.previewDomain }}
+            # Code Cloud preview hosts live under this domain.
+            - name: ASTONISH_CODE_PREVIEW_DOMAIN
+              value: {{ . | quote }}
+            {{- end }}
             # Features that keep state in one API process (Bot browser
             # handoffs) report it when several replicas serve requests.
             - name: ASTONISH_API_REPLICAS

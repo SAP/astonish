@@ -53,6 +53,18 @@ worker:
       cpu: "1"
       memory: 1Gi
 
+# -- Code Cloud
+codeCloud:
+  # -- Base domain of Code Cloud previews (ASTONISH_CODE_PREVIEW_DOMAIN).
+  # Previews are served at p<hash>-<port>-preview.<previewDomain>, so the
+  # domain needs a wildcard DNS record (*.<previewDomain>) to the ingress and
+  # a wildcard TLS certificate, and the ingress needs a *.<previewDomain>
+  # host routed to the API. Empty: previews use the Studio host itself
+  # (*-preview.<studio host>, covered by a *.<studio host> wildcard). Prefer
+  # a domain that is not a subdomain of Studio's: preview pages run untrusted
+  # code (docs/architecture/code-cloud.md, Dedicated preview domain).
+  previewDomain: ""
+
 # -- Astonish configuration (rendered into config.yaml ConfigMap).
 # Non-sandbox fields only — the sandbox block is derived from .Values.sandbox.*
 # below and spliced in automatically (single source of truth).

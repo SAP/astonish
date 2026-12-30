@@ -53,7 +53,8 @@ worker:
       cpu: "1"
       memory: 1Gi
 
-# -- Code Cloud
+# -- Code Cloud settings (used when Code Cloud is enabled; see
+# config.featureFlags.codeCloud, on by default).
 codeCloud:
   # -- Base domain of Code Cloud previews (ASTONISH_CODE_PREVIEW_DOMAIN).
   # Previews are served at p<hash>-<port>-preview.<previewDomain>, so the
@@ -63,6 +64,7 @@ codeCloud:
   # (*-preview.<studio host>, covered by a *.<studio host> wildcard). Prefer
   # a domain that is not a subdomain of Studio's: preview pages run untrusted
   # code (docs/architecture/code-cloud.md, Dedicated preview domain).
+  # A bare DNS name: no scheme, port, path or "*." (the chart fails otherwise).
   previewDomain: ""
 
 # -- Astonish configuration (rendered into config.yaml ConfigMap).

@@ -15,6 +15,9 @@ Checks:
   6. sandbox.backend is one of k8s|openshell|mock (Go-canonical tokens only).
   7. sandbox.requests.cpuMillis ≤ sandbox.limits.cpu * 1000 (when both set).
   8. sandbox.requests.memoryMiB ≤ sandbox.limits.memory (when both set).
+  9. codeCloud.previewDomain, when set, is a bare DNS name (no scheme, port,
+     path or "*."): it becomes ASTONISH_CODE_PREVIEW_DOMAIN, the base of every
+     preview host and of Studio's CSP frame-src.
 */}}
 
 {{- define "astonish.validate" -}}
@@ -123,6 +126,14 @@ Checks:
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* 9. Code Cloud preview domain is a bare DNS name. */ -}}
+{{- with (.Values.codeCloud).previewDomain -}}
+{{- $d := lower (trimSuffix "." (trim (toString .))) -}}
+{{- if not (regexMatch "^([a-z0-9]([-a-z0-9]*[a-z0-9])?\\.)+[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $d) -}}
+{{- fail (printf "codeCloud.previewDomain %q must be a bare DNS name such as preview.example.net (no scheme, port, path or \"*.\"; the ingress host is \"*.<previewDomain>\")" .) -}}
 {{- end -}}
 {{- end -}}
 

@@ -5,7 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invokeM
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
 
 import {
-  addRepository, EngineError, EngineUnavailableError, fetchHealth, getEngineInfo, resetEngineInfo,
+  addRepository, engineFetch, EngineError, EngineUnavailableError, fetchHealth, getEngineInfo, resetEngineInfo,
 } from '../localEngine'
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -34,6 +34,19 @@ describe('localEngine', () => {
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe('http://127.0.0.1:4321/local/v1/health')
     expect(new Headers(init.headers).get('Authorization')).toBe('Bearer tok-123')
+  })
+
+  it('defaults Content-Type to JSON only for string bodies', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse(200, {}))
+    vi.stubGlobal('fetch', fetchMock)
+    await engineFetch('/local/v1/x', { method: 'POST', body: '{}' })
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Content-Type')).toBe('application/json')
+    const form = new FormData()
+    form.append('f', new Blob(['x']), 'x.txt')
+    await engineFetch('/local/v1/remote/upload', { method: 'POST', body: form })
+    expect(new Headers(fetchMock.mock.calls[1][1].headers).has('Content-Type')).toBe(false)
+    await engineFetch('/local/v1/remote/upload', { method: 'POST', body: new Blob(['x']) })
+    expect(new Headers(fetchMock.mock.calls[2][1].headers).has('Content-Type')).toBe(false)
   })
 
   it('maps 409 to a duplicate result', async () => {

@@ -155,7 +155,8 @@ themselves.
 - Architecture, protocol and security rules: [`docs/architecture/desktop-app.md`](../docs/architecture/desktop-app.md)
 - Engine smoke (real binary, temp config and CLI dir): `bash tests/desktopsmoke/engine.sh`
 - App smoke (macOS, launches the debug bundle): `bash tests/desktopsmoke/app.sh`
-- Connect smoke (real engine, fake platform): `bash tests/desktopsmoke/connect.sh [connect|persist|refuse|disconnect|all]`
+- Connect smoke (real engine, fake platform): `bash tests/desktopsmoke/connect.sh [connect|persist|gateway|refuse|disconnect|all]`
+- Live connect smoke (real OAuth + gateway against the k8s-local stack on :9494): `bash tests/desktopsmoke/connect-live.sh`
 - Session smoke (real binary, temp config, no model):
   `bash tests/desktopsmoke/session.sh [child|lock|engine|manage|workspace|live|all]` (default `all`)
   - `child` — `astonish desktop-session` protocol over its Unix socket (ready

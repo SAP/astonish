@@ -49,6 +49,8 @@ type fakePlatform struct {
 	// until it is closed; refreshStarted is signalled per refresh.
 	refreshGate    chan struct{}
 	refreshStarted chan struct{}
+	// studio, when set, serves the other /api/studio/ routes (gateway tests).
+	studio http.HandlerFunc
 }
 
 func newFakePlatform(t *testing.T) *fakePlatform {
@@ -172,6 +174,16 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 			"org":  "acme", "team": "core",
 			"server": map[string]any{"version": "9.9.9", "desktopApi": level},
 		})
+	})
+	mux.HandleFunc("/api/studio/", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		h := f.studio
+		f.mu.Unlock()
+		if h == nil {
+			http.NotFound(w, r)
+			return
+		}
+		h(w, r)
 	})
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)

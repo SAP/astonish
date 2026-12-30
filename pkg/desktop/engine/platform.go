@@ -179,6 +179,9 @@ type platformManager struct {
 	remotePath string
 	opener     opener
 	httpClient *http.Client
+	// gatewayClient forwards /local/v1/remote requests: no total timeout
+	// (streams), bounded wait for response headers, redirects not followed.
+	gatewayClient *http.Client
 
 	gen       uint64
 	access    string
@@ -200,14 +203,15 @@ type platformManager struct {
 
 func newPlatformManager(secrets PlatformSecrets, configDir string, op opener) *platformManager {
 	return &platformManager{
-		secrets:      secrets,
-		metaPath:     filepath.Join(configDir, "desktop", "platform.json"),
-		remotePath:   filepath.Join(configDir, "remote.yaml"),
-		opener:       op,
-		httpClient:   &http.Client{Timeout: platformHTTPTimeout},
-		flows:        map[string]*connectFlow{},
-		refreshSem:   make(chan struct{}, 1),
-		loginTimeout: platformLoginLimit,
+		secrets:       secrets,
+		metaPath:      filepath.Join(configDir, "desktop", "platform.json"),
+		remotePath:    filepath.Join(configDir, "remote.yaml"),
+		opener:        op,
+		httpClient:    &http.Client{Timeout: platformHTTPTimeout},
+		gatewayClient: newGatewayClient(),
+		flows:         map[string]*connectFlow{},
+		refreshSem:    make(chan struct{}, 1),
+		loginTimeout:  platformLoginLimit,
 	}
 }
 
@@ -375,6 +379,39 @@ func (m *platformManager) setExpiredLocked(meta *platformMeta) {
 // old refresh token as soon as it accepts the request, so abandoning the
 // response would lose the rotated token and sign the user out.
 func (m *platformManager) accessToken(ctx context.Context) (string, string, error) {
+	return m.refreshDetached(ctx, false, "")
+}
+
+// refreshAfterReject is called when the platform rejected the access token
+// rejected (401 with error="invalid_token"). Under the refresh semaphore it refreshes only if the
+// cached token is still the rejected one; otherwise another caller already
+// refreshed and the newer cached token is returned. So concurrent 401s cause
+// one refresh. A rejected refresh marks the connection expired.
+func (m *platformManager) refreshAfterReject(ctx context.Context, rejected string) (string, string, error) {
+	return m.refreshDetached(ctx, true, rejected)
+}
+
+// markExpired marks the sign-in to platformURL rejected after the platform
+// refused rejected, a freshly refreshed access token. It does nothing when
+// that sign-in is no longer the current one: a disconnect, a sign-in to
+// another platform, or a newer access token (a new sign-in or another
+// refresh) while the request was in flight.
+func (m *platformManager) markExpired(platformURL, rejected string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	meta, err := m.loadMeta()
+	if err != nil || meta == nil || meta.URL != platformURL {
+		return
+	}
+	if m.access != "" && m.access != rejected {
+		return
+	}
+	m.setExpiredLocked(meta)
+}
+
+// refreshDetached runs accessTokenHeld under refreshSem on a detached
+// context (see accessToken); ctx bounds only this caller's wait.
+func (m *platformManager) refreshDetached(ctx context.Context, force bool, rejected string) (string, string, error) {
 	select {
 	case m.refreshSem <- struct{}{}:
 	case <-ctx.Done():
@@ -393,7 +430,7 @@ func (m *platformManager) accessToken(ctx context.Context) (string, string, erro
 		defer func() { <-m.refreshSem }()
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), platformRefreshLimit)
 		defer cancel()
-		u, tok, err := m.accessTokenHeld(rctx)
+		u, tok, err := m.accessTokenHeld(rctx, force, rejected)
 		done <- result{u, tok, err}
 	}()
 	select {
@@ -404,8 +441,10 @@ func (m *platformManager) accessToken(ctx context.Context) (string, string, erro
 	}
 }
 
-// accessTokenHeld is accessToken's body; the caller holds refreshSem.
-func (m *platformManager) accessTokenHeld(ctx context.Context) (string, string, error) {
+// accessTokenHeld is accessToken's body; the caller holds refreshSem. With
+// force, a cached access token equal to rejected is dropped first, so it is
+// refreshed even though it has not expired yet.
+func (m *platformManager) accessTokenHeld(ctx context.Context, force bool, rejected string) (string, string, error) {
 	m.mu.Lock()
 	meta, err := m.loadMeta()
 	if err != nil {
@@ -419,6 +458,9 @@ func (m *platformManager) accessTokenHeld(ctx context.Context) (string, string, 
 	if meta.Expired {
 		m.mu.Unlock()
 		return "", "", errPlatformExpired
+	}
+	if force && m.access == rejected {
+		m.access, m.accessURL, m.accessExp = "", "", time.Time{}
 	}
 	if m.access != "" && m.accessURL == meta.URL && time.Until(m.accessExp) > platformRefreshSkew {
 		tok := m.access
@@ -762,6 +804,26 @@ func (s *server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE "+pathPlatformConnect+"/{id}", s.needPlatform(s.handlePlatformConnectCancel))
 	mux.HandleFunc("POST "+pathPlatformConnect+"/{id}"+pathPlatformConnectOpen, s.needPlatform(s.handlePlatformConnectOpen))
 	mux.HandleFunc("POST "+pathPlatformDisconnect, s.needPlatform(s.handlePlatformDisconnect))
+	// The gateway (gateway.go). withRemote (server routes) sends every
+	// /local/v1/remote/ request to handleRemote before the mux sees it; this
+	// registration is only a fallback for muxes built without withRemote
+	// (tests serving registerPlatformRoutes directly).
+	mux.HandleFunc(pathRemote, s.needPlatform(s.handleRemote))
+}
+
+// withRemote sends every /local/v1/remote/ request to the gateway before
+// the mux sees it: the mux would answer a path with ".." or "//" with a
+// redirect to the cleaned path (possibly another engine route) instead of
+// refusing it.
+func (s *server) withRemote(next http.Handler) http.Handler {
+	remote := s.needPlatform(s.handleRemote)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isRemotePath(r) {
+			remote(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // needPlatform answers 501 when no platform secret store is configured.

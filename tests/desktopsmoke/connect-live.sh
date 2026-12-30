@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Live smoke test of the desktop engine against a real Astonish platform: the
+# k8s-local stack (make k8s-local-up, http://localhost:9494). It runs the real
+# OAuth sign-in without a browser (the authorize step is followed with curl
+# carrying the dev user's platform session cookie), then calls the platform's
+# Studio API through the engine gateway (P4b) and compares the result with
+# what the platform itself answers, then disconnects.
+#
+# The engine runs against a throwaway config base, so the secrets go to an
+# encrypted file there and never to the user's Keychain. No token is printed.
+#
+#   bash tests/desktopsmoke/connect-live.sh
+#
+# Inputs (read from .k8s-local/credentials.env when present):
+#   ASTONISH_K8S_URL (default http://localhost:9494), ASTONISH_K8S_EMAIL
+#   (default dev@astonish.local), ASTONISH_K8S_PASSWORD (required)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [[ -f "$ROOT/.k8s-local/credentials.env" ]]; then
+  # shellcheck disable=SC1091
+  set -a; . "$ROOT/.k8s-local/credentials.env"; set +a
+fi
+URL="${ASTONISH_K8S_URL:-http://localhost:9494}"
+URL="${URL%/}"
+EMAIL="${ASTONISH_K8S_EMAIL:-dev@astonish.local}"
+# No default password, so the script cannot sign in to a platform other
+# than a dev stack with a well-known password by accident.
+PASSWORD="${ASTONISH_K8S_PASSWORD:-}"
+
+if [[ -z "$PASSWORD" ]]; then
+  echo "FAIL: set ASTONISH_K8S_PASSWORD (make k8s-local-seed writes it to .k8s-local/credentials.env)"
+  exit 1
+fi
+
+for cmd in go jq curl; do
+  command -v "$cmd" >/dev/null || { echo "FAIL: $cmd is required"; exit 1; }
+done
+
+if ! curl -sf --max-time 5 -o /dev/null "$URL/api/readyz"; then
+  echo "FAIL: k8s-local stack not reachable at $URL (make k8s-local-up / k8s-local-expose)"
+  exit 1
+fi
+
+TMP="$(mktemp -d)"
+ENGINE_PID=""
+FIFO="$TMP/stdin.fifo"
+CONNECTED=0
+
+cleanup() {
+  if [[ "$CONNECTED" == 1 && -n "$ENGINE_PID" ]]; then
+    curl -s --max-time 10 -X POST "${AUTH[@]}" "$BASE/platform/disconnect" >/dev/null 2>&1 || true
+  fi
+  exec 9>&- 2>/dev/null || true
+  if [[ -n "$ENGINE_PID" ]] && kill -0 "$ENGINE_PID" 2>/dev/null; then kill "$ENGINE_PID" 2>/dev/null || true; fi
+  sleep 0.3
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+LOG() { echo "$TMP/cfg/astonish/logs/desktop-engine.log"; }
+fail() { echo "FAIL: $*"; [[ -f "$(LOG)" ]] && tail -30 "$(LOG)"; exit 1; }
+pass() { echo "ok   $*"; }
+
+echo "==> building astonish"
+(cd "$ROOT" && go build -o "$TMP/astonish" .)
+BIN="$TMP/astonish"
+TOKEN="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | xxd -p -c 64)"
+AUTH=(-H "Authorization: Bearer $TOKEN")
+BASE=""
+
+# api METHOD PATH [JSON] -> body on stdout, status in $TMP/status
+api() {
+  local method="$1" path="$2" data="${3:-}"
+  local args=(-s --max-time 60 -X "$method" -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}")
+  [[ -n "$data" ]] && args+=(-H 'Content-Type: application/json' -d "$data")
+  curl "${args[@]}" "$BASE$path" >"$TMP/status" || echo 000 >"$TMP/status"
+  cat "$TMP/body"
+}
+code() { cat "$TMP/status"; }
+expect_code() { [[ "$(code)" == "$1" ]] || fail "$2: got $(code), want $1: $(head -c 500 "$TMP/body")"; }
+no_token() {
+  ! grep -qiE '"[a-z_]*token[a-z_]*"|eyJ' "$1" || fail "$2 contains a token"
+}
+
+# 1. The dev user's platform session (what a browser holds after login).
+echo "==> signing in to $URL as $EMAIL (platform session)"
+login="$(curl -s --max-time 30 -X POST -H 'Content-Type: application/json' \
+  -d "$(jq -cn --arg e "$EMAIL" --arg p "$PASSWORD" '{email:$e, password:$p, client_type:"cli"}')" \
+  "$URL/api/auth/login")"
+JWT="$(jq -r '.access_token // empty' <<<"$login")"
+[[ -n "$JWT" ]] || fail "platform login failed: $(jq -c 'del(.access_token, .refresh_token)' <<<"$login" 2>/dev/null || echo "$login" | head -c 200)"
+pass "platform session for $EMAIL"
+# The platform must accept that session itself, or OAuth cannot work.
+st="$(curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' --cookie "astonish_access=$JWT" "$URL/api/studio/sessions")"
+[[ "$st" == 200 ]] || fail "the platform rejects its own session on /api/studio/sessions ($st: $(head -c 200 "$TMP/body")); the k8s-local deployment is unhealthy (check its tenant databases / instance suffix), not the app"
+
+# 2. The engine.
+mkfifo "$FIFO"
+"$BIN" desktop-engine --config-base "$TMP/cfg" <"$FIFO" >"$TMP/ready.out" 2>"$TMP/engine.err" &
+ENGINE_PID=$!
+exec 9>"$FIFO"
+printf '%s\n' "$TOKEN" >&9
+for _ in $(seq 1 100); do
+  [[ -s "$TMP/ready.out" ]] && break
+  kill -0 "$ENGINE_PID" 2>/dev/null || fail "engine exited: $(cat "$TMP/engine.err")"
+  sleep 0.1
+done
+BASE="http://127.0.0.1:$(head -n1 "$TMP/ready.out" | jq -r .port)/local/v1"
+pass "engine ready"
+out="$(api GET /platform)"; expect_code 200 "platform"
+[[ "$(jq -r .state <<<"$out")" == disconnected ]] || fail "fresh state: $out"
+pass "fresh engine is disconnected"
+
+# 3-5. Real OAuth: authorize with the session cookie, no browser.
+out="$(api POST /platform/connect "$(jq -cn --arg u "$URL" '{url:$u, open:false}')")"
+expect_code 201 "connect"
+no_token "$TMP/body" "connect response"
+flow="$(jq -r .flowId <<<"$out")"
+auth_url="$(jq -r .authorizeUrl <<<"$out")"
+[[ "$auth_url" == "$URL/oauth/authorize?"* ]] || fail "authorizeUrl: $out"
+hop="$(curl -s --max-time 30 --cookie "astonish_access=$JWT" -o /dev/null -w '%{redirect_url}' "$auth_url" || true)"
+[[ "$hop" == http://127.0.0.1:*"/oauth/callback?"* ]] || fail "authorize did not redirect to the engine's loopback (got ${hop%%\?*}); the platform did not accept the session for OAuth"
+curl -s --max-time 30 -o /dev/null "$hop" || true
+status=pending
+for _ in $(seq 1 150); do
+  out="$(api GET "/platform/connect/$flow")"; expect_code 200 "poll"
+  status="$(jq -r .status <<<"$out")"
+  [[ "$status" != pending ]] && break
+  sleep 0.1
+done
+no_token "$TMP/body" "flow status"
+[[ "$status" == done ]] || fail "OAuth sign-in: $out"
+CONNECTED=1
+pass "real OAuth sign-in completed (authorize -> loopback -> token -> whoami)"
+
+out="$(api GET /platform)"; expect_code 200 "platform"
+no_token "$TMP/body" "GET /platform"
+[[ "$(jq -r .state <<<"$out")" == connected && "$(jq -r .email <<<"$out")" == "$EMAIL" &&
+   -n "$(jq -r '.serverVersion // empty' <<<"$out")" ]] || fail "platform: $out"
+pass "GET /platform: connected as $EMAIL to $(jq -r .url <<<"$out") (server $(jq -r .serverVersion <<<"$out")), no token fields"
+
+# 6. The gateway lists the same sessions as the platform.
+api GET /remote/sessions >/dev/null; expect_code 200 "GET /remote/sessions"
+via="$(jq -c '[.[].id] | sort' "$TMP/body")"
+direct="$(curl -s --max-time 30 --cookie "astonish_access=$JWT" "$URL/api/studio/sessions" | jq -c '[.[].id] | sort')"
+[[ "$via" == "$direct" ]] || fail "sessions differ: engine $via, platform $direct"
+pass "GET /remote/sessions returns the platform's $(jq length <<<"$via") session(s), same ids"
+
+# 7. whoami through the gateway.
+out="$(api GET /remote/whoami)"; expect_code 200 "GET /remote/whoami"
+[[ "$(jq -r .server.desktopApi <<<"$out")" -ge 1 && "$(jq -r .user.email <<<"$out")" == "$EMAIL" ]] || fail "whoami: $out"
+pass "GET /remote/whoami: $EMAIL, desktopApi $(jq -r .server.desktopApi <<<"$out")"
+
+# 8. A session's messages.
+first="$(jq -r '.[0] // empty' <<<"$via")"
+if [[ -n "$first" ]]; then
+  api GET "/remote/sessions/$first" >/dev/null; expect_code 200 "GET /remote/sessions/<id>"
+  jq -e 'has("messages")' "$TMP/body" >/dev/null || fail "session $first has no messages key"
+  pass "GET /remote/sessions/<id> returns the session with its messages"
+else
+  pass "no sessions on the platform; skipped the per-session check"
+fi
+
+# Path refusal on the real stack too.
+out="$(curl -s --path-as-is --max-time 10 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" "$BASE/remote/%2e%2e/oauth/token")"
+[[ "$out" == 400 && "$(jq -r .code "$TMP/body")" == bad_path ]] || fail "encoded traversal: $out"
+pass "encoded traversal refused (bad_path)"
+
+! grep -q "$JWT" "$(LOG)" && ! grep -q 'eyJ' "$(LOG)" || fail "engine log contains a token"
+pass "engine log holds no tokens"
+
+# 9. Disconnect revokes the sign-in.
+out="$(api POST /platform/disconnect)"; expect_code 200 "disconnect"
+[[ "$(jq -r .state <<<"$out")" == disconnected ]] || fail "disconnect: $out"
+CONNECTED=0
+api GET /remote/sessions >/dev/null; expect_code 409 "gateway after disconnect"
+[[ "$(jq -r .code "$TMP/body")" == not_connected ]] || fail "after disconnect: $(cat "$TMP/body")"
+pass "disconnected; the gateway answers not_connected"
+
+echo "PASS: desktop connect live smoke"

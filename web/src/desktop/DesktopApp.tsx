@@ -27,6 +27,7 @@ import SetupView from './settings/SetupView'
 import TitleBar from './TitleBar'
 import ConnectDialog from './ConnectDialog'
 import { disconnectPlatform, fetchPlatform, hostOf, PlatformState, type PlatformInfo } from './localPlatform'
+import { PLATFORM_EXPIRED_EVENT } from './remotePlatform'
 
 // Light/dark and brand before the first render.
 applyAppearance(loadAppearance())
@@ -115,6 +116,13 @@ export default function DesktopApp() {
         setPlatform(prev => prev ?? { state: PlatformState.Disconnected })
       })
   }, [])
+  // A platform call through the gateway was refused as expired: re-read the
+  // state so the title bar shows Sign in again right away.
+  useEffect(() => {
+    const onExpired = () => refreshPlatform()
+    window.addEventListener(PLATFORM_EXPIRED_EVENT, onExpired)
+    return () => window.removeEventListener(PLATFORM_EXPIRED_EVENT, onExpired)
+  }, [refreshPlatform])
 
   // Selecting a repository shows its start page; sessions open from the sidebar.
   const selectRepo = useCallback((id: string) => { setStartError(null); setSelection({ repoId: id, sessionId: null }) }, [])

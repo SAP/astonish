@@ -109,7 +109,10 @@ export async function engineFetch(path: string, init: RequestInit = {}): Promise
   const info = await getEngineInfo()
   const headers = new Headers(init.headers)
   headers.set('Authorization', `Bearer ${info.token}`)
-  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  // JSON is the default only for string bodies: FormData, Blob and stream
+  // bodies keep the Content-Type the browser derives (e.g. the multipart
+  // boundary).
+  if (typeof init.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   const res = await fetch(`${info.baseUrl}${path}`, { ...init, headers })
   if (!res.ok) {
     let body: Record<string, unknown> = {}

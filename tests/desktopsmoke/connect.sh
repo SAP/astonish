@@ -2,22 +2,24 @@
 # Live smoke test of the desktop engine's platform sign-in (Astonish Desktop
 # P4a): browser sign-in against a local fake Astonish platform, persistence
 # across an engine restart, refusal of a server without /api/studio/whoami,
-# and sign-out. Builds the real binary and runs the engine against a
+# and sign-out; and the engine gateway to the platform's Studio API (P4b):
+# forwarding with the platform bearer only, SSE streamed chunk by chunk,
+# path refusal and the switch to expired after a server-side revoke. Builds the real binary and runs the engine against a
 # throwaway config base, so the secrets go to an encrypted file there and
 # never to the user's Keychain.
 #
-#   bash tests/desktopsmoke/connect.sh [connect|persist|refuse|disconnect|all]
+#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|refuse|disconnect|all]
 set -euo pipefail
 
-IMPLEMENTED=(connect persist refuse disconnect)
+IMPLEMENTED=(connect persist gateway refuse disconnect)
 
 MODE="${1:-all}"
 case "$MODE" in
-  connect|persist|refuse|disconnect|all) ;;
-  *) echo "usage: $0 [connect|persist|refuse|disconnect|all]"; exit 2 ;;
+  connect|persist|gateway|refuse|disconnect|all) ;;
+  *) echo "usage: $0 [connect|persist|gateway|refuse|disconnect|all]"; exit 2 ;;
 esac
 
-for cmd in go jq curl; do
+for cmd in go jq curl python3; do
   command -v "$cmd" >/dev/null || { echo "FAIL: $cmd is required"; exit 1; }
 done
 
@@ -197,6 +199,67 @@ mode_persist() {
   pass "still connected after an engine restart"
 }
 
+mode_gateway() {
+  echo "==> gateway"
+  ensure_connected
+  local out last before n first lastt
+
+  # A list through the engine, with headers the platform must never see.
+  out="$(curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' -D "$TMP/hdrs" "${AUTH[@]}" \
+    -H 'Cookie: c=1' -H 'X-Astonish-Team: evil' -H 'Origin: tauri://localhost' -H 'Referer: tauri://localhost/x' \
+    "$BASE/remote/sessions?app=x")"
+  [[ "$out" == 200 ]] || fail "GET /remote/sessions: $out $(cat "$TMP/body")"
+  [[ "$(jq -c '[.[].id]' "$TMP/body")" == '["s1","s2"]' ]] || fail "sessions: $(cat "$TMP/body")"
+  pass "GET /remote/sessions returns the platform's sessions"
+
+  last="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  [[ "$(jq -r .last.path <<<"$last")" == /api/studio/sessions && "$(jq -r .last.query <<<"$last")" == app=x ]] || fail "upstream request: $last"
+  jq -e '.last.headers.Authorization[0] | startswith("Bearer fake-access-")' <<<"$last" >/dev/null || fail "upstream bearer: $last"
+  jq -e '.last.headers | has("Cookie") or has("X-Astonish-Team") or has("Origin") or has("Referer") | not' <<<"$last" >/dev/null || fail "forwarded a webview header: $last"
+  ! grep -q "$TOKEN" <<<"$last" || fail "the engine token reached the platform"
+  pass "the platform got /api/studio/sessions?app=x with the platform bearer and no engine token, cookie, origin or team"
+  ! grep -qi '^set-cookie\|^x-secret\|^www-authenticate' "$TMP/hdrs" || fail "relayed a platform header: $(cat "$TMP/hdrs")"
+  pass "Set-Cookie and X-Secret are not passed back"
+
+  # Streaming: each frame arrives on its own (the fake sends one per 300 ms).
+  curl -sN --max-time 30 -D "$TMP/shdrs" "${AUTH[@]}" -X POST -H 'Content-Type: application/json' -d '{}' "$BASE/remote/chat" |
+    while IFS= read -r line; do
+      case "$line" in data:*) echo "$(python3 -c 'import time; print(time.time())') $line" ;; esac
+    done >"$TMP/frames"
+  n="$(wc -l <"$TMP/frames" | tr -d ' ')"
+  [[ "$n" == 3 ]] || fail "stream frames: $(cat "$TMP/frames")"
+  grep -q '^HTTP/1.1 200' "$TMP/shdrs" && grep -qi '^content-type: text/event-stream' "$TMP/shdrs" || fail "stream headers: $(cat "$TMP/shdrs")"
+  ! grep -qi '^set-cookie\|^x-secret' "$TMP/shdrs" || fail "stream relayed a platform header: $(cat "$TMP/shdrs")"
+  first="$(head -n1 "$TMP/frames" | cut -d' ' -f1)"; lastt="$(tail -n1 "$TMP/frames" | cut -d' ' -f1)"
+  python3 -c "import sys; sys.exit(0 if $lastt - $first >= 0.4 else 1)" || fail "frames arrived together (buffered): $(cat "$TMP/frames")"
+  pass "POST /remote/chat streamed 3 SSE frames one by one ($(python3 -c "print(round($lastt - $first, 2))") s apart first to last)"
+
+  # Paths that would leave /api/studio are refused before the platform.
+  before="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  for p in '../platform' '%2e%2e/oauth/token' 'sessions/%2E%2E/x' 'a%2fb' 'a//b'; do
+    out="$(curl -s --path-as-is --max-time 10 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" "$BASE/remote/$p")"
+    [[ "$out" == 400 && "$(jq -r .code "$TMP/body")" == bad_path ]] || fail "path $p: $out $(cat "$TMP/body")"
+  done
+  [[ "$(curl -s "$PLATFORM_URL/debug/last-request")" == "$before" ]] || fail "a refused path reached the platform"
+  pass "traversal and encoded paths refused (bad_path) without reaching the platform"
+
+  # A server-side revoke: the next call answers platform_expired.
+  curl -s -X POST "$PLATFORM_URL/debug/revoke-all" >/dev/null
+  api GET /remote/sessions >/dev/null; expect_code 401 "after revoke"
+  [[ "$(jq -r .code "$TMP/body")" == platform_expired ]] || fail "after revoke: $(cat "$TMP/body")"
+  no_token "$TMP/body" "expired answer"
+  out="$(api GET /platform)"
+  [[ "$(jq -r .state <<<"$out")" == expired ]] || fail "state after revoke: $out"
+  pass "after a server-side revoke: 401 platform_expired, and GET /platform shows expired"
+  ensure_connected
+  api GET /remote/sessions >/dev/null; expect_code 200 "after signing in again"
+  pass "signing in again restores the gateway"
+
+  ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
+  grep -q 'remote GET /api/studio/sessions -> 200' "$(LOG)" || fail "gateway calls not logged"
+  pass "engine log records gateway calls without tokens"
+}
+
 mode_refuse() {
   echo "==> refuse"
   ensure_connected
@@ -241,6 +304,7 @@ run_mode() {
   case "$1" in
     connect) mode_connect ;;
     persist) mode_persist ;;
+    gateway) mode_gateway ;;
     refuse) mode_refuse ;;
     disconnect) mode_disconnect ;;
     *) echo "skip $1: not implemented yet" ;;

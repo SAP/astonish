@@ -74,6 +74,12 @@ type cliEnv struct {
 	// allowTransient disables the transient-bundle guard (tests run the
 	// binary from a temp dir).
 	allowTransient bool
+	// searchPath returns the environment whose PATH is used to look up `astonish` in. An app opened
+	// from Finder inherits launchd's minimal PATH (/usr/bin:/bin:/usr/sbin:
+	// /sbin), which misses Homebrew and ~/go/bin, so the default uses the
+	// user's login-shell environment (what their terminal sees). nil = the
+	// engine's own environment (tests).
+	searchPath func(ctx context.Context) []string
 }
 
 func defaultCLIEnv() (cliEnv, error) {
@@ -95,6 +101,7 @@ func defaultCLIEnv() (cliEnv, error) {
 	return cliEnv{
 		bundled: exe, targetDir: dir, goos: runtime.GOOS, elevator: elev,
 		allowTransient: os.Getenv("ASTONISH_DESKTOP_ALLOW_TRANSIENT_BUNDLE") == "1",
+		searchPath:     LoginEnv,
 	}, nil
 }
 
@@ -120,7 +127,7 @@ func (e cliEnv) status(ctx context.Context) CLIStatus {
 			}
 		}
 	}
-	if p, err := exec.LookPath("astonish"); err == nil {
+	if p, ok := lookPathIn(e.searchEnv(ctx), "astonish"); ok {
 		s.OnPath = true
 		s.PathBinary = p
 		if resolveLink(p) == e.bundled {
@@ -129,6 +136,14 @@ func (e cliEnv) status(ctx context.Context) CLIStatus {
 		s.PathVersion = binaryVersion(ctx, p)
 	}
 	return s
+}
+
+// searchEnv is the environment whose PATH is searched for `astonish`.
+func (e cliEnv) searchEnv(ctx context.Context) []string {
+	if e.searchPath == nil {
+		return os.Environ()
+	}
+	return e.searchPath(ctx)
 }
 
 // binaryVersion returns the "Version:" value printed by `<bin> --version`.

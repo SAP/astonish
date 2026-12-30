@@ -1,9 +1,19 @@
 // Command fakeplatform is a tiny Astonish platform for the desktop connect
 // smoke: OAuth discovery, authorize (302 to the loopback redirect, checking
 // client_id, the redirect and S256), token (PKCE, refresh rotation, replay
-// answers invalid_grant), revoke and GET /api/studio/whoami. GET
-// /debug/revoked lists the revoked tokens. It prints {"port":N} on stdout
-// once it listens on 127.0.0.1.
+// answers invalid_grant), revoke and GET /api/studio/whoami. For the
+// gateway smoke (P4b) it also serves, with a valid bearer only (otherwise
+// 401 with WWW-Authenticate like the real server):
+//
+//   - GET /api/studio/sessions: two sessions (s1, s2);
+//   - POST /api/studio/chat: three SSE frames 300 ms apart, with a
+//     Set-Cookie and an X-Secret header the gateway must not pass back.
+//
+// Debug routes: GET /debug/revoked lists the revoked tokens, GET
+// /debug/last-request shows the last /api/studio request as received
+// (method, path, query, headers) and POST /debug/revoke-all forgets every
+// access and refresh token (a server-side sign-out). It prints {"port":N}
+// on stdout once it listens on 127.0.0.1.
 //
 //	go run ./tests/desktopsmoke/fakeplatform [-no-whoami] [-email you@x]
 package main
@@ -31,6 +41,7 @@ type state struct {
 	used    map[string]bool
 	access  map[string]bool
 	revoked []string
+	last    map[string]any
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -126,6 +137,55 @@ func main() {
 		st.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"revoked": list})
 	})
+	mux.HandleFunc("GET /debug/last-request", func(w http.ResponseWriter, _ *http.Request) {
+		st.mu.Lock()
+		last := st.last
+		st.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"last": last})
+	})
+	mux.HandleFunc("POST /debug/revoke-all", func(w http.ResponseWriter, _ *http.Request) {
+		st.mu.Lock()
+		st.access, st.refresh = map[string]bool{}, map[string]bool{}
+		st.mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	})
+	// studio records the request and checks the bearer.
+	studio := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			st.mu.Lock()
+			st.last = map[string]any{"method": r.Method, "path": r.URL.Path, "query": r.URL.RawQuery, "headers": r.Header.Clone()}
+			ok := st.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+			st.mu.Unlock()
+			w.Header().Set("Set-Cookie", "leak=1")
+			w.Header().Set("X-Secret", "1")
+			if !ok {
+				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			h(w, r)
+		}
+	}
+	mux.HandleFunc("GET /api/studio/sessions", studio(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, []map[string]string{{"id": "s1", "title": "Hello"}, {"id": "s2", "title": "World"}})
+	}))
+	mux.HandleFunc("POST /api/studio/chat", studio(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		rc := http.NewResponseController(w)
+		for i := 1; i <= 3; i++ {
+			if i > 1 {
+				select {
+				case <-time.After(300 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			fmt.Fprintf(w, "event: text\ndata: {\"n\":%d}\n\n", i)
+			_ = rc.Flush()
+		}
+	}))
 	if !*noWhoAmI {
 		mux.HandleFunc("GET /api/studio/whoami", func(w http.ResponseWriter, r *http.Request) {
 			st.mu.Lock()

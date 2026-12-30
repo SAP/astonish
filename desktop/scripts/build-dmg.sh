@@ -62,6 +62,11 @@ fi
 # Remove stale dmgs so the printed path is this build's.
 rm -f "$BUNDLE_DIR"/dmg/*.dmg 2>/dev/null || true
 
+# Tauri skips the Finder step that lays out the dmg window (window size, big
+# icons, the app and Applications side by side) when CI=true, which GitHub
+# Actions sets, so release dmgs opened as a plain icon list. Always apply it.
+export TAURI_BUNDLER_DMG_IGNORE_CI=true
+
 (cd desktop && npm ci --no-audit --no-fund && npx tauri "${TAURI_ARGS[@]}")
 
 DMG="$(ls -t "$BUNDLE_DIR"/dmg/*.dmg 2>/dev/null | head -1 || true)"

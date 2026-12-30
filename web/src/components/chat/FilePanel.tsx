@@ -172,6 +172,7 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose, 
     if (!content) return
     setExporting('docx')
     setDownloadOpen(false)
+    setDownloadError(null)
     try {
       const { remarkDocx } = await import('@m2d/remark-docx')
       const { saveAs } = await import('file-saver')
@@ -179,13 +180,14 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose, 
       const processor = unified()
         .use(remarkParse)
         .use(remarkGfm)
-        .use(remarkDocx)
+        .use(remarkDocx, 'blob')
 
       const result = await processor.process(content)
       const blob = await result.result as Blob
       saveAs(blob, (overlayArtifact?.fileName || 'file').replace(/\.[^.]+$/, '.docx'))
     } catch (err) {
       console.error('DOCX export failed:', err)
+      setDownloadError(err instanceof Error ? err.message : String(err))
     } finally {
       setExporting(null)
     }

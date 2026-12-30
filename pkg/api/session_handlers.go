@@ -1584,11 +1584,21 @@ func StudioArtifactPDFHandler(w http.ResponseWriter, r *http.Request) {
 		err  error
 	}
 	ch := make(chan pdfResult, 1)
+	// Render in the same place slides PDF export does: the caller's dedicated
+	// PDF sandbox when the sandbox is enabled, host Chrome otherwise. The chat
+	// session's own container is managed compute and refuses browser launches
+	// outside an admitted chat run, so it cannot be used here.
+	browserProv, browserCleanup, err := reportPDFBrowserFn(r)
+	if browserCleanup != nil {
+		defer browserCleanup()
+	}
+	if err != nil {
+		slog.Error("PDF browser unavailable", "path", cleanPath, "sessionID", sessionID, "error", err)
+		respondError(w, http.StatusInternalServerError, fmt.Sprintf("PDF generation failed: %v", err))
+		return
+	}
 	go func() {
-		slog.Info("PDF: getting browser manager", "sessionID", sessionID)
-		browserMgr := GetPDFBrowserManager(sessionID)
-		slog.Info("PDF: browser manager obtained, calling ConvertMarkdownToPDFChrome")
-		data, err := renderArtifactMarkdownPDF(mdContent, browserMgr)
+		data, err := renderArtifactMarkdownPDF(mdContent, browserProv)
 		slog.Info("PDF: ConvertMarkdownToPDFChrome returned", "err", err, "size", len(data))
 		ch <- pdfResult{data, err}
 	}()

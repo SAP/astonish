@@ -40,6 +40,12 @@ pass "mounted at $MNT"
 APP="$MNT/Astonish.app"
 [[ -d "$APP" ]] || fail "Astonish.app not in the dmg: $(ls "$MNT")"
 [[ -L "$MNT/Applications" || -e "$MNT/Applications" ]] && pass "Applications link present"
+# The Finder layout (window size, icon size and positions) lives in the
+# volume's .DS_Store. Tauri skips writing it when CI=true unless
+# TAURI_BUNDLER_DMG_IGNORE_CI is set (build-dmg.sh does), so a missing file
+# means users get a plain icon list instead of the drag-to-Applications window.
+[[ -s "$MNT/.DS_Store" ]] || fail "no .DS_Store in the dmg: the Finder window layout was not applied"
+pass "Finder window layout present (.DS_Store)"
 
 MAIN="$APP/Contents/MacOS/astonish-desktop"
 [[ -x "$MAIN" ]] || MAIN="$APP/Contents/MacOS/Astonish"

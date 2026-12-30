@@ -260,6 +260,24 @@ func TestCLIStatusDetectsPathBinary(t *testing.T) {
 	}
 }
 
+// An app opened from Finder has launchd's minimal PATH; the status must find
+// the CLI the user's terminal finds (Homebrew, ~/go/bin) through the
+// login-shell environment.
+func TestCLIStatusUsesLoginShellPath(t *testing.T) {
+	ctx := context.Background()
+	env := testEnv(t, nil)
+	brewDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(brewDir, "astonish"), []byte("#!/bin/sh\necho 'Version: 3.9.7'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin") // launchd's PATH: no astonish
+	env.searchPath = func(context.Context) []string { return []string{"PATH=/usr/bin:" + brewDir} }
+	st := env.status(ctx)
+	if !st.OnPath || st.PathBinary != filepath.Join(brewDir, "astonish") || st.PathVersion != "3.9.7" || st.IsBundledLink {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
 func TestShellAndAppleScriptQuoting(t *testing.T) {
 	if got := shellQuote("/Apps/It's here"); got != `'/Apps/It'\''s here'` {
 		t.Fatalf("shellQuote = %s", got)

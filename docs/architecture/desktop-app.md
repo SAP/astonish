@@ -867,7 +867,7 @@ in the app.
 
 The app can sign in to one Astonish platform. P4a delivers sign-in, sign-out,
 a compatibility check and Keychain storage; no remote feature uses the
-connection yet (that starts in P4b). Local work never depends on it.
+connection yet (that starts in P4b, see "Platform gateway (Phase 4b)"). Local work never depends on it.
 
 ### Why the engine owns the login
 
@@ -1004,6 +1004,84 @@ plays an older server): sign-in, no token in responses, logs or
 `platform.json`; still connected after an engine restart; an older server
 refused with `too_old` and its tokens revoked; disconnect revokes and clears.
 
+## Platform gateway (Phase 4b)
+
+The webview cannot call the platform itself: its CSP allows only loopback,
+and platform tokens never reach JavaScript (D2). The engine therefore
+forwards `/local/v1/remote/<path>` (GET, POST, PUT, PATCH, DELETE) to
+`<platform>/api/studio/<path>`, query string unchanged, with the stored
+sign-in's access token (`pkg/desktop/engine/gateway.go`). Nothing calls it
+yet in the UI; Studio chat (P4c) builds on it.
+
+**Only `/api/studio/*`.** The server accepts OAuth bearers only there
+(`OAuthStudioBearerMiddleware`), so memories, settings and `/api/code` are
+not forwarded.
+
+**Path rules.** The escaped path after `/local/v1/remote/` must be non-empty
+and must not contain `\`, `%2f`, `%5c` or `%2e` (any case) or a `.`, `..` or
+empty segment; otherwise the answer is 400 `bad_path` and nothing reaches the
+platform. Remote paths are routed before the engine's mux, which would
+otherwise answer unclean paths with a redirect to another engine route.
+
+**Headers.** Request allowlist: `Accept`, `Content-Type`, `Last-Event-ID`,
+`Accept-Language`; the engine sets `Authorization: Bearer <access>` and
+`X-Requested-With`. The engine token, `Cookie`, `Origin`, `Referer` and
+`X-Astonish-Team` are never forwarded: the team is the token's team (the
+server ignores the header on OAuth requests). Response allowlist:
+`Content-Type`, `Content-Length`, `Content-Disposition`, `Cache-Control`,
+`Last-Modified`, `ETag`, `X-Accel-Buffering`; `Set-Cookie` and
+`WWW-Authenticate` are dropped. Redirects are never followed (a 3xx becomes
+502 `upstream_redirect`), so the bearer cannot be carried elsewhere.
+
+**Bodies.** Up to 10 MB is buffered (so a 401 can be retried); above that,
+up to 110 MB, the body is streamed with its `Content-Length` and not retried
+(bot uploads). Larger bodies, or an unknown-length body over 10 MB, get 413
+`too_large`. The server's own limits still apply.
+
+**Streaming.** The gateway client has no total timeout; only the wait for
+response headers is bounded (30 s). Every read is written and flushed at
+once, so SSE frames arrive one by one, and cancelling the webview request
+cancels the platform request.
+
+**401 handling.** On a platform 401 the engine calls
+`refreshAfterReject(ctx, rejected)`: under the refresh semaphore it refreshes
+only if the cached access token is still the rejected one, otherwise it
+returns the newer token, so concurrent 401s cause one refresh. The request is
+then sent once more; if that is also 401 the sign-in is marked expired. A
+refresh answered `invalid_grant` also marks it expired. A streamed body is
+not resent: the 401 is passed on and the next request uses the new token.
+
+| Code | Status | Meaning |
+|---|---|---|
+| `not_connected` | 409 | no platform sign-in |
+| `platform_expired` | 401 | the sign-in was rejected; sign in again |
+| `platform_unreachable` | 502 | network failure or failed refresh |
+| `bad_path` | 400 | the path would leave `/api/studio/` |
+| `too_large` | 413 | body over the limits above |
+| `upstream_redirect` | 502 | the platform answered 3xx |
+
+The engine logs `desktop-engine: remote <METHOD> <path> -> <status>`: no
+query string, header or token.
+
+**Frontend.** `web/src/desktop/remotePlatform.ts` has `remotePath`,
+`remoteFetch`, `remoteJSON` and `remoteStream` (SSE via `readSSEStream`).
+A `platform_expired` answer dispatches the `desktop:platform-expired` window
+event and throws `PlatformExpiredError`; `DesktopApp` listens and re-reads
+`GET /local/v1/platform`, so the title bar shows "Sign in again" at once.
+
+### Smoke
+
+- `bash tests/desktopsmoke/connect.sh gateway` (fake platform): sessions
+  listed through the engine; the platform receives the platform bearer and
+  none of the engine token, cookie, origin or team; `Set-Cookie` is not passed
+  back; three SSE frames arrive 300 ms apart; traversal and encoded paths are
+  refused before the platform; after a server-side revoke the next call is
+  401 `platform_expired` and the state is `expired`.
+- `bash tests/desktopsmoke/connect-live.sh` (needs the k8s-local stack on
+  :9494): a real OAuth sign-in without a browser (the authorize step is
+  followed with the dev user's session cookie), the sessions listed through
+  the engine match the platform's own list, then disconnect.
+
 ## Spike findings (Phase 0)
 
 Observed:
@@ -1039,7 +1117,8 @@ Not verified in Phase 0:
 4. Connect to a platform, in sub-phases:
    - P4a: sign in / sign out, Keychain, compatibility check — done, see
      "Connect to a platform (Phase 4a)".
-   - P4b: engine gateway `/remote/v1` → `/api/studio/*` (token refresh, SSE).
+   - P4b: engine gateway `/local/v1/remote/*` → `/api/studio/*` (token
+     refresh, SSE) — done, see "Platform gateway (Phase 4b)".
    - P4c: Studio chat in the app.
    - P4d: Studio chat extras (models, network approvals, artifacts, fleet).
    - P4e: team switcher and polish.

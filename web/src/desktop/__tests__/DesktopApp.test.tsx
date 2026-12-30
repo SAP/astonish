@@ -251,6 +251,19 @@ describe('DesktopApp', () => {
     expect(screen.queryByRole('button', { name: 'Connect to a platform' })).toBeNull()
   })
 
+  it('a platform_expired answer from the gateway switches the title bar to Sign in again', async () => {
+    const { PLATFORM_EXPIRED_EVENT } = await import('../remotePlatform')
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    render(<DesktopApp />)
+    const bar = await screen.findByTestId('title-bar')
+    await within(bar).findByRole('button', { name: 'Account: dev@astonish.local' })
+    expect(platformApi.fetchPlatform).toHaveBeenCalledTimes(1)
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'expired', url: 'https://p.example', email: 'dev@astonish.local' })
+    act(() => { window.dispatchEvent(new Event(PLATFORM_EXPIRED_EVENT)) })
+    await waitFor(() => expect(platformApi.fetchPlatform).toHaveBeenCalledTimes(2))
+    expect(await within(bar).findByRole('button', { name: /Sign in again/ })).toBeInTheDocument()
+  })
+
   it('closing the Connect dialog refetches the platform', async () => {
     render(<DesktopApp />)
     const bar = await screen.findByTestId('title-bar')

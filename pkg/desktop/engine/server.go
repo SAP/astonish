@@ -262,7 +262,7 @@ func (s *server) routes() http.Handler {
 	s.registerSettingsRoutes(mux)
 	s.registerExtensionsRoutes(mux)
 	s.registerPlatformRoutes(mux)
-	return mux
+	return s.withRemote(mux)
 }
 
 func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {

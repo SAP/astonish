@@ -523,6 +523,8 @@ func TestBotRoutineWakesOrchestrator(t *testing.T) {
 	if run.Status != process.RunRunning || len(run.Inbox) != 1 || !strings.Contains(run.Inbox[0], "**Routine** Weekly scan: Scan competitors") {
 		t.Fatalf("run %s inbox %v", run.Status, run.Inbox)
 	}
+	// botStartDriver starts the driver in a goroutine.
+	waitFor(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(driven) > 0 }, "the bot driver to start")
 	mu.Lock()
 	if len(driven) != 1 || driven[0] != bt.bot.SessionID {
 		t.Fatalf("driver starts %v", driven)

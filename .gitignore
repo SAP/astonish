@@ -128,3 +128,6 @@ pkg/**/Test*[0-9]/
 /desktop/src-tauri/binaries/
 /desktop/src-tauri/gen/
 /web/dist-desktop/
+
+# stray build of tests/desktopsmoke/fakemodel
+/fakemodel

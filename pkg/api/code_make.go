@@ -1,16 +1,12 @@
 package api
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"log/slog"
 	"net/http"
-	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -18,6 +14,7 @@ import (
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 
+	"github.com/SAP/astonish/pkg/maketargets"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -46,151 +43,35 @@ type CodeMakeTargetsResponse struct {
 }
 
 var (
-	codeMakeTargetLineRE = regexp.MustCompile(`^([A-Za-z0-9_][A-Za-z0-9_.-]*):(\s|$)`)
-	codeMakeHelpRE       = regexp.MustCompile(`^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:[^=#]*##\s*(.+)$`)
-	codeMakeTargetNameRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
-	codeMakeSlugRE       = regexp.MustCompile(`[^a-z0-9-]+`)
+	codeMakeTargetNameRE = maketargets.NameRE
 	errCodeNoMakefile    = errors.New("No Makefile in the workspace")
 	errCodeNoMake        = errors.New("make is not installed in this environment — install it (e.g. apt-get install -y make) and save the environment")
-	codeMakeFileLineRE   = regexp.MustCompile(`^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:([^=]|$)`)
 	errCodeUnknownTarget = errors.New("unknown Makefile target")
 )
 
 const codeMakeListSep = "---ASTONISH-MAKE-HELP---"
 
 // parseMakeDatabase extracts the runnable targets from `make -pRrq` output
-// (the "# Files" section) plus `## description` help lines. Special targets
-// (.PHONY…), pattern rules, variables, "# Not a target" entries and file
-// targets (a "." in the name, not phony, no recipe) are dropped.
+// plus `## description` help lines (shared with the desktop engine).
 func parseMakeDatabase(db, help string) []CodeMakeTarget {
-	desc := map[string]string{}
-	for _, line := range strings.Split(help, "\n") {
-		if m := codeMakeHelpRE.FindStringSubmatch(strings.TrimRight(line, "\r")); m != nil {
-			if _, ok := desc[m[1]]; !ok {
-				desc[m[1]] = strings.TrimSpace(m[2])
-			}
-		}
-	}
-	type block struct {
-		name               string
-		phony, recipe, not bool
-	}
-	var blocks []block
-	var cur *block
-	inFiles, notTarget := false, false
-	flush := func() {
-		if cur != nil {
-			blocks = append(blocks, *cur)
-			cur = nil
-		}
-	}
-	sc := bufio.NewScanner(strings.NewReader(db))
-	sc.Buffer(make([]byte, 1<<16), 1<<22)
-	for sc.Scan() {
-		line := strings.TrimRight(sc.Text(), "\r")
-		switch {
-		case strings.HasPrefix(line, "# Files"):
-			inFiles = true
-			continue
-		case strings.HasPrefix(line, "# Finished Make data base"):
-			flush()
-			inFiles = false
-			continue
-		}
-		if !inFiles {
-			continue
-		}
-		switch {
-		case line == "":
-			flush()
-		case line == "# Not a target:":
-			flush()
-			notTarget = true
-		case cur != nil && strings.Contains(line, "Phony target"):
-			cur.phony = true
-		case cur != nil && (strings.Contains(line, "commands to execute") || strings.HasPrefix(line, "\t")):
-			cur.recipe = true
-		case !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "\t"):
-			if m := codeMakeTargetLineRE.FindStringSubmatch(line); m != nil {
-				flush()
-				cur = &block{name: m[1], not: notTarget}
-			}
-			notTarget = false
-		}
-	}
-	flush()
-	seen := map[string]bool{}
-	out := []CodeMakeTarget{}
-	for _, b := range blocks {
-		name := b.name
-		if b.not || seen[name] || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "/$%") ||
-			strings.HasSuffix(name, ".o") || strings.HasSuffix(name, ".mk") ||
-			name == "Makefile" || name == "makefile" || name == "GNUmakefile" {
-			continue
-		}
-		if !b.phony && !b.recipe && strings.Contains(name, ".") {
-			continue
-		}
-		seen[name] = true
-		out = append(out, CodeMakeTarget{Name: name, Description: desc[name]})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
+	return fromMakeTargets(maketargets.ParseDatabase(db, help))
 }
 
-// parseMakefileText lists targets from the Makefile text (no make binary):
-// rule lines "name:" that are not variables, special or file targets.
+// parseMakefileText lists targets from the Makefile text (no make binary).
 func parseMakefileText(text string) []CodeMakeTarget {
-	seen := map[string]bool{}
-	out := []CodeMakeTarget{}
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimRight(line, "\r")
-		m := codeMakeFileLineRE.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		name := m[1]
-		if seen[name] || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".o") || strings.HasSuffix(name, ".mk") {
-			continue
-		}
-		seen[name] = true
-		out = append(out, CodeMakeTarget{Name: name})
+	return fromMakeTargets(maketargets.ParseText(text))
+}
+
+func fromMakeTargets(ts []maketargets.Target) []CodeMakeTarget {
+	out := make([]CodeMakeTarget, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, CodeMakeTarget{Name: t.Name, Description: t.Description})
 	}
-	desc := map[string]string{}
-	for _, line := range strings.Split(text, "\n") {
-		if hm := codeMakeHelpRE.FindStringSubmatch(strings.TrimRight(line, "\r")); hm != nil {
-			if _, ok := desc[hm[1]]; !ok {
-				desc[hm[1]] = strings.TrimSpace(hm[2])
-			}
-		}
-	}
-	for i := range out {
-		out[i].Description = desc[out[i].Name]
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
 // codeMakeServiceName is the astonish-service name of a target.
-func codeMakeServiceName(target string) string {
-	// Service names are at most 32 characters: "mk-" + slug [+ "-xx"].
-	slug := strings.Trim(codeMakeSlugRE.ReplaceAllString(strings.ToLower(target), "-"), "-")
-	changed := slug != target
-	if len(slug) > 29 {
-		changed = true
-	}
-	if max := 26; changed && len(slug) > max {
-		slug = strings.Trim(slug[:max], "-")
-	}
-	if slug == "" {
-		slug, changed = "target", true
-	}
-	name := "mk-" + slug
-	if changed {
-		name += fmt.Sprintf("-%02x", crc32.ChecksumIEEE([]byte(target))&0xff)
-	}
-	return name
-}
+func codeMakeServiceName(target string) string { return maketargets.ServiceName(target) }
 
 // codeMakeListing is the workspace Makefile's target list.
 type codeMakeListing struct {

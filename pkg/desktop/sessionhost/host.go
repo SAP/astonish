@@ -20,12 +20,25 @@ type Event struct {
 	Data json.RawMessage `json:"data"`
 }
 
+// Attachment is one file sent with a turn. Data is base64 (standard).
+type Attachment struct {
+	Filename string `json:"filename"`
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+// MaxAttachments bounds the attachments of one turn.
+const MaxAttachments = 8
+
 // TurnRequest is one user turn.
 type TurnRequest struct {
 	Message               string `json:"message"`
 	GraphPlanMode         bool   `json:"graphPlanMode"`
 	ApprovedPlanExecution bool   `json:"approvedPlanExecution"`
 	AutoApprove           bool   `json:"autoApprove"`
+	// Attachments are images pasted into the composer, sent to the model
+	// with the message (like pasted images in astonish code).
+	Attachments []Attachment `json:"attachments,omitempty"`
 	// PendingApproval is the approval the previous run ended with, if any.
 	// Set by the Host (never decoded from a client) so the agent can tell an
 	// approval reply from a fresh message.
@@ -129,6 +142,48 @@ type TitleSetter interface {
 	// ErrInvalidTitle when the title is empty or too long.
 	SetTitle(ctx context.Context, title string) error
 }
+
+// ModelSetter is optionally implemented by an Agent that can switch the
+// session's model between turns. The model route answers 501 without it.
+type ModelSetter interface {
+	// SetModel switches to provider/model (reloading the shared config) and
+	// returns the session info. It wraps ErrModelUnavailable when the
+	// session cannot switch models.
+	SetModel(ctx context.Context, provider, model string) (Info, error)
+}
+
+// ErrModelUnavailable is wrapped by SetModel when the session cannot switch.
+var ErrModelUnavailable = errors.New("unavailable")
+
+// PermissionScope is one session permission the app can change.
+type PermissionScope string
+
+const (
+	PermissionAllFolders     PermissionScope = "all_folders"
+	PermissionAllTools       PermissionScope = "all_tools"
+	PermissionPlanFullAccess PermissionScope = "plan_full_access"
+)
+
+// Permissions is the session's current permission grants.
+type Permissions struct {
+	AllFolders     bool   `json:"allFolders"`
+	AllTools       bool   `json:"allTools"`
+	PlanFullAccess bool   `json:"planFullAccess"`
+	CLIOverride    bool   `json:"cliOverride"`
+	Source         string `json:"source"`
+}
+
+// PermissionsController is optionally implemented by an Agent whose session
+// permissions can be viewed and changed. The routes answer 501 without it.
+type PermissionsController interface {
+	Permissions(ctx context.Context) (Permissions, error)
+	// SetPermission grants or revokes scope. Plan full access can only be
+	// revoked. It wraps ErrPermissionLocked while auto-approve overrides.
+	SetPermission(ctx context.Context, scope PermissionScope, allow bool) (Permissions, error)
+}
+
+// ErrPermissionLocked is wrapped by SetPermission while auto-approve is on.
+var ErrPermissionLocked = errors.New("locked")
 
 // ErrInvalidTitle is wrapped by TitleSetter.SetTitle for a rejected title.
 var ErrInvalidTitle = errors.New("invalid title")

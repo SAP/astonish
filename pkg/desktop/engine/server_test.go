@@ -8,12 +8,15 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/SAP/astonish/pkg/config"
 )
 
 const testToken = "0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -71,6 +74,13 @@ func startEngine(t *testing.T, devOrigins ...string) *runningEngine {
 	}
 	if ready.Event != "ready" || ready.Port == 0 || ready.API != APIVersion || ready.Version != "test" {
 		t.Fatalf("unexpected ready event %+v", ready)
+	}
+	configDir, err := config.ConfigDirFromBase(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(configDir, "logs"); ready.LogDir != want {
+		t.Fatalf("ready logDir = %q, want %q", ready.LogDir, want)
 	}
 	e := &runningEngine{base: fmt.Sprintf("http://127.0.0.1:%d", ready.Port), stdin: pw, done: done, config: base}
 	t.Cleanup(func() {
@@ -142,15 +152,36 @@ func TestEngineAuthGuards(t *testing.T) {
 	}
 }
 
-func TestEngineDevOriginAndPreflight(t *testing.T) {
-	e := startEngine(t, "http://localhost:1420")
-	resp := e.do(t, http.MethodGet, pathHealth, nil, auth("Origin", "http://localhost:1420"))
+func TestEnginePreflightAllowsEveryRouteMethod(t *testing.T) {
+	const origin = "http://localhost:1420"
+	e := startEngine(t, origin)
+	resp := e.do(t, http.MethodGet, pathHealth, nil, auth("Origin", origin))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("dev origin status = %d", resp.StatusCode)
 	}
-	pre := e.do(t, http.MethodOptions, pathRepositories, nil, map[string]string{"Origin": "http://localhost:1420", "Access-Control-Request-Method": "POST"})
-	if pre.StatusCode != http.StatusNoContent || !strings.Contains(pre.Header.Get("Access-Control-Allow-Headers"), "Authorization") {
-		t.Fatalf("preflight = %d %v", pre.StatusCode, pre.Header)
+	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		t.Run(m, func(t *testing.T) {
+			pre := e.do(t, http.MethodOptions, pathConfigSummary, nil, map[string]string{"Origin": origin, "Access-Control-Request-Method": m})
+			h := pre.Header
+			if pre.StatusCode != http.StatusNoContent ||
+				!strings.Contains(h.Get("Access-Control-Allow-Methods"), m) ||
+				!strings.Contains(h.Get("Access-Control-Allow-Headers"), "Authorization") ||
+				h.Get("Access-Control-Allow-Origin") != origin {
+				t.Fatalf("preflight %s = %d %v", m, pre.StatusCode, h)
+			}
+		})
+	}
+}
+
+func TestEngineMethodsCoveredByCORS(t *testing.T) {
+	allowed := map[string]bool{}
+	for _, m := range strings.Split(corsMethods, ",") {
+		allowed[strings.TrimSpace(m)] = true
+	}
+	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if !allowed[m] {
+			t.Errorf("corsMethods %q lacks %s, which routes use", corsMethods, m)
+		}
 	}
 }
 
@@ -167,7 +198,7 @@ func TestEngineHealthAndConfigSummary(t *testing.T) {
 	if err := json.NewDecoder(e.do(t, http.MethodGet, pathConfigSummary, nil, auth()).Body).Decode(&s); err != nil {
 		t.Fatal(err)
 	}
-	if s.ConfigExists || s.Configured || len(s.Providers) != 0 {
+	if s.ConfigExists || s.Configured || !s.NeedsSetup || len(s.Providers) != 0 {
 		t.Fatalf("empty config summary = %+v", s)
 	}
 }

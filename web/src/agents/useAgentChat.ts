@@ -8,7 +8,7 @@ import {
   stopChat,
   type ConnectChatParams,
 } from '@/api/studioChat'
-import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage, PlanSnapshot } from '@/components/chat/chatTypes'
+import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage, PlanSnapshot, UserMessage } from '@/components/chat/chatTypes'
 import { isPlanEvent, normalizePlanHistory, planFromSnapshot, reducePlanProgress, upsertPlanSnapshot } from '@/components/chat/planState'
 import { interruptActiveDelegations, normalizeDelegationHistory, reduceDelegationProgress } from '@/components/chat/toolActivity'
 
@@ -64,6 +64,7 @@ export function applyAgentEvent(messages: ChatMsg[], type: string, data: Record<
         ...(typeof data.kind === 'string' ? { kind: data.kind } : {}),
         ...(Array.isArray(data.paths) ? { paths: (data.paths as unknown[]).map(String) } : {}),
         ...(data.sub_agent === true ? { subAgent: true } : {}),
+        ...(data.args && typeof data.args === 'object' && !Array.isArray(data.args) ? { args: data.args as Record<string, unknown> } : {}),
       }]
     case 'auto_approved':
       return [...base, { type: 'auto_approved', toolName: data.tool ?? data.name }]
@@ -119,7 +120,7 @@ export function historyToAgentMessages(history: Array<Record<string, unknown>>):
 export const AGENT_WATCH_POLL_MS = 2000
 
 /** Request fields a mode hook may add to a turn. */
-export type AgentRequestFlags = Pick<ConnectChatParams, 'planMode' | 'graphPlanMode' | 'approvedPlanExecution' | 'autoApprove' | 'systemContext' | 'pinnedToolGroups'>
+export type AgentRequestFlags = Pick<ConnectChatParams, 'planMode' | 'graphPlanMode' | 'approvedPlanExecution' | 'autoApprove' | 'systemContext' | 'pinnedToolGroups' | 'attachments'>
 
 export interface AgentPendingTurn<O> {
   text: string
@@ -265,18 +266,24 @@ export default function useAgentChat<O>(sessionId: string, options: UseAgentChat
 
   const send = useCallback((text: string, opts: O) => {
     const message = text.trim()
-    if (!message || readOnly || !sessionId) return
+    const flags = optsRef.current.requestFlags?.(opts) ?? {}
+    const images = flags.attachments ?? []
+    if ((!message && images.length === 0) || readOnly || !sessionId) return
     controllerRef.current?.abort()
     setError(null)
     setLastUserText(message)
-    setMessages(prev => [...finalizeStreaming(prev), { type: 'user', content: message }])
+    const user: UserMessage = { type: 'user', content: message }
+    if (images.length > 0) {
+      user.attachments = images.map(a => ({ filename: a.filename, mimeType: a.mimeType, size: Math.floor(a.data.length * 3 / 4), data: a.data }))
+    }
+    setMessages(prev => [...finalizeStreaming(prev), user])
     setIsStreaming(true)
     const cb = nextStream()
     controllerRef.current = transportOf(optsRef.current).connect({
       sessionId,
       message,
       appName,
-      ...(optsRef.current.requestFlags?.(opts) ?? {}),
+      ...flags,
       onEvent,
       onError: cb.onError,
       onDone: cb.onDone,

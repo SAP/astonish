@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -528,5 +529,29 @@ func TestFileMCPServers_EmptyWhenNoFile(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("expected empty map when no config file exists, got: %v", got)
+	}
+}
+
+func TestDeleteMCPServer(t *testing.T) {
+	setupTempConfigDir(t)
+	cfg := &MCPConfig{MCPServers: map[string]MCPServerConfig{
+		"keep": {Command: "node"},
+		"gone": {Command: "python3"},
+	}}
+	if err := SaveMCPConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteMCPServer("gone"); err != nil {
+		t.Fatalf("DeleteMCPServer: %v", err)
+	}
+	got := FileMCPServers()
+	if _, ok := got["gone"]; ok {
+		t.Fatal("deleted server still present")
+	}
+	if _, ok := got["keep"]; !ok {
+		t.Fatal("other server was removed")
+	}
+	if err := DeleteMCPServer("gone"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("second delete = %v, want ErrNotExist", err)
 	}
 }

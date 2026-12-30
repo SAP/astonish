@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,7 +136,7 @@ func (s *server) scanPorts(ctx context.Context, root string) ([]localPort, bool)
 	self := os.Getpid()
 	pids := map[int]bool{}
 	for _, l := range listens {
-		if l.pid != self && l.port != s.port {
+		if l.pid != self && l.port != s.port && !s.hiddenPorts[l.port] {
 			pids[l.pid] = true
 		}
 	}
@@ -183,4 +184,21 @@ func (s *server) handlePorts(w http.ResponseWriter, r *http.Request, root string
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": PortsOK, "ports": ports})
+}
+
+// devOriginPorts returns the ports of loopback dev origins (the app's own UI
+// dev server, e.g. Vite on http://localhost:1420 under `tauri dev`). Preview
+// hides them: they are the app itself, not something the session started.
+func devOriginPorts(origins []string) map[int]bool {
+	out := map[int]bool{}
+	for _, o := range origins {
+		u, err := url.Parse(o)
+		if err != nil || u.Port() == "" || !isLoopbackHost(u.Hostname()) {
+			continue
+		}
+		if p, err := strconv.Atoi(u.Port()); err == nil {
+			out[p] = true
+		}
+	}
+	return out
 }

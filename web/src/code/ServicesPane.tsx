@@ -8,9 +8,36 @@ import {
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
+/** Where Services data comes from (Code Cloud API by default). */
+export interface ServicesDataSource {
+  makeTargets: (sid: string) => Promise<CodeMakeTargets>
+  runTarget: (sid: string, target: string) => Promise<CodeService>
+  list: (sid: string) => Promise<CodeService[]>
+  control: (sid: string, name: string, action: CodeServiceAction) => Promise<CodeService>
+  logs: (sid: string, name: string, tail?: number) => Promise<string>
+}
+
+export const codeServicesSource: ServicesDataSource = {
+  makeTargets: fetchMakeTargets,
+  runTarget: runMakeTarget,
+  list: listCodeServices,
+  control: controlCodeService,
+  logs: fetchCodeServiceLogs,
+}
+
+export const NO_MAKEFILE_HINT = "Run the 'Set up the environment' step and the agent will create one, or add a Makefile to the repository."
+
+export const NO_MAKE_TEXT = 'make is not installed in this environment; targets cannot be run.'
+
 export interface ServicesPaneProps {
   sessionId: string
   visible: boolean
+  /** Data source (defaults to the Code Cloud API). */
+  source?: ServicesDataSource
+  /** Text under "No Makefile". */
+  noMakefileHint?: string
+  /** Note shown when make is missing. */
+  noMakeText?: string
   /** The bound project; enables pin toggles. */
   projectId?: string
   /** Called after the pinned targets changed. */
@@ -54,14 +81,14 @@ function statusText(s: CodeService): string {
 }
 
 /** Live tail of one service's log while open and visible. */
-function ServiceLog({ sessionId, name, visible }: { sessionId: string; name: string; visible: boolean }) {
+function ServiceLog({ source, sessionId, name, visible }: { source: ServicesDataSource; sessionId: string; name: string; visible: boolean }) {
   const [log, setLog] = useState('')
   useEffect(() => {
     if (!visible) return
     let cancelled = false
     const load = async () => {
       try {
-        const text = await fetchCodeServiceLogs(sessionId, name, 200)
+        const text = await source.logs(sessionId, name, 200)
         if (!cancelled) setLog(text)
       } catch (e) {
         if (!cancelled) setLog(errText(e))
@@ -70,7 +97,7 @@ function ServiceLog({ sessionId, name, visible }: { sessionId: string; name: str
     void load()
     const timer = window.setInterval(() => { void load() }, POLL_MS)
     return () => { cancelled = true; window.clearInterval(timer) }
-  }, [visible, sessionId, name])
+  }, [visible, sessionId, name, source])
   return (
     <pre className="mt-2 max-h-64 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap text-foreground" data-testid={`service-log-${name}`}>
       {log || 'No output yet.'}
@@ -78,7 +105,7 @@ function ServiceLog({ sessionId, name, visible }: { sessionId: string; name: str
   )
 }
 
-function ServiceRow({ sessionId, service, visible, onChanged }: { sessionId: string; service: CodeService; visible: boolean; onChanged: () => void }) {
+function ServiceRow({ source, sessionId, service, visible, onChanged }: { source: ServicesDataSource; sessionId: string; service: CodeService; visible: boolean; onChanged: () => void }) {
   const [pending, setPending] = useState<CodeServiceAction | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [logsOpen, setLogsOpen] = useState(false)
@@ -87,7 +114,7 @@ function ServiceRow({ sessionId, service, visible, onChanged }: { sessionId: str
     setPending(action)
     setError(null)
     try {
-      await controlCodeService(sessionId, service.name, action)
+      await source.control(sessionId, service.name, action)
       onChanged()
     } catch (e) {
       setError(errText(e))
@@ -126,7 +153,7 @@ function ServiceRow({ sessionId, service, visible, onChanged }: { sessionId: str
       </div>
       <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground" title={service.command}>{service.command}</p>
       {error && <p className="mt-1 text-xs text-destructive" role="alert">{error}</p>}
-      {logsOpen && <ServiceLog sessionId={sessionId} name={service.name} visible={visible} />}
+      {logsOpen && <ServiceLog source={source} sessionId={sessionId} name={service.name} visible={visible} />}
     </li>
   )
 }
@@ -155,7 +182,8 @@ function TargetStatus({ service }: { service?: CodeService }) {
 
 type TargetAction = 'run' | 'stop' | 'restart'
 
-function TargetRow({ sessionId, target, visible, canPin, canRun, onTogglePin, onChanged }: {
+function TargetRow({ source, sessionId, target, visible, canPin, canRun, onTogglePin, onChanged }: {
+  source: ServicesDataSource
   sessionId: string
   target: CodeMakeTarget
   visible: boolean
@@ -174,8 +202,8 @@ function TargetRow({ sessionId, target, visible, canPin, canRun, onTogglePin, on
     setPending(action)
     setError(null)
     try {
-      if (action === 'run') await runMakeTarget(sessionId, target.name)
-      else if (svc) await controlCodeService(sessionId, svc.name, action)
+      if (action === 'run') await source.runTarget(sessionId, target.name)
+      else if (svc) await source.control(sessionId, svc.name, action)
       onChanged()
     } catch (e) {
       setError(errText(e))
@@ -225,13 +253,13 @@ function TargetRow({ sessionId, target, visible, canPin, canRun, onTogglePin, on
       </div>
       {target.description && <p className="mt-0.5 text-[11px] text-muted-foreground">{target.description}</p>}
       {error && <p className="mt-1 text-xs text-destructive" role="alert">{error}</p>}
-      {logsOpen && svc && <ServiceLog sessionId={sessionId} name={svc.name} visible={visible} />}
+      {logsOpen && svc && <ServiceLog source={source} sessionId={sessionId} name={svc.name} visible={visible} />}
     </li>
   )
 }
 
 /** Makefile targets (run as tasks/services) plus other managed processes. */
-export default function ServicesPane({ sessionId, visible, projectId, onPinsChanged }: ServicesPaneProps) {
+export default function ServicesPane({ sessionId, visible, projectId, onPinsChanged, source = codeServicesSource, noMakefileHint = NO_MAKEFILE_HINT, noMakeText = NO_MAKE_TEXT }: ServicesPaneProps) {
   const [make, setMake] = useState<CodeMakeTargets | null>(null)
   const [others, setOthers] = useState<CodeService[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -241,14 +269,14 @@ export default function ServicesPane({ sessionId, visible, projectId, onPinsChan
 
   const load = useCallback(async () => {
     try {
-      const [targets, services] = await Promise.all([fetchMakeTargets(sessionId), listCodeServices(sessionId)])
+      const [targets, services] = await Promise.all([source.makeTargets(sessionId), source.list(sessionId)])
       setMake(targets)
       setOthers(services.filter(s => !s.target))
       setError(null)
     } catch (e) {
       setError(errText(e))
     }
-  }, [sessionId])
+  }, [sessionId, source])
 
   useEffect(() => {
     if (!visible) return
@@ -297,7 +325,7 @@ export default function ServicesPane({ sessionId, visible, projectId, onPinsChan
     <section className="mt-4" aria-label="Other services">
       <h3 className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Other services</h3>
       <ul className="space-y-2">
-        {others.map(s => <ServiceRow key={s.name} sessionId={sessionId} service={s} visible={visible} onChanged={() => void load()} />)}
+        {others.map(s => <ServiceRow key={s.name} source={source} sessionId={sessionId} service={s} visible={visible} onChanged={() => void load()} />)}
       </ul>
     </section>
   )
@@ -308,7 +336,7 @@ export default function ServicesPane({ sessionId, visible, projectId, onPinsChan
         <div className="flex flex-col items-center justify-center gap-3 px-6 py-10 text-center" data-testid="no-makefile">
           <span className="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground"><FileCode2 className="size-5" aria-hidden /></span>
           <p className="text-sm font-medium text-foreground">No Makefile</p>
-          <p className="max-w-xs text-xs text-muted-foreground">Run the 'Set up the environment' step and the agent will create one, or add a Makefile to the repository.</p>
+          <p className="max-w-xs text-xs text-muted-foreground">{noMakefileHint}</p>
         </div>
         {otherList}
       </div>
@@ -323,13 +351,13 @@ export default function ServicesPane({ sessionId, visible, projectId, onPinsChan
       {pinError && <p className="mb-2 text-xs text-destructive" role="alert">{pinError}</p>}
       <section aria-label="Makefile targets">
         <h3 className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Makefile targets{make.file ? <span className="ml-1 font-mono normal-case">· {make.file}</span> : null}</h3>
-        {!canRun && <p className="mb-2 text-xs text-muted-foreground">make is not installed in this environment; targets cannot be run.</p>}
+        {!canRun && <p className="mb-2 text-xs text-muted-foreground">{noMakeText}</p>}
         {shown.length === 0 ? (
           <p className="text-xs text-muted-foreground">The Makefile has no targets.</p>
         ) : (
           <ul className="space-y-2">
             {shown.map(t => (
-              <TargetRow key={t.name} sessionId={sessionId} target={t} visible={visible} canPin={!!projectId} canRun={canRun} onTogglePin={n => void togglePin(n)} onChanged={() => void load()} />
+              <TargetRow key={t.name} source={source} sessionId={sessionId} target={t} visible={visible} canPin={!!projectId} canRun={canRun} onTogglePin={n => void togglePin(n)} onChanged={() => void load()} />
             ))}
           </ul>
         )}

@@ -30,6 +30,9 @@ var (
 // the terminal, git, port scanning, `open` and session children use this
 // environment instead so they see the same tools as the user's own terminal.
 // Any failure falls back to the engine's own environment.
+// LoginEnvFunc returns LoginEnv for a background context (for injection).
+func LoginEnvFunc() []string { return LoginEnv(context.Background()) }
+
 func LoginEnv(ctx context.Context) []string {
 	loginEnvOnce.Do(func() {
 		env := loginEnvSource(ctx)

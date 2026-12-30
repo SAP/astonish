@@ -51,8 +51,10 @@ func TestMain(m *testing.M) {
 // fakeAgent is a scripted sessionhost.Agent: "slow" emits two texts 300ms
 // apart, "block" waits until stopped, anything else echoes once.
 type fakeAgent struct {
-	id, dir   string
-	workspace *sessionhost.WorkspaceInfo
+	id, dir         string
+	workspace       *sessionhost.WorkspaceInfo
+	provider, model string
+	allFolders      bool
 }
 
 func (a *fakeAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, emit func(sessionhost.Event)) error {
@@ -83,7 +85,7 @@ func (a *fakeAgent) History(context.Context) (json.RawMessage, error) {
 	return json.RawMessage(`[{"role":"user","content":"from-child"}]`), nil
 }
 func (a *fakeAgent) Info() sessionhost.Info {
-	return sessionhost.Info{SessionID: a.id, WorkingDir: a.dir, Configured: true, Workspace: a.workspace}
+	return sessionhost.Info{SessionID: a.id, WorkingDir: a.dir, Configured: true, Workspace: a.workspace, Provider: a.provider, Model: a.model}
 }
 
 // Reintegrate makes the fake child a sessionhost.Reintegrator.
@@ -94,6 +96,27 @@ func (a *fakeAgent) Reintegrate(_ context.Context, step sessionhost.ReintegrateS
 	return sessionhost.Reintegration{Phase: sessionhost.ReintegratePhase("step-" + string(step)), SourceBranch: a.workspace.SourceBranch, WorkspaceBranch: a.workspace.Branch, SourceTip: tip, NeedsStash: allowStash}, nil
 }
 func (a *fakeAgent) Close() error { return nil }
+
+// SetModel makes the fake child a sessionhost.ModelSetter: "nope" is
+// unavailable, anything else switches.
+func (a *fakeAgent) SetModel(_ context.Context, provider, model string) (sessionhost.Info, error) {
+	if model == "nope" {
+		return sessionhost.Info{}, fmt.Errorf("%w: no swap", sessionhost.ErrModelUnavailable)
+	}
+	a.provider, a.model = provider, model
+	return a.Info(), nil
+}
+
+func (a *fakeAgent) Permissions(context.Context) (sessionhost.Permissions, error) {
+	return sessionhost.Permissions{AllFolders: a.allFolders, Source: "current_approvals"}, nil
+}
+
+func (a *fakeAgent) SetPermission(_ context.Context, scope sessionhost.PermissionScope, allow bool) (sessionhost.Permissions, error) {
+	if scope == sessionhost.PermissionAllFolders {
+		a.allFolders = allow
+	}
+	return a.Permissions(context.Background())
+}
 
 // SetTitle makes the fake child a sessionhost.TitleSetter.
 func (a *fakeAgent) SetTitle(_ context.Context, title string) error {
@@ -162,6 +185,8 @@ type fakeStore struct {
 	renamed   map[string]string
 	deleted   []string
 	deleteErr error
+	// roots maps a session id to its workspace folder (default: the repo).
+	roots map[string]string
 }
 
 func (f *fakeStore) known(id string) bool {
@@ -191,6 +216,9 @@ func (f *fakeStore) Root(_ context.Context, dir, id string) (string, error) {
 	defer f.mu.Unlock()
 	if !f.known(id) {
 		return "", ErrSessionNotFound
+	}
+	if r, ok := f.roots[id]; ok {
+		return r, nil
 	}
 	return dir, nil
 }
@@ -249,6 +277,7 @@ func (e *sessionEngine) pids() []int {
 
 type sessionEngineOpts struct {
 	store     SessionStore
+	settings  SettingsService
 	opener    opener
 	repoDir   string
 	fail      bool
@@ -268,7 +297,7 @@ func startSessionEngine(t *testing.T, o sessionEngineOpts) *sessionEngine {
 	done := make(chan error, 1)
 	opts := Options{
 		Stdin: pr, Stdout: out, ConfigBase: base, Version: "test", Sessions: o.store,
-		sessionIdle: o.idle, sessionReapEvery: o.reapEvery, opener: o.opener,
+		sessionIdle: o.idle, sessionReapEvery: o.reapEvery, opener: o.opener, Settings: o.settings,
 		ChildCommand: func(args []string) *exec.Cmd {
 			cmd := exec.Command(os.Args[0], args...)
 			cmd.Env = append(os.Environ(), envSessionChild+"=1", envSessionPIDDir+"="+se.pidDir)
@@ -465,6 +494,56 @@ func TestEngineSessionTurnSSEThroughProxy(t *testing.T) {
 	resp = e.turn(t, "stored-xyz", "hi")
 	if evs := sseEvents(resp.Body, nil); resp.StatusCode != http.StatusOK || !endsWithDone(evs) {
 		t.Fatalf("resume turn = %d %v", resp.StatusCode, evs)
+	}
+}
+
+// TestEngineTurnBodyFinishesAfterReplyStarts reproduces the race behind the
+// cut-off turn streams: the child decodes the JSON message and starts its
+// SSE reply while the rest of the request body is still on its way. Before
+// the engine buffered proxied bodies, net/http closed the incoming body once
+// the reply began, the proxy's body copy failed and the stream ended without
+// "done". The client here sends the message, then holds the body open.
+func TestEngineTurnBodyFinishesAfterReplyStarts(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}})
+	id := e.create(t)
+	pr, pw := io.Pipe()
+	req, err := http.NewRequest(http.MethodPost, e.base+e.sessionsPath()+"/"+id+"/turn", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range auth("Content-Type", "application/json") {
+		req.Header.Set(k, v)
+	}
+	// Content-Length is set, and the remainder (whitespace after the JSON
+	// value) is larger than net/http's 256 KiB post-handler read allowance, so
+	// the server closes the body as soon as the reply starts instead of
+	// draining it.
+	const tail = 1 << 20
+	msg := `{"message":"slow"}`
+	req.ContentLength = int64(len(msg) + tail)
+	go func() {
+		_, _ = io.WriteString(pw, msg)
+		time.Sleep(150 * time.Millisecond) // the child is already replying
+		_, _ = io.WriteString(pw, strings.Repeat(" ", tail))
+		_ = pw.Close()
+	}()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if evs := sseEvents(resp.Body, nil); resp.StatusCode != http.StatusOK || !endsWithDone(evs) || len(evs) != 3 {
+		t.Fatalf("turn = %d %v, want text, text, done", resp.StatusCode, evs)
+	}
+}
+
+func TestEngineProxyBodyTooLarge(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}})
+	id := e.create(t)
+	big := `{"message":"` + strings.Repeat("x", 48<<20) + `"}`
+	resp := e.do(t, http.MethodPost, e.sessionsPath()+"/"+id+"/turn", strings.NewReader(big), auth("Content-Type", "application/json"))
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized turn = %d", resp.StatusCode)
 	}
 }
 
@@ -969,5 +1048,238 @@ func TestEngineReintegrateHeldElsewhere(t *testing.T) {
 	r := e.do(t, http.MethodPost, e.sessionURL("held", "reintegrate/prepare"), nil, auth())
 	if r.StatusCode != http.StatusLocked {
 		t.Fatalf("held = %d", r.StatusCode)
+	}
+}
+
+func TestEngineRestartsStaleIdleChildBeforeTurn(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}, settings: newFakeSettings()})
+	id := e.create(t)
+	if evs := sseEvents(e.turn(t, id, "one").Body, nil); !endsWithDone(evs) {
+		t.Fatalf("first turn = %v", evs)
+	}
+	if n := len(e.pids()); n != 1 {
+		t.Fatalf("children = %d", n)
+	}
+	bump := func() {
+		t.Helper()
+		resp := e.do(t, http.MethodPost, pathProviders, strings.NewReader(fmt.Sprintf(`{"name":"p%d","type":"openai_compat","fields":{}}`, time.Now().UnixNano())), auth())
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("settings write = %d", resp.StatusCode)
+		}
+	}
+	// A running child is never restarted by a settings change.
+	resp := e.turn(t, id, "block")
+	first := make(chan struct{})
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		once := sync.Once{}
+		sseEvents(resp.Body, func(string) { once.Do(func() { close(first) }) })
+	}()
+	<-first
+	bump()
+	if r := e.turn(t, id, "two"); r.StatusCode != http.StatusConflict {
+		t.Fatalf("turn while running = %d", r.StatusCode)
+	}
+	if n := len(e.pids()); n != 1 {
+		t.Fatalf("running child restarted: %d children", n)
+	}
+	if r := e.do(t, http.MethodPost, e.sessionsPath()+"/"+id+"/stop", nil, auth()); r.StatusCode != http.StatusNoContent {
+		t.Fatalf("stop = %d", r.StatusCode)
+	}
+	waitUntil(t, func() bool {
+		var st map[string]any
+		_ = json.NewDecoder(e.do(t, http.MethodGet, e.sessionsPath()+"/"+id+"/status", nil, auth()).Body).Decode(&st)
+		return st["running"] == false
+	})
+	// The stopped turn's proxied stream must be closed too: a child with an
+	// open stream is never restarted.
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stopped turn's stream did not end")
+	}
+	// The engine drops its stream count when the proxy handler returns, just
+	// after the client sees the end of the body.
+	time.Sleep(200 * time.Millisecond)
+	// Idle and stale: the next turn runs in a fresh child with the same id.
+	if evs := sseEvents(e.turn(t, id, "three").Body, nil); !endsWithDone(evs) {
+		t.Fatalf("turn after restart = %v", evs)
+	}
+	if n := len(e.pids()); n != 2 {
+		t.Fatalf("children after restart = %d", n)
+	}
+	// Not stale any more: no further restart.
+	if evs := sseEvents(e.turn(t, id, "four").Body, nil); !endsWithDone(evs) {
+		t.Fatalf("turn = %v", evs)
+	}
+	if n := len(e.pids()); n != 2 {
+		t.Fatalf("children = %d", n)
+	}
+}
+
+func TestChildStatusPending(t *testing.T) {
+	for raw, want := range map[string]bool{`{"running":false}`: false, `{"pendingApproval":null}`: false, `{"pendingApproval":{"kind":"tool"}}`: true} {
+		var st childStatus
+		if err := json.Unmarshal([]byte(raw), &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.hasPending() != want {
+			t.Errorf("%s pending = %v", raw, !want)
+		}
+	}
+}
+
+func TestEngineSessionModelAndPermissions(t *testing.T) {
+	fs := newFakeSettings()
+	fs.providers["fake"] = ProviderEntry{Name: "fake"}
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{list: []SessionSummary{{ID: "stored-1"}}}, settings: fs})
+	id := e.create(t)
+	path := e.sessionsPath() + "/" + id
+	call := func(method, p, body string) (int, string) {
+		t.Helper()
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		resp := e.do(t, method, p, rd, auth())
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, out := call("PUT", path+"/model", `{"provider":"fake","model":"fake-b"}`); code != 200 || !strings.Contains(out, `"model":"fake-b"`) {
+		t.Fatalf("switch = %d %s", code, out)
+	}
+	if code, out := call("GET", path+"/model", ""); code != 200 || !strings.Contains(out, "fake-b") {
+		t.Fatalf("get = %d %s", code, out)
+	}
+	// The child cannot switch: the default is saved instead.
+	if code, _ := call("PUT", path+"/model", `{"provider":"fake","model":"nope"}`); code != 200 || fs.def != [2]string{"fake", "nope"} {
+		t.Fatalf("fallback default = %d %v", code, fs.def)
+	}
+	if code, _ := call("PUT", path+"/model", `{"provider":"fake"}`); code != 400 {
+		t.Fatalf("missing model = %d", code)
+	}
+	// Without a child: the default is set.
+	if code, _ := call("PUT", e.sessionsPath()+"/stored-1/model", `{"provider":"fake","model":"m2"}`); code != 200 || fs.def != [2]string{"fake", "m2"} {
+		t.Fatalf("no child default = %d %v", code, fs.def)
+	}
+	if code, _ := call("PUT", e.sessionsPath()+"/stored-1/model", `{"provider":"ghost","model":"m"}`); code != 400 {
+		t.Fatalf("unknown provider = %d", code)
+	}
+	// Busy while a turn runs.
+	resp := e.turn(t, id, "block")
+	first := make(chan struct{})
+	go func() {
+		once := sync.Once{}
+		sseEvents(resp.Body, func(string) { once.Do(func() { close(first) }) })
+	}()
+	<-first
+	if code, _ := call("PUT", path+"/model", `{"provider":"fake","model":"x"}`); code != 409 {
+		t.Fatalf("busy = %d", code)
+	}
+	e.do(t, http.MethodPost, path+"/stop", nil, auth())
+	if code, out := call("GET", path+"/permissions", ""); code != 200 || !strings.Contains(out, `"allFolders":false`) {
+		t.Fatalf("permissions = %d %s", code, out)
+	}
+	if code, out := call("POST", path+"/permissions", `{"scope":"all_folders","allow":true}`); code != 200 || !strings.Contains(out, `"allFolders":true`) {
+		t.Fatalf("grant = %d %s", code, out)
+	}
+}
+
+// Deleting a workspace session stops the services running in its folder;
+// a current-branch session's services (the shared repository folder) stay.
+func TestEngineDeleteWorkspaceSessionStopsServices(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make not installed")
+	}
+	repoDir, wsDir := t.TempDir(), t.TempDir()
+	mk := []byte("run:\n\tsleep 30; echo done\n")
+	for _, d := range []string{repoDir, wsDir} {
+		if err := os.WriteFile(filepath.Join(d, "Makefile"), mk, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := &fakeStore{
+		list:  []SessionSummary{{ID: "ws1", MessageCount: 1}, {ID: "cur", MessageCount: 1}},
+		roots: map[string]string{"ws1": wsDir},
+	}
+	e := startSessionEngine(t, sessionEngineOpts{store: store, repoDir: repoDir})
+	run := func(sid string) int {
+		t.Helper()
+		var body struct{ Service serviceView }
+		resp := e.do(t, http.MethodPost, e.sessionsPath()+"/"+sid+"/make/targets/run/run", nil, auth())
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("run in %s = %d", sid, resp.StatusCode)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body.Service.PID == 0 {
+			t.Fatalf("run body %+v %v", body, err)
+		}
+		return body.Service.PID
+	}
+	wsPID, curPID := run("ws1"), run("cur")
+	defer func() { _ = syscall.Kill(-curPID, syscall.SIGKILL) }()
+	if code, body := e.remove(t, "ws1"); code != http.StatusNoContent {
+		t.Fatalf("delete ws1 = %d %s", code, body)
+	}
+	if err := syscall.Kill(wsPID, 0); err == nil {
+		t.Fatalf("service of the deleted workspace session still running (pid %d)", wsPID)
+	}
+	if code, body := e.remove(t, "cur"); code != http.StatusNoContent {
+		t.Fatalf("delete cur = %d %s", code, body)
+	}
+	if err := syscall.Kill(curPID, 0); err != nil {
+		t.Fatalf("service of the shared repository folder was stopped: %v", err)
+	}
+}
+
+// Two turns racing on an idle child with stale settings restart it once,
+// and both are answered by a child (never lost to the restart).
+func TestRefreshStaleChildSerializesConcurrentTurns(t *testing.T) {
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{}, settings: newFakeSettings(), delay: 300 * time.Millisecond})
+	id := e.create(t)
+	if evs := sseEvents(e.turn(t, id, "one").Body, nil); !endsWithDone(evs) {
+		t.Fatalf("first turn = %v", evs)
+	}
+	resp := e.do(t, http.MethodPost, pathProviders, strings.NewReader(`{"name":"pnew","type":"openai_compat","fields":{}}`), auth())
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("settings write = %d", resp.StatusCode)
+	}
+	var wg sync.WaitGroup
+	type result struct {
+		code int
+		evs  []string
+	}
+	results := make(chan result, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := e.turn(t, id, "hello")
+			defer r.Body.Close()
+			res := result{code: r.StatusCode}
+			if r.StatusCode == http.StatusOK {
+				res.evs = sseEvents(r.Body, nil)
+			}
+			results <- res
+		}()
+	}
+	wg.Wait()
+	close(results)
+	ok := 0
+	for r := range results {
+		switch {
+		case r.code == http.StatusOK && endsWithDone(r.evs):
+			ok++
+		case r.code == http.StatusConflict:
+			// served by the new child while the other turn was running
+		default:
+			t.Fatalf("turn during restart = %d %v", r.code, r.evs)
+		}
+	}
+	if ok == 0 {
+		t.Fatal("no turn completed")
+	}
+	if n := len(e.pids()); n != 2 {
+		t.Fatalf("children = %d, want 2 (one restart)", n)
 	}
 }

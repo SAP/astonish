@@ -1,0 +1,45 @@
+name: Desktop Update Feed
+
+# Installed desktop apps read their update feed from the fixed `desktop-latest`
+# release (tauri.conf.json plugins.updater.endpoints):
+#   https://github.com/SAP/astonish/releases/download/desktop-latest/latest-desktop.json
+# When a desktop-v* release is published (the draft created by
+# desktop-release.yml), this copies its latest-desktop.json there. Desktop
+# releases are never marked "latest", so the repository's latest release stays
+# the CLI release used by install.sh, the CLI update check and router weights.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  feed:
+    name: Update the desktop-latest feed
+    if: startsWith(github.event.release.tag_name, 'desktop-v')
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Copy latest-desktop.json to the desktop-latest release
+        run: |
+          set -euo pipefail
+          mkdir -p feed
+          if ! gh release download "$TAG" -p latest-desktop.json -D feed; then
+            echo "::notice::$TAG has no latest-desktop.json (built without updater keys); the feed is unchanged"
+            exit 0
+          fi
+          if [[ ! -f feed/latest-desktop.json ]]; then
+            echo "::notice::$TAG has no latest-desktop.json; the feed is unchanged"
+            exit 0
+          fi
+          gh release view desktop-latest >/dev/null 2>&1 || \
+            gh release create desktop-latest \
+              --prerelease \
+              --latest=false \
+              --title 'Astonish Desktop update feed' \
+              --notes 'Holds latest-desktop.json for installed apps. Do not delete.'
+          gh release upload desktop-latest feed/latest-desktop.json --clobber

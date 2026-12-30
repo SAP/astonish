@@ -7,6 +7,8 @@ on:
     branches: [main]
     paths:
       - 'desktop/**'
+      - 'desktop/scripts/**'
+      - 'Makefile'
       - 'pkg/desktop/**'
       - 'cmd/astonish/desktop_engine*.go'
       - 'tests/desktopsmoke/**'
@@ -15,10 +17,14 @@ on:
       - 'web/vite.config.desktop.js'
       - 'web/package.json'
       - '.github/workflows/desktop.yml'
+      - '.github/workflows/desktop-release.yml'
+      - '.github/workflows/desktop-feed.yml'
   pull_request:
     branches: [main]
     paths:
       - 'desktop/**'
+      - 'desktop/scripts/**'
+      - 'Makefile'
       - 'pkg/desktop/**'
       - 'cmd/astonish/desktop_engine*.go'
       - 'tests/desktopsmoke/**'
@@ -27,6 +33,8 @@ on:
       - 'web/vite.config.desktop.js'
       - 'web/package.json'
       - '.github/workflows/desktop.yml'
+      - '.github/workflows/desktop-release.yml'
+      - '.github/workflows/desktop-feed.yml'
 
 permissions:
   contents: read
@@ -97,6 +105,29 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
+      - name: Release config guard
+        # Desktop updates must come from the fixed desktop-latest feed, desktop
+        # releases must never become the repository's latest release, and the
+        # webview must not get the updater/process/window-state plugin
+        # permissions (they are used from Rust only).
+        run: |
+          grep -q 'releases/download/desktop-latest/latest-desktop.json' desktop/src-tauri/tauri.conf.json
+          grep -q -- '--latest=false' .github/workflows/desktop-release.yml
+          if grep -nE 'updater:default|process:allow-restart|window-state:default' desktop/src-tauri/capabilities/default.json; then
+            echo "::error::capabilities/default.json grants a removed plugin permission"
+            exit 1
+          fi
+          # The signing key may only reach the separate sign job, never the
+          # build job (npm installs, build scripts) or the publish job.
+          for job in build publish; do
+            if awk -v j="  $job:" '$0==j{b=1;next} /^  [a-z][a-z-]*:$/{b=0} b' .github/workflows/desktop-release.yml | grep -q TAURI_SIGNING_PRIVATE_KEY; then
+              echo "::error::the $job job of desktop-release.yml must not receive the signing key"
+              exit 1
+            fi
+          done
+          awk '$0=="  sign:"{b=1;next} /^  [a-z][a-z-]*:$/{b=0} b' .github/workflows/desktop-release.yml | grep -q -- '--ignore-scripts' \
+            || { echo "::error::the sign job must install the signer with --ignore-scripts"; exit 1; }
+
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
@@ -118,7 +149,61 @@ jobs:
           cache-dependency-path: go.sum
 
       - name: Desktop engine tests
-        run: go test ./pkg/desktop/... ./cmd/astonish -run 'Desktop|Engine|Repositor|CLI|Install' -count=1
+        run: go test ./pkg/desktop/... ./cmd/astonish -run 'Desktop|Engine|Repositor|CLI|Install|Settings|AuthFlow|Model|Permission|Extensions' -count=1
 
       - name: Engine smoke (real binary)
         run: bash tests/desktopsmoke/engine.sh
+
+      - name: Settings smoke (real binary, fake model)
+        run: bash tests/desktopsmoke/settings.sh all
+
+  dmg:
+    name: Universal dmg + smoke (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Set up Rust (both macOS targets)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/src-tauri/target
+          key: cargo-dmg-${{ runner.os }}-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+
+      - name: Build universal dmg
+        env:
+          DESKTOP_UNIVERSAL: '1'
+        run: make desktop-dmg
+
+      - name: dmg smoke
+        run: bash tests/desktopsmoke/dmg.sh
+
+      - name: Upload dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: Astonish-dmg
+          path: desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          retention-days: 7

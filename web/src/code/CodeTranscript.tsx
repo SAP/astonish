@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AlertCircle, ArrowDown, Check, Cloud, Info, ListChecks, Loader2, PanelRight, RotateCcw, ShieldQuestion } from 'lucide-react'
@@ -9,8 +9,10 @@ import ToolActivityBlock from '@/components/chat/ToolActivityBlock'
 import QuestionCard from '@/components/chat/questions/QuestionCard'
 import { isChatQuestionAnswered } from '@/components/chat/chatQuestions'
 import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
-import type { AgentMessage, ChatMsg, ChatQuestionMessage, PlanMessage } from '@/components/chat/chatTypes'
+import type { AgentMessage, ApprovalMessage, ChatMsg, ChatQuestionMessage, PlanMessage, UserMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
+import FileChangeCard from './FileChangeCard'
+import { fileChangeFromStep, type FileChange } from './fileChange'
 import { fileLinkComponents, type FileLinkOptions } from './fileLinks'
 import { planAwaitingApproval, planProgress } from './planProgress'
 import { keepWorkspaceLinks } from './fileKinds'
@@ -24,6 +26,11 @@ export interface CodeTranscriptProps {
   loading: boolean
   starting?: boolean
   container?: string
+  /**
+   * Replaces the "working in <container>" status line, e.g. the desktop
+   * app's "working in this folder on your Mac". Code Cloud leaves it unset.
+   */
+  workingText?: string
   /** What the container is built from, e.g. "Env v1" or "@base". */
   source?: string
   /** Absent in read-only views (role sessions): plans show without Approve. */
@@ -119,21 +126,99 @@ function PlanSummaryCard({ plan, disabled, onApprove, onShow }: { plan: PlanMess
   )
 }
 
-export default function CodeTranscript({ messages, isStreaming, loading, starting = false, container, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace, onOpenFile, onOpenDossier }: CodeTranscriptProps) {
+/** Longest argument value shown in an approval card before it is cut. */
+const APPROVAL_ARG_LIMIT = 4000
+
+/** What a tool approval will run: the command for shell tools, else the arguments. */
+function ApprovalArgs({ toolName, args }: { toolName: string; args?: Record<string, unknown> }) {
+  if (!args || Object.keys(args).length === 0) return null
+  const text = (v: unknown) => {
+    const t = typeof v === 'string' ? v : JSON.stringify(v, null, 2)
+    return t.length > APPROVAL_ARG_LIMIT ? `${t.slice(0, APPROVAL_ARG_LIMIT)}…` : t
+  }
+  const command = typeof args.command === 'string' ? args.command : null
+  if (command && /shell|command|bash|exec/i.test(toolName)) {
+    return (
+      <pre aria-label="Command" className="mb-2 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-muted px-3 py-2 font-mono text-xs text-foreground">
+        {text(command)}
+      </pre>
+    )
+  }
+  return (
+    <dl aria-label="Arguments" className="mb-2 max-h-60 space-y-1 overflow-auto rounded-lg bg-muted px-3 py-2 text-xs">
+      {Object.entries(args).map(([k, v]) => (
+        <div key={k} className="flex gap-2">
+          <dt className="shrink-0 font-medium text-muted-foreground">{k}</dt>
+          <dd className="min-w-0 whitespace-pre-wrap break-all font-mono text-foreground">{text(v)}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/** Messages rendered at first; earlier ones load in pages of this size. */
+export const TRANSCRIPT_PAGE = 150
+
+function CodeTranscript({ messages, isStreaming, loading, starting = false, container, workingText, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace, onOpenFile, onOpenDossier }: CodeTranscriptProps) {
   const files = useMemo<FileLinkOptions | null>(() => (onDownloadFile || onOpenFile || onOpenDossier ? { download: onDownloadFile, workspace, onOpenFile, onOpenDossier } : null), [onDownloadFile, workspace, onOpenFile, onOpenDossier])
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
   const { activityByStart, skipIndices, lastActivityStart } = useMemo(() => buildChronologicalActivityRenderIndex(messages), [messages])
 
+  // Long sessions render only their latest messages; earlier ones load a
+  // page at a time from the top (button, or scrolling up to the top).
+  const [shown, setShown] = useState(TRANSCRIPT_PAGE)
+  const start = useMemo(() => {
+    let i = Math.max(0, messages.length - shown)
+    // Never cut a tool-activity block in half.
+    for (const a of activityByStart.values()) {
+      if (a.start < i && i <= a.end) i = a.start
+    }
+    return i
+  }, [messages.length, shown, activityByStart])
+  const hidden = start
+  const anchor = useRef<number | null>(null)
+  const showEarlier = useCallback(() => {
+    const el = scrollRef.current
+    if (el) anchor.current = el.scrollHeight - el.scrollTop
+    setShown(n => n + TRANSCRIPT_PAGE)
+  }, [])
+  useLayoutEffect(() => {
+    // Keep the view on the same message after earlier ones are inserted above.
+    const el = scrollRef.current
+    if (el && anchor.current !== null) {
+      el.scrollTop = el.scrollHeight - anchor.current
+      anchor.current = null
+    }
+  }, [start])
+
   useEffect(() => {
     const el = scrollRef.current
     if (el && pinned) el.scrollTop = el.scrollHeight
-  }, [messages, isStreaming, pinned])
+  }, [messages, isStreaming, pinned, loading])
+
+  // Content keeps growing after a render (markdown, code blocks, images,
+  // expanding tool activity): while pinned, stay on the latest message, so an
+  // opened session shows its end without scrolling.
+  const contentRef = useRef<HTMLDivElement>(null)
+  const pinnedRef = useRef(pinned)
+  pinnedRef.current = pinned
+  useEffect(() => {
+    const el = scrollRef.current
+    const content = contentRef.current
+    if (!el || !content || typeof ResizeObserver === 'undefined') return
+    const obs = new ResizeObserver(() => {
+      if (pinnedRef.current && anchor.current === null) el.scrollTop = el.scrollHeight
+    })
+    obs.observe(content)
+    return () => obs.disconnect()
+  }, [])
 
   const onScroll = () => {
     const el = scrollRef.current
     if (!el) return
     setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 48)
+    if (hidden > 0 && el.scrollTop < 120 && anchor.current === null) showEarlier()
   }
   const jumpToLatest = () => {
     const el = scrollRef.current
@@ -142,30 +227,64 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
   }
 
   const lastErrorIndex = messages.map(m => m.type).lastIndexOf('error')
+  // An approval is answered once a later user message exists (the choice is
+  // sent as the next turn); it then shows as a one-line record, not buttons.
+  const { approvalAnswers, answerIndices } = useMemo(() => {
+    const answers = new Map<number, string>()
+    const replies = new Set<number>()
+    let pending: number[] = []
+    messages.forEach((m, i) => {
+      if (m.type === 'approval') pending.push(i)
+      else if (m.type === 'user' && pending.length) {
+        const text = String((m as UserMessage).content ?? '').trim()
+        for (const a of pending) answers.set(a, text)
+        // The reply is the chosen option ("Allow"): shown on the decision line, not as a bubble.
+        const options = (messages[pending[pending.length - 1]] as ApprovalMessage).options
+        if (Array.isArray(options) && options.map(String).includes(text)) replies.add(i)
+        pending = []
+      }
+    })
+    return { approvalAnswers: answers, answerIndices: replies }
+  }, [messages])
 
   const renderMessage = (msg: ChatMsg, index: number) => {
     const activity = activityByStart.get(index)
     if (activity) {
       const trailingAgent = messages.slice(activity.end + 1).some(m => m.type === 'agent')
       const streaming = isStreaming && activity.start === lastActivityStart && (activity.steps.some(s => s.status === 'running') || !trailingAgent)
+      // Like the TUI and Code Cloud: each file a write_file / edit_file wrote
+      // shows as a diff card after the activity line that produced it.
+      const changes = activity.steps.map(fileChangeFromStep).filter((c): c is FileChange => c !== null)
       return (
-        <ToolActivityBlock
-          key={`activity-${activity.start}`}
-          blockId={`code-activity-${activity.start}`}
-          entries={activity.entries}
-          streaming={streaming}
-          renderMessage={(m, i) => <AgentMarkdown key={i} content={m.content} />}
-        />
+        <div key={`activity-${activity.start}`} className="flex flex-col gap-2">
+          <ToolActivityBlock
+            blockId={`code-activity-${activity.start}`}
+            entries={activity.entries}
+            streaming={streaming}
+            renderMessage={(m, i) => <AgentMarkdown key={i} content={m.content} />}
+          />
+          {changes.map((c, i) => <FileChangeCard key={`${c.path}-${i}`} change={c} root={workspace} />)}
+        </div>
       )
     }
-    if (skipIndices.has(index)) return null
+    if (skipIndices.has(index) || answerIndices.has(index)) return null
     switch (msg.type) {
-      case 'user':
+      case 'user': {
+        const images = ((msg as UserMessage).attachments ?? []).filter(a => a.data && a.mimeType.startsWith('image/'))
         return (
-          <div key={index} className="flex justify-end">
-            <div className="chat-bubble-user max-w-[85%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap">{msg.content}</div>
+          <div key={index} className="flex flex-col items-end gap-1.5">
+            {images.length > 0 && (
+              <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+                {images.map((a, i) => (
+                  <img key={i} src={`data:${a.mimeType};base64,${a.data}`} alt={a.filename || 'Pasted image'}
+                    className="max-h-40 max-w-[240px] rounded-lg border border-border object-contain" />
+                ))}
+              </div>
+            )}
+            {msg.content && <div className="chat-bubble-user max-w-[85%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap">{msg.content}</div>}
           </div>
         )
+      }
       case 'agent':
         return (msg as AgentMessage).content ? <AgentBubble key={index} content={(msg as AgentMessage).content} /> : null
       case 'plan':
@@ -181,6 +300,20 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
         const options = Array.isArray(msg.options) ? (msg.options as unknown[]).map(String) : []
         const folder = msg.kind === 'folder'
         const paths = folder && Array.isArray(msg.paths) ? msg.paths : []
+        const answer = approvalAnswers.get(index)
+        if (answer !== undefined) {
+          const denied = /^(no|deny)/i.test(answer)
+          const args = (msg as ApprovalMessage).args
+          const what = folder ? paths.join(', ') : typeof args?.command === 'string' ? args.command : ''
+          return (
+            <p key={index} className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground" aria-label={folder ? 'Folder access decision' : 'Tool approval decision'}>
+              <ShieldQuestion className="size-3.5 shrink-0" aria-hidden />
+              <span className="shrink-0">{denied ? 'Denied' : options.includes(answer) ? answer : 'Answered'}</span>
+              <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono">{folder ? 'folder access' : String(msg.toolName)}</code>
+              {what && <span className="truncate font-mono" title={what}>{what}</span>}
+            </p>
+          )
+        }
         return (
           <div key={index} className="rounded-xl border border-[color:var(--border-soft)] bg-[color:var(--warning-soft,var(--item-hover))] p-3" role="group" aria-label={folder ? 'Folder access approval' : 'Tool approval'}>
             <p className="mb-2 flex items-center gap-2 text-sm font-medium text-foreground">
@@ -188,6 +321,7 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
               {folder ? 'Allow access outside the project' : <>Approve <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{String(msg.toolName)}</code></>}
               {msg.subAgent && <span className="font-normal text-muted-foreground"> (sub-agent)</span>}
             </p>
+            {!folder && <ApprovalArgs toolName={String(msg.toolName)} args={(msg as ApprovalMessage).args} />}
             {paths.length > 0 && (
               <ul className="mb-2 space-y-0.5" aria-label="Requested paths">
                 {paths.map(p => <li key={p} className="font-mono text-xs break-all text-foreground">{p}</li>)}
@@ -254,7 +388,7 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
     <WorkspaceFilesContext.Provider value={files}>
     <div className="relative min-h-0 flex-1">
       <div ref={scrollRef} onScroll={onScroll} className="absolute inset-0 overflow-y-auto" data-testid="code-transcript">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-6 py-6">
+        <div ref={contentRef} className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-6 py-6">
           {loading ? (
             <div className="flex justify-center py-16"><Loader2 className="size-5 animate-spin text-primary" aria-label="Loading" /></div>
           ) : messages.length === 0 && starting ? (
@@ -262,12 +396,22 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
           ) : messages.length === 0 ? (
             <p className="py-16 text-center text-sm text-muted-foreground">{emptyText}</p>
           ) : (
-            messages.map(renderMessage)
+            <>
+              {hidden > 0 && (
+                <div className="flex justify-center">
+                  <button type="button" onClick={showEarlier}
+                    className="rounded-full border border-border bg-card px-3 py-1 text-xs text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground">
+                    Show earlier messages ({hidden})
+                  </button>
+                </div>
+              )}
+              {messages.slice(start).map((m, i) => renderMessage(m, start + i))}
+            </>
           )}
           {isStreaming && (
             <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
               <span className="relative flex size-2"><span className="absolute inline-flex size-full animate-ping rounded-full bg-primary/60" /><span className="relative inline-flex size-2 rounded-full bg-primary" /></span>
-              Astonish is working in <span className="font-mono">{container || 'the container'}</span>…
+              {workingText ?? <>Astonish is working in <span className="font-mono">{container || 'the container'}</span>…</>}
             </p>
           )}
         </div>
@@ -285,3 +429,6 @@ export default function CodeTranscript({ messages, isStreaming, loading, startin
     </WorkspaceFilesContext.Provider>
   )
 }
+
+/** Memoized: typing in the composer must not re-render a long transcript. */
+export default memo(CodeTranscript)

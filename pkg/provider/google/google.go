@@ -207,12 +207,13 @@ func ListModelsWithMetadata(ctx context.Context, apiKey string) ([]ModelInfo, er
 		return nil, fmt.Errorf("GOOGLE_API_KEY not set")
 	}
 
-	// Use native API with API key as query parameter
-	url := nativeModelsURL + "?key=" + apiKey
+	// The key goes in a header so it never appears in URLs or URL errors.
+	url := nativeModelsURL
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
+	req.Header.Set("x-goog-api-key", apiKey)
 
 	client := httpool.Client(30 * time.Second)
 	resp, err := client.Do(req)

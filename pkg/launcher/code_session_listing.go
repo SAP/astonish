@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"sort"
+	"time"
 
 	"github.com/SAP/astonish/pkg/gitutil"
 	persistentsession "github.com/SAP/astonish/pkg/session"
@@ -100,7 +101,28 @@ func (s *codeSessionListing) conversationRoots() map[string]string {
 	return roots
 }
 
+// codeSessionRow is one /sessions row with the values its summary formats:
+// the effective activity time (latest compaction descendant) and the
+// workspace record it is bound to (nil for the current checkout).
+type codeSessionRow struct {
+	summary backend.SessionSummary
+	updated time.Time
+	record  *gitutil.WorkspaceRecord
+}
+
 func (b *localAgentBackend) metadataSessionSummaries(s *codeSessionListing) []backend.SessionSummary {
+	rows := b.metadataSessionRows(s)
+	out := make([]backend.SessionSummary, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.summary)
+	}
+	return out
+}
+
+// metadataSessionRows is the /sessions listing in display order (most recent
+// first). Astonish Desktop lists sessions from it too, so both show the same
+// sessions in the same order.
+func (b *localAgentBackend) metadataSessionRows(s *codeSessionListing) []codeSessionRow {
 	// Match runtime's most-recent-child choice without its transcript-readability
 	// validation; explicit resume performs that validation after picker selection.
 	next := make(map[string]persistentsession.SessionMeta)
@@ -141,6 +163,7 @@ func (b *localAgentBackend) metadataSessionSummaries(s *codeSessionListing) []ba
 	type row struct {
 		summary backend.SessionSummary
 		meta    persistentsession.SessionMeta
+		record  *gitutil.WorkspaceRecord
 	}
 	rows := make([]row, 0, len(s.roots))
 	for _, root := range s.roots {
@@ -166,6 +189,7 @@ func (b *localAgentBackend) metadataSessionSummaries(s *codeSessionListing) []ba
 		if !effective.IsZero() {
 			summary.UpdatedAt = effective.Format("2006-01-02 15:04")
 		}
+		var bound *gitutil.WorkspaceRecord
 		if w := b.workspace; w != nil {
 			summary.ProjectRoot = w.project.OriginalRoot
 			summary.WorkspaceMode = backend.WorkspaceCurrent
@@ -175,10 +199,12 @@ func (b *localAgentBackend) metadataSessionSummaries(s *codeSessionListing) []ba
 				summary.WorkspaceMode = backend.WorkspaceIndependent
 				summary.WorkspaceRetained = record.State == gitutil.WorkspaceRetained
 				summary.WorkspaceActive = w.record != nil && w.record.ID == record.ID && w.lease != nil
+				rec := record
+				bound = &rec
 			}
 		}
 		root.UpdatedAt = effective
-		rows = append(rows, row{summary: summary, meta: root})
+		rows = append(rows, row{summary: summary, meta: root, record: bound})
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].meta.UpdatedAt.Equal(rows[j].meta.UpdatedAt) {
@@ -186,9 +212,9 @@ func (b *localAgentBackend) metadataSessionSummaries(s *codeSessionListing) []ba
 		}
 		return rows[i].meta.UpdatedAt.After(rows[j].meta.UpdatedAt)
 	})
-	out := make([]backend.SessionSummary, 0, len(rows))
+	out := make([]codeSessionRow, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, row.summary)
+		out = append(out, codeSessionRow{summary: row.summary, updated: row.meta.UpdatedAt, record: row.record})
 	}
 	return out
 }

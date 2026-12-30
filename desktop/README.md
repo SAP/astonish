@@ -17,8 +17,96 @@ no login, and uses the same Astonish install and configuration as the
 make desktop-sidecar      # build desktop/src-tauri/binaries/astonish-<host triple>
 make desktop-dev          # run the app with the Vite dev server on :1420
 make desktop-build-debug  # unsigned debug bundle: desktop/src-tauri/target/debug/bundle/macos/Astonish.app
+make desktop-dmg          # ad-hoc signed release Astonish.app + Astonish_<version>_<arch>.dmg (host arch)
+DESKTOP_UNIVERSAL=1 make desktop-dmg  # universal (arm64 + x86_64) dmg
 make desktop-smoke        # tests/desktopsmoke/engine.sh + tests/desktopsmoke/app.sh
 ```
+
+## Install (macOS beta)
+
+1. Open `Astonish_<version>_<arch>.dmg` (from a GitHub release, or built with
+   `make desktop-dmg`: `desktop/src-tauri/target/release/bundle/dmg/`, or
+   `target/universal-apple-darwin/release/bundle/dmg/` with `DESKTOP_UNIVERSAL=1`).
+2. Drag **Astonish** onto **Applications**.
+3. First launch: beta builds are ad-hoc signed, not signed with an Apple
+   Developer ID or notarized, so Gatekeeper blocks them. On macOS 15 and later
+   Control-click → **Open** no longer bypasses this: open `Astonish.app` once
+   (macOS refuses), then go to **System Settings → Privacy & Security** and
+   click **Open Anyway** next to the Astonish message, and confirm. Alternatively
+   remove the quarantine flag once (this skips the Gatekeeper check for that
+   copy, so only do it for a dmg downloaded from the SAP/astonish releases):
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/Astonish.app
+   ```
+
+   Ad-hoc signatures change with every build, so after an update macOS may ask
+   again for permissions it already granted (folder access, notifications).
+
+Only one Astonish window runs at a time: launching it again focuses the
+running app. The window size and position are remembered.
+
+The app menu has **About Astonish**, **Settings… (⌘,)**, **Check for Updates…**,
+**Show Logs** (opens the engine log folder `<config dir>/astonish/logs`, i.e.
+`~/Library/Application Support/astonish/logs` on macOS, or
+`$XDG_CONFIG_HOME/astonish/logs` when `XDG_CONFIG_HOME` is set) and **Quit**.
+
+## Updates
+
+Updates use the Tauri updater with the feed
+`https://github.com/SAP/astonish/releases/download/desktop-latest/latest-desktop.json`
+(a fixed release, not the repository's "latest" release).
+They are only active in builds made with `TAURI_UPDATER_PUBKEY` set:
+
+- `desktop/scripts/build-dmg.sh` then passes a temporary `--config` with the
+  public key, compiles the shell with `ASTONISH_UPDATER_CONFIGURED=1` and
+  writes the updater archive `Astonish.app.tar.gz` **unsigned**. The build
+  runs npm installs and the web build, so it refuses to run while
+  `TAURI_SIGNING_PRIVATE_KEY` is set.
+- `desktop/scripts/sign-updater.sh` signs the archive afterwards
+  (`Astonish.app.tar.gz.sig`, bound to the app version). It reads
+  `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` and runs
+  only the Tauri signer.
+- Builds without a key never contact the network; **Check for Updates…** says
+  "Updates are not configured in this build."
+- **Check for Updates…** reports "up to date" or offers **Install and
+  restart**, which downloads the signed update, stops the engine and restarts.
+
+## Releases
+
+- Pushing a `desktop-v<version>` tag (or running the *Desktop Release*
+  workflow manually from `main` or a `desktop-v*` tag) runs
+  `.github/workflows/desktop-release.yml`. The tag must equal
+  `desktop-v<version in tauri.conf.json>`.
+- The workflow has three jobs:
+  - **build**: read-only (`contents: read`, checkout with
+    `persist-credentials: false`, `npm ci`) and **no secrets**. It runs the npm
+    installs and the build, then uploads the dmg and the unsigned updater
+    archive as artifacts.
+  - **sign**: the only job with `TAURI_SIGNING_PRIVATE_KEY` /
+    `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, in the `desktop-release` GitHub
+    environment. Protect that environment with required reviewers and restrict
+    its deployments to `main` and `desktop-v*` tags. It runs on a fresh runner
+    without a checkout: it downloads only the archive, installs the
+    `@tauri-apps/cli` version pinned in `desktop/package-lock.json` from the
+    registry with `--ignore-scripts`, signs (`--app-version`) and writes
+    `latest-desktop.json`. Nothing from the build workspace runs next to the
+    key. It does not detect an archive tampered with during the build.
+  - **publish**: `contents: write`, no secrets. It creates a **draft**
+    prerelease with the dmg, `Astonish.app.tar.gz` + `.sig` and
+    `latest-desktop.json`, using `--prerelease --latest=false`.
+- To sign by hand, `desktop/scripts/sign-updater.sh` (set `TAURI_SIGNER` to a
+  separately installed signer) does the same as the sign job.
+- Publishing the draft triggers `.github/workflows/desktop-feed.yml`, which
+  copies its `latest-desktop.json` to the fixed `desktop-latest` release
+  (created on first use; do not delete it). That is what installed apps read.
+- Desktop releases must **never** be marked as the repository's *latest*
+  release: `install.sh`, the CLI update check and the router-weights download
+  use `releases/latest` and expect the CLI release there.
+
+Packaging smoke: `make desktop-dmg && bash tests/desktopsmoke/dmg.sh` mounts
+the dmg, checks the ad-hoc signature, the main executable and sidecar and their
+architectures, and launches the app from it with a fresh config.
 
 ## Layout
 
@@ -28,7 +116,9 @@ make desktop-smoke        # tests/desktopsmoke/engine.sh + tests/desktopsmoke/ap
 | `desktop/src-tauri/src/engine.rs` | Spawns and supervises `astonish desktop-engine` (token on stdin, ready line) |
 | `desktop/src-tauri/tauri.conf.json` | Window, CSP, sidecar (`externalBin`) |
 | `desktop/src-tauri/capabilities/default.json` | Webview permissions (folder picker, quit dialog, notifications) |
-| `desktop/scripts/prepare-sidecar.sh` | Builds the Go sidecar for the host triple |
+| `desktop/scripts/prepare-sidecar.sh` | Builds the Go sidecar for the host triple (`--target <triple>`, `--universal`) |
+| `desktop/scripts/build-dmg.sh` | Builds the ad-hoc signed app + dmg (`DESKTOP_UNIVERSAL=1`, `TAURI_UPDATER_PUBKEY`) |
+| `desktop/src-tauri/src/menu.rs`, `updater.rs` | App menu; update check/install commands |
 | `web/desktop.html`, `web/src/desktop/` | Local-first UI, built to `web/dist-desktop` |
 | `pkg/desktop/engine` | The Go local engine (`/local/v1/*`) |
 
@@ -60,7 +150,7 @@ kept in sync with `web/package.json`.
     temp git repo (up to 180 s) and checks the file exists. Without the
     variable it prints `live: skipped (set ASTONISH_DESKTOP_SMOKE_LIVE=1)`.
 - Workbench smoke (real binary, temp config, temp git repo with a local bare
-  remote, no model): `bash tests/desktopsmoke/workbench.sh [files|git|ports|terminal|open|all]`
+  remote, no model): `bash tests/desktopsmoke/workbench.sh [files|git|ports|services|terminal|open|all]`
   (default `all`)
   - `files` — listing, text preview, `../` rejected, binary 415, no token 401
   - `git` — changes, diff, stage, commit with your identity, push publishes to
@@ -70,6 +160,30 @@ kept in sync with `web/package.json`.
   - `terminal` — the login shell runs in the session folder over the
     WebSocket (`tests/desktopsmoke/wsprobe`); no token 401, foreign Origin 403
   - `open` — outside paths and non-local URLs are rejected
+- Settings smoke (real binary, temp config, a local fake OpenAI-compatible model
+  `tests/desktopsmoke/fakemodel`): `bash tests/desktopsmoke/settings.sh [providers|setup|auth|turn|extensions|all]`
+  (default `all`)
+  - `providers` — add/edit/test/delete a provider; it is saved to
+    `config.yaml` like `/provider` does, and the key is in no response; models
+    list; default model
+  - `setup` — a fresh config goes from `needsSetup` to a configured default
+  - `auth` — device-code sign-in states (engine tests with injected flows)
+  - `turn` — a fake-model turn, a live model switch, the next turn on the new
+    model, and an idle session restarting after a settings change
+  - `extensions` — MCP add/test/disable/delete, skills, CodeGraph status,
+    terminal theme, code intelligence
+- dmg smoke (macOS): `make desktop-dmg && bash tests/desktopsmoke/dmg.sh`
 - The app offers to install the `astonish` command (a link in `/usr/local/bin`
   to the bundled binary) so `astonish code` in a terminal uses the same binary
   and configuration.
+
+## App icon
+
+`bash desktop/scripts/build-app-icon.sh` regenerates every icon from
+`images/astonish-logo-only.svg` (the robot on a white tile). macOS 26 and later
+draw `icons/Assets.car`, compiled by Xcode's `actool` (26+) from the Icon
+Composer source `icons/AppIcon.icon`; with only an `.icns`, Finder shows the
+app as a legacy icon (lighter and soft). `icon.icns`, `icon.ico` and the PNGs
+are kept for older macOS, Windows and Linux. `Assets.car` is committed, so
+builds need no Xcode. `src-tauri/.taurignore` keeps icon changes from
+relaunching `tauri dev`.

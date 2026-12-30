@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -149,7 +150,9 @@ type child struct {
 	exited  chan struct{}
 	started time.Time
 
-	streams  atomic.Int32
+	streams atomic.Int32
+	// gen is the config generation the child runs with (guarded by mu).
+	gen      uint64
 	mu       sync.Mutex
 	lastUsed time.Time
 	// title is a manual title set through this engine before the session
@@ -239,7 +242,14 @@ func (c *child) idleFor() time.Duration {
 
 // childStatus is the child's /session/v1/status reply.
 type childStatus struct {
-	Running bool `json:"running"`
+	Running         bool            `json:"running"`
+	PendingApproval json.RawMessage `json:"pendingApproval"`
+}
+
+// hasPending reports whether the child waits on an approval.
+func (st childStatus) hasPending() bool {
+	p := strings.TrimSpace(string(st.PendingApproval))
+	return p != "" && p != "null"
 }
 
 func (c *child) status(ctx context.Context) (childStatus, error) {
@@ -260,7 +270,17 @@ func (c *child) status(ctx context.Context) (childStatus, error) {
 	return st, err
 }
 
+// maxProxyBody bounds a request body proxied to a child (a turn with pasted
+// screenshots; the child itself accepts up to 48 MiB).
+const maxProxyBody = 48 << 20
+
 // serve proxies r to the child's /session/v1/<suffix>.
+//
+// The request body is read completely before proxying. Otherwise the child
+// can start its SSE reply (a turn's first event) while the proxy is still
+// copying the body; once the reply is being written, net/http closes the
+// incoming HTTP/1.1 request body, the body copy fails and the transport tears
+// down the connection, cutting the stream off before "done".
 func (c *child) serve(w http.ResponseWriter, r *http.Request, suffix string) {
 	c.streams.Add(1)
 	c.touch()
@@ -268,7 +288,27 @@ func (c *child) serve(w http.ResponseWriter, r *http.Request, suffix string) {
 		c.touch()
 		c.streams.Add(-1)
 	}()
+	var body []byte
+	if r.Body != nil && r.Body != http.NoBody {
+		var err error
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxProxyBody))
+		if err != nil {
+			var tooBig *http.MaxBytesError
+			if errors.As(err, &tooBig) {
+				writeError(w, http.StatusRequestEntityTooLarge, "request body is too large")
+				return
+			}
+			writeError(w, http.StatusBadRequest, "could not read the request body")
+			return
+		}
+	}
 	r2 := r.Clone(r.Context())
+	r2.Body = io.NopCloser(bytes.NewReader(body))
+	r2.ContentLength = int64(len(body))
+	r2.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+	if len(body) == 0 {
+		r2.Body = http.NoBody
+	}
 	r2.URL.Path = "/session/v1/" + suffix
 	r2.URL.RawPath = ""
 	c.proxy.ServeHTTP(w, r2)
@@ -285,7 +325,13 @@ type sessionManager struct {
 	// starting holds in-flight resumes by session id, so concurrent requests
 	// for an idle session share one child instead of racing for its lock.
 	starting map[string]*startCall
-	closed   bool
+	// restarting holds the sessions a settings restart is replacing; other
+	// requests for them wait (waitRestart) until the new child is up.
+	restarting map[string]chan struct{}
+	closed     bool
+	// gen is the config generation; a child spawned under an older one is
+	// restarted (when idle) before its next turn.
+	gen atomic.Uint64
 }
 
 type startCall struct {
@@ -301,7 +347,45 @@ func newSessionManager(command func(args []string) *exec.Cmd, idle, reapEvery ti
 	if reapEvery <= 0 {
 		reapEvery = defaultSessionReapEvery
 	}
-	return &sessionManager{command: command, idle: idle, reapEvery: reapEvery, children: map[string]*child{}, starting: map[string]*startCall{}}
+	return &sessionManager{command: command, idle: idle, reapEvery: reapEvery, children: map[string]*child{}, starting: map[string]*startCall{}, restarting: map[string]chan struct{}{}}
+}
+
+// beginRestart claims the restart of id; ok is false when another restart
+// of id is in progress. done ends the restart and wakes the waiters.
+func (m *sessionManager) beginRestart(id string) (done func(), ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.restarting[id] != nil {
+		return nil, false
+	}
+	ch := make(chan struct{})
+	m.restarting[id] = ch
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			delete(m.restarting, id)
+			m.mu.Unlock()
+			close(ch)
+		})
+	}, true
+}
+
+// waitRestart blocks until no restart of id is in progress (or ctx ends).
+func (m *sessionManager) waitRestart(ctx context.Context, id string) {
+	for {
+		m.mu.Lock()
+		ch := m.restarting[id]
+		m.mu.Unlock()
+		if ch == nil {
+			return
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func defaultChildCommand(configBase string) func(args []string) *exec.Cmd {
@@ -442,6 +526,9 @@ func (m *sessionManager) spawn(repo Repository, sid string, ws *WorkspaceRequest
 		_ = os.RemoveAll(sockDir)
 		return nil, err
 	}
+	// Read the generation before the child loads config, so a change made
+	// while it starts makes it stale rather than lost.
+	gen := m.gen.Load()
 	sock := filepath.Join(sockDir, "s.sock")
 	args := []string{"desktop-session", "--dir", repo.Path, "--socket", sock}
 	if sid != "" {
@@ -527,7 +614,8 @@ func (m *sessionManager) spawn(repo Repository, sid string, ws *WorkspaceRequest
 		id = ready.SessionID
 	}
 	c := &child{
-		id: id, repoID: repo.ID, cmd: cmd, stdin: stdin, sockDir: sockDir,
+		gen: gen,
+		id:  id, repoID: repo.ID, cmd: cmd, stdin: stdin, sockDir: sockDir,
 		token: token, stderr: stderr, exited: exited, started: time.Now(), lastUsed: time.Now(),
 	}
 	transport := &http.Transport{
@@ -722,9 +810,14 @@ func (s *server) registerSessionRoutes(mux *http.ServeMux) {
 	s.registerGitRoutes(mux)
 	mux.HandleFunc("POST "+pathRepoSession+"/reintegrate/{step}", s.handleReintegrate)
 	mux.HandleFunc("POST "+pathRepositories+"/{rid}/open", s.handleRepositoryOpen)
+	mux.HandleFunc("GET "+pathRepoSession+"/model", s.handleGetSessionModel)
+	mux.HandleFunc("PUT "+pathRepoSession+"/model", s.handleSetSessionModel)
+	mux.HandleFunc("GET "+pathRepoSession+"/permissions", s.handleSessionPermissions)
+	mux.HandleFunc("POST "+pathRepoSession+"/permissions", s.handleSessionPermissions)
 	mux.HandleFunc("PATCH "+pathRepoSession, s.handleRenameSession)
 	mux.HandleFunc("DELETE "+pathRepoSession, s.handleDeleteSession)
 	mux.HandleFunc("GET "+pathSessionsActive, s.handleSessionsActive)
+	s.registerServiceRoutes(mux)
 }
 
 // repository resolves {rid}; it writes 404 and returns ok=false when unknown.
@@ -905,6 +998,7 @@ func (s *server) handleSessionTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid := r.PathValue("sid")
+	s.sessions.waitRestart(r.Context(), sid)
 	c := s.repoChild(repo, sid)
 	if c == nil {
 		if s.sessions.get(sid) != nil {
@@ -940,7 +1034,58 @@ func (s *server) handleSessionTurn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	c = s.refreshStaleChild(r.Context(), repo, c)
 	c.serve(w, r, "turn")
+}
+
+// refreshStaleChild restarts c when the shared config changed after it
+// started and it is idle: no turn, no pending approval, no proxied stream.
+// The session id is unchanged (resume). On any failure the old child is
+// kept, so a turn is never lost to a restart attempt. One restart per
+// session runs at a time; concurrent requests wait for it and use the new
+// child.
+func (s *server) refreshStaleChild(ctx context.Context, repo Repository, c *child) *child {
+	stale := func(c *child) bool {
+		c.mu.Lock()
+		cgen := c.gen
+		c.mu.Unlock()
+		return cgen < s.sessions.gen.Load() && c.streams.Load() == 0
+	}
+	if !stale(c) {
+		return c
+	}
+	done, ok := s.sessions.beginRestart(c.id)
+	if !ok {
+		s.sessions.waitRestart(ctx, c.id)
+		if nc := s.repoChild(repo, c.id); nc != nil {
+			return nc
+		}
+		return c
+	}
+	defer done()
+	// Another request may have replaced c before we claimed the restart.
+	if cur := s.repoChild(repo, c.id); cur != nil && cur != c {
+		return cur
+	}
+	if !stale(c) {
+		return c
+	}
+	st, err := c.status(ctx)
+	if err != nil || st.Running || st.hasPending() {
+		return c
+	}
+	log.Printf("desktop-engine: restarting session %s for new settings", c.id)
+	title := c.freshTitle()
+	s.sessions.stop(c.id)
+	nc, err := s.sessions.start(ctx, repo, c.id)
+	if err != nil {
+		log.Printf("desktop-engine: restart session %s: %v", c.id, err)
+		return c
+	}
+	if title != newSessionTitle {
+		nc.setTitle(title)
+	}
+	return nc
 }
 
 func (s *server) handleSessionProxy(suffix string) http.HandlerFunc {
@@ -949,6 +1094,7 @@ func (s *server) handleSessionProxy(suffix string) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		s.sessions.waitRestart(r.Context(), r.PathValue("sid"))
 		c := s.repoChild(repo, r.PathValue("sid"))
 		if c == nil {
 			switch suffix {
@@ -1077,6 +1223,15 @@ func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid := r.PathValue("sid")
+	s.sessions.waitRestart(r.Context(), sid)
+	// The session's folder, resolved before the delete forgets it, so its
+	// services can be stopped afterwards.
+	var root string
+	if c := s.repoChild(repo, sid); c != nil {
+		root, _ = c.root(r.Context())
+	} else if s.store != nil {
+		root, _ = s.store.Root(r.Context(), repo.Path, sid)
+	}
 	hadChild := false
 	if c := s.repoChild(repo, sid); c != nil {
 		st, err := c.status(r.Context())
@@ -1112,9 +1267,11 @@ func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	err := s.store.Delete(r.Context(), repo.Path, sid)
 	switch {
 	case err == nil:
+		s.stopSessionServices(repo, root)
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, ErrSessionNotFound):
 		if hadChild {
+			s.stopSessionServices(repo, root)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -1126,6 +1283,32 @@ func (s *server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}
+}
+
+// stopSessionServices stops the services of a deleted session's workspace
+// folder. The repository folder itself (current-branch sessions) is shared
+// with the other sessions of the repository, so its services keep running.
+func (s *server) stopSessionServices(repo Repository, root string) {
+	if root == "" || s.services == nil {
+		return
+	}
+	if sameDir(root, repo.Path) {
+		return
+	}
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	s.services.stopRoot(root)
+}
+
+// sameDir reports whether a and b name the same folder.
+func sameDir(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && ra == rb
 }
 
 // handleReintegrate runs one reintegration step in the session's child,

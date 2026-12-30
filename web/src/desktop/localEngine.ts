@@ -36,6 +36,9 @@ export interface ConfigSummary {
   defaultModel: string
   configured: boolean
   providers: string[]
+  /** No usable default model: the app opens its guided setup. */
+  needsSetup: boolean
+  defaultProviderType: string
 }
 
 export interface CliStatus {
@@ -373,4 +376,50 @@ export async function onEngineTerminated(cb: (reason: string) => void): Promise<
  */
 export function isEngineLost(err: unknown): boolean {
   return !(err instanceof EngineError) && err instanceof TypeError
+}
+
+/** The model a session uses (or will use when it has no running child). */
+export interface SessionModel {
+  provider: string
+  model: string
+  configured: boolean
+}
+
+export async function getSessionModel(rid: string, sid: string): Promise<SessionModel> {
+  return (await engineFetch(sessionPath(rid, sid, 'model'))).json()
+}
+
+/** Switches a session's model from its next turn; it also becomes the default. */
+export async function setSessionModel(rid: string, sid: string, provider: string, model: string): Promise<SessionModel> {
+  return (await engineFetch(sessionPath(rid, sid, 'model'), { method: 'PUT', body: JSON.stringify({ provider, model }) })).json()
+}
+
+export const PermissionScope = {
+  AllFolders: 'all_folders',
+  AllTools: 'all_tools',
+  PlanFullAccess: 'plan_full_access',
+} as const
+export type PermissionScopeId = typeof PermissionScope[keyof typeof PermissionScope]
+
+export const PermissionSource = {
+  Current: 'current_approvals',
+  Plan: 'plan_full_access',
+  Session: 'session_all_folders',
+  CLI: 'cli_override',
+} as const
+
+export interface SessionPermissions {
+  allFolders: boolean
+  allTools: boolean
+  planFullAccess: boolean
+  cliOverride: boolean
+  source: string
+}
+
+export async function getSessionPermissions(rid: string, sid: string): Promise<SessionPermissions> {
+  return (await engineFetch(sessionPath(rid, sid, 'permissions'))).json()
+}
+
+export async function setSessionPermission(rid: string, sid: string, scope: PermissionScopeId, allow: boolean): Promise<SessionPermissions> {
+  return (await engineFetch(sessionPath(rid, sid, 'permissions'), { method: 'POST', body: JSON.stringify({ scope, allow }) })).json()
 }

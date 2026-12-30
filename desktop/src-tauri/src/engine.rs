@@ -42,6 +42,9 @@ pub enum EngineStatus {
 struct ReadyLine {
     event: String,
     port: u16,
+    /// Engine log folder (`<configDir>/logs`); absent in older engines.
+    #[serde(default, rename = "logDir")]
+    log_dir: Option<String>,
 }
 
 struct EngineState {
@@ -50,6 +53,8 @@ struct EngineState {
     logs: VecDeque<String>,
     status: EngineStatus,
     generation: u64,
+    /// Last log folder reported by an engine; kept across restarts.
+    log_dir: Option<String>,
 }
 
 pub struct EngineSupervisor {
@@ -66,6 +71,7 @@ impl Default for EngineSupervisor {
                 logs: VecDeque::new(),
                 status: EngineStatus::Stopped,
                 generation: 0,
+                log_dir: None,
             }),
             changed: Condvar::new(),
         }
@@ -199,6 +205,9 @@ impl EngineSupervisor {
                         base_url: format!("http://127.0.0.1:{}", ready.port),
                         token: token.to_string(),
                     });
+                    if let Some(dir) = ready.log_dir.filter(|d| !d.is_empty()) {
+                        st.log_dir = Some(dir);
+                    }
                     st.status = EngineStatus::Ready;
                     self.changed.notify_all();
                     return;
@@ -297,6 +306,11 @@ impl EngineSupervisor {
         }
     }
 
+    /// The engine's log folder, once a ready line reported it.
+    pub fn log_dir(&self) -> Option<String> {
+        self.state.lock().unwrap().log_dir.clone()
+    }
+
     pub fn logs(&self) -> Vec<String> {
         self.state.lock().unwrap().logs.iter().cloned().collect()
     }
@@ -332,6 +346,23 @@ mod tests {
         let info = sup.wait_info(Duration::from_millis(10)).expect("ready");
         assert_eq!(info.base_url, "http://127.0.0.1:4321");
         assert_eq!(info.token, TOKEN);
+    }
+
+    #[test]
+    fn ready_line_reports_log_dir() {
+        let sup = EngineSupervisor::default();
+        assert_eq!(sup.log_dir(), None);
+        let gen = sup.begin_for_test();
+        sup.on_stdout_line(gen, r#"{"event":"ready","port":4321}"#, TOKEN);
+        assert_eq!(sup.log_dir(), None, "older engines omit logDir");
+        let gen = sup.begin_for_test();
+        sup.on_stdout_line(
+            gen,
+            r#"{"event":"ready","port":4322,"logDir":"/tmp/astonish/logs"}"#,
+            TOKEN,
+        );
+        assert_eq!(sup.log_dir().as_deref(), Some("/tmp/astonish/logs"));
+        assert_eq!(sup.wait_info(Duration::from_millis(10)).unwrap().base_url, "http://127.0.0.1:4322");
     }
 
     #[test]

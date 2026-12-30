@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -52,12 +53,20 @@ type Options struct {
 	// Sessions lists sessions and serves their history without a child; nil
 	// lists only the sessions this engine is running.
 	Sessions SessionStore
+	// Settings manages providers and the default model; nil answers 501 on
+	// the settings routes.
+	Settings SettingsService
+	// Extensions manages MCP servers, web search, skills, code intelligence
+	// and the terminal theme; nil answers 501 on those routes.
+	Extensions ExtensionsService
 	// ChildCommand builds the `desktop-session` child command for args. The
 	// default re-executes this binary (with XDG_CONFIG_HOME=ConfigBase when set).
 	ChildCommand func(args []string) *exec.Cmd
 
 	// opener overrides how editor/Finder/browser programs start (tests).
 	opener opener
+	// configChanged observes config generation bumps (tests).
+	configChanged func(gen uint64)
 
 	// sessionIdle and sessionReapEvery override the idle reaper (tests).
 	sessionIdle      time.Duration
@@ -70,6 +79,9 @@ type ReadyEvent struct {
 	Port    int    `json:"port"`
 	Version string `json:"version"`
 	API     string `json:"api"`
+	// LogDir is the engine's log folder (<configDir>/logs); the desktop
+	// shell opens it from the app menu (Show Logs).
+	LogDir string `json:"logDir,omitempty"`
 }
 
 // Run starts the engine and blocks until ctx is cancelled or stdin closes.
@@ -112,19 +124,26 @@ func Run(ctx context.Context, opts Options) error {
 		childCmd = defaultChildCommand(opts.ConfigBase)
 	}
 	srv := &server{
-		version:    opts.Version,
-		configBase: opts.ConfigBase,
-		configDir:  configDir,
-		repos:      NewRepositoryStore(configDir),
-		cliEnv:     defaultCLIEnv,
-		store:      opts.Sessions,
-		sessions:   newSessionManager(childCmd, opts.sessionIdle, opts.sessionReapEvery),
-		opener:     opts.opener,
-		terminals:  newTerminalManager(),
+		version:       opts.Version,
+		configBase:    opts.ConfigBase,
+		configDir:     configDir,
+		repos:         NewRepositoryStore(configDir),
+		cliEnv:        defaultCLIEnv,
+		store:         opts.Sessions,
+		sessions:      newSessionManager(childCmd, opts.sessionIdle, opts.sessionReapEvery),
+		opener:        opts.opener,
+		terminals:     newTerminalManager(),
+		services:      newServiceManager(),
+		settings:      opts.Settings,
+		extensions:    opts.Extensions,
+		hiddenPorts:   devOriginPorts(opts.DevOrigins),
+		authFlows:     newAuthFlows(),
+		configChanged: opts.configChanged,
 	}
 	// Session children and terminal shells never outlive the engine.
 	defer srv.sessions.stopAll()
 	defer srv.terminals.stopAll()
+	defer srv.services.stopAll()
 	origins := append(append([]string{}, DefaultOrigins...), opts.DevOrigins...)
 	httpSrv := &http.Server{
 		Handler:           logRequests(requireLocalClient(token, origins, srv.routes())),
@@ -145,7 +164,7 @@ func Run(ctx context.Context, opts Options) error {
 
 	port := ln.Addr().(*net.TCPAddr).Port
 	srv.port = port
-	ready, _ := json.Marshal(ReadyEvent{Event: "ready", Port: port, Version: opts.Version, API: APIVersion})
+	ready, _ := json.Marshal(ReadyEvent{Event: "ready", Port: port, Version: opts.Version, API: APIVersion, LogDir: filepath.Join(configDir, "logs")})
 	if _, err := fmt.Fprintf(opts.Stdout, "%s\n", ready); err != nil {
 		return fmt.Errorf("desktop-engine: write ready line: %w", err)
 	}
@@ -169,6 +188,7 @@ func Run(ctx context.Context, opts Options) error {
 	// does not wait on them.
 	srv.sessions.stopAll()
 	srv.terminals.stopAll()
+	srv.services.stopAll()
 	shutdownCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
 	defer done()
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
@@ -191,8 +211,27 @@ type server struct {
 	opener opener
 	// terminals tracks the live terminal shells.
 	terminals *terminalManager
+	// services runs the Services tab's Makefile targets.
+	services *serviceManager
 	// port is the engine's own listening port (excluded from Preview).
 	port int
+	// settings manages the shared config (nil = settings routes answer 501).
+	settings   SettingsService
+	extensions ExtensionsService
+	// hiddenPorts are the app's own UI dev server ports (from DevOrigins),
+	// never offered in Preview.
+	hiddenPorts   map[int]bool
+	authFlows     *authFlows
+	configChanged func(gen uint64)
+}
+
+// bumpConfig records that the shared configuration changed: idle session
+// children started before now are restarted before their next turn.
+func (s *server) bumpConfig() {
+	gen := s.sessions.gen.Add(1)
+	if s.configChanged != nil {
+		s.configChanged(gen)
+	}
 }
 
 func (s *server) routes() http.Handler {
@@ -207,6 +246,8 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET "+pathSpikeSSE, handleSpikeSSE)
 	mux.HandleFunc("GET "+pathSpikeWS, handleSpikeWS())
 	s.registerSessionRoutes(mux)
+	s.registerSettingsRoutes(mux)
+	s.registerExtensionsRoutes(mux)
 	return mux
 }
 

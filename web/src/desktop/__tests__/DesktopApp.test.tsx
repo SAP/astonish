@@ -50,12 +50,21 @@ vi.mock('../localWorkbench', async importOriginal => ({
   openInEngine: wb.openInEngine,
 }))
 
+const settingsApi = vi.hoisted(() => ({
+  providerTypes: vi.fn(), listProviders: vi.fn(), listProviderModels: vi.fn(),
+}))
+vi.mock('../localSettings', async importOriginal => ({
+  ...(await importOriginal<typeof import('../localSettings')>()),
+  ...settingsApi,
+}))
+
 vi.mock('../localEngine', async importOriginal => {
   const actual = await importOriginal<typeof import('../localEngine')>()
   return { ...actual, ...engine }
 })
 
 import DesktopApp from '../DesktopApp'
+import { CONNECT_SOON_TEXT } from '../TitleBar'
 
 const repo = (over: Partial<Repository> = {}): Repository => ({
   id: 'r1', name: 'anvil', path: '/src/anvil', branch: 'main', remote: '', isGit: true, missing: false, addedAt: '', ...over,
@@ -63,7 +72,7 @@ const repo = (over: Partial<Repository> = {}): Repository => ({
 
 const configured: ConfigSummary = {
   configDir: '/c', configFile: '/c/config.yaml', configExists: true,
-  defaultProvider: 'openai', defaultModel: 'gpt-4o', configured: true, providers: ['openai'],
+  defaultProvider: 'openai', defaultModel: 'gpt-4o', configured: true, providers: ['openai'], needsSetup: false, defaultProviderType: 'openai',
 }
 
 const session = (over: Partial<LocalSession> = {}): LocalSession => ({
@@ -72,6 +81,10 @@ const session = (over: Partial<LocalSession> = {}): LocalSession => ({
 
 beforeEach(() => {
   Object.values(engine).forEach(fn => fn.mockReset())
+  settingsApi.providerTypes.mockResolvedValue([{ id: 'openai', displayName: 'OpenAI', auth: 'api_key', fields: [], recommended: true }])
+  settingsApi.listProviders.mockResolvedValue([])
+  settingsApi.listProviderModels.mockResolvedValue([])
+  window.localStorage.clear()
   tauri.invoke.mockReset()
   tauri.ask.mockReset()
   tauri.listeners.clear()
@@ -173,18 +186,47 @@ describe('DesktopApp', () => {
     expect(await screen.findByRole('heading', { name: 'Add a folder to start' })).toBeInTheDocument()
   })
 
-  it('shows the configured model and a disabled Connect entry', async () => {
+  it('shows the configured model in the middle of the title bar and Connect on its right', async () => {
     render(<DesktopApp />)
-    expect(await screen.findByText('openai · gpt-4o')).toBeInTheDocument()
-    const connect = screen.getByRole('button', { name: /Connect to a platform/ })
+    const bar = await screen.findByTestId('title-bar')
+    const model = await within(bar).findByRole('button', { name: 'Model: openai · gpt-4o' })
+    const connect = within(bar).getByRole('button', { name: 'Connect to a platform' })
+    expect(connect).toHaveTextContent('Connect')
     expect(connect).toBeDisabled()
-    expect(connect).toHaveAttribute('title', 'Available in a later version')
+    expect(connect).toHaveAttribute('title', CONNECT_SOON_TEXT)
+    expect(bar).toHaveAttribute('data-tauri-drag-region')
+    expect(screen.getByRole('complementary', { name: 'Local sessions' })).not.toHaveTextContent('gpt-4o')
+    await userEvent.click(model)
+    expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Models & providers/ })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('warns when no model is configured', async () => {
-    engine.fetchConfigSummary.mockResolvedValue({ ...configured, configured: false, defaultProvider: '', defaultModel: '' })
+  it('opens the guided setup when no model is configured; Set up later shows the banner', async () => {
+    engine.fetchConfigSummary.mockResolvedValue({ ...configured, configured: false, needsSetup: true, defaultProvider: '', defaultModel: '' })
     render(<DesktopApp />)
-    await waitFor(() => expect(screen.getByRole('note')).toHaveTextContent('No model configured — run astonish setup'))
+    expect(await screen.findByRole('heading', { name: 'Welcome to Astonish' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Set up later' }))
+    const bar = await screen.findByTestId('title-bar')
+    await waitFor(() => expect(bar).toHaveTextContent('No model configured'))
+    await userEvent.click(within(bar).getByRole('button', { name: /No model configured/ }))
+    expect(await screen.findByRole('heading', { name: 'Welcome to Astonish' })).toBeInTheDocument()
+  })
+
+  it('opens Settings from the gear and ⌘, and returns with Escape keeping the selection', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    render(<DesktopApp />)
+    expect(await screen.findByRole('heading', { name: 'anvil' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Models & providers/ })).toHaveAttribute('aria-current', 'page')
+    await userEvent.click(screen.getByRole('button', { name: /Appearance/ }))
+    expect(await screen.findByRole('radiogroup', { name: 'Mode' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    expect(await screen.findByRole('heading', { name: 'anvil' })).toBeInTheDocument()
+    await userEvent.keyboard('{Meta>},{/Meta}')
+    expect(await screen.findByRole('radiogroup', { name: 'Mode' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(await screen.findByRole('heading', { name: 'anvil' })).toBeInTheDocument()
   })
 
   it('mounts the CLI install banner in the Ready state when astonish is not on PATH', async () => {

@@ -8,6 +8,7 @@ import useAgentChat, {
   type AgentChatTransport,
   type AgentRequestFlags,
 } from '@/agents/useAgentChat'
+import type { AttachmentPayload } from '@/api/studioChat'
 import type { ChatMsg } from '@/components/chat/chatTypes'
 import { CodeMode, modeRequestFlags, type CodeModeId } from './codeModes'
 import { hasPendingTurn, takePendingTurn } from './pendingTurn'
@@ -25,6 +26,8 @@ export interface SendOptions {
   mode: CodeModeId
   autoApprove: boolean
   approvedPlanExecution?: boolean
+  /** Images pasted into the composer (base64, no data-url prefix). */
+  attachments?: AttachmentPayload[]
 }
 
 export interface CodeChat {
@@ -68,12 +71,13 @@ function codeRequestFlags(opts: SendOptions): AgentRequestFlags {
     autoApprove: opts.autoApprove,
     ...modeRequestFlags(opts.mode),
     ...(opts.approvedPlanExecution ? { approvedPlanExecution: true } : {}),
+    ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
   }
 }
 
 function takeCodePendingTurn(sessionId: string) {
   const pending = takePendingTurn(sessionId)
-  return pending ? { text: pending.text, opts: { mode: pending.mode, autoApprove: pending.autoApprove } } : undefined
+  return pending ? { text: pending.text, opts: { mode: pending.mode, autoApprove: pending.autoApprove, attachments: pending.attachments } } : undefined
 }
 
 /** A Code Cloud session transcript: the shared agent chat with Code modes. */

@@ -2,14 +2,17 @@ package launcher
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
+	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/desktop/sessionhost"
 	"github.com/SAP/astonish/pkg/gitutil"
@@ -20,8 +23,8 @@ import (
 )
 
 // desktopNoModelMessage is shown when a desktop turn runs without a model.
-// The desktop app has no /model picker, so it points at `astonish setup`.
-const desktopNoModelMessage = "No AI model is configured. Run `astonish setup` in a terminal, then try again."
+// It points at the composer's model chip and Settings.
+const desktopNoModelMessage = "No AI model is configured. Choose a model with the model button below the message box, or set one up in Settings."
 
 // DesktopSessionOptions configures RunDesktopSession.
 type DesktopSessionOptions struct {
@@ -215,7 +218,12 @@ func (a *desktopAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, em
 		errorSeen = true
 		return seen
 	}
+	// The TUI's ANSI approval box is not forwarded (the app shows a card).
+	skip := newApprovalBoxFilter()
 	b.SetRawEventTap(func(eventType string, data map[string]any) {
+		if skip(eventType, data) {
+			return
+		}
 		ev := desktopEvent(eventType, data)
 		a.observePlan(ev.Data)
 		if eventType == "error" {
@@ -232,6 +240,13 @@ func (a *desktopAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, em
 	b.autoApprove = req.AutoApprove
 	b.mu.Unlock()
 
+	atts, err := desktopAttachments(req.Attachments)
+	if err != nil {
+		emit(desktopEvent("error", map[string]any{"error": err.Error()}))
+		emit(desktopEvent("done", map[string]any{"done": true}))
+		return nil
+	}
+	plan.opts.Attachments = append(plan.opts.Attachments, atts...)
 	ch, err := b.RunTurn(ctx, plan.message, plan.opts)
 	if err != nil {
 		return err
@@ -244,6 +259,54 @@ func (a *desktopAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, em
 	return nil
 }
 
+// newApprovalBoxFilter returns a per-turn filter that drops the text of an
+// approval prompt event: RunTurn emits the approval (or auto_approved) event
+// from the state delta and then that same event's text, which is the TUI's
+// pre-rendered ANSI tool box (formatToolApprovalRequest). The app shows an
+// approval card instead.
+func newApprovalBoxFilter() func(eventType string, data map[string]any) bool {
+	afterApproval := false
+	return func(eventType string, data map[string]any) bool {
+		switch eventType {
+		case "approval", "auto_approved":
+			afterApproval = true
+			return false
+		case "text":
+			drop := afterApproval && isTerminalToolBox(data["text"])
+			if !drop {
+				afterApproval = false
+			}
+			return drop
+		}
+		afterApproval = false
+		return false
+	}
+}
+
+// isTerminalToolBox reports whether v is the terminal's ANSI tool approval
+// box (it carries escape sequences; agent prose never does).
+func isTerminalToolBox(v any) bool {
+	t, _ := v.(string)
+	return strings.Contains(t, "\x1b[")
+}
+
+// desktopAttachments decodes the base64 images of a turn request.
+func desktopAttachments(in []sessionhost.Attachment) ([]backend.Attachment, error) {
+	out := make([]backend.Attachment, 0, len(in))
+	for i, a := range in {
+		data, err := base64.StdEncoding.DecodeString(a.Data)
+		if err != nil || len(data) == 0 {
+			return nil, fmt.Errorf("attachment %d is not valid base64 image data", i+1)
+		}
+		name := a.Filename
+		if name == "" {
+			name = fmt.Sprintf("image-%d", i+1)
+		}
+		out = append(out, backend.Attachment{Filename: name, MimeType: a.MimeType, Data: data})
+	}
+	return out, nil
+}
+
 func (a *desktopAgent) RespondSubAgent(choice string) bool { return a.b.RespondSubAgentAuth(choice) }
 
 func (a *desktopAgent) History(ctx context.Context) (json.RawMessage, error) {
@@ -254,21 +317,31 @@ func (a *desktopAgent) History(ctx context.Context) (json.RawMessage, error) {
 	if id == "" || b.sessionSvc == nil {
 		return json.RawMessage("[]"), nil
 	}
+	var sess session.Session
 	if b.fileStore != nil {
 		id = b.fileStore.LatestDescendant(id)
+		s, err := codeLineageSession(ctx, b.fileStore, b.effectiveUserID(), id)
+		if err != nil {
+			return nil, fmt.Errorf("load session: %w", err)
+		}
+		sess = s
+	} else {
+		resp, err := b.sessionSvc.Get(ctx, &session.GetRequest{AppName: codeAppName, UserID: b.effectiveUserID(), SessionID: id})
+		if err != nil {
+			return nil, fmt.Errorf("load session: %w", err)
+		}
+		if resp != nil {
+			sess = resp.Session
+		}
 	}
-	resp, err := b.sessionSvc.Get(ctx, &session.GetRequest{AppName: codeAppName, UserID: b.effectiveUserID(), SessionID: id})
-	if err != nil {
-		return nil, fmt.Errorf("load session: %w", err)
-	}
-	if resp == nil || resp.Session == nil {
+	if sess == nil {
 		return json.RawMessage("[]"), nil
 	}
 	var redactor *credentials.Redactor
 	if b.result != nil && b.result.ChatAgent != nil {
 		redactor = b.result.ChatAgent.Redactor
 	}
-	msgs := api.SessionHistoryMessages(resp.Session, redactor)
+	msgs := api.SessionHistoryMessages(sess, redactor)
 	if msgs == nil {
 		msgs = []api.StudioMessage{}
 	}
@@ -431,3 +504,89 @@ func reintegrateStateError(err error) bool {
 	}
 	return err.Error() == reintegrateUnavailable
 }
+
+// SetModel switches the session's model (sessionhost.ModelSetter). It reloads
+// the shared config and stored secrets first, so providers added in Settings
+// after the child started are usable, then runs the TUI's /model path, which
+// also persists the choice as the default.
+func (a *desktopAgent) SetModel(ctx context.Context, providerName, modelName string) (sessionhost.Info, error) {
+	b := a.b
+	if b.result == nil || b.result.SwappableLLM == nil {
+		return sessionhost.Info{}, fmt.Errorf("%w: model switching is not available in this session", sessionhost.ErrModelUnavailable)
+	}
+	cfg, err := config.LoadAppConfig()
+	if err != nil {
+		return sessionhost.Info{}, fmt.Errorf("load config: %w", err)
+	}
+	if cfg.Providers == nil {
+		cfg.Providers = map[string]config.ProviderConfig{}
+	}
+	if cs := b.result.CredentialStore; cs != nil {
+		config.InjectProviderSecretsToConfig(cfg, cs.GetSecret)
+	}
+	b.mu.Lock()
+	if b.appConfig != nil {
+		cfg.ProviderTokenRefresh = b.appConfig.ProviderTokenRefresh
+	}
+	b.originalSandboxEnabled = cfg.Sandbox.Enabled
+	forceHostExecution(cfg)
+	b.appConfig = cfg
+	b.mu.Unlock()
+	if _, _, err := b.SetModelPin(ctx, providerName, modelName); err != nil {
+		if strings.Contains(err.Error(), "not available") {
+			return sessionhost.Info{}, fmt.Errorf("%w: %v", sessionhost.ErrModelUnavailable, err)
+		}
+		return sessionhost.Info{}, err
+	}
+	return a.Info(), nil
+}
+
+var _ sessionhost.ModelSetter = (*desktopAgent)(nil)
+
+func desktopPermissions(s backend.CodePermissionsSnapshot) sessionhost.Permissions {
+	return sessionhost.Permissions{
+		AllFolders: s.SessionAllFolders, AllTools: s.AllToolsSession,
+		PlanFullAccess: s.PlanFullAccess, CLIOverride: s.CLIOverride, Source: string(s.Source),
+	}
+}
+
+// Permissions reports the session's grants (sessionhost.PermissionsController).
+func (a *desktopAgent) Permissions(ctx context.Context) (sessionhost.Permissions, error) {
+	snap, err := a.b.CodePermissions(ctx)
+	if err != nil {
+		return sessionhost.Permissions{}, err
+	}
+	return desktopPermissions(snap), nil
+}
+
+// SetPermission grants or revokes one session grant, through the same backend
+// methods as the TUI's permissions overlay.
+func (a *desktopAgent) SetPermission(ctx context.Context, scope sessionhost.PermissionScope, allow bool) (sessionhost.Permissions, error) {
+	b := a.b
+	snap, err := b.CodePermissions(ctx)
+	if err != nil {
+		return sessionhost.Permissions{}, err
+	}
+	if snap.CLIOverride {
+		return sessionhost.Permissions{}, fmt.Errorf("%w: auto-approve is on", sessionhost.ErrPermissionLocked)
+	}
+	switch scope {
+	case sessionhost.PermissionAllFolders:
+		_, err = b.SetCodeSessionPermission(ctx, snap.SessionID, backend.CodePermissionSessionAllFolders, allow)
+	case sessionhost.PermissionAllTools:
+		_, err = b.SetCodeSessionPermission(ctx, snap.SessionID, backend.CodePermissionSessionAllTools, allow)
+	case sessionhost.PermissionPlanFullAccess:
+		if allow {
+			return sessionhost.Permissions{}, errors.New("plan full access can only be revoked")
+		}
+		err = b.RevokeCodePermission(ctx, backend.CodePermissionPlanFullAccess)
+	default:
+		return sessionhost.Permissions{}, fmt.Errorf("unknown permission scope %q", scope)
+	}
+	if err != nil {
+		return sessionhost.Permissions{}, err
+	}
+	return a.Permissions(ctx)
+}
+
+var _ sessionhost.PermissionsController = (*desktopAgent)(nil)

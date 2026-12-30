@@ -66,6 +66,7 @@ export function makeLocalTransport(rid: string): AgentChatTransport {
         graphPlanMode: !!p.graphPlanMode,
         approvedPlanExecution: !!p.approvedPlanExecution,
         autoApprove: !!p.autoApprove,
+        ...(p.attachments?.length ? { attachments: p.attachments } : {}),
       }),
     }, p),
     attach: (p: AgentChatAttachParams) => stream(sessionPath(rid, p.sessionId, 'stream'), {}, p),

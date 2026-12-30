@@ -35,9 +35,12 @@ const (
 	pathInfo        = "/session/v1/info"
 	pathTitle       = "/session/v1/title"
 	pathReintegrate = "/session/v1/reintegrate/{step}"
+	pathModel       = "/session/v1/model"
+	pathPermissions = "/session/v1/permissions"
 	maxTitleBody    = 4 << 10
 	minTokenLength  = 32
-	maxTurnBody     = 4 << 20
+	// maxTurnBody fits a message and a few pasted screenshots (base64).
+	maxTurnBody = 48 << 20
 )
 
 // ServeOptions configures Serve.
@@ -187,9 +190,19 @@ func routes(h *Host) http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
-		if strings.TrimSpace(req.Message) == "" {
+		if strings.TrimSpace(req.Message) == "" && len(req.Attachments) == 0 {
 			writeError(w, http.StatusBadRequest, "message is required")
 			return
+		}
+		if len(req.Attachments) > MaxAttachments {
+			writeError(w, http.StatusBadRequest, "too many attachments")
+			return
+		}
+		for _, a := range req.Attachments {
+			if !strings.HasPrefix(a.MimeType, "image/") || a.Data == "" {
+				writeError(w, http.StatusBadRequest, "only image attachments are supported")
+				return
+			}
 		}
 		req.PendingApproval = nil
 		sub, err := h.StartTurn(req)
@@ -307,6 +320,90 @@ func routes(h *Host) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, st)
+	})
+	mux.HandleFunc("POST "+pathModel, func(w http.ResponseWriter, r *http.Request) {
+		ms, ok := h.agent.(ModelSetter)
+		if !ok {
+			writeError(w, http.StatusNotImplemented, "model switching is not supported")
+			return
+		}
+		var req struct {
+			Provider string `json:"provider"`
+			Model    string `json:"model"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxTitleBody)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		req.Provider, req.Model = strings.TrimSpace(req.Provider), strings.TrimSpace(req.Model)
+		if req.Provider == "" || req.Model == "" {
+			writeError(w, http.StatusBadRequest, "provider and model are required")
+			return
+		}
+		var info Info
+		err := h.RunExclusive(func() error {
+			var e error
+			info, e = ms.SetModel(r.Context(), req.Provider, req.Model)
+			return e
+		})
+		switch {
+		case errors.Is(err, ErrBusy):
+			writeError(w, http.StatusConflict, "busy")
+		case errors.Is(err, ErrModelUnavailable):
+			writeError(w, http.StatusConflict, ErrModelUnavailable.Error())
+		case err != nil:
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			writeJSON(w, http.StatusOK, info)
+		}
+	})
+	mux.HandleFunc("GET "+pathPermissions, func(w http.ResponseWriter, r *http.Request) {
+		pc, ok := h.agent.(PermissionsController)
+		if !ok {
+			writeError(w, http.StatusNotImplemented, "permissions are not supported")
+			return
+		}
+		p, err := pc.Permissions(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, p)
+	})
+	mux.HandleFunc("POST "+pathPermissions, func(w http.ResponseWriter, r *http.Request) {
+		pc, ok := h.agent.(PermissionsController)
+		if !ok {
+			writeError(w, http.StatusNotImplemented, "permissions are not supported")
+			return
+		}
+		var req struct {
+			Scope PermissionScope `json:"scope"`
+			Allow bool            `json:"allow"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxTitleBody)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		switch req.Scope {
+		case PermissionAllFolders, PermissionAllTools:
+		case PermissionPlanFullAccess:
+			if req.Allow {
+				writeError(w, http.StatusBadRequest, "plan full access can only be revoked")
+				return
+			}
+		default:
+			writeError(w, http.StatusBadRequest, "unknown permission scope")
+			return
+		}
+		p, err := pc.SetPermission(r.Context(), req.Scope, req.Allow)
+		switch {
+		case errors.Is(err, ErrPermissionLocked):
+			writeError(w, http.StatusConflict, ErrPermissionLocked.Error())
+		case err != nil:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		default:
+			writeJSON(w, http.StatusOK, p)
+		}
 	})
 	return mux
 }

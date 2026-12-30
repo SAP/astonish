@@ -59,8 +59,11 @@ func TestTerminalShellInSessionFolder(t *testing.T) {
 	if err := conn.WriteMessage(websocket.BinaryMessage, []byte("echo ASTONISH_\"\"TERM_OK; echo \"CWD=$(pwd -P)\"\n")); err != nil {
 		t.Fatal(err)
 	}
-	readUntil(t, conn, "ASTONISH_TERM_OK")
-	readUntil(t, conn, "CWD="+mustReal(t, dir))
+	// One read loop for both lines: they often arrive in the same frame, and
+	// a second readUntil would then wait for output that already came.
+	if out := readUntil(t, conn, "CWD="+mustReal(t, dir)); !strings.Contains(out, "ASTONISH_TERM_OK") {
+		t.Fatalf("no echo before the cwd line: %q", out)
+	}
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"resize","cols":120,"rows":40}`)); err != nil {
 		t.Fatal(err)
 	}

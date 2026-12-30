@@ -79,6 +79,8 @@ export interface ApprovalMessage {
   paths?: string[]
   /** Raised by a sub-agent; the answer resumes the running turn. */
   subAgent?: boolean
+  /** The tool call's arguments (what will run), when the server sends them. */
+  args?: Record<string, unknown>
 }
 
 export interface AutoApprovedMessage {

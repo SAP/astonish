@@ -230,3 +230,16 @@ func ensureCodegraphWith(ctx context.Context, ex codegraphExecutor, dir string, 
 	}
 	return ""
 }
+
+// BuildCodegraphIndex runs `npx --yes @colbymchenry/codegraph init` in dir on
+// the host with env (nil inherits the process environment) and returns its
+// combined output. Desktop Settings uses it for "Build index".
+func BuildCodegraphIndex(ctx context.Context, dir string, env []string) (string, error) {
+	cmd := exec.CommandContext(ctx, "npx", "--yes", "@colbymchenry/codegraph", "init") // #nosec G204 -- fixed program and arguments
+	cmd.Dir = dir
+	if env != nil {
+		cmd.Env = env
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}

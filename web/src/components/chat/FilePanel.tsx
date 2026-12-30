@@ -3,10 +3,9 @@ import { X, FileText, Download, ChevronDown, Loader, FilePlus, Edit3, Eye, Film 
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { markdownComponents } from './markdownComponents'
-import { unified } from 'unified'
-import remarkParse from 'remark-parse'
 import { fetchArtifactContent, fetchArtifactBlob, fetchArtifactPDFBlob } from '../../api/studioChat'
 import { artifactMediaKind, downloadLabelForArtifact } from '../../utils/artifactMedia'
+import { downloadMarkdownAsDocx } from '../../utils/markdownDocx'
 import ArtifactMediaPlayer from './ArtifactMediaPlayer'
 import type { SessionArtifact } from './chatTypes'
 
@@ -172,20 +171,12 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose, 
     if (!content) return
     setExporting('docx')
     setDownloadOpen(false)
+    setDownloadError(null)
     try {
-      const { remarkDocx } = await import('@m2d/remark-docx')
-      const { saveAs } = await import('file-saver')
-
-      const processor = unified()
-        .use(remarkParse)
-        .use(remarkGfm)
-        .use(remarkDocx)
-
-      const result = await processor.process(content)
-      const blob = await result.result as Blob
-      saveAs(blob, (overlayArtifact?.fileName || 'file').replace(/\.[^.]+$/, '.docx'))
+      await downloadMarkdownAsDocx(content, overlayArtifact?.fileName || 'file')
     } catch (err) {
       console.error('DOCX export failed:', err)
+      setDownloadError(err instanceof Error ? err.message : String(err))
     } finally {
       setExporting(null)
     }

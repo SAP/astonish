@@ -365,6 +365,65 @@ func serveSharedSessionTranscriptArtifact(w http.ResponseWriter, r *http.Request
 	_, _ = io.WriteString(w, content)
 }
 
+// readSharedSessionArtifactBytes returns the bytes of an artifact in a session
+// bound to shared session files, using the same sources as
+// serveSharedSessionArtifact: the shared workspace for paths under the mount
+// and the history-authorized transcript for every other path. Host and compute
+// files are never consulted. The caller must have resolved the binding through
+// resolveSessionFileStore.
+func readSharedSessionArtifactBytes(r *http.Request, id string, b store.FileStorageBinding) ([]byte, error) {
+	rawPath := r.URL.Query().Get("path")
+	p, inWorkspace := sharedSessionRelativePath(rawPath)
+	if !inWorkspace {
+		cleanPath, err := validateArtifactPath(rawPath)
+		if err != nil {
+			return nil, store.ErrSessionFileInvalid
+		}
+		if svc := store.FromRequest(r); svc != nil {
+			if ss := resolveSessionStore(svc, id, r); ss != nil {
+				if content, ok := readAuthorizedSessionArtifact(r, ss, id, cleanPath); ok {
+					return []byte(content), nil
+				}
+			}
+		}
+		return nil, store.ErrSessionFileNotFound
+	}
+	if !sessionPublicFilePath(p, false) {
+		return nil, store.ErrSessionFileInvalid
+	}
+	svc := store.FromRequest(r)
+	if svc == nil || svc.SessionFilesFactory == nil {
+		return nil, store.ErrSessionFileUnsupported
+	}
+	files, err := svc.SessionFilesFactory(r.Context(), svc)
+	if err != nil {
+		return nil, err
+	}
+	if files == nil {
+		return nil, store.ErrSessionFileUnsupported
+	}
+	stream, err := files.Open(r.Context(), b, p, store.SessionFileRange{})
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(stream, sandbox.MaxBotHomeArtifactBytes+1))
+	closeErr := stream.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if int64(len(data)) > sandbox.MaxBotHomeArtifactBytes {
+		return nil, errSharedArtifactTooLarge
+	}
+	return data, nil
+}
+
+// errSharedArtifactTooLarge reports a shared-session file over the artifact
+// size cap, so callers can answer 413 instead of a generic invalid request.
+var errSharedArtifactTooLarge = fmt.Errorf("%w: file exceeds the artifact size limit", store.ErrSessionFileInvalid)
+
 func serveSharedSessionArtifact(w http.ResponseWriter, r *http.Request, download bool) bool {
 	id := r.URL.Query().Get("session")
 	if id == "" {

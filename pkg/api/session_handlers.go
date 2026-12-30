@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1475,96 +1476,139 @@ func pullArtifactFromSandboxBackend(ctx context.Context, backend sandbox.Backend
 	return content, true
 }
 
+// renderArtifactMarkdownPDF converts report markdown to PDF within timeout
+// (zero = pdfgen default). Tests replace it to exercise the handler's source
+// resolution without launching Chrome.
+var renderArtifactMarkdownPDF = func(md []byte, browser pdfgen.BrowserProvider, timeout time.Duration) ([]byte, error) {
+	return pdfgen.ConvertMarkdownToPDFChromeWithTimeout(md, browser, timeout)
+}
+
+// reportPDFSourceAllowed reports whether path names a text document that can
+// be rendered as a markdown report. Binary files (images, archives, PDFs that
+// are not served directly) are rejected instead of being fed to goldmark.
+func reportPDFSourceAllowed(path string) bool {
+	return sessionFilePreviewKind(path) == store.SessionFilePreviewText
+}
+
+// readUnboundArtifactMarkdown reads a markdown artifact for a session without a
+// shared-files binding using the same three-tier fallback as the download
+// handler: trusted local host file, live sandbox, then persisted events. The
+// caller must already have authorized session visibility.
+func readUnboundArtifactMarkdown(r *http.Request, sessionID, cleanPath string) []byte {
+	// Tier 1: Try reading from host filesystem
+	if content, ok := readLocalArtifact(r, cleanPath); ok {
+		return content
+	}
+	if sessionID == "" {
+		return nil
+	}
+	// Tier 2: Try reading from sandbox container
+	if content, ok := readFromSandboxContainer(r, sessionID, cleanPath); ok {
+		return content
+	}
+	// Tier 3a: File-based session store (personal mode)
+	cm := GetChatManager()
+	if fs := cm.fileStore(); fs != nil && store.FromRequest(r) == nil && GetPlatformUser(r) == nil {
+		if content, ok := readArtifactContentFromSession(fs, effectiveUserID(r), sessionID, cleanPath); ok {
+			return []byte(content)
+		}
+	}
+	// Tier 3b: Platform mode — read from the scoped session store
+	if svc := store.FromRequest(r); svc != nil {
+		if ss := resolveSessionStore(svc, sessionID, r); ss != nil {
+			if content, ok := readAuthorizedSessionArtifact(r, ss, sessionID, cleanPath); ok {
+				return []byte(content)
+			}
+		}
+	}
+	return nil
+}
+
 // StudioArtifactPDFHandler reads a markdown artifact and returns it as a PDF.
-// Uses the same three-tier fallback as StudioArtifactDownloadHandler to locate
-// the source markdown, then converts it to PDF using the pdfgen package.
+// The source is read with the same authorization as the content/download
+// endpoints: shared-storage sessions use the shared workspace or the
+// history-authorized transcript; unbound sessions use the three-tier fallback.
+// Rendering uses reportPDFBrowser (never the chat session's own container).
 //
 // GET /api/studio/artifacts/pdf?path=<path>&session=<sessionID>
 func StudioArtifactPDFHandler(w http.ResponseWriter, r *http.Request) {
-	if _, binding, err := resolveSessionFileStore(r, r.URL.Query().Get("session")); err != nil {
+	filePath := r.URL.Query().Get("path")
+	sessionID := r.URL.Query().Get("session")
+	_, binding, err := resolveSessionFileStore(r, sessionID)
+	if err != nil {
 		sessionFileError(w, err)
 		return
-	} else if binding != nil && binding.Adapter == store.SharedFilesV1 {
-		if strings.EqualFold(filepath.Ext(r.URL.Query().Get("path")), ".pdf") {
-			serveSharedSessionArtifact(w, r, true)
-			return
-		}
-		respondError(w, http.StatusServiceUnavailable, "Shared session PDF rendering requires an authorized render adapter")
+	}
+	shared := binding != nil && binding.Adapter == store.SharedFilesV1
+	if shared && strings.EqualFold(filepath.Ext(filePath), ".pdf") {
+		serveSharedSessionArtifact(w, r, true)
 		return
 	}
-	filePath := r.URL.Query().Get("path")
 	if filePath == "" {
 		respondError(w, http.StatusBadRequest, "missing 'path' query parameter")
 		return
 	}
 
-	sessionID := r.URL.Query().Get("session")
-	cleanPath, err := validateArtifactPath(filePath)
-	if err != nil {
-		respondError(w, http.StatusBadRequest, "invalid path")
-		return
-	}
-	if (sessionID != "" || store.FromRequest(r) != nil || GetPlatformUser(r) != nil) && !artifactSessionVisible(w, r, sessionID) {
-		return
-	}
-
-	// Read the source markdown content using the same 3-tier fallback.
+	// Read the source markdown content.
 	var mdContent []byte
-
-	// Tier 1: Try reading from host filesystem
-	if content, ok := readLocalArtifact(r, cleanPath); ok {
+	var cleanPath string
+	if shared {
+		// Host and compute files are never consulted for shared sessions.
+		content, readErr := readSharedSessionArtifactBytes(r, sessionID, *binding)
+		if readErr != nil {
+			if errors.Is(readErr, errSharedArtifactTooLarge) {
+				respondError(w, http.StatusRequestEntityTooLarge, "file is too large to export as PDF")
+				return
+			}
+			sessionFileError(w, readErr)
+			return
+		}
 		mdContent = content
-	}
-
-	// Tier 2: Try reading from sandbox container
-	if mdContent == nil && sessionID != "" {
-		if content, ok := readFromSandboxContainer(r, sessionID, cleanPath); ok {
-			mdContent = content
+		cleanPath = filepath.Clean(filePath)
+	} else {
+		cleanPath, err = validateArtifactPath(filePath)
+		if err != nil {
+			respondError(w, http.StatusBadRequest, "invalid path")
+			return
 		}
-	}
-
-	// Tier 3: Fall back to reading from persisted session events
-	if mdContent == nil && sessionID != "" {
-		// 3a: File-based session store (personal mode)
-		cm := GetChatManager()
-		if fs := cm.fileStore(); fs != nil && store.FromRequest(r) == nil && GetPlatformUser(r) == nil {
-			if content, ok := readArtifactContentFromSession(fs, effectiveUserID(r), sessionID, cleanPath); ok {
-				mdContent = []byte(content)
-			}
+		if (sessionID != "" || store.FromRequest(r) != nil || GetPlatformUser(r) != nil) && !artifactSessionVisible(w, r, sessionID) {
+			return
 		}
-
-		// 3b: Platform mode — read from PG session store
-		if mdContent == nil {
-			if svc := store.FromRequest(r); svc != nil {
-				if ss := resolveSessionStore(svc, sessionID, r); ss != nil {
-					if content, ok := readAuthorizedSessionArtifact(r, ss, sessionID, cleanPath); ok {
-						mdContent = []byte(content)
-					}
-				}
-			}
-		}
+		mdContent = readUnboundArtifactMarkdown(r, sessionID, cleanPath)
 	}
-
 	if mdContent == nil {
 		respondError(w, http.StatusNotFound, "file not found")
 		return
 	}
+	if !reportPDFSourceAllowed(cleanPath) {
+		respondError(w, http.StatusUnsupportedMediaType, "only text documents can be exported as PDF")
+		return
+	}
 
-	// Convert markdown to PDF using headless Chrome inside the session container.
 	slog.Info("PDF: starting Chrome PDF generation", "path", cleanPath, "sessionID", sessionID)
+	browserProv, renderTimeout, browserCleanup, err := reportPDFBrowserFn(r)
+	if err != nil {
+		if browserCleanup != nil {
+			browserCleanup()
+		}
+		slog.Error("PDF browser unavailable", "path", cleanPath, "sessionID", sessionID, "error", err)
+		respondError(w, http.StatusInternalServerError, "PDF generation failed: the PDF renderer is unavailable")
+		return
+	}
 
-	// Use a timeout so the request doesn't hang indefinitely if Chrome is stuck.
+	// Render with an overall bound so the request cannot hang if Chrome is
+	// stuck. Browser cleanup is owned by the render goroutine so it never runs
+	// while the browser is still in use, even when the request times out.
 	type pdfResult struct {
 		data []byte
 		err  error
 	}
 	ch := make(chan pdfResult, 1)
 	go func() {
-		slog.Info("PDF: getting browser manager", "sessionID", sessionID)
-		browserMgr := GetPDFBrowserManager(sessionID)
-		slog.Info("PDF: browser manager obtained, calling ConvertMarkdownToPDFChrome")
-		data, err := pdfgen.ConvertMarkdownToPDFChrome(mdContent, browserMgr)
-		slog.Info("PDF: ConvertMarkdownToPDFChrome returned", "err", err, "size", len(data))
+		if browserCleanup != nil {
+			defer browserCleanup()
+		}
+		data, err := renderArtifactMarkdownPDF(mdContent, browserProv, renderTimeout)
 		ch <- pdfResult{data, err}
 	}()
 
@@ -1573,7 +1617,7 @@ func StudioArtifactPDFHandler(w http.ResponseWriter, r *http.Request) {
 	case result := <-ch:
 		if result.err != nil {
 			slog.Error("PDF generation failed", "path", cleanPath, "error", result.err)
-			respondError(w, http.StatusInternalServerError, fmt.Sprintf("PDF generation failed: %v", result.err))
+			respondError(w, http.StatusInternalServerError, "PDF generation failed")
 			return
 		}
 		pdfData = result.data

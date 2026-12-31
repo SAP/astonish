@@ -35,7 +35,14 @@ export default function LocalModelChip({
   const [error, setError] = useState<string | null>(null)
   const [last, setLast] = useState<{ provider: string; model: string } | null>(null)
 
-  useEffect(() => { if (!open) setSelected(provider || providers[0] || '') }, [open, provider, providers])
+  // The provider choice starts from the current provider each time the
+  // popover opens. It is not reset when the popover closes: "Browse models"
+  // closes it and must keep browsing the provider just picked.
+  const openPopover = useCallback((o: boolean) => {
+    if (o) setSelected(provider || providers[0] || '')
+    setOpen(o)
+    if (o) onOpen?.()
+  }, [provider, providers, onOpen])
   useEffect(() => { if (!selected && providers[0]) setSelected(providers[0]) }, [providers, selected])
 
   const choose = useCallback(async (p: string, m: string) => {
@@ -56,7 +63,7 @@ export default function LocalModelChip({
 
   return (
     <div className="inline-flex items-center gap-1.5">
-      <Popover open={open} onOpenChange={o => { setOpen(o); if (o) onOpen?.() }}>
+      <Popover open={open} onOpenChange={openPopover}>
         <PopoverTrigger asChild>
           <button
             type="button"

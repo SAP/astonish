@@ -212,6 +212,10 @@ pass "the new chat is listed and its history holds the turn"
 out="$(api GET /platform)"
 jq -e '(.scopes | index("chat") and index("chat:tools")) and ((.scopes | index("tool:execute")) | not)' <<<"$out" >/dev/null || fail "the sign-in scopes are not chat + chat:tools without tool:execute: $(jq -c '.scopes' <<<"$out")"
 pass "the sign-in was granted $(jq -r '.scopes | join(" ")' <<<"$out")"
+# P5c: the sign-in must also hold apps (a sign-in made before P5c needs a new
+# one; this script always signs in fresh) and the platform offers it.
+jq -e '(.scopes | index("apps")) and (.offeredScopes | index("apps"))' <<<"$out" >/dev/null || fail "the sign-in or the platform offer lacks apps: $(jq -c '{scopes,offeredScopes}' <<<"$out")"
+pass "the sign-in holds apps and the platform offers it"
 curl -sN --max-time 300 "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
   -d "$(jq -cn --arg id "$LID" '{sessionId:$id, appName:"astonish", message:"Use the write_file tool to write the text desktop-smoke-ok to the file desktop-smoke.txt, then use read_file to read it back and reply with its content."}')" \
   "$BASE/remote/chat" >"$TMP/live-tool" || true
@@ -269,6 +273,31 @@ out="$(api GET /platform)"
 pass "GET /remote/teams: $(jq '.teams | length' <<<"$(api GET /remote/teams)") team(s), current $CUR; a member team header works, a non-member one gets 403"
 api DELETE "/remote/sessions/$RID" >/dev/null
 [[ "$(code)" == 200 || "$(code)" == 204 ]] || fail "DELETE the report chat: got $(code)"
+
+# P5c: Apps through /local/v1/remote-apps -> /api/apps with the apps scope.
+APPN=p5c-smoke
+apps() { # method path [body]
+  local m="$1" p="$2" b="${3:-}"
+  if [[ -n "$b" ]]; then
+    curl -s --max-time 60 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -X "$m" -H 'Content-Type: application/json' -d "$b" "$BASE/remote-apps/$p" >"$TMP/status"
+  else
+    curl -s --max-time 60 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -X "$m" "$BASE/remote-apps/$p" >"$TMP/status"
+  fi
+}
+apps PUT "$APPN" '{"description":"P5c smoke","code":"export default function App(){return null}","version":1}'; expect_code 200 "save an app"
+apps GET ""; expect_code 200 "list apps"
+jq -e --arg n "$APPN" 'any(.apps[]; .slug == $n or .name == $n)' "$TMP/body" >/dev/null || fail "saved app not listed: $(head -c 300 "$TMP/body")"
+apps GET "$APPN"; expect_code 200 "get the app"
+grep -q 'export default function App' "$TMP/body" || fail "app code: $(head -c 300 "$TMP/body")"
+apps POST state/exec "$(jq -cn --arg n "$APPN" '{appName:$n, sql:"CREATE TABLE IF NOT EXISTS kv (k TEXT, v TEXT)", requestId:"r1"}')"; expect_code 200 "state create"
+jq -e '.error | not' "$TMP/body" >/dev/null || fail "state create: $(cat "$TMP/body")"
+apps POST state/exec "$(jq -cn --arg n "$APPN" '{appName:$n, sql:"INSERT INTO kv (k, v) VALUES (?, ?)", params:["score","42"], requestId:"r2"}')"; expect_code 200 "state insert"
+jq -e '.error | not' "$TMP/body" >/dev/null || fail "state insert: $(cat "$TMP/body")"
+apps POST state/query "$(jq -cn --arg n "$APPN" '{appName:$n, sql:"SELECT v FROM kv WHERE k = ?", params:["score"], requestId:"r3"}')"; expect_code 200 "state query"
+grep -q '42' "$TMP/body" || fail "state read back: $(cat "$TMP/body")"
+apps GET org; [[ "$(code)" == 400 && "$(jq -r .code "$TMP/body")" == bad_path ]] || fail "org route through the engine: $(code) $(head -c 200 "$TMP/body")"
+apps DELETE "$APPN"; expect_code 200 "delete the app"
+pass "an app was saved, listed, read, its state written and read back, and deleted through /remote-apps; org is refused (bad_path)"
 
 # Path refusal on the real stack too.
 out="$(curl -s --path-as-is --max-time 10 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" "$BASE/remote/%2e%2e/oauth/token")"

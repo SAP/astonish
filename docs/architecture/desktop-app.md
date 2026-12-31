@@ -1232,7 +1232,7 @@ recovers.
 Decision D10: the platform's features are sections of the same window, next
 to Code, not a separate area. The section tabs sit in the middle of the title
 bar (`TitleBar.tsx`, `appSections.ts`): **Code**, then the platform sections
-that are built (only **Chat** today; Flows, Bots, Apps and Slides join in
+that are built (**Chat** and, since P5c, **Apps**; Flows, Bots and Slides join in
 later phases and are not listed before they exist). ⌘1, ⌘2, … switch to the
 tabs in order. The default model and the account stay on the right: the
 account is an avatar with the initials only, and its menu shows the name,
@@ -1339,9 +1339,8 @@ and aliases"), so the gateway still reaches `/api/studio/` only. Token
 refresh in `teamFetch` is off in the app: the engine owns the sign-in.
 
 Not wired in the app, so their calls get the local 404 and the UI degrades as
-on any error: the session memories panel, the Apps API (saved apps, an app's
-data sources, actions, AI calls and persistent state), Slides, the browser
-handoff, Fleet and Drill.
+on any error: the session memories panel, Slides, the browser handoff, Fleet
+and Drill. The Apps API is wired since P5c (see "Apps (Phase 5c)").
 
 ### App previews
 
@@ -1418,6 +1417,48 @@ choice.
   `StudioChat` (the desktop props), `ChatSidebar` (the Team select) and
   `DesktopApp` (the Chat section with a StudioChat stub).
 
+## Apps (Phase 5c)
+
+Signed in, the window has an **Apps** tab after Code and Chat (⌘3). It renders
+the web's own `AppsView` (`web/src/desktop/AppsSection.tsx`) in platform mode,
+keyed by the active team: Personal and Team apps, opening and running an app,
+View Code / Save, Delete, the model picker, Publish to team and Fork to
+personal (the notice shows the web's texts). Navigation is local state instead
+of the URL. **Improve with AI** switches to Chat and starts a new chat with
+the app's context (StudioChat's `pendingChatMessage`).
+
+**Permission.** Apps can save and delete stored definitions, run SQL on the
+app's database, call the model and, through data sources, run tools, so it has
+its own OAuth scope, `apps`, instead of widening `chat`
+(`docs/architecture/oauth-authorization.md`, "OAuth route table"). The engine
+requests `chat chat:tools apps` when the platform lists them in
+`astonish_cli_scopes` and records that offer as `offeredScopes` beside the
+granted `scopes` (`GET /local/v1/platform`).
+
+**Gateway.** A second family, `/local/v1/remote-apps/*` → `/api/apps/*`
+(`gatewayFamilies` in `pkg/desktop/engine/gateway.go`), with the same rules as
+`/local/v1/remote/` (allow-listed headers, no redirects, limits, refresh on
+`invalid_token`, expiry). The bare `/local/v1/remote-apps/` is the list. A
+first segment `org` or `promote` is refused locally (`bad_path`). When the
+sign-in's known scopes lack `apps` the engine answers 403
+`{"code":"missing_scope","scope":"apps"}` itself, without a platform call.
+`studioRouter` maps the web's `/api/apps/*` there (org and promote keep the
+local 404); a `missing_scope` answer fires `desktop:apps-scope-missing`, and
+for the preview's data, action, AI and state calls it becomes the in-band
+error "Sign in again to use Apps".
+
+**States.** Expired: the expired banner. Signed in without `apps` (an older
+sign-in): "Apps needs a new sign-in to <host>." with Sign in again. A platform
+that does not offer `apps`: "<host> does not offer Apps to the desktop app
+yet." No list is requested in those states.
+
+**Chat previews.** An app previewed in a chat now gets working data sources,
+actions, AI calls and persistent state through the same path.
+
+`connect.sh apps` covers the engine against the fake platform (including a
+platform that does not offer `apps`); `connect-live.sh` saves, lists, reads,
+writes state for and deletes an app on k8s-local.
+
 ## Spike findings (Phase 0)
 
 Observed:
@@ -1468,8 +1509,10 @@ Not verified in Phase 0:
      view, files and exports saved to Downloads, the model picker, network
      approvals, slash commands; the team switcher — done, see "Studio chat
      in the app (Phase 5b)".
-   - P5c and later: Flows, Bots, Apps, Slides, one per phase, each with its
-     gateway routes, smoke modes and a live check.
+   - P5c: Apps, with a dedicated `apps` OAuth scope and the
+     `/local/v1/remote-apps/*` gateway family — done, see "Apps (Phase 5c)".
+   - Later: Flows, Bots, Slides, one per phase, each with its gateway routes,
+     smoke modes and a live check.
    - Not planned: Fleet and Drill (D10).
 6. One Code window for Code Local and Code Cloud (D5, D8): run location
    chosen per session ("This Mac" / "Cloud"), repositories matched by git

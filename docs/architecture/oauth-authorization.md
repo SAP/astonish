@@ -129,6 +129,7 @@ The server publishes OAuth authorization-server metadata and protected-resource 
 | `/oauth/introspect` | Token state inspection | Authenticated client |
 | `/api/oauth/*` | Personal client management and discovery view | Authenticated owner; server enforces owner and tenant membership |
 | `/api/studio/*` | Studio chat, sessions, and extension-facing APIs | Cookie/platform JWT, or a valid Astonish OAuth bearer with exact `chat`. The first-party CLI (`astonish login`) and Chrome extension obtain this bearer through Authorization Code + PKCE. |
+| `/api/apps`, `/api/apps/*` | Saved Apps and their data, action, AI and state proxies | Cookie/platform JWT, or a valid Astonish OAuth bearer with exact `apps` (see "OAuth route table"). `/api/apps/org*` and `/api/apps/promote` refuse OAuth bearers. |
 | `/api/mcp` | Protected Streamable HTTP MCP server; four-tool client-owned loop (`get_agent_context`, `search_tools`, `describe_tools`, `execute_tool`) | Valid Astonish bearer token with exact `tool:execute`; this does not grant `chat`, and `chat:tools` does not grant it |
 | `/api/a2a` | Protected inbound A2A JSON-RPC server | Valid Astonish bearer token with exact `a2a` |
 | `/.well-known/agent-card.json` | Inbound A2A Agent Card discovery | Public |
@@ -143,7 +144,7 @@ OAuth clients are user-owned platform records bound to an organization and optio
 - Public or confidential client type.
 - Secret hash for confidential clients; plaintext secrets are never persisted.
 - Exact redirect URI allowlist. The first-party CLI client (`astonish-cli`) is an exception: it is a public native client and may use an RFC 8252 loopback redirect of the form `http://127.0.0.1|localhost|::1:<ephemeral-port>/oauth/callback`. The first-party Chrome extension remains pinned to its packaged extension redirect URI.
-- First-party scopes. The Chrome extension may hold `chat` and `tool:execute` (its page tools use the tool endpoint). The CLI client (`astonish login`, remote `astonish chat` and the Astonish desktop app) may hold `chat` and `chat:tools`, and is refused `tool:execute`. `chat:tools` lets the agent of a chat turn run its tools for the caller (`execution.CapabilityAuthorizer.AuthorizeAgentToolUse`: `tool:execute` or, on any surface except MCP, `chat:tools`). It grants no access to `/api/mcp`, which keeps requiring exact `tool:execute`, so the CLI's long-lived refresh tokens on user machines cannot drive the MCP tool endpoint. Without either scope, `/api/studio/*` still admits a `chat` bearer, but the agent refuses every tool call (`authorization_denied`). The scopes stay separate for registered clients, so an administrator can still issue a chat-only client. Authorization server metadata lists the CLI client's scopes in `astonish_cli_scopes`; the CLI and the desktop app request `chat:tools` only when it is listed there, because an older server answers `invalid_scope` to it. A failed metadata read is retried once and then reported (the CLI prints a note, the desktop engine logs it) before the sign-in falls back to chat only. A sign-in made before a server granted `chat:tools` keeps its scopes through refreshes (a refresh can only narrow them) and must sign in again; the desktop app shows a "Tools are turned off" notice for such a sign-in.
+- First-party scopes. The Chrome extension may hold `chat` and `tool:execute` (its page tools use the tool endpoint). The CLI client (`astonish login`, remote `astonish chat` and the Astonish desktop app) may hold `chat`, `chat:tools` and `apps`, and is refused `tool:execute`. `apps` (`execution.CapabilityApps`) lets the client list, run, edit and share the user's saved Apps on `/api/apps`; the Chrome extension does not get it. The CLI and the desktop app request `apps` only when `astonish_cli_scopes` lists it. A sign-in made before the server offered `apps` keeps its scopes through refreshes and must sign in again to use Apps (chat keeps working). `chat:tools` lets the agent of a chat turn run its tools for the caller (`execution.CapabilityAuthorizer.AuthorizeAgentToolUse`: `tool:execute` or, on any surface except MCP, `chat:tools`). It grants no access to `/api/mcp`, which keeps requiring exact `tool:execute`, so the CLI's long-lived refresh tokens on user machines cannot drive the MCP tool endpoint. Without either scope, `/api/studio/*` still admits a `chat` bearer, but the agent refuses every tool call (`authorization_denied`). The scopes stay separate for registered clients, so an administrator can still issue a chat-only client. Authorization server metadata lists the CLI client's scopes in `astonish_cli_scopes`; the CLI and the desktop app request `chat:tools` only when it is listed there, because an older server answers `invalid_scope` to it. A failed metadata read is retried once and then reported (the CLI prints a note, the desktop engine logs it) before the sign-in falls back to chat only. A sign-in made before a server granted `chat:tools` keeps its scopes through refreshes (a refresh can only narrow them) and must sign in again; the desktop app shows a "Tools are turned off" notice for such a sign-in.
 - Allowed grant types.
 - Allowed protected resources.
 - Allowed scopes.
@@ -320,7 +321,19 @@ The desktop app's Chat section reaches Studio only through `/api/studio/` with t
 
 The models alias (`StudioProviderModelsHandler`) makes a live call to the provider's list-models API with the server-held key, so it is narrower than the web route: it answers only for a provider in the caller's effective config (404 `provider not found` otherwise, with no upstream call), caches a successful answer for 60 s per org, team and provider, and answers a generic `502 {"error":"could not list the models of this provider"}` on failure (the upstream detail is logged, not returned). The web route `/api/providers/{providerId}/models-metadata` is unchanged.
 
-The prefix rule is unchanged: OAuth bearers are still accepted on `/api/studio/` only.
+## OAuth route table
+
+`OAuthStudioBearerMiddleware` accepts Astonish OAuth bearers on a fixed table of route families (`oauthBearerRoutes`); every other path ignores the bearer and goes to `PlatformAuthMiddleware` as before. There is no owner/admin bypass on any family.
+
+| Routes | Required scope | Behaviour |
+|---|---|---|
+| `/api/studio/` | `chat` | Unchanged: an invalid token gets 401 `invalid_token`, a token without `chat` the same 401. |
+| `/api/apps`, `/api/apps/` | `apps` | A valid token without `apps` gets 403 `{"error":"insufficient_scope","scope":"apps"}` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="apps"`. An Astonish OAuth token that fails validation (expired) gets 401 `invalid_token`, so clients refresh. A bearer that is not an Astonish OAuth token (a legacy platform JWT) passes to `PlatformAuthMiddleware` unchanged. |
+| `/api/apps/org`, `/api/apps/org/*`, `/api/apps/promote` | none (session only) | Org-level app administration: an Astonish OAuth bearer gets 403 `{"error":"this route needs a Studio session"}`. |
+
+Both families share one principal install (`installOAuthPrincipal`): tenant resolution, the team override (membership checked, header normalised) and the context.
+
+App data sources that run integrations for the caller (`mcp:` and `a2a:` sources, written directly or through a saved app's data sources) also need tool permission for an OAuth caller: `CapabilityAuthorizer.AuthorizeAgentToolUse` (`chat:tools` or `tool:execute`), the same rule as chat turns. Refused calls answer the in-band data error `this sign-in may not run tools`. `static:` and `http:` sources (the SSRF-protected proxy) need only `apps`.
 
 ## Security invariants
 
@@ -331,7 +344,7 @@ The prefix rule is unchanged: OAuth bearers are still accepted on `/api/studio/`
 5. **Single-use credentials:** authorization codes and rotated refresh handles are atomically consumed.
 6. **No plaintext persistence:** client secrets, authorization codes, refresh handles, and private signing material are hashed or encrypted as appropriate.
 7. **Tenant from trusted identity:** org/team context comes from validated grant state and Astonish membership. The only request override is the Studio team header (see "Studio team override and aliases"), and it is honoured only after a membership check, never to another organization.
-8. **Scopes at execution boundary:** OAuth-authenticated execution requires the exact typed capability.
+8. **Scopes at execution boundary:** OAuth-authenticated execution requires the exact typed capability. OAuth bearers are accepted only on the route families of the OAuth route table, each with its own capability (`chat` for `/api/studio/`, `apps` for `/api/apps`); org-level app routes never accept them, and an Apps data source that runs tools also needs tool permission.
 9. **Service/user separation:** service grants cannot impersonate users or access personal memory.
 10. **Delegation is explicit:** `act.sub` identifies an actor acting for a subject and does not erase either identity.
 11. **Secrets are one-time responses:** administration list/read endpoints never disclose client secrets.

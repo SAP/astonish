@@ -38,6 +38,7 @@ import usePlatformChats, { PlatformChatsStatus } from './usePlatformChats'
 import usePlatformTeams from './usePlatformTeams'
 import { AppSection, isAppSection, visibleSections, type AppSectionId } from './appSections'
 import ChatSidebar from './ChatSidebar'
+import AppsSection from './AppsSection'
 import { loadSection, saveSection } from './desktopPrefs'
 
 // Studio's own chat (the same component as the web), loaded on first use.
@@ -476,6 +477,10 @@ export default function DesktopApp() {
   // "+" / New chat always opens a fresh composer, even from a new chat.
   const [newChatKey, setNewChatKey] = useState(0)
   const newChat = useCallback(() => { setNewChatKey(n => n + 1); setChatSel({ kind: PlatformChatKind.New }) }, [])
+  // Improve with AI (Apps): a new chat that starts from the app's context.
+  const [pendingChat, setPendingChat] = useState<{ message: string; systemContext?: string } | null>(null)
+  const onPendingChatConsumed = useCallback(() => setPendingChat(null), [])
+  const onAppsScopeMissing = useCallback(() => refreshPlatform(), [refreshPlatform])
   // StudioChat reports the chat it shows (a new chat gets its id from the
   // first turn's session event; New chat reports null).
   const onChatSessionChange = useCallback((sid: string | null) => {
@@ -512,6 +517,11 @@ export default function DesktopApp() {
     if (!sections.some(x => x.id === id)) return
     setView(AppView.Home)
     setSection(id)
+  }
+  const improveApp = (msg: string, systemContext: string) => {
+    setPendingChat({ message: msg, systemContext })
+    newChat()
+    switchSection(AppSection.Chat)
   }
   const sectionSwitchEnabled = status === EngineStatus.Ready && !(view === AppView.Setup && !setupDeferred)
   useEffect(() => {
@@ -640,6 +650,8 @@ export default function DesktopApp() {
                 onSessionListChanged={refreshChats}
                 onStreamingChange={onChatStreamingChange}
                 onTurnDone={onStudioTurnDone}
+                pendingChatMessage={pendingChat}
+                onPendingChatMessageConsumed={onPendingChatConsumed}
                 banner={expired
                   ? <PlatformExpiredBanner host={chatHost} onSignIn={signInAgain} />
                   : lacksToolScope(platform) ? <PlatformNoToolsBanner host={chatHost} onSignIn={signInAgain} /> : null}
@@ -648,6 +660,23 @@ export default function DesktopApp() {
             </Suspense>
           </div>
         </main>
+      </div>
+  )
+  const appsSection = sections.some(x => x.id === AppSection.Apps) && (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-section={AppSection.Apps} hidden={inSettings || shownSection !== AppSection.Apps}>
+        {notice && (
+          <div role="status" className="shrink-0 border-b border-border bg-muted px-4 py-1.5 text-xs text-foreground">{notice}</div>
+        )}
+        <AppsSection
+          theme={theme}
+          platform={platform}
+          host={chatHost}
+          teamKey={teams.current || 'default'}
+          onSignIn={signInAgain}
+          onImproveApp={improveApp}
+          onNotice={showNotice}
+          onScopeMissing={onAppsScopeMissing}
+        />
       </div>
   )
   return screen(
@@ -697,6 +726,7 @@ export default function DesktopApp() {
       </main>
       </div>
       {chatSection}
+      {appsSection}
       {settingsView}
     </>,
     true,

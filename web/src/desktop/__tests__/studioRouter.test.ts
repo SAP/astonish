@@ -9,7 +9,10 @@ vi.mock('../localEngine', () => ({
   getEngineInfo: () => Promise.resolve({ baseUrl: engineBase.url, token: 't' }),
 }))
 
-import { desktopStudioFetch, desktopStudioPath, DOWNLOAD_SAVED_EVENT, installDesktopStudio, NOT_AVAILABLE, saveToDownloads } from '../studioRouter'
+import {
+  APPS_SCOPE_MISSING_EVENT, APPS_SIGN_IN_TEXT, desktopStudioFetch, desktopStudioPath, DOWNLOAD_SAVED_EVENT, installDesktopStudio, NOT_AVAILABLE,
+  saveToDownloads,
+} from '../studioRouter'
 import { resolveAppSandboxUrl, setAppSandboxResolver } from '@/components/chat/appSandbox'
 import { setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
 import { setSaveFileHandler } from '@/utils/saveFile'
@@ -36,7 +39,7 @@ describe('studioRouter', () => {
   })
 
   it('answers other paths with a local 404 and no request', async () => {
-    const res = await desktopStudioFetch('/api/apps/data', { method: 'POST' })
+    const res = await desktopStudioFetch('/api/memories/session/s1', { method: 'POST' })
     expect(res.status).toBe(404)
     expect((await res.json()).error).toBe(NOT_AVAILABLE)
     expect(engineRequest).not.toHaveBeenCalled()
@@ -72,6 +75,58 @@ describe('studioRouter', () => {
     window.addEventListener(PLATFORM_EXPIRED_EVENT, seen)
     await desktopStudioFetch('/api/studio/sessions')
     window.removeEventListener(PLATFORM_EXPIRED_EVENT, seen)
+    expect(seen).not.toHaveBeenCalled()
+  })
+
+  it('maps the Apps routes to the apps gateway, keeping the query', () => {
+    expect(desktopStudioPath('/api/apps')).toBe('/local/v1/remote-apps/')
+    expect(desktopStudioPath('/api/apps/')).toBe('/local/v1/remote-apps/')
+    expect(desktopStudioPath('/api/apps/my-app')).toBe('/local/v1/remote-apps/my-app')
+    expect(desktopStudioPath('/api/apps/my-app/model')).toBe('/local/v1/remote-apps/my-app/model')
+    expect(desktopStudioPath('/api/apps/my-app?scope=team')).toBe('/local/v1/remote-apps/my-app?scope=team')
+    expect(desktopStudioPath('/api/apps/state/query')).toBe('/local/v1/remote-apps/state/query')
+    expect(desktopStudioPath('/api/appsx')).toBeNull()
+  })
+
+  it('keeps org-level Apps routes local (404, no request)', async () => {
+    for (const p of ['/api/apps/org', '/api/apps/org/x', '/api/apps/promote']) {
+      expect(desktopStudioPath(p)).toBeNull()
+      const res = await desktopStudioFetch(p, { method: 'POST' })
+      expect(res.status).toBe(404)
+    }
+    expect(engineRequest).not.toHaveBeenCalled()
+  })
+
+  it('a missing apps scope on an app data call answers in-band and fires the event', async () => {
+    engineRequest.mockResolvedValue(json(403, { code: 'missing_scope', scope: 'apps', error: 'Sign in again to use Apps' }))
+    const seen = vi.fn()
+    window.addEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    const res = await desktopStudioFetch('/api/apps/data', { method: 'POST', body: JSON.stringify({ requestId: 'r7', source: 'static:x' }) })
+    window.removeEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    expect(engineRequest.mock.calls[0][0]).toBe('/local/v1/remote-apps/data')
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ requestId: 'r7', error: APPS_SIGN_IN_TEXT })
+    expect(seen).toHaveBeenCalledTimes(1)
+  })
+
+  it('a missing apps scope on the list stays a 403 (and fires the event)', async () => {
+    engineRequest.mockResolvedValue(json(403, { code: 'missing_scope', scope: 'apps', error: 'Sign in again to use Apps' }))
+    const seen = vi.fn()
+    window.addEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    const res = await desktopStudioFetch('/api/apps')
+    window.removeEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    expect(res.status).toBe(403)
+    expect((await res.json()).code).toBe('missing_scope')
+    expect(seen).toHaveBeenCalledTimes(1)
+  })
+
+  it('other 403s on Apps routes fire no event', async () => {
+    engineRequest.mockResolvedValue(json(403, { error: 'forbidden' }))
+    const seen = vi.fn()
+    window.addEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    const res = await desktopStudioFetch('/api/apps/data', { method: 'POST', body: '{}' })
+    window.removeEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    expect(res.status).toBe(403)
     expect(seen).not.toHaveBeenCalled()
   })
 

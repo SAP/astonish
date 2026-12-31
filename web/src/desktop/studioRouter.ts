@@ -14,6 +14,21 @@ export const DOWNLOAD_SAVED_EVENT = 'desktop:download-saved'
 
 const REMOTE = '/local/v1/remote/'
 const STUDIO = '/api/studio/'
+const REMOTE_APPS = '/local/v1/remote-apps/'
+const APPS = '/api/apps'
+
+/** The platform OAuth scope the Apps routes need. */
+export const APPS_SCOPE = 'apps'
+/** Window event when an Apps call was refused because the sign-in lacks the apps scope. */
+export const APPS_SCOPE_MISSING_EVENT = 'desktop:apps-scope-missing'
+/** The engine's error code for a sign-in without a needed scope. */
+export const MISSING_SCOPE_CODE = 'missing_scope'
+/** What an app preview's data/state/AI call answers without the apps scope. */
+export const APPS_SIGN_IN_TEXT = 'Sign in again to use Apps'
+/** First path segments under /api/apps that stay on the web (org administration). */
+const APPS_LOCAL_ONLY = new Set(['org', 'promote'])
+/** The app preview endpoints that answer errors in-band (200 + error). */
+const APPS_INBAND = /^\/api\/apps\/(data|action|ai|state\/query|state\/exec)$/
 
 /**
  * The web paths outside /api/studio that the desktop maps to their
@@ -38,6 +53,11 @@ function requestUrl(input: Parameters<typeof fetch>[0]): string {
 export function desktopStudioPath(url: string): string | null {
   const u = new URL(url, 'http://desktop.invalid')
   const path = u.pathname
+  if (path === APPS || path.startsWith(APPS + '/')) {
+    const rest = path.slice(APPS.length).replace(/^\//, '')
+    if (APPS_LOCAL_ONLY.has(rest.split('/')[0])) return null
+    return REMOTE_APPS + rest + u.search
+  }
   if (path.startsWith(STUDIO) && path.length > STUDIO.length) {
     return REMOTE + path.slice(STUDIO.length) + u.search
   }
@@ -58,9 +78,30 @@ async function isExpired(res: Response): Promise<boolean> {
   }
 }
 
+async function isMissingScope(res: Response): Promise<boolean> {
+  if (res.status !== 403) return false
+  try {
+    const body = await res.clone().json()
+    return body?.code === MISSING_SCOPE_CODE
+  } catch {
+    return false
+  }
+}
+
+function requestIdOf(body: BodyInit | null | undefined): string | undefined {
+  if (typeof body !== 'string') return undefined
+  try {
+    const parsed = JSON.parse(body)
+    return typeof parsed?.requestId === 'string' ? parsed.requestId : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** teamFetch's transport in the desktop app. */
 export const desktopStudioFetch: typeof fetch = async (input, init) => {
-  const mapped = desktopStudioPath(requestUrl(input))
+  const url = requestUrl(input)
+  const mapped = desktopStudioPath(url)
   if (!mapped) {
     return new Response(JSON.stringify({ error: NOT_AVAILABLE }), { status: 404, headers: { 'Content-Type': 'application/json' } })
   }
@@ -69,6 +110,18 @@ export const desktopStudioFetch: typeof fetch = async (input, init) => {
   headers.delete('Authorization')
   const res = await engineRequest(mapped, { ...init, headers })
   if (await isExpired(res)) window.dispatchEvent(new Event(PLATFORM_EXPIRED_EVENT))
+  const path = new URL(url, 'http://desktop.invalid').pathname
+  if ((path === APPS || path.startsWith(APPS + '/')) && await isMissingScope(res)) {
+    window.dispatchEvent(new Event(APPS_SCOPE_MISSING_EVENT))
+    // App previews pass these answers to the app's iframe; they report
+    // errors in-band, so the app shows the sign-in hint instead of HTTP 403.
+    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+    if (method === 'POST' && APPS_INBAND.test(path)) {
+      return new Response(JSON.stringify({ requestId: requestIdOf(init?.body), error: APPS_SIGN_IN_TEXT }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      })
+    }
+  }
   return res
 }
 

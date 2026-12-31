@@ -62,6 +62,14 @@ sessions. Servers older than the desktop API are refused. Sign out from the
 account menu. Design: "Connect to a platform (Phase 4a)" in
 [`docs/architecture/desktop-app.md`](../docs/architecture/desktop-app.md).
 
+Signed in, the **Chat** tab is Studio's own chat: reports open in the side
+panel, files in the Files panel, and Download / PDF / DOCX save into your
+Downloads folder (never overwriting; the sidebar says where). You can pick the
+model, approve or deny hosts a sandbox was blocked from, and use `/help`,
+`/status`, `/new`, `/compact` and `/distill`. When you belong to several
+teams, a Team select in the Chat sidebar switches the team the chats belong
+to. Design: "Studio chat in the app (Phase 5b)".
+
 ## Updates
 
 Updates use the Tauri updater with the feed
@@ -155,8 +163,8 @@ themselves.
 - Architecture, protocol and security rules: [`docs/architecture/desktop-app.md`](../docs/architecture/desktop-app.md)
 - Engine smoke (real binary, temp config and CLI dir): `bash tests/desktopsmoke/engine.sh`
 - App smoke (macOS, launches the debug bundle): `bash tests/desktopsmoke/app.sh`
-- Connect smoke (real engine, fake platform): `bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat|refuse|disconnect|all]` (`chat` runs the three platform-chat modes: open and continue, new/stop/delete, expiry)
-- Live connect smoke (real OAuth + gateway against the k8s-local stack on :9494): `bash tests/desktopsmoke/connect-live.sh`. It also runs a real chat turn and a turn that must use tools (write and read back a file) through the gateway and deletes that chat, so the platform needs a model configured and must grant `chat:tools` to the CLI client.
+- Connect smoke (real engine, fake platform): `bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|chat|chat-extras|refuse|disconnect|all]` (`chat` runs the three platform-chat modes: open and continue, new/stop/delete, expiry; `chat-extras` runs reports and saves, models and network approvals, teams)
+- Live connect smoke (real OAuth + gateway against the k8s-local stack on :9494): `bash tests/desktopsmoke/connect-live.sh`. It also runs a real chat turn, a turn that must use tools (write and read back a file) and a report turn (its content and PDF read back), checks the provider and team aliases and the team header, and deletes those chats, so the platform needs a model configured and must grant `chat:tools` to the CLI client.
 - Session smoke (real binary, temp config, no model):
   `bash tests/desktopsmoke/session.sh [child|lock|engine|manage|workspace|live|all]` (default `all`)
   - `child` — `astonish desktop-session` protocol over its Unix socket (ready

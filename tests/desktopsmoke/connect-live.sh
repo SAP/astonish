@@ -4,7 +4,9 @@
 # OAuth sign-in without a browser (the authorize step is followed with curl
 # carrying the dev user's platform session cookie), then calls the platform's
 # Studio API through the engine gateway (P4b) and compares the result with
-# what the platform itself answers, then disconnects.
+# what the platform itself answers: chats and tool turns (P4c), a report turn
+# with its content and PDF, the provider and team aliases and the team header
+# (P5b); then disconnects.
 #
 # The engine runs against a throwaway config base, so the secrets go to an
 # encrypted file there and never to the user's Keychain. No token is printed.
@@ -224,6 +226,49 @@ api DELETE "/remote/sessions/$LID" >/dev/null
 api GET /remote/sessions >/dev/null; expect_code 200 "list after delete"
 jq -e --arg id "$LID" 'all(.[]; .id != $id)' "$TMP/body" >/dev/null || fail "deleted chat $LID still listed"
 pass "the chat was deleted through the gateway"
+
+# P5b: a report turn. The agent writes a Markdown file and marks it as the
+# report; the session detail flags it isReport and its content and PDF read
+# back through the gateway (what the report panel and its exports use).
+RP=/tmp/p5b-smoke-report.md
+curl -sN --max-time 300 "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+  -d "$(jq -cn --arg p "$RP" '{sessionId:"", appName:"astonish", message:("Use the write_file tool to create the file " + $p + " containing exactly the line: # P5b smoke\nThen reply with only this block and nothing else:\n```astonish-report\npath: " + $p + "\ntitle: P5b smoke\n```")}')" \
+  "$BASE/remote/chat" >"$TMP/live-report" || true
+grep -q '^event: error' "$TMP/live-report" && fail "the report turn answered an error: $(grep -A1 -m1 '^event: error' "$TMP/live-report" | tail -1 | head -c 300)"
+grep -q '^event: artifact' "$TMP/live-report" || fail "the report turn wrote no artifact: $(grep '^event:' "$TMP/live-report" | sort | uniq -c | tr '\n' ' ')"
+[[ "$(grep '^event:' "$TMP/live-report" | tail -1)" == "event: done" ]] || fail "the report turn did not end with done: $(tail -c 300 "$TMP/live-report")"
+RID="$(grep -m1 -A1 '^event: session' "$TMP/live-report" | sed -n 's/^data: *//p' | jq -r .sessionId)"
+[[ -n "$RID" && "$RID" != null ]] || fail "no session id in the report turn"
+api GET "/remote/sessions/$RID?app=astonish" >/dev/null; expect_code 200 "report chat detail"
+APATH="$(jq -r --arg p "$RP" '[.artifacts[]? | select(.path == $p or (.path | endswith("p5b-smoke-report.md")))][0].path // empty' "$TMP/body")"
+[[ -n "$APATH" ]] || fail "the session detail does not list the report: $(jq -c '.artifacts' "$TMP/body" | head -c 400)"
+jq -e --arg p "$APATH" 'any(.artifacts[]; .path == $p and .isReport == true)' "$TMP/body" >/dev/null || fail "the report is not flagged isReport: $(jq -c '.artifacts' "$TMP/body" | head -c 400)"
+pass "a real report turn wrote $APATH and the session detail flags it isReport"
+Q="path=$(jq -rn --arg p "$APATH" '$p|@uri')&session=$RID"
+out="$(api GET "/remote/artifacts/content?$Q")"; expect_code 200 "report content"
+grep -q '# P5b smoke' <<<"$out" || fail "report content: $(head -c 200 <<<"$out")"
+code="$(curl -s --max-time 120 -o "$TMP/report.pdf" -w '%{http_code} %{content_type}' "${AUTH[@]}" "$BASE/remote/artifacts/pdf?$Q")"
+[[ "$code" == "200 application/pdf"* ]] || fail "report PDF: $code $(head -c 200 "$TMP/report.pdf")"
+pass "the report's content and PDF export read back through the gateway"
+
+# P5b: the model picker's provider list (names and types only).
+out="$(api GET /remote/providers/effective)"; expect_code 200 "providers alias"
+jq -e '(.providers | length) > 0 and all(.providers[]; (keys - ["type"]) == [])' <<<"$out" >/dev/null || fail "providers alias: $(head -c 300 <<<"$out")"
+pass "GET /remote/providers/effective lists $(jq '.providers | length' <<<"$out") provider(s) with their type only"
+
+# P5b: teams and the team header (membership checked by the platform).
+out="$(api GET /remote/teams)"; expect_code 200 "teams alias"
+CUR="$(jq -r .current <<<"$out")"
+[[ -n "$CUR" && "$CUR" != null ]] || fail "teams alias: $out"
+st="$(curl -s --max-time 60 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -H "X-Astonish-Team: $CUR" "$BASE/remote/sessions")"
+[[ "$st" == 200 ]] || fail "sessions with the member team: $st $(head -c 200 "$TMP/body")"
+st="$(curl -s --max-time 60 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -H "X-Astonish-Team: p5b-not-a-member" "$BASE/remote/sessions")"
+[[ "$st" == 403 ]] && grep -q 'not a member of this team' "$TMP/body" || fail "a non-member team: $st $(head -c 200 "$TMP/body")"
+out="$(api GET /platform)"
+[[ "$(jq -r .state <<<"$out")" == connected ]] || fail "state after the 403: $out"
+pass "GET /remote/teams: $(jq '.teams | length' <<<"$(api GET /remote/teams)") team(s), current $CUR; a member team header works, a non-member one gets 403"
+api DELETE "/remote/sessions/$RID" >/dev/null
+[[ "$(code)" == 200 || "$(code)" == 204 ]] || fail "DELETE the report chat: got $(code)"
 
 # Path refusal on the real stack too.
 out="$(curl -s --path-as-is --max-time 10 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" "$BASE/remote/%2e%2e/oauth/token")"

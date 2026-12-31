@@ -730,15 +730,22 @@ func TestGatewayAppsUnknownScopesForwards(t *testing.T) {
 	})
 	resp := e.do(t, http.MethodGet, pathRemoteApps, nil, auth())
 	body := readAll(t, resp)
-	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "insufficient_scope") {
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, `"code":"missing_scope"`) || !strings.Contains(body, `"scope":"apps"`) {
 		t.Fatalf("got %d %s", resp.StatusCode, body)
 	}
 	if st.count() != 1 || st.last(t).path != "/api/apps" {
 		t.Fatalf("upstream requests: %d", st.count())
 	}
-	// The platform's 403 is relayed; the sign-in is not expired.
+	// The platform's insufficient_scope becomes missing_scope; the sign-in
+	// is not expired.
 	if info, out := e.platform(t); info.State != PlatformConnected {
 		t.Fatalf("platform after 403: %s", out)
+	}
+	// The studio family has no scope: its 403s are relayed unchanged.
+	resp = e.do(t, http.MethodGet, pathRemote+"sessions", nil, auth())
+	body = readAll(t, resp)
+	if resp.StatusCode != http.StatusForbidden || strings.Contains(body, "missing_scope") || !strings.Contains(body, "insufficient_scope") {
+		t.Fatalf("studio: got %d %s", resp.StatusCode, body)
 	}
 }
 

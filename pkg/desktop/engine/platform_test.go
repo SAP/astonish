@@ -1492,13 +1492,28 @@ func TestPlatformOfferRefreshedAfterSignIn(t *testing.T) {
 	if info, out := e.platform(t); slices.Contains(info.OfferedScopes, "apps") {
 		t.Fatalf("re-read before offerRecheck: %s", out)
 	}
+	// Give a read started by the calls above time to finish before the
+	// recheck interval changes.
+	time.Sleep(100 * time.Millisecond)
 	offerRecheck = 0
-	info, out := e.platform(t)
+	// The offer is re-read in the background: GET returns the cached info
+	// at once, and a later GET sees the new offer.
+	var info PlatformInfo
+	var out string
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		info, out = e.platform(t)
+		if slices.Contains(info.OfferedScopes, "apps") || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if !slices.Equal(info.OfferedScopes, []string{"chat", "chat:tools", "apps"}) || slices.Contains(info.Scopes, "apps") {
 		t.Fatalf("after the upgrade: %s", out)
 	}
 	// An unreachable platform keeps the stored offer.
 	fp.srv.Close()
+	e.platform(t)
+	time.Sleep(300 * time.Millisecond)
 	if info, out := e.platform(t); !slices.Contains(info.OfferedScopes, "apps") {
 		t.Fatalf("after a failed read: %s", out)
 	}

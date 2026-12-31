@@ -221,6 +221,8 @@ type platformManager struct {
 	// platform's offered scopes.
 	offerMu      sync.Mutex
 	offerChecked time.Time
+	// offerRunning is set while a background refreshOffer runs.
+	offerRunning bool
 
 	// Test hooks run by complete right before / after store.
 	beforeStore func()
@@ -382,21 +384,36 @@ var (
 	offerTimeout = 3 * time.Second
 )
 
-// refreshOffer re-reads the scopes the connected platform offers, at most
-// every offerRecheck, and saves them when they changed. The offer can change
-// after the sign-in (the platform was upgraded, or the sign-in reached an
-// older replica during a rollout), and the UI tells "sign in again" from
-// "not offered" by it. A failed read keeps the stored offer. No network call
-// runs under mu.
-func (m *platformManager) refreshOffer(ctx context.Context) {
+// startOfferRefresh re-reads the offer in the background (refreshOffer)
+// when it is due and no read is running, and returns at once: GET
+// /local/v1/platform never waits on the network. The due check runs on the
+// caller's goroutine, so only one read is in flight at a time.
+func (m *platformManager) startOfferRefresh(ctx context.Context) {
 	m.offerMu.Lock()
-	if time.Since(m.offerChecked) < offerRecheck {
+	if m.offerRunning || time.Since(m.offerChecked) < offerRecheck {
 		m.offerMu.Unlock()
 		return
 	}
 	m.offerChecked = time.Now()
+	m.offerRunning = true
 	m.offerMu.Unlock()
+	go func() {
+		defer func() {
+			m.offerMu.Lock()
+			m.offerRunning = false
+			m.offerMu.Unlock()
+		}()
+		m.refreshOffer(context.WithoutCancel(ctx))
+	}()
+}
 
+// refreshOffer re-reads the scopes the connected platform offers and saves
+// them when they changed (startOfferRefresh throttles it to every
+// offerRecheck). The offer can change after the sign-in (the platform was
+// upgraded, or the sign-in reached an older replica during a rollout), and
+// the UI tells "sign in again" from "not offered" by it. A failed read keeps
+// the stored offer. No network call runs under mu.
+func (m *platformManager) refreshOffer(ctx context.Context) {
 	m.mu.Lock()
 	meta, err := m.loadMeta()
 	gen := m.gen
@@ -943,7 +960,7 @@ func writeConnectError(w http.ResponseWriter, status int, f *connectFailure) {
 }
 
 func (s *server) handlePlatform(w http.ResponseWriter, r *http.Request) {
-	s.platform.refreshOffer(r.Context())
+	s.platform.startOfferRefresh(r.Context())
 	writeJSON(w, http.StatusOK, s.platform.info())
 }
 

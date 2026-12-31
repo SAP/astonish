@@ -109,6 +109,17 @@ describe('studioRouter', () => {
     expect(seen).toHaveBeenCalledTimes(1)
   })
 
+  it('a platform-style insufficient_scope on an app data call answers in-band and fires the event', async () => {
+    engineRequest.mockResolvedValue(json(403, { error: 'insufficient_scope', scope: 'apps' }))
+    const seen = vi.fn()
+    window.addEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    const res = await desktopStudioFetch('/api/apps/data', { method: 'POST', body: JSON.stringify({ requestId: 'r8', source: 'static:x' }) })
+    window.removeEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ requestId: 'r8', error: 'Sign in again to use Apps' })
+    expect(seen).toHaveBeenCalledTimes(1)
+  })
+
   it('a missing apps scope on the list stays a 403 (and fires the event)', async () => {
     engineRequest.mockResolvedValue(json(403, { code: 'missing_scope', scope: 'apps', error: 'Sign in again to use Apps' }))
     const seen = vi.fn()

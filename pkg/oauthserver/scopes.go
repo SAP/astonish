@@ -29,7 +29,7 @@ var capabilityScopes = []ScopeDefinition{
 	{Value: ScopeA2A, Label: "A2A access", Description: "Allows access to the inbound A2A protocol endpoint."},
 	{Value: ScopeChat, Label: "Chat access", Description: "Allows conversational access to Astonish chat."},
 	{Value: ScopeChatTools, Label: "Chat tools", Description: "Allows the agent to use tools in chat turns. Does not grant MCP access."},
-	{Value: ScopeApps, Label: "Apps access", Description: "Lets the client list, run, edit and share your Apps. Data sources that run tools also need Chat tools."},
+	{Value: ScopeApps, Label: "Apps access", Description: "Lets the client list, run, edit and share your Apps, including app data sources that call public HTTP APIs. Data sources that run tools or use stored credentials also need Chat tools."},
 }
 
 // ScopeDefinitions returns the supported client-grant catalog in display and

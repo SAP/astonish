@@ -8,6 +8,7 @@ import { setSaveFileHandler } from '@/utils/saveFile'
 import { setAppSandboxResolver } from '@/components/chat/appSandbox'
 import { engineRequest, getEngineInfo, saveDownload } from './localEngine'
 import { PLATFORM_EXPIRED_EVENT, RemoteErrorCode } from './remotePlatform'
+import { APPS_SCOPE } from './localPlatform'
 
 /** Window event with the saved path (detail) after a download was saved. */
 export const DOWNLOAD_SAVED_EVENT = 'desktop:download-saved'
@@ -17,8 +18,6 @@ const STUDIO = '/api/studio/'
 const REMOTE_APPS = '/local/v1/remote-apps/'
 const APPS = '/api/apps'
 
-/** The platform OAuth scope the Apps routes need. */
-export const APPS_SCOPE = 'apps'
 /** Window event when an Apps call was refused because the sign-in lacks the apps scope. */
 export const APPS_SCOPE_MISSING_EVENT = 'desktop:apps-scope-missing'
 /** The engine's error code for a sign-in without a needed scope. */
@@ -82,7 +81,9 @@ async function isMissingScope(res: Response): Promise<boolean> {
   if (res.status !== 403) return false
   try {
     const body = await res.clone().json()
-    return body?.code === MISSING_SCOPE_CODE
+    if (body?.code === MISSING_SCOPE_CODE) return true
+    // The platform's own answer, relayed by an older engine.
+    return body?.error === 'insufficient_scope' && body?.scope === APPS_SCOPE
   } catch {
     return false
   }

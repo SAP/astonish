@@ -343,18 +343,20 @@ func resolveDataSource(r *http.Request, sourceID string, args map[string]any, ap
 	return nil, fmt.Errorf("unknown source format: %q (expected mcp:<server>/<tool>, a2a:<agent>, http:<METHOD>:<url>, or static:<key>)", sourceID)
 }
 
-// resolveMCPSource invokes an MCP tool inside a sandbox container.
-// serverTool format: "<serverName>/<toolName>"
-//
-// Security: stdio MCP servers are ALWAYS executed inside a per-user sandbox
-// container (never on the host). SSE/remote servers connect over the network.
 // errSourceToolsNotAllowed is the data error for an OAuth caller whose
 // sign-in may not run tools.
 var errSourceToolsNotAllowed = errors.New("this sign-in may not run tools")
 
+// errSourceCredentialsNotAllowed is the data error for an OAuth caller whose
+// sign-in may not attach a stored credential to an http: data source.
+var errSourceCredentialsNotAllowed = errors.New("this sign-in may not use stored credentials")
+
 // authorizeSourceTools checks that the caller may run tools through an MCP or
 // A2A data source. OAuth callers (desktop/CLI sign-ins) need tool permission
 // (chat:tools or tool:execute) beyond apps, the same rule chat turns use.
+// It also guards http: sources that attach a stored credential (@name):
+// sending a vault secret to a URL is tool-like egress. Plain http: sources
+// without a credential stay allowed with apps (SSRF-protected proxy).
 // Cookie and legacy platform sessions keep their existing behaviour.
 func authorizeSourceTools(r *http.Request) error {
 	p, ok := execution.PrincipalFromContext(r.Context())
@@ -368,6 +370,11 @@ func authorizeSourceTools(r *http.Request) error {
 	return nil
 }
 
+// resolveMCPSource invokes an MCP tool inside a sandbox container.
+// serverTool format: "<serverName>/<toolName>"
+//
+// Security: stdio MCP servers are ALWAYS executed inside a per-user sandbox
+// container (never on the host). SSE/remote servers connect over the network.
 func resolveMCPSource(r *http.Request, serverTool string, args map[string]any) (any, error) {
 	if err := authorizeSourceTools(r); err != nil {
 		return nil, err
@@ -800,6 +807,14 @@ func resolveHTTPSource(r *http.Request, spec string, args map[string]any) (any, 
 	if m := credentialSuffixRe.FindStringSubmatchIndex(rawURL); m != nil {
 		credentialName = rawURL[m[2]:m[3]]
 		rawURL = rawURL[:m[0]]
+	}
+
+	// A stored credential (including a saved http_api source) needs tool
+	// permission for OAuth callers, not just apps.
+	if credentialName != "" && r != nil {
+		if err := authorizeSourceTools(r); err != nil {
+			return nil, errSourceCredentialsNotAllowed
+		}
 	}
 
 	if err := validateAppHTTPURL(rawURL); err != nil {

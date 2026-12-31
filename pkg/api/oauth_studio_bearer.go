@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"path"
 	"strings"
 
 	"github.com/SAP/astonish/pkg/execution"
@@ -52,10 +53,13 @@ func oauthRouteFor(path string) (oauthRoute, bool) {
 	return oauthRoute{}, false
 }
 
-// isSessionOnly reports whether path is one of route's session-only paths.
-func (route oauthRoute) isSessionOnly(path string) bool {
+// isSessionOnly reports whether p is one of route's session-only paths. p is
+// cleaned first, so "/api/apps//org", "/api/apps/./org" and "/api/apps/org/"
+// match the "/api/apps/org" entry too.
+func (route oauthRoute) isSessionOnly(p string) bool {
+	cleaned := path.Clean(p)
 	for _, entry := range route.sessionOnly {
-		if path == entry || (strings.HasSuffix(entry, "/") && strings.HasPrefix(path, entry)) {
+		if cleaned == entry || (strings.HasSuffix(entry, "/") && strings.HasPrefix(cleaned, entry)) {
 			return true
 		}
 	}
@@ -136,6 +140,13 @@ func OAuthStudioBearerMiddleware(validator BearerPrincipalValidator, resolveTena
 		}
 		if err := (execution.CapabilityAuthorizer{}).Authorize(principal, route.capability); err != nil {
 			http.Error(w, "Studio OAuth principal is not authorized", http.StatusForbidden)
+			return
+		}
+		// Apps need a user principal: a service (client_credentials)
+		// principal would otherwise act on team apps and team app-state
+		// SQL with no personal store.
+		if principal.Kind != execution.PrincipalKindUser || principal.Subject == "" {
+			respondError(w, http.StatusForbidden, "Apps needs a user sign-in")
 			return
 		}
 		installOAuthPrincipal(w, r, principal, resolveTenant, teamAccess, next)

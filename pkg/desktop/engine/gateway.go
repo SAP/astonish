@@ -159,6 +159,9 @@ func gatewayPath(r *http.Request) (string, gatewayFamily, bool) {
 		}
 	}
 	for _, refused := range fam.refusedFirst {
+		// Case-insensitive on purpose: stricter than the platform, which
+		// matches exactly; app slugs are lowercase (apps.Slugify), so no
+		// real app is refused by this.
 		if strings.EqualFold(segs[0], refused) {
 			return "", fam, false
 		}
@@ -195,6 +198,31 @@ func tokenRejected(resp *http.Response) bool {
 	return false
 }
 
+// scopeRefused reports whether resp is the platform's 403 insufficient_scope
+// for scope (WWW-Authenticate: Bearer error="insufficient_scope",
+// scope="<scope>", set by OAuthStudioBearerMiddleware).
+func scopeRefused(resp *http.Response, scope string) bool {
+	if resp.StatusCode != http.StatusForbidden {
+		return false
+	}
+	for _, v := range resp.Header.Values("WWW-Authenticate") {
+		lower := strings.ToLower(v)
+		if strings.Contains(lower, "insufficient_scope") && strings.Contains(v, `scope="`+scope+`"`) {
+			return true
+		}
+	}
+	return false
+}
+
+// writeMissingScope answers 403 missing_scope: the sign-in lacks scope.
+func writeMissingScope(w http.ResponseWriter, scope string) {
+	writeJSON(w, http.StatusForbidden, map[string]string{
+		"error": "Sign in again to use Apps",
+		"code":  string(GatewayMissingScope),
+		"scope": scope,
+	})
+}
+
 func isRemotePath(r *http.Request) bool {
 	_, decoded := familyOf(r.URL.Path)
 	_, escaped := familyOf(r.URL.EscapedPath())
@@ -213,11 +241,7 @@ func (s *server) handleRemote(w http.ResponseWriter, r *http.Request) {
 	}
 	m := s.platform
 	if fam.scope != "" && m.scopeKnownMissing(fam.scope) {
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error": "Sign in again to use Apps",
-			"code":  string(GatewayMissingScope),
-			"scope": fam.scope,
-		})
+		writeMissingScope(w, fam.scope)
 		return
 	}
 	ctx := r.Context()
@@ -317,6 +341,15 @@ func (s *server) handleRemote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+	if fam.scope != "" && scopeRefused(resp, fam.scope) {
+		// The platform says the token lacks this family's scope: answer
+		// like the local check so the UI asks for a new sign-in. The
+		// sign-in itself stays valid (not marked expired).
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, gatewayBufferLimit))
+		s.logRemote(r, target, http.StatusForbidden)
+		writeMissingScope(w, fam.scope)
+		return
+	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.StatusCode != http.StatusNotModified {
 		s.logRemote(r, target, resp.StatusCode)
 		writeGatewayError(w, http.StatusBadGateway, GatewayRedirect, "the platform answered with a redirect")

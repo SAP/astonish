@@ -345,7 +345,7 @@ func TestOAuthAppsBearerMissingScope(t *testing.T) {
 }
 
 func TestOAuthAppsBearerSessionOnlyRoutes(t *testing.T) {
-	for _, path := range []string{"/api/apps/org", "/api/apps/org/x", "/api/apps/promote"} {
+	for _, path := range []string{"/api/apps/org", "/api/apps/org/x", "/api/apps/promote", "/api/apps//org", "/api/apps/org/", "/api/apps/./promote"} {
 		for _, token := range []string{"apps-token", "chat-token", "expired-token"} {
 			rec := serveApps(t, appsValidator(), nil, http.MethodGet, path, token, "", func(http.ResponseWriter, *http.Request) {
 				t.Fatalf("next handler reached for %s with %s", path, token)
@@ -363,6 +363,39 @@ func TestOAuthAppsBearerSessionOnlyRoutes(t *testing.T) {
 	})
 	if !called {
 		t.Fatal("/api/apps/organizer was refused")
+	}
+}
+
+func TestOAuthAppsBearerServicePrincipalRefused(t *testing.T) {
+	principal := appsPrincipal("chat", "chat:tools", "apps")
+	principal.Kind = execution.PrincipalKindService
+	principal.ClientID = "svc-client"
+	v := studioOAuthValidatorStub{
+		tokens: map[string]execution.Principal{"svc-token": principal},
+		oauth:  map[string]bool{"svc-token": true},
+	}
+	rec := serveApps(t, v, nil, http.MethodGet, "/api/apps/my-app", "svc-token", "", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("next handler must not be reached for a service principal")
+	})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Apps needs a user sign-in") {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOAuthAppsBearerInstallsUserTenant(t *testing.T) {
+	called := false
+	rec := serveApps(t, appsValidator(), nil, http.MethodPost, "/api/apps/data", "apps-token", "", func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if tc := store.TenantContextFrom(r.Context()); tc == nil || tc.UserID != "user-1" {
+			t.Fatalf("tenant = %+v, want UserID user-1 (personal store)", tc)
+		}
+		if u := GetPlatformUser(r); u == nil || u.ID != "user-1" {
+			t.Fatalf("platform user = %+v, want user-1", u)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if !called || rec.Code != http.StatusNoContent {
+		t.Fatalf("called=%v status=%d body=%s", called, rec.Code, rec.Body.String())
 	}
 }
 

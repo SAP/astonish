@@ -1433,8 +1433,10 @@ its own OAuth scope, `apps`, instead of widening `chat`
 (`docs/architecture/oauth-authorization.md`, "OAuth route table"). The engine
 requests `chat chat:tools apps` when the platform lists them in
 `astonish_cli_scopes` and records that offer as `offeredScopes` beside the
-granted `scopes` (`GET /local/v1/platform`). The offer is re-read (at most once a
-minute, on `GET /local/v1/platform`; the app asks each time Apps opens), so a
+granted `scopes` (`GET /local/v1/platform`). The offer is re-read in the background (at
+most once a minute, started by `GET /local/v1/platform`, which answers from
+the stored offer at once and never waits on the network; the app asks each
+time Apps opens), so a
 platform upgraded after the sign-in, or a sign-in that reached an older
 replica during a rollout, shows "sign in again" rather than "not offered".
 
@@ -1445,6 +1447,9 @@ replica during a rollout, shows "sign in again" rather than "not offered".
 first segment `org` or `promote` is refused locally (`bad_path`). When the
 sign-in's known scopes lack `apps` the engine answers 403
 `{"code":"missing_scope","scope":"apps"}` itself, without a platform call.
+The engine also maps the platform's own 403 `insufficient_scope`
+(`WWW-Authenticate: ... scope="apps"`) to the same `missing_scope` answer,
+without marking the sign-in expired.
 `studioRouter` maps the web's `/api/apps/*` there (org and promote keep the
 local 404); a `missing_scope` answer fires `desktop:apps-scope-missing`, and
 for the preview's data, action, AI and state calls it becomes the in-band

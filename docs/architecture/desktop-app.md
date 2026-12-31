@@ -25,7 +25,7 @@ platform connection and Studio areas arrive in later phases.
 | D7 | Local Code uses the local providers in the shared `config.yaml` first; a connected server as model gateway is optional and later. |
 | D8 | Run location (This Mac / Cloud) is chosen per session at start. |
 | D9 | Repositories are matched across locations by normalized git remote. |
-| D10 | Two areas. **Code** is the main window: one Code UI for Code Local and Code Cloud (D5, D8), which behaves according to where the work runs. All other platform features (Chat, Flows, Bots, Apps, Slides) live in a separate **Platform** area with its own menu, opened from the main window. Fleet and Drill are not part of the desktop app for now. |
+| D10 | **Code** is the main section: one Code UI for Code Local and Code Cloud (D5, D8), which behaves according to where the work runs. The other platform features (Chat, Flows, Bots, Apps, Slides) are sections of the same window, tabs in the title bar next to Code, shown only while a platform is signed in. Fleet and Drill are not part of the desktop app for now. |
 
 ## Process model
 
@@ -1158,7 +1158,7 @@ the platform generates shows up. `DesktopApp` holds a typed
 replaces the repository home in the main area; selecting a repository or a
 local session clears it. The sidebar search filters chats too.
 
-Since P5a these components live in the Platform area (see "Platform area
+Since P5a these components live in the Chat section (see "Platform sections
 (Phase 5a)"); the Code sidebar no longer lists chats, and selecting a
 repository or session no longer clears the chat selection.
 
@@ -1198,7 +1198,7 @@ writes and reads back a file.
 
 ### Not in P4c
 
-- The separate Platform area (done in P5a).
+- The Chat section of its own (done in P5a).
 - In-chat extras: the model picker, network approvals, artifacts and the
   report view (a Markdown file from the last turn that the backend marks
   `isReport` opens the report component, as in Studio; it needs the
@@ -1226,36 +1226,38 @@ recovers.
   real chat turn ("Reply with just the word pong."), checks its history and
   the list, then deletes it. It needs a model configured on the platform.
 
-## Platform area (Phase 5a)
+## Platform sections (Phase 5a)
 
-Decision D10 splits the window into two areas, switched with a narrow rail on
-the window's left edge (`AreaRail.tsx`) or with ⌘1 (Code) / ⌘2 (Platform):
+Decision D10: the platform's features are sections of the same window, next
+to Code, not a separate area. The section tabs sit in the middle of the title
+bar (`TitleBar.tsx`, `appSections.ts`): **Code**, then the platform sections
+that are built (only **Chat** today; Flows, Bots, Apps and Slides join in
+later phases and are not listed before they exist). ⌘1, ⌘2, … switch to the
+tabs in order. The default model and the account (or Connect) stay on the
+right.
 
-- **Code**: the repositories sidebar and Code sessions, unchanged. It is the
-  main area and the default.
-- **Platform**: everything else on the connected platform. Its sidebar
-  (`PlatformSidebar.tsx`) shows the platform host, a menu of the built items
-  (only **Chat** today; Flows, Bots, Apps and Slides join in later phases and
-  are not listed before they exist), then the selected item's list: for Chat,
-  a search box and the Chats section. The main view is the open chat, the new
-  chat, or `PlatformHome` (Connect to a platform / Sign in again / New chat,
-  by state).
+- Platform sections show only while a platform is signed in (connected, or
+  expired so the user can sign in again from there). Disconnected, or an
+  engine without platform support (501), shows no tabs at all: the window is
+  Code only, as before P4c. Signing out hides the tabs and returns to Code.
+- Each section has its own sidebar laid out like the Code one: Code keeps
+  the repositories sidebar (repositories and Code sessions only); Chat has
+  `ChatSidebar.tsx` (the host badge, a search box, the Chats list). Chat's
+  main view is the open chat, a new chat, or `PlatformHome` ("Chat on
+  <host>" with New chat, or "Sign in again" when expired).
+- Every visible section stays mounted and the hidden ones get the `hidden`
+  attribute, so each keeps its state: a chat keeps streaming (and its typed
+  text) while Code shows, and a Code session keeps running while Chat shows.
+  A tab shows a dot while its section works and another one is shown. The
+  last section is saved in localStorage (`astonish-desktop-area`); a saved
+  platform section falls back to Code while signed out. Switching sections
+  from Settings returns to the main screen; the tabs are not shown during
+  the first-run setup.
 
-Both areas stay mounted and the hidden one gets the `hidden` attribute, so
-each keeps its state: an open chat keeps streaming (and its typed text) while
-Code is shown, and a Code session keeps running while Platform is shown. The
-Platform button shows a dot while a chat streams there and another area is
-shown. The last area is saved in localStorage (`astonish-desktop-area`);
-switching areas from Settings returns to the main screen. The switch is not
-offered during the first-run setup.
-
-When the engine has no platform support (501) the rail is not shown and the
-window is the Code area only. When not signed in, the Platform area is
-reachable and offers "Connect to a platform"; an expired sign-in shows "Sign
-in again" there. The engine, the gateway and the chat views are unchanged, so
-`connect.sh chat` and `connect-live.sh` cover the platform side as before;
-Vitest covers the rail, the Platform sidebar and the area routing
-(`DesktopApp.test.tsx`).
+The engine, the gateway and the chat views are unchanged, so `connect.sh
+chat` and `connect-live.sh` cover the platform side as before; Vitest covers
+the tabs (`TitleBar.test.tsx`), the sections and `ChatSidebar`
+(`ChatSidebar.test.tsx`) and the routing (`DesktopApp.test.tsx`).
 
 ## Spike findings (Phase 0)
 
@@ -1297,12 +1299,12 @@ Not verified in Phase 0:
    - P4c: Studio chat in the app, and tool permission (`chat:tools`) for
      the first-party CLI client — done, see "Studio chat in the app
      (Phase 4c)". Chats sit in the Code sidebar for now.
-5. Platform area (D10): everything on the platform except Code, in its own
-   window/menu opened from the Code window. Each item reaches the platform
-   through the engine gateway only.
-   - P5a: the Platform area shell and its menu, switched with a left rail
-     or ⌘1/⌘2, each area keeping its state; platform chats moved here from
-     the Code sidebar — done, see "Platform area (Phase 5a)".
+5. Platform sections (D10): the platform's features as title-bar tabs next
+   to Code, shown only while signed in. Each reaches the platform through the
+   engine gateway only.
+   - P5a: the section tabs (⌘1, ⌘2, …), each section keeping its state;
+     platform chats moved from the Code sidebar to the Chat section — done,
+     see "Platform sections (Phase 5a)".
    - P5b: Chat extras: artifacts and the report view (`isReport`, PDF/DOCX
      export, files through the gateway), the model picker, network
      approvals, slash commands; the team switcher.

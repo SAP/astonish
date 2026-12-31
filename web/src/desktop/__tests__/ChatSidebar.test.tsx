@@ -2,8 +2,9 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
+import { APP_SECTIONS, AppSection, visibleSections } from '../appSections'
+import ChatSidebar from '../ChatSidebar'
 import type { PlatformChat } from '../platformChats'
-import PlatformSidebar, { PLATFORM_ITEMS, PlatformItem } from '../PlatformSidebar'
 import { PlatformChatsStatus } from '../usePlatformChats'
 
 const chat = (id: string, title: string): PlatformChat => ({ id, title, createdAt: '', updatedAt: new Date().toISOString(), messageCount: 1 })
@@ -11,9 +12,7 @@ const chat = (id: string, title: string): PlatformChat => ({ id, title, createdA
 function renderSidebar(chats: PlatformChat[] = [chat('s1', 'Hello'), chat('s2', 'World')]) {
   const onOpenSettings = vi.fn()
   render(
-    <PlatformSidebar
-      item={PlatformItem.Chat}
-      onItemChange={vi.fn()}
+    <ChatSidebar
       host="p.example"
       onOpenSettings={onOpenSettings}
       chats={{
@@ -25,14 +24,19 @@ function renderSidebar(chats: PlatformChat[] = [chat('s1', 'Hello'), chat('s2', 
   return { onOpenSettings }
 }
 
-describe('PlatformSidebar', () => {
-  it('lists only the built menu items (Chat for now) with the host', () => {
+describe('sections', () => {
+  it('lists only built sections; platform ones need a sign-in', () => {
+    expect(APP_SECTIONS.map(s => s.label)).toEqual(['Code', 'Chat'])
+    expect(visibleSections(false).map(s => s.id)).toEqual([AppSection.Code])
+    expect(visibleSections(true).map(s => s.id)).toEqual([AppSection.Code, AppSection.Chat])
+  })
+})
+
+describe('ChatSidebar', () => {
+  it('shows the host and the chats', () => {
     renderSidebar()
-    expect(PLATFORM_ITEMS.map(i => i.label)).toEqual(['Chat'])
-    const menu = screen.getByRole('navigation', { name: 'Platform menu' })
-    expect(menu).toHaveTextContent('Chat')
-    expect(screen.getByRole('button', { name: 'Chat' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('complementary', { name: 'Platform' })).toHaveTextContent('p.example')
+    expect(screen.getByRole('complementary', { name: 'Chats' })).toHaveTextContent('p.example')
+    expect(screen.getByRole('button', { name: 'session Hello' })).toBeInTheDocument()
   })
 
   it('searches chats', async () => {

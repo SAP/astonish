@@ -31,8 +31,8 @@ import { PLATFORM_EXPIRED_EVENT } from './remotePlatform'
 import PlatformChatView from './PlatformChatView'
 import PlatformNewChatView from './PlatformNewChatView'
 import usePlatformChats, { PlatformChatsStatus } from './usePlatformChats'
-import AreaRail, { DesktopArea, isDesktopArea, type DesktopAreaId } from './AreaRail'
-import PlatformSidebar, { PlatformItem, type PlatformItemId } from './PlatformSidebar'
+import { AppSection, isAppSection, visibleSections, type AppSectionId } from './appSections'
+import ChatSidebar from './ChatSidebar'
 import PlatformHome from './PlatformHome'
 import { loadArea, saveArea } from './desktopPrefs'
 
@@ -53,7 +53,7 @@ function isSection(v: string | undefined): v is SettingsSectionId {
   return !!v && SETTINGS_SECTIONS.some(s => s.id === v)
 }
 
-/** What the Platform area's Chat item shows: an open or a new chat. */
+/** What the Chat section shows: an open or a new chat. */
 export const PlatformChatKind = {
   Chat: 'chat',
   New: 'new',
@@ -115,13 +115,13 @@ export default function DesktopApp() {
   const [connectOpen, setConnectOpen] = useState(false)
   const [connectUrl, setConnectUrl] = useState<string | undefined>(undefined)
   const [chatSel, setChatSel] = useState<PlatformChatSelection | null>(null)
-  // Code and Platform areas (D10): each keeps its own selection.
-  const [area, setAreaState] = useState<DesktopAreaId>(() => {
+  // Sections (D10): Code, plus the platform ones while signed in. Each keeps
+  // its own selection.
+  const [section, setSectionState] = useState<AppSectionId>(() => {
     const saved = loadArea()
-    return isDesktopArea(saved) ? saved : DesktopArea.Code
+    return isAppSection(saved) ? saved : AppSection.Code
   })
-  const setArea = useCallback((a: DesktopAreaId) => { setAreaState(a); saveArea(a) }, [])
-  const [platformItem, setPlatformItem] = useState<PlatformItemId>(PlatformItem.Chat)
+  const setSection = useCallback((id: AppSectionId) => { setSectionState(id); saveArea(id) }, [])
   const [streamingChatId, setStreamingChatId] = useState<string | null>(null)
   const titleTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(titleTimer.current), [])
@@ -246,9 +246,9 @@ export default function DesktopApp() {
     return () => { cancelled = true }
   }, [attempt, reload, refreshPlatform])
 
-  // The area switch for the keyboard handler: set while the main screen or
-  // Settings shows (not the first-run setup).
-  const areaSwitchRef = useRef<((a: DesktopAreaId) => void) | null>(null)
+  // The section switch for the keyboard handler (by tab index): set while the
+  // main screen or Settings shows (not the first-run setup).
+  const sectionSwitchRef = useRef<((index: number) => boolean) | null>(null)
   // ⌘, and the app menu's Settings… open Settings; Escape leaves it.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -257,10 +257,9 @@ export default function DesktopApp() {
         openSettings()
         return
       }
-      // ⌘1 / ⌘2 switch between the Code and Platform areas.
-      if (e.metaKey && !e.shiftKey && !e.altKey && (e.key === '1' || e.key === '2') && areaSwitchRef.current) {
-        e.preventDefault()
-        areaSwitchRef.current(e.key === '1' ? DesktopArea.Code : DesktopArea.Platform)
+      // ⌘1, ⌘2, … switch to the visible sections in title-bar order.
+      if (e.metaKey && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && sectionSwitchRef.current) {
+        if (sectionSwitchRef.current(Number(e.key) - 1)) e.preventDefault()
         return
       }
       if (e.key === 'Escape' && view === AppView.Settings && !document.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) {
@@ -444,6 +443,22 @@ export default function DesktopApp() {
   useEffect(() => { setStreamingChatId(null) }, [openChatId])
   const onChatStreamingChange = useCallback((s: boolean) => setStreamingChatId(s ? openChatId : null), [openChatId])
 
+  // Platform sections show while signed in (connected, or expired so the
+  // user can sign in again from there); disconnected hides them.
+  const signedIn = platform?.state === PlatformState.Connected || platform?.state === PlatformState.Expired
+  const sections = visibleSections(status === EngineStatus.Ready && platformChats.status !== PlatformChatsStatus.Hidden && signedIn)
+  const shownSection: AppSectionId = sections.some(x => x.id === section) ? section : AppSection.Code
+  const switchSection = (id: AppSectionId) => {
+    if (!sections.some(x => x.id === id)) return
+    setView(AppView.Home)
+    setSection(id)
+  }
+  const sectionSwitchEnabled = status === EngineStatus.Ready && !(view === AppView.Setup && !setupDeferred)
+  useEffect(() => {
+    sectionSwitchRef.current = sectionSwitchEnabled
+      ? (i: number) => { const t = sections[i]; if (!t) return false; switchSection(t.id); return true }
+      : null
+  })
   const titleBar = (
     <TitleBar
       config={status === EngineStatus.Ready ? config : null}
@@ -454,21 +469,16 @@ export default function DesktopApp() {
       onConnect={openConnect}
       onReconnect={signInAgain}
       onSignOut={signOut}
+      sections={status === EngineStatus.Ready && !(view === AppView.Setup && !setupDeferred) ? sections : []}
+      section={view === AppView.Settings ? undefined : shownSection}
+      onSectionChange={switchSection}
+      busySection={streamingChatId && shownSection !== AppSection.Chat ? AppSection.Chat : null}
     />
   )
   const connectDialog = (
     <ConnectDialog open={connectOpen} initialUrl={connectUrl} onConnected={onConnected}
       onOpenChange={o => { setConnectOpen(o); if (!o) refreshPlatform() }} />
   )
-  const platformAvailable = platformChats.status !== PlatformChatsStatus.Hidden
-  const shownArea: DesktopAreaId = platformAvailable ? area : DesktopArea.Code
-  const switchArea = (a: DesktopAreaId) => {
-    if (a === DesktopArea.Platform && !platformAvailable) return
-    setView(AppView.Home)
-    setArea(a)
-  }
-  const areaSwitchEnabled = status === EngineStatus.Ready && !(view === AppView.Setup && !setupDeferred)
-  useEffect(() => { areaSwitchRef.current = areaSwitchEnabled ? switchArea : null })
   const screen = (body: ReactNode, withConnect = false) => (
     <div className="flex h-screen flex-col bg-background text-foreground">
       {titleBar}
@@ -527,18 +537,13 @@ export default function DesktopApp() {
       true,
     )
   }
-  const rail = platformAvailable && (
-    <AreaRail area={shownArea} onChange={switchArea} platformBusy={!!streamingChatId} />
-  )
-  // Both areas stay mounted; the hidden one keeps its state (a streaming
-  // chat or Code session, typed text) while the other is shown.
+  // Every visible section stays mounted; the hidden ones keep their state (a
+  // streaming chat or Code session, typed text) while another one shows.
   const expired = platform?.state === PlatformState.Expired
-  const platformArea = platformAvailable && (
-      <div className="flex min-h-0 min-w-0 flex-1" data-area={DesktopArea.Platform} hidden={shownArea !== DesktopArea.Platform}>
-        <PlatformSidebar
-          item={platformItem}
-          onItemChange={setPlatformItem}
-          host={platform?.state === PlatformState.Disconnected ? '' : chatHost}
+  const chatSection = sections.some(x => x.id === AppSection.Chat) && (
+      <div className="flex min-h-0 min-w-0 flex-1" data-section={AppSection.Chat} hidden={shownSection !== AppSection.Chat}>
+        <ChatSidebar
+          host={chatHost}
           onOpenSettings={openSettings}
           chats={{
             status: platformChats.status,
@@ -587,8 +592,7 @@ export default function DesktopApp() {
   )
   return screen(
     <>
-      {rail}
-      <div className="flex min-h-0 min-w-0 flex-1" data-area={DesktopArea.Code} hidden={shownArea !== DesktopArea.Code}>
+      <div className="flex min-h-0 min-w-0 flex-1" data-section={AppSection.Code} hidden={shownSection !== AppSection.Code}>
       <RepositoriesSidebar
         repositories={repositories}
         loading={loadingRepos}
@@ -632,7 +636,7 @@ export default function DesktopApp() {
         </div>
       </main>
       </div>
-      {platformArea}
+      {chatSection}
     </>,
     true,
   )

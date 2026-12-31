@@ -1158,10 +1158,9 @@ the platform generates shows up. `DesktopApp` holds a typed
 replaces the repository home in the main area; selecting a repository or a
 local session clears it. The sidebar search filters chats too.
 
-This placement is interim: per D10, platform chats move out of the Code
-sidebar into the Platform area (phase P5a in "Later phases"). The
-components (`PlatformChatsSection`, `PlatformChatView`,
-`PlatformNewChatView`, `usePlatformChats`) are kept and re-homed there.
+Since P5a these components live in the Platform area (see "Platform area
+(Phase 5a)"); the Code sidebar no longer lists chats, and selecting a
+repository or session no longer clears the chat selection.
 
 ### Signed out and expired
 
@@ -1199,7 +1198,7 @@ writes and reads back a file.
 
 ### Not in P4c
 
-- The separate Platform area: chats sit in the Code sidebar for now (P5a).
+- The separate Platform area (done in P5a).
 - In-chat extras: the model picker, network approvals, artifacts and the
   report view (a Markdown file from the last turn that the backend marks
   `isReport` opens the report component, as in Studio; it needs the
@@ -1226,6 +1225,37 @@ recovers.
 - `bash tests/desktopsmoke/connect-live.sh` (k8s-local on :9494) also runs a
   real chat turn ("Reply with just the word pong."), checks its history and
   the list, then deletes it. It needs a model configured on the platform.
+
+## Platform area (Phase 5a)
+
+Decision D10 splits the window into two areas, switched with a narrow rail on
+the window's left edge (`AreaRail.tsx`) or with ⌘1 (Code) / ⌘2 (Platform):
+
+- **Code**: the repositories sidebar and Code sessions, unchanged. It is the
+  main area and the default.
+- **Platform**: everything else on the connected platform. Its sidebar
+  (`PlatformSidebar.tsx`) shows the platform host, a menu of the built items
+  (only **Chat** today; Flows, Bots, Apps and Slides join in later phases and
+  are not listed before they exist), then the selected item's list: for Chat,
+  a search box and the Chats section. The main view is the open chat, the new
+  chat, or `PlatformHome` (Connect to a platform / Sign in again / New chat,
+  by state).
+
+Both areas stay mounted and the hidden one gets the `hidden` attribute, so
+each keeps its state: an open chat keeps streaming (and its typed text) while
+Code is shown, and a Code session keeps running while Platform is shown. The
+Platform button shows a dot while a chat streams there and another area is
+shown. The last area is saved in localStorage (`astonish-desktop-area`);
+switching areas from Settings returns to the main screen. The switch is not
+offered during the first-run setup.
+
+When the engine has no platform support (501) the rail is not shown and the
+window is the Code area only. When not signed in, the Platform area is
+reachable and offers "Connect to a platform"; an expired sign-in shows "Sign
+in again" there. The engine, the gateway and the chat views are unchanged, so
+`connect.sh chat` and `connect-live.sh` cover the platform side as before;
+Vitest covers the rail, the Platform sidebar and the area routing
+(`DesktopApp.test.tsx`).
 
 ## Spike findings (Phase 0)
 
@@ -1270,11 +1300,9 @@ Not verified in Phase 0:
 5. Platform area (D10): everything on the platform except Code, in its own
    window/menu opened from the Code window. Each item reaches the platform
    through the engine gateway only.
-   - P5a: the Platform area shell and its menu (Chat, Flows, Bots, Apps,
-     Slides; items not built yet are not shown), opened from the main
-     window and remembering its selection. Platform chats move here from the
-     Code sidebar; the Code sidebar shows repositories and Code sessions
-     only. Signed-out and expired states move with them.
+   - P5a: the Platform area shell and its menu, switched with a left rail
+     or ⌘1/⌘2, each area keeping its state; platform chats moved here from
+     the Code sidebar — done, see "Platform area (Phase 5a)".
    - P5b: Chat extras: artifacts and the report view (`isReport`, PDF/DOCX
      export, files through the gateway), the model picker, network
      approvals, slash commands; the team switcher.

@@ -11,7 +11,6 @@ import {
 import { cn } from '@/lib/utils'
 import type { LocalSession, Repository } from './localEngine'
 import SidebarSessionRow, { filterSessions } from './SidebarSessionRow'
-import PlatformChatsSection, { type PlatformChatsSectionProps } from './PlatformChatsSection'
 import { revealLabel } from './localWorkbench'
 
 export { filterSessions }
@@ -47,8 +46,6 @@ export interface RepositoriesSidebarProps {
   onOpenRepository?: (id: string, target: RepositoryOpenTarget) => void
   /** Opens Settings (optionally at a section). */
   onOpenSettings?: (section?: string) => void
-  /** The platform's Studio chats (Chats section); omitted: no section. */
-  chats?: Omit<PlatformChatsSectionProps, 'query'>
 }
 
 // Row styles shared with the Code Cloud sidebar (web/src/code/CodeSidebar.tsx).
@@ -70,7 +67,7 @@ export default function RepositoriesSidebar({
   repositories, loading, sessions = {}, sessionsLoaded, selectedId, activeSessionId = null, creatingRepoId = null,
   notice, error, streamingSessionId = null,
   onSelect, onOpenSession, onNewSession, onRenameSession, onDeleteSession, onAdd, onRemove, onOpenRepository,
-  onOpenSettings, chats,
+  onOpenSettings,
 }: RepositoriesSidebarProps) {
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -82,8 +79,6 @@ export default function RepositoriesSidebar({
     return out
   }, [repositories, sessions, query])
   const visibleRepos = searching ? repositories.filter(r => filtered[r.id].length > 0) : repositories
-  const chatList = chats?.chats ?? []
-  const chatMatches = searching ? filterSessions(chatList, query).length : chatList.length
 
   return (
     <aside
@@ -108,7 +103,7 @@ export default function RepositoriesSidebar({
             </button>
           )}
         />
-        {(hasSessions || searching || chatList.length > 0) && (
+        {(hasSessions || searching) && (
           <div className="relative px-1 pb-1.5">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-[calc(50%+3px)] text-muted-foreground" aria-hidden />
             <input
@@ -122,7 +117,7 @@ export default function RepositoriesSidebar({
             />
           </div>
         )}
-        {searching && visibleRepos.length === 0 && chatMatches === 0 && (
+        {searching && visibleRepos.length === 0 && (
           <p role="status" className="mx-1 px-2 py-1.5 text-xs text-muted-foreground">No sessions match “{query.trim()}”</p>
         )}
         {notice && <p role="status" className="px-2 pb-1.5 text-xs text-muted-foreground">{notice}</p>}
@@ -248,7 +243,6 @@ export default function RepositoriesSidebar({
             )
           })}
         </ul>
-        {chats && <PlatformChatsSection {...chats} query={query} />}
       </nav>
 
       <div className="border-t border-border px-3 py-3 text-xs">

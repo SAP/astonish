@@ -31,6 +31,10 @@ import { PLATFORM_EXPIRED_EVENT } from './remotePlatform'
 import PlatformChatView from './PlatformChatView'
 import PlatformNewChatView from './PlatformNewChatView'
 import usePlatformChats, { PlatformChatsStatus } from './usePlatformChats'
+import AreaRail, { DesktopArea, isDesktopArea, type DesktopAreaId } from './AreaRail'
+import PlatformSidebar, { PlatformItem, type PlatformItemId } from './PlatformSidebar'
+import PlatformHome from './PlatformHome'
+import { loadArea, saveArea } from './desktopPrefs'
 
 // Light/dark and brand before the first render.
 applyAppearance(loadAppearance())
@@ -49,7 +53,7 @@ function isSection(v: string | undefined): v is SettingsSectionId {
   return !!v && SETTINGS_SECTIONS.some(s => s.id === v)
 }
 
-/** What the main area shows instead of a repository: a platform chat. */
+/** What the Platform area's Chat item shows: an open or a new chat. */
 export const PlatformChatKind = {
   Chat: 'chat',
   New: 'new',
@@ -111,6 +115,13 @@ export default function DesktopApp() {
   const [connectOpen, setConnectOpen] = useState(false)
   const [connectUrl, setConnectUrl] = useState<string | undefined>(undefined)
   const [chatSel, setChatSel] = useState<PlatformChatSelection | null>(null)
+  // Code and Platform areas (D10): each keeps its own selection.
+  const [area, setAreaState] = useState<DesktopAreaId>(() => {
+    const saved = loadArea()
+    return isDesktopArea(saved) ? saved : DesktopArea.Code
+  })
+  const setArea = useCallback((a: DesktopAreaId) => { setAreaState(a); saveArea(a) }, [])
+  const [platformItem, setPlatformItem] = useState<PlatformItemId>(PlatformItem.Chat)
   const [streamingChatId, setStreamingChatId] = useState<string | null>(null)
   const titleTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(titleTimer.current), [])
@@ -144,7 +155,7 @@ export default function DesktopApp() {
   }, [refreshPlatform])
 
   // Selecting a repository shows its start page; sessions open from the sidebar.
-  const selectRepo = useCallback((id: string) => { setStartError(null); setChatSel(null); setSelection({ repoId: id, sessionId: null }) }, [])
+  const selectRepo = useCallback((id: string) => { setStartError(null); setSelection({ repoId: id, sessionId: null }) }, [])
   // The sidebar + opens the repository's start page and focuses its composer;
   // the session is created by the first message there (current branch or a
   // new workspace), so no empty session or unused workspace is ever made.
@@ -153,7 +164,7 @@ export default function DesktopApp() {
     selectRepo(id)
     setComposeSignal(n => n + 1)
   }, [selectRepo])
-  const openSession = useCallback((repoId: string, sessionId: string) => { setStartError(null); setChatSel(null); setSelection({ repoId, sessionId }) }, [])
+  const openSession = useCallback((repoId: string, sessionId: string) => { setStartError(null); setSelection({ repoId, sessionId }) }, [])
 
   const showNotice = useCallback((text: string) => {
     setNotice(text)
@@ -235,12 +246,21 @@ export default function DesktopApp() {
     return () => { cancelled = true }
   }, [attempt, reload, refreshPlatform])
 
+  // The area switch for the keyboard handler: set while the main screen or
+  // Settings shows (not the first-run setup).
+  const areaSwitchRef = useRef<((a: DesktopAreaId) => void) | null>(null)
   // ⌘, and the app menu's Settings… open Settings; Escape leaves it.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey && e.key === ',') {
         e.preventDefault()
         openSettings()
+        return
+      }
+      // ⌘1 / ⌘2 switch between the Code and Platform areas.
+      if (e.metaKey && !e.shiftKey && !e.altKey && (e.key === '1' || e.key === '2') && areaSwitchRef.current) {
+        e.preventDefault()
+        areaSwitchRef.current(e.key === '1' ? DesktopArea.Code : DesktopArea.Platform)
         return
       }
       if (e.key === 'Escape' && view === AppView.Settings && !document.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) {
@@ -440,6 +460,15 @@ export default function DesktopApp() {
     <ConnectDialog open={connectOpen} initialUrl={connectUrl} onConnected={onConnected}
       onOpenChange={o => { setConnectOpen(o); if (!o) refreshPlatform() }} />
   )
+  const platformAvailable = platformChats.status !== PlatformChatsStatus.Hidden
+  const shownArea: DesktopAreaId = platformAvailable ? area : DesktopArea.Code
+  const switchArea = (a: DesktopAreaId) => {
+    if (a === DesktopArea.Platform && !platformAvailable) return
+    setView(AppView.Home)
+    setArea(a)
+  }
+  const areaSwitchEnabled = status === EngineStatus.Ready && !(view === AppView.Setup && !setupDeferred)
+  useEffect(() => { areaSwitchRef.current = areaSwitchEnabled ? switchArea : null })
   const screen = (body: ReactNode, withConnect = false) => (
     <div className="flex h-screen flex-col bg-background text-foreground">
       {titleBar}
@@ -498,15 +527,75 @@ export default function DesktopApp() {
       true,
     )
   }
+  const rail = platformAvailable && (
+    <AreaRail area={shownArea} onChange={switchArea} platformBusy={!!streamingChatId} />
+  )
+  // Both areas stay mounted; the hidden one keeps its state (a streaming
+  // chat or Code session, typed text) while the other is shown.
+  const expired = platform?.state === PlatformState.Expired
+  const platformArea = platformAvailable && (
+      <div className="flex min-h-0 min-w-0 flex-1" data-area={DesktopArea.Platform} hidden={shownArea !== DesktopArea.Platform}>
+        <PlatformSidebar
+          item={platformItem}
+          onItemChange={setPlatformItem}
+          host={platform?.state === PlatformState.Disconnected ? '' : chatHost}
+          onOpenSettings={openSettings}
+          chats={{
+            status: platformChats.status,
+            chats: platformChats.chats,
+            error: platformChats.error,
+            activeChatId: openChatId,
+            streamingChatId,
+            host: chatHost,
+            onOpen: openChat,
+            onNew: newChat,
+            onDelete: deleteChat,
+            onConnect: openConnect,
+            onSignIn: signInAgain,
+            onRetry: refreshChats,
+          }}
+        />
+        <main className="flex min-w-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1">
+            {openChatId ? (
+              <PlatformChatView
+                key={openChatId}
+                sessionId={openChatId}
+                title={openChatTitle}
+                host={chatHost}
+                expired={expired}
+                noTools={lacksToolScope(platform)}
+                onTurnDone={onChatTurnDone}
+                onStreamingChange={onChatStreamingChange}
+                onSignIn={signInAgain}
+              />
+            ) : chatSel?.kind === PlatformChatKind.New ? (
+              <PlatformNewChatView
+                host={chatHost}
+                expired={expired}
+                noTools={lacksToolScope(platform)}
+                onCreated={onChatCreated}
+                onChanged={refreshChats}
+                onSignIn={signInAgain}
+              />
+            ) : (
+              <PlatformHome status={platformChats.status} host={chatHost} onNewChat={newChat} onConnect={openConnect} onSignIn={signInAgain} />
+            )}
+          </div>
+        </main>
+      </div>
+  )
   return screen(
     <>
+      {rail}
+      <div className="flex min-h-0 min-w-0 flex-1" data-area={DesktopArea.Code} hidden={shownArea !== DesktopArea.Code}>
       <RepositoriesSidebar
         repositories={repositories}
         loading={loadingRepos}
         sessions={sessions.byRepo}
         sessionsLoaded={sessions.loaded}
-        selectedId={chatSel ? null : selectedId}
-        activeSessionId={chatSel ? null : selection?.sessionId ?? null}
+        selectedId={selectedId}
+        activeSessionId={selection?.sessionId ?? null}
         creatingRepoId={creatingRepoId}
         streamingSessionId={streamingSessionId}
         notice={notice}
@@ -520,46 +609,10 @@ export default function DesktopApp() {
         onRemove={remove}
         onOpenRepository={(id, target) => { void openRepo(id, target) }}
         onOpenSettings={openSettings}
-        chats={{
-          status: platformChats.status,
-          chats: platformChats.chats,
-          error: platformChats.error,
-          activeChatId: openChatId,
-          streamingChatId,
-          host: chatHost,
-          onOpen: openChat,
-          onNew: newChat,
-          onDelete: deleteChat,
-          onConnect: openConnect,
-          onSignIn: signInAgain,
-          onRetry: refreshChats,
-        }}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         <CliInstallBanner />
         <div className="min-h-0 flex-1">
-          {openChatId ? (
-            <PlatformChatView
-              key={openChatId}
-              sessionId={openChatId}
-              title={openChatTitle}
-              host={chatHost}
-              expired={platform?.state === PlatformState.Expired}
-              noTools={lacksToolScope(platform)}
-              onTurnDone={onChatTurnDone}
-              onStreamingChange={onChatStreamingChange}
-              onSignIn={signInAgain}
-            />
-          ) : chatSel?.kind === PlatformChatKind.New ? (
-            <PlatformNewChatView
-              host={chatHost}
-              expired={platform?.state === PlatformState.Expired}
-              noTools={lacksToolScope(platform)}
-              onCreated={onChatCreated}
-              onChanged={refreshChats}
-              onSignIn={signInAgain}
-            />
-          ) : (
           <DesktopHome
             repositories={repositories}
             loading={loadingRepos}
@@ -576,9 +629,10 @@ export default function DesktopApp() {
             onManageProviders={() => openSettings(SettingsSection.Models)}
             onModelChanged={refreshConfig}
           />
-          )}
         </div>
       </main>
+      </div>
+      {platformArea}
     </>,
     true,
   )

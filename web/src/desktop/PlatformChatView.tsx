@@ -140,6 +140,7 @@ export default function PlatformChatView({ sessionId, title, host, expired = fal
             mode={CodeMode.Normal}
             onModeChange={() => {}}
             modeSlot={CHAT_MODE_PILL}
+            placeholder={`Message Astonish on ${host}…`}
             autoApprove={autoApprove}
             onAutoApproveChange={setAutoApprove}
             allowFactory={false}

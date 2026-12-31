@@ -47,6 +47,13 @@ spec:
               value: "worker"
             - name: ASTONISH_HOST
               value: "0.0.0.0"
+            {{- with .Values.codeCloud.previewDomain }}
+            # Code Cloud preview hosts live under this domain. Set on the
+            # worker too so every process builds the same preview hosts and
+            # recognises them (the same config.yaml and env as the API).
+            - name: ASTONISH_CODE_PREVIEW_DOMAIN
+              value: {{ . | quote }}
+            {{- end }}
             {{- if or .Values.secrets.masterKey .Values.secrets.existingSecret }}
             - name: ASTONISH_MASTER_KEY
               valueFrom:

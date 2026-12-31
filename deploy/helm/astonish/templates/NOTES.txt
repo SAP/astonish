@@ -62,3 +62,35 @@ Check pod status:
 View logs:
   kubectl -n {{ include "astonish.namespace.controlPlane" . }} logs -l app.kubernetes.io/component=api -f
   kubectl -n {{ include "astonish.namespace.controlPlane" . }} logs -l app.kubernetes.io/component=worker -f
+{{- with (.Values.codeCloud).previewDomain }}
+{{- $d := lower (trimSuffix "." (trim (toString .))) }}
+
+Code Cloud previews:
+  Preview hosts: p<hash>-<port>-preview.{{ $d }}
+{{- if $.Values.ingress.enabled }}
+{{- $wild := printf "*.%s" $d }}
+{{- $routed := false }}
+{{- $tls := false }}
+{{- $studioParent := "" }}
+{{- range $.Values.ingress.hosts }}
+{{- if eq (lower .host) $wild }}{{ $routed = true }}{{ end }}
+{{- if and (ne (lower .host) $wild) (or (eq $d (lower .host)) (hasSuffix (printf ".%s" (lower .host)) $d)) }}{{ $studioParent = .host }}{{ end }}
+{{- end }}
+{{- range $.Values.ingress.tls }}
+{{- range .hosts }}{{ if eq (lower .) $wild }}{{ $tls = true }}{{ end }}{{ end }}
+{{- end }}
+{{- if not $routed }}
+  WARNING: no ingress host "{{ $wild }}": previews will get the ingress
+  controller's 404. Add it to ingress.hosts (routed to the API).
+{{- end }}
+{{- if not $tls }}
+  WARNING: no ingress TLS entry for "{{ $wild }}": browsers will reject the
+  preview certificate. Add a wildcard TLS secret to ingress.tls.
+{{- end }}
+{{- if $studioParent }}
+  WARNING: {{ $d }} is under the Studio host {{ $studioParent }}. Preview pages
+  run untrusted code; use a domain that is not a subdomain of Studio's
+  (docs/architecture/code-cloud.md, Dedicated preview domain).
+{{- end }}
+{{- end }}
+{{- end }}

@@ -157,6 +157,29 @@ autoscaling:
   targetCPUUtilizationPercentage: 70
 ```
 
+### Code Cloud previews
+
+Code Cloud serves each running app at its own host, `p<hash>-<port>-preview.<domain>`. Set a dedicated preview domain so these hosts do not share a site with Studio (preview pages run untrusted code). Use a domain that is **not** a subdomain of the Studio host:
+
+```yaml
+codeCloud:
+  previewDomain: preview.example.net   # bare DNS name: no scheme, port, path or "*."
+
+ingress:
+  hosts:
+    - host: astonish.example.com
+      paths: [{ path: /, pathType: Prefix }]
+    - host: "*.preview.example.net"
+      paths: [{ path: /, pathType: Prefix }]
+  tls:
+    - secretName: astonish-tls
+      hosts: [astonish.example.com]
+    - secretName: astonish-preview-tls   # wildcard certificate for *.preview.example.net
+      hosts: ["*.preview.example.net"]
+```
+
+You also need a wildcard DNS record `*.preview.example.net` pointing to the ingress controller. The chart fails when `previewDomain` is not a bare DNS name, and the install notes warn when the `*.<previewDomain>` ingress host or TLS entry is missing, or when the domain is under the Studio host. Without `previewDomain`, previews use the Studio host itself (`*-preview.astonish.example.com`), which needs a `*.astonish.example.com` wildcard record, certificate and ingress host.
+
 ## Step 6: Install the Chart
 
 ```bash
@@ -185,6 +208,7 @@ curl https://astonish.example.com/api/healthz
 # Readiness check
 curl https://astonish.example.com/api/readyz
 ```
+
 
 ## Access Studio
 

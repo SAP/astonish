@@ -339,7 +339,9 @@ func TestCodeDownloadConfinedAgainstRelocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop := make(chan struct{})
+	swapped := make(chan struct{})
 	go func() {
+		defer close(swapped)
 		// Swap ws/d between the real folder and a symlink to outside.
 		real := filepath.Join(ws, "d.real")
 		for {
@@ -354,7 +356,9 @@ func TestCodeDownloadConfinedAgainstRelocation(t *testing.T) {
 			_ = os.Rename(real, filepath.Join(ws, "d"))
 		}
 	}()
-	defer close(stop)
+	// Stop the swapper and wait for it before TempDir cleanup runs, or it can
+	// recreate ws/d while RemoveAll is emptying ws.
+	defer func() { close(stop); <-swapped }()
 	cmd := codeDownloadCommand(ws, "d/f")
 	for i := 0; i < 60; i++ {
 		out, _ := exec.Command(cmd[0], cmd[1:]...).Output()

@@ -17,6 +17,10 @@
 //     tool_result, artifact, report_marker, a text with an astonish-report
 //     fence) and the session detail lists it with isReport; GET
 //     /api/studio/artifacts/content, /artifacts and /artifacts/pdf serve it;
+//   - P5b: model-status and PATCH model (a pin), the provider and model
+//     lists (/api/studio/providers/...), and the "net" message's network
+//     denial with network-denials and approve / approve-broader / deny
+//     (GET /debug/grants lists what was granted or denied);
 //   - token answers carry the granted "scope" (the requested scopes it
 //     offers to the CLI client: openid, offline_access, chat, chat:tools);
 //   - every Studio answer carries Set-Cookie and X-Secret, which the
@@ -215,6 +219,9 @@ func main() {
 	chats := newChatStore()
 	registerChatRoutes(mux, chats, studio)
 	registerExtrasRoutes(mux, chats, studio)
+	extras := newExtrasState()
+	chats.onNet = extras.recordDenial
+	registerModelRoutes(mux, extras, studio)
 	mux.HandleFunc("POST /api/studio/chat", studio(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			SessionID string `json:"sessionId"`

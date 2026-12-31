@@ -10,15 +10,15 @@
 # throwaway config base, so the secrets go to an encrypted file there and
 # never to the user's Keychain.
 #
-#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat|chat-extras|refuse|disconnect|all]
+#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat|chat-extras|refuse|disconnect|all]
 set -euo pipefail
 
-IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry chat-reports refuse disconnect)
+IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry chat-reports chat-models refuse disconnect)
 
 MODE="${1:-all}"
 case "$MODE" in
-  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat|chat-extras|refuse|disconnect|all) ;;
-  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat|chat-extras|refuse|disconnect|all]"; exit 2 ;;
+  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat|chat-extras|refuse|disconnect|all) ;;
+  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat|chat-extras|refuse|disconnect|all]"; exit 2 ;;
 esac
 
 for cmd in go jq curl python3; do
@@ -449,6 +449,43 @@ mode_chat_reports() {
   pass "engine log holds no tokens"
 }
 
+mode_chat_models() {
+  echo "==> chat-models"
+  ensure_connected
+  local out cid first
+  out="$(api GET /remote/providers/effective)"; expect_code 200 "providers"
+  jq -e '.providers.fake.type == "openai"' <<<"$out" >/dev/null || fail "providers: $out"
+  out="$(api GET /remote/providers/fake/models-metadata)"; expect_code 200 "models"
+  jq -e 'any(.models[]; .id == "fake-2")' <<<"$out" >/dev/null || fail "models: $out"
+  api GET /remote/providers/nope/models-metadata >/dev/null; expect_code 404 "unknown provider"
+  pass "the model picker's provider and model lists read through the gateway"
+
+  chat_post '{"sessionId":"","message":"hi","appName":"astonish"}' "$TMP/models1"
+  first="$(grep -m1 '^data:' "$TMP/models1" | sed 's/^data: *//')"
+  cid="$(jq -r .sessionId <<<"$first")"
+  [[ -n "$cid" && "$cid" != null ]] || fail "model chat: $(cat "$TMP/models1")"
+  out="$(api PATCH "/remote/sessions/$cid/model" '{"provider":"fake","model":"fake-2"}')"; expect_code 200 "pin model"
+  out="$(api GET "/remote/sessions/$cid/model-status")"; expect_code 200 "model status"
+  jq -e '.pinnedProvider == "fake" and .pinnedModel == "fake-2" and .effectiveModel == "fake-2"' <<<"$out" >/dev/null || fail "model status: $out"
+  pass "picking a model pins it on the chat (PATCH, then model-status)"
+
+  chat_post '{"sessionId":"'"$cid"'","message":"net","appName":"astonish"}' "$TMP/net1"
+  grep -q '^event: network_denial_hint' "$TMP/net1" && grep -q '"chunk_id":"ch1"' "$TMP/net1" || fail "denial event: $(cat "$TMP/net1")"
+  out="$(api GET "/remote/sessions/$cid/network-denials")"; expect_code 200 "denials"
+  jq -e 'any(.denials[]; .chunk_id == "ch1") and .sandbox_name == "sb1"' <<<"$out" >/dev/null || fail "denials: $out"
+  api POST "/remote/sessions/$cid/network-grants/approve" '{"chunk_id":"ch1","sandbox_name":"sb1"}' >/dev/null; expect_code 200 "approve"
+  chat_post '{"sessionId":"'"$cid"'","message":"net","appName":"astonish"}' "$TMP/net2"
+  api POST "/remote/sessions/$cid/network-grants/approve-broader" '{"host":"*.example.com","port":443,"sandbox_name":"sb1"}' >/dev/null; expect_code 200 "approve broader"
+  api POST "/remote/sessions/$cid/network-grants/deny" '{"chunk_id":"ch1","sandbox_name":"sb1","reason":""}' >/dev/null; expect_code 200 "deny"
+  out="$(curl -s "$PLATFORM_URL/debug/grants")"
+  jq -e 'index("approve:ch1") != null and index("broader:*.example.com:443") != null and index("deny:ch1") != null' <<<"$out" >/dev/null || fail "grants: $out"
+  pass "a blocked host streams network_denial_hint; approve, approve broader and deny reach the platform"
+
+  api DELETE "/remote/sessions/$cid" >/dev/null; expect_code 200 "delete model chat"
+  ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
+  pass "engine log holds no tokens"
+}
+
 mode_refuse() {
   echo "==> refuse"
   ensure_connected
@@ -498,8 +535,9 @@ run_mode() {
     chat-manage) mode_chat_manage ;;
     chat-expiry) mode_chat_expiry ;;
     chat-reports) mode_chat_reports ;;
+    chat-models) mode_chat_models ;;
     chat) mode_chat_open; mode_chat_manage; mode_chat_expiry ;;
-    chat-extras) mode_chat_reports ;;
+    chat-extras) mode_chat_reports; mode_chat_models ;;
     refuse) mode_refuse ;;
     disconnect) mode_disconnect ;;
     *) echo "skip $1: not implemented yet" ;;

@@ -44,6 +44,8 @@ type chatStore struct {
 	seq   int
 	chats map[string]*chat
 	order []string
+	// onNet records the network denial of a "net" turn (models.go).
+	onNet func(session string)
 }
 
 func newChatStore() *chatStore {
@@ -124,7 +126,14 @@ func (cs *chatStore) runTurn(c *chat, r *runner, message string, isNew, tools bo
 		reply += s
 		cs.emit(r, "text", map[string]any{"text": s})
 	}
-	if message == "report" {
+	if message == "net" {
+		// A turn whose sandbox was blocked from reaching a host (P5b).
+		if cs.onNet != nil {
+			cs.onNet(c.id)
+		}
+		cs.emit(r, "network_denial_hint", map[string]any{"denials": []map[string]any{netDenial()}, "sandbox_name": "sb1"})
+		text("blocked example.com")
+	} else if message == "report" {
 		// A report turn (P5b): the agent writes a Markdown file and marks it
 		// as the report, like the real chat runner.
 		const path = "/tmp/report.md"

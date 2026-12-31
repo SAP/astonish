@@ -21,6 +21,11 @@ var DefaultOrigins = []string{
 // would not notice).
 const corsMethods = "GET, POST, PUT, PATCH, DELETE"
 
+// corsAllowHeaders are the request headers the webview may send. Studio chat's
+// teamFetch adds X-Requested-With and X-Astonish-Team to every call; SSE
+// re-attach may send Last-Event-ID.
+const corsAllowHeaders = "Authorization, Content-Type, X-Requested-With, X-Astonish-Team, Last-Event-ID, Accept"
+
 // requireLocalClient guards every engine route. A request must:
 //   - carry a loopback Host header (DNS-rebinding guard),
 //   - come from an allowed Origin when an Origin header is present,
@@ -54,7 +59,9 @@ func requireLocalClient(token string, allowedOrigins []string, next http.Handler
 				return
 			}
 			h := w.Header()
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			// X-Requested-With and X-Astonish-Team: Studio chat's teamFetch sends
+			// them on every call (P5b); the gateway forwards only the team.
+			h.Set("Access-Control-Allow-Headers", corsAllowHeaders)
 			h.Set("Access-Control-Allow-Methods", corsMethods)
 			h.Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)

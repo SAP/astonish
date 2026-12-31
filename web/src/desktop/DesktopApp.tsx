@@ -623,7 +623,9 @@ export default function DesktopApp() {
           }}
         />
         <main className="flex min-w-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1">
+          {/* StudioChat's root is flex-1: it needs a flex parent to fill the
+              height (as in the web's App), or its message area collapses. */}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="studio-chat-host">
             <Suspense fallback={null}>
               <StudioChat
                 key={teams.current || 'default'}

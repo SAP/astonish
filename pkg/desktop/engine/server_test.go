@@ -173,6 +173,24 @@ func TestEnginePreflightAllowsEveryRouteMethod(t *testing.T) {
 	}
 }
 
+// TestEnginePreflightAllowsStudioHeaders: Studio chat in the app (P5b) sends
+// X-Requested-With and X-Astonish-Team on every gateway call; a preflight
+// that does not allow them makes the webview drop every chat request.
+func TestEnginePreflightAllowsStudioHeaders(t *testing.T) {
+	const origin = "http://localhost:1420"
+	e := startEngine(t, origin)
+	pre := e.do(t, http.MethodOptions, pathRemote+"sessions", nil, map[string]string{
+		"Origin": origin, "Access-Control-Request-Method": http.MethodGet,
+		"Access-Control-Request-Headers": "authorization,x-requested-with,x-astonish-team",
+	})
+	allowed := strings.ToLower(pre.Header.Get("Access-Control-Allow-Headers"))
+	for _, h := range []string{"authorization", "content-type", "x-requested-with", "x-astonish-team", "last-event-id"} {
+		if !strings.Contains(allowed, h) {
+			t.Fatalf("preflight does not allow %s: %q", h, allowed)
+		}
+	}
+}
+
 func TestEngineMethodsCoveredByCORS(t *testing.T) {
 	allowed := map[string]bool{}
 	for _, m := range strings.Split(corsMethods, ",") {

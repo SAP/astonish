@@ -137,17 +137,24 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
   const live = isRunning(status)
   const proxyUrl = live ? status?.proxy_url ?? '' : ''
   // The viewer URL resolves asynchronously (the desktop app asks its engine
-  // for a ticketed URL); a result for an older proxy URL is never used.
-  // Reconnect resolves again (a desktop ticket may have expired).
-  const [resolved, setResolved] = useState<{ proxy: string; url: string } | null>(null)
+  // for a ticketed URL); a result for an older proxy URL or an older
+  // Reconnect is never used. Reconnect drops the current URL (the iframe
+  // unmounts and the resolving state shows) and resolves again (a desktop
+  // ticket may have expired), so the old URL is never reloaded.
+  const [resolved, setResolved] = useState<{ proxy: string; reload: number; url: string; error?: string } | null>(null)
   useEffect(() => {
     if (!proxyUrl) return
     let cancelled = false
-    void resolveBrowserViewerUrl(proxyUrl).then(url => { if (!cancelled) setResolved({ proxy: proxyUrl, url }) })
+    resolveBrowserViewerUrl(proxyUrl).then(
+      url => { if (!cancelled) setResolved({ proxy: proxyUrl, reload, url }) },
+      (err: unknown) => { if (!cancelled) setResolved({ proxy: proxyUrl, reload, url: '', error: err instanceof Error ? err.message : String(err) }) },
+    )
     return () => { cancelled = true }
   }, [proxyUrl, reload])
-  const viewer = proxyUrl && resolved?.proxy === proxyUrl ? resolved.url : ''
-  const resolving = !!proxyUrl && !viewer
+  const current = proxyUrl && resolved?.proxy === proxyUrl && resolved.reload === reload ? resolved : null
+  const viewer = current?.url ?? ''
+  const viewerError = current?.error ?? null
+  const resolving = !!proxyUrl && !current
   const stateLabel = !running ? 'paused' : starting ? 'starting' : live ? 'running' : statusError ? 'unavailable' : (status?.state && status.state !== 'running' ? status.state : 'not started')
 
   return (
@@ -167,13 +174,15 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
           {running && live && !shown && (
             <Button size="sm" onClick={() => setShown(true)}><Monitor aria-hidden /> Show browser</Button>
           )}
-          {running && live && shown && viewer && (
+          {running && live && shown && (viewer || viewerError) && (
             <>
-              <Button size="sm" variant="ghost" onClick={() => setReload(n => n + 1)} title="Reconnect the viewer"><RotateCcw aria-hidden /> Reconnect</Button>
+              {viewer && <Button size="sm" variant="ghost" onClick={() => setReload(n => n + 1)} title="Reconnect the viewer"><RotateCcw aria-hidden /> Reconnect</Button>}
               <Button size="sm" variant="ghost" onClick={() => setShown(false)} title="Hide the viewer (the browser keeps running)"><MonitorOff aria-hidden /> Hide</Button>
-              <Button size="sm" variant="ghost" asChild title="Open the viewer in a new window">
-                <a href={viewer} target="_blank" rel="noopener noreferrer"><ExternalLink aria-hidden /> Pop out</a>
-              </Button>
+              {viewer && (
+                <Button size="sm" variant="ghost" asChild title="Open the viewer in a new window">
+                  <a href={viewer} target="_blank" rel="noopener noreferrer"><ExternalLink aria-hidden /> Pop out</a>
+                </Button>
+              )}
             </>
           )}
         </div>
@@ -192,7 +201,7 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
       )}
 
       {viewer && shown ? (
-        <iframe key={reload} title="Container browser" src={viewer} className="min-h-0 w-full flex-1 border-0 bg-black" />
+        <iframe title="Container browser" src={viewer} className="min-h-0 w-full flex-1 border-0 bg-black" />
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center" data-testid="browser-pane-idle">
           <span className="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
@@ -217,7 +226,12 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
               <p className="max-w-sm break-words text-xs text-destructive" role="alert" data-testid="browser-status-error">{statusError}</p>
             </>
           ) : live && shown && resolving ? (
-            <p className="text-sm font-medium text-foreground">Connecting to the browser…</p>
+            <p className="text-sm font-medium text-foreground" data-testid="browser-resolving">Connecting to the browser…</p>
+          ) : live && shown && viewerError ? (
+            <>
+              <p className="max-w-sm break-words text-sm font-medium text-foreground" role="alert" data-testid="browser-viewer-error">Couldn't connect to the browser: {viewerError}</p>
+              <Button size="sm" variant="outline" onClick={() => setReload(n => n + 1)}><RotateCcw aria-hidden /> Reconnect</Button>
+            </>
           ) : live ? (
             <>
               <p className="text-sm font-medium text-foreground">The browser is running</p>

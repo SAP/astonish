@@ -123,11 +123,11 @@ func StudioProviderModelsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // StudioChannel is one linked channel as GET /api/studio/channels answers it:
-// the fields Bot routine notifications read (listLinkedChannels), with no
-// external IDs (chat IDs, email addresses), tokens or other secrets.
+// only the fields Bot routine notify choices read (BotRoutinesPanel: type,
+// enabled, verified). No external IDs, display names (an email address or
+// @username), tokens or other secrets.
 type StudioChannel struct {
 	ChannelType string `json:"channel_type"`
-	DisplayName string `json:"display_name"`
 	Enabled     bool   `json:"enabled"`
 	Verified    bool   `json:"verified"`
 }
@@ -139,7 +139,7 @@ func studioChannels(channels []*store.UserChannel) []StudioChannel {
 		if c == nil {
 			continue
 		}
-		out = append(out, StudioChannel{ChannelType: c.ChannelType, DisplayName: c.DisplayName, Enabled: c.Enabled, Verified: c.Verified})
+		out = append(out, StudioChannel{ChannelType: c.ChannelType, Enabled: c.Enabled, Verified: c.Verified})
 	}
 	return out
 }
@@ -147,8 +147,14 @@ func studioChannels(channels []*store.UserChannel) []StudioChannel {
 // StudioChannelsHandler handles GET /api/studio/channels: {"channels":
 // [StudioChannel...]}, the caller's linked channels for routine notify
 // choices. It is deliberately narrower than GET /api/user/channels, which
-// also returns each link's external ID.
+// also returns each link's external ID and display name. It serves the Bots
+// section only, so an OAuth principal needs the bots scope (403
+// insufficient_scope otherwise); cookie sessions are unaffected.
 func StudioChannelsHandler(w http.ResponseWriter, r *http.Request) {
+	if oauthLacksBots(r) {
+		respondBotsScopeRequired(w)
+		return
+	}
 	user := GetPlatformUser(r)
 	if user == nil {
 		respondError(w, http.StatusUnauthorized, "authentication required")

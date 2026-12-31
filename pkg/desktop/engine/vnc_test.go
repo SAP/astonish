@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -361,7 +362,20 @@ func TestVNCTicketStoreCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Millisecond)
-	for i := 0; i < vncTicketCap; i++ {
+	second, err := v.issue("s0", "https://p.example", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstCtx := v.tickets[first].ctx
+	secondCtx := v.tickets[second].ctx
+	time.Sleep(time.Millisecond)
+	// The oldest ticket was used most recently: the second is the least
+	// recently used one and goes first.
+	if _, ok := v.lookup(first); !ok {
+		t.Fatal("first ticket unknown")
+	}
+	time.Sleep(time.Millisecond)
+	for i := 0; i < vncTicketCap-2; i++ {
 		if _, err := v.issue("s1", "https://p.example", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -369,10 +383,125 @@ func TestVNCTicketStoreCap(t *testing.T) {
 	if v.count() != vncTicketCap {
 		t.Fatalf("count %d", v.count())
 	}
-	if _, ok := v.lookup(first); ok {
-		t.Fatal("the oldest ticket was not evicted")
+	if _, err := v.issue("s1", "https://p.example", ""); err != nil {
+		t.Fatal(err)
+	}
+	if v.count() != vncTicketCap {
+		t.Fatalf("count %d", v.count())
+	}
+	if _, ok := v.lookup(second); ok {
+		t.Fatal("the least recently used ticket was not evicted")
+	}
+	if secondCtx.Err() == nil {
+		t.Fatal("the evicted ticket's connections were not closed")
+	}
+	if _, ok := v.lookup(first); !ok || firstCtx.Err() != nil {
+		t.Fatal("a recently used ticket was evicted")
+	}
+	// A ticket in use (an open tunnel) is evicted only after idle ones.
+	_, release, ok := v.acquire(first)
+	if !ok {
+		t.Fatal("acquire")
+	}
+	for i := 0; i < vncTicketCap; i++ {
+		if _, err := v.issue("s2", "https://p.example", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := v.lookup(first); !ok {
+		t.Fatal("a ticket in use was evicted before idle ones")
+	}
+	release()
+	v.clear()
+	if v.count() != 0 || firstCtx.Err() == nil {
+		t.Fatal("clear kept a ticket or its connections")
 	}
 	if redactVNCPath(pathVNC+first+"/x") != pathVNC+first[:vncLogPrefix]+"…/x" {
 		t.Fatalf("redact %q", redactVNCPath(pathVNC+first+"/x"))
+	}
+}
+
+// dialVNC opens the viewer WebSocket of ticket path p and checks one echo.
+func dialVNC(t *testing.T, e *platformEngine, p string) *websocket.Conn {
+	t.Helper()
+	hdr := http.Header{}
+	hdr.Set("Origin", e.base)
+	d := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
+	c, _, err := d.Dial("ws"+strings.TrimPrefix(e.base, "http")+p+"websockify", hdr)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.WriteMessage(websocket.BinaryMessage, []byte("hi")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, msg, err := c.ReadMessage(); err != nil || string(msg) != "echo:hi" {
+		t.Fatalf("echo: %q %v", msg, err)
+	}
+	return c
+}
+
+// tunnelClosed asserts that the open viewer WebSocket c ends within 2s.
+func tunnelClosed(t *testing.T, c *websocket.Conn, what string) {
+	t.Helper()
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	start := time.Now()
+	_, _, err := c.ReadMessage()
+	if err == nil {
+		t.Fatalf("%s: the tunnel is still open", what)
+	}
+	var ne interface{ Timeout() bool }
+	if errors.As(err, &ne) && ne.Timeout() {
+		t.Fatalf("%s: the tunnel stayed open for %v", what, time.Since(start))
+	}
+}
+
+// TestVNCTunnelClosedOnDisconnect: an open viewer tunnel ends when the
+// sign-in changes (disconnect or a new sign-in) and at the ticket's maximum
+// lifetime, not only its ticket.
+func TestVNCTunnelClosedOnDisconnect(t *testing.T) {
+	e, fp, _ := connectedVNC(t, botsScope)
+
+	c := dialVNC(t, e, ticketPath(t, e, "s1"))
+	if st, out := e.call(t, http.MethodPost, pathPlatformDisconnect, ""); st != http.StatusOK {
+		t.Fatalf("disconnect: %d %s", st, out)
+	}
+	tunnelClosed(t, c, "disconnect")
+
+	// A new sign-in closes the tunnels of the previous one.
+	connectOK(t, e, fp)
+	c = dialVNC(t, e, ticketPath(t, e, "s1"))
+	connectOK(t, e, fp)
+	tunnelClosed(t, c, "new sign-in")
+
+	// The maximum lifetime applies to an open tunnel too.
+	oldMax := vncTicketMax
+	t.Cleanup(func() { vncTicketMax = oldMax })
+	vncTicketMax = 700 * time.Millisecond
+	c = dialVNC(t, e, ticketPath(t, e, "s1"))
+	tunnelClosed(t, c, "max lifetime")
+}
+
+// An open tunnel keeps its ticket from going idle.
+func TestVNCTunnelKeepsTicketActive(t *testing.T) {
+	e, _, _ := connectedVNC(t, botsScope)
+	oldIdle := vncTicketIdle
+	t.Cleanup(func() { vncTicketIdle = oldIdle })
+	vncTicketIdle = 100 * time.Millisecond
+	p := ticketPath(t, e, "s1")
+	c := dialVNC(t, e, p)
+	time.Sleep(300 * time.Millisecond)
+	// Another request with the same ticket (a page asset) still works.
+	resp := e.do(t, http.MethodGet, p, nil, nil)
+	if _ = readAll(t, resp); resp.StatusCode != http.StatusOK {
+		t.Fatalf("ticket with an open tunnel expired: %d", resp.StatusCode)
+	}
+	if err := c.WriteMessage(websocket.BinaryMessage, []byte("again")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, msg, err := c.ReadMessage(); err != nil || string(msg) != "echo:again" {
+		t.Fatalf("echo after idle: %q %v", msg, err)
 	}
 }

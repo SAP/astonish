@@ -3,6 +3,7 @@ package astonish
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -55,10 +56,12 @@ func handleBotsCommand(args []string) error {
 // the sign-in lacks the bots scope (403 insufficient_scope).
 var errBotsScope = fmt.Errorf("your sign-in does not include Bots; run 'astonish login' again")
 
-// botsScopeHint turns the platform's insufficient_scope refusal into a
-// re-login hint; any other error is returned unchanged.
+// botsScopeHint turns the platform's insufficient_scope refusal for the
+// bots scope into a re-login hint; any other error (including a refusal for
+// another scope, such as chat) is returned unchanged.
 func botsScopeHint(err error) error {
-	if err != nil && strings.Contains(err.Error(), "insufficient_scope") {
+	var scopeErr *client.InsufficientScopeError
+	if errors.As(err, &scopeErr) && scopeErr.Scope == "bots" {
 		return errBotsScope
 	}
 	return err

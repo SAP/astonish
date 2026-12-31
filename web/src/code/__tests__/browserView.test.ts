@@ -16,11 +16,14 @@ describe('resolveBrowserViewerUrl', () => {
     expect(r).toHaveBeenCalledWith('/api/browser/vnc/s1/')
   })
 
-  it('falls back to the default when the resolver rejects', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  it('rejects when the custom resolver rejects (no same-host fallback)', async () => {
     setBrowserViewerResolver(() => Promise.reject(new Error('no engine')))
-    expect(await resolveBrowserViewerUrl('/api/browser/vnc/s1/')).toBe(viewerUrlFor('/api/browser/vnc/s1/'))
-    warn.mockRestore()
+    await expect(resolveBrowserViewerUrl('/api/browser/vnc/s1/')).rejects.toThrow('no engine')
+  })
+
+  it('rejects when the custom resolver answers no URL', async () => {
+    setBrowserViewerResolver(() => Promise.resolve(''))
+    await expect(resolveBrowserViewerUrl('/api/browser/vnc/s1/')).rejects.toThrow('no viewer URL')
   })
 
   it('null restores the default', async () => {

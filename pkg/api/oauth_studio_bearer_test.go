@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gorilla/mux"
+
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -612,5 +614,47 @@ func TestOAuthVNCBearerChatOnlyRefused(t *testing.T) {
 	}
 	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="insufficient_scope", scope="bots"` {
 		t.Fatalf("WWW-Authenticate = %q", got)
+	}
+}
+
+// Path variants of /api/studio/bots never reach a Bot handler with a
+// chat-only token: oauthRouteFor maps them to the chat entry, and the gorilla
+// router then redirects unclean paths (to the cleaned path, which the bots
+// entry guards) and matches case-sensitively.
+func TestOAuthBotsPathVariants(t *testing.T) {
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/api/studio//bots", http.StatusMovedPermanently},
+		{"/api/studio/./bots", http.StatusMovedPermanently},
+		{"/api/studio//bots/bot-1", http.StatusMovedPermanently},
+		{"/api/studio/x/../bots", http.StatusMovedPermanently},
+		{"/api/studio/Bots", http.StatusNotFound},
+		{"/api/studio/BOTS/bot-1", http.StatusNotFound},
+	} {
+		if route, ok := oauthRouteFor(tc.path); !ok || route.capability != execution.CapabilityChat {
+			t.Fatalf("%s: route = %+v %v", tc.path, route, ok)
+		}
+		router := mux.NewRouter()
+		reached := false
+		botHandler := func(w http.ResponseWriter, _ *http.Request) { reached = true; w.WriteHeader(http.StatusNoContent) }
+		router.HandleFunc("/api/studio/bots", botHandler)
+		router.HandleFunc("/api/studio/bots/{id}", botHandler)
+		handler := OAuthStudioBearerMiddleware(botsValidator(), func(_ context.Context, org, team string) (string, string, error) {
+			return org + "-slug", team + "-slug", nil
+		}, nil, router)
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer chat-token")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if reached || rec.Code != tc.status {
+			t.Fatalf("%s: reached=%v status=%d location=%q", tc.path, reached, rec.Code, rec.Header().Get("Location"))
+		}
+		if loc := rec.Header().Get("Location"); tc.status == http.StatusMovedPermanently {
+			if route, _ := oauthRouteFor(loc); route.capability != execution.CapabilityBots {
+				t.Fatalf("%s: redirect to %q is not guarded by bots", tc.path, loc)
+			}
+		}
 	}
 }

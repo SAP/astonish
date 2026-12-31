@@ -1,10 +1,10 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { CodeApiError, type CodeBrowserStatus } from '@/api/code'
 import BrowserPane from '../BrowserPane'
-import { viewerUrlFor } from '../browserView'
+import { setBrowserViewerResolver, viewerUrlFor } from '../browserView'
 
 const ready = { state: 'running', view_available: true, proxy_url: '/api/browser/vnc/s1/' }
 const stopped = { state: 'stopped', view_available: false, proxy_url: '/api/browser/vnc/s1/' }
@@ -141,5 +141,78 @@ describe('BrowserPane', () => {
     await waitFor(() => expect(api.status).toHaveBeenCalled())
     expect(screen.queryByTestId('browser-status-error')).not.toBeInTheDocument()
     expect(screen.getByText('Browser not running')).toBeInTheDocument()
+  })
+})
+
+describe('BrowserPane viewer resolver', () => {
+  afterEach(() => { setBrowserViewerResolver(null) })
+
+  /** A resolver whose answers the test settles one by one. */
+  function pendingResolver() {
+    const calls: Array<{ proxy: string; resolve: (url: string) => void; reject: (err: Error) => void }> = []
+    setBrowserViewerResolver(proxy => new Promise<string>((resolve, reject) => { calls.push({ proxy, resolve, reject }) }))
+    return calls
+  }
+
+  it('shows the resolving state, then the iframe with the resolved URL', async () => {
+    const calls = pendingResolver()
+    const api = { start: vi.fn(), status: vi.fn().mockResolvedValue(ready) }
+    render(<BrowserPane sessionId="s1" visible api={api} />)
+    expect(await screen.findByTestId('browser-resolving')).toHaveTextContent('Connecting to the browser')
+    expect(screen.queryByTitle('Container browser')).not.toBeInTheDocument()
+    expect(calls[0].proxy).toBe('/api/browser/vnc/s1/')
+    await act(async () => { calls[0].resolve('http://127.0.0.1:4321/local/v1/vnc/t1/') })
+    expect(screen.getByTitle('Container browser').getAttribute('src')).toBe('http://127.0.0.1:4321/local/v1/vnc/t1/')
+  })
+
+  it('shows a resolver failure with Reconnect, which resolves again', async () => {
+    const calls = pendingResolver()
+    const api = { start: vi.fn(), status: vi.fn().mockResolvedValue(ready) }
+    render(<BrowserPane sessionId="s1" visible api={api} />)
+    await waitFor(() => expect(calls).toHaveLength(1))
+    await act(async () => { calls[0].reject(new Error('Sign in again to use Bots')) })
+    expect(screen.getByTestId('browser-viewer-error')).toHaveTextContent("Couldn't connect to the browser: Sign in again to use Bots")
+    expect(screen.queryByTitle('Container browser')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Pop out/ })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Reconnect/ }))
+    expect(calls).toHaveLength(2)
+    expect(screen.getByTestId('browser-resolving')).toBeInTheDocument()
+    await act(async () => { calls[1].resolve('http://127.0.0.1:4321/local/v1/vnc/t2/') })
+    expect(screen.getByTitle('Container browser').getAttribute('src')).toBe('http://127.0.0.1:4321/local/v1/vnc/t2/')
+  })
+
+  it('Reconnect drops the old URL before loading the new one', async () => {
+    const calls = pendingResolver()
+    const api = { start: vi.fn(), status: vi.fn().mockResolvedValue(ready) }
+    render(<BrowserPane sessionId="s1" visible api={api} />)
+    await waitFor(() => expect(calls).toHaveLength(1))
+    await act(async () => { calls[0].resolve('http://e/local/v1/vnc/old/') })
+    const first = screen.getByTitle('Container browser')
+    await userEvent.click(screen.getByRole('button', { name: /Reconnect/ }))
+    // The old URL is not reloaded: no iframe until the new ticket arrives.
+    expect(screen.queryByTitle('Container browser')).not.toBeInTheDocument()
+    expect(screen.getByTestId('browser-resolving')).toBeInTheDocument()
+    await act(async () => { calls[1].resolve('http://e/local/v1/vnc/new/') })
+    const second = screen.getByTitle('Container browser')
+    expect(second.getAttribute('src')).toBe('http://e/local/v1/vnc/new/')
+    expect(second).not.toBe(first)
+  })
+
+  it('ignores a resolution for a previous proxy URL', async () => {
+    const calls = pendingResolver()
+    const other = { ...ready, proxy_url: '/api/browser/vnc/s2/' }
+    const status = vi.fn().mockResolvedValue(ready)
+    const api = { start: vi.fn(), status }
+    const { rerender } = render(<BrowserPane sessionId="s1" visible api={api} />)
+    await waitFor(() => expect(calls).toHaveLength(1))
+    // The browser restarts behind a new proxy URL before the first answer.
+    status.mockResolvedValue(other)
+    rerender(<BrowserPane sessionId="s2" visible api={api} />)
+    await waitFor(() => expect(calls.map(c => c.proxy)).toContain('/api/browser/vnc/s2/'))
+    await act(async () => { calls[0].resolve('http://e/local/v1/vnc/stale/') })
+    expect(screen.queryByTitle('Container browser')).not.toBeInTheDocument()
+    const fresh = calls.find(c => c.proxy === '/api/browser/vnc/s2/')!
+    await act(async () => { fresh.resolve('http://e/local/v1/vnc/fresh/') })
+    expect(screen.getByTitle('Container browser').getAttribute('src')).toBe('http://e/local/v1/vnc/fresh/')
   })
 })

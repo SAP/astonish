@@ -92,4 +92,18 @@ func TestBotsScopeHint(t *testing.T) {
 	if err := botsScopeHint(fmt.Errorf("server error (500): boom")); err == nil || err.Error() != "server error (500): boom" {
 		t.Fatalf("other error: %v", err)
 	}
+	// An insufficient_scope refusal for another scope (chat) is not a Bots
+	// hint, nor is one that names no scope.
+	for _, body := range []string{`{"error":"insufficient_scope","scope":"chat"}`, `{"error":"insufficient_scope"}`} {
+		other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, body)
+		}))
+		err := botsScopeHint(botsList(client.NewWithConfig(other.URL), &out))
+		other.Close()
+		if err == nil || err.Error() == want || !strings.Contains(err.Error(), "insufficient_scope") {
+			t.Fatalf("%s: %v", body, err)
+		}
+	}
 }

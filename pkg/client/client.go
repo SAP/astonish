@@ -291,14 +291,34 @@ func (c *Client) refresh() error {
 	return nil
 }
 
+// InsufficientScopeError is a platform refusal for a missing OAuth scope
+// (403 {"error":"insufficient_scope","scope":...}).
+type InsufficientScopeError struct {
+	Status int
+	// Scope is the scope the route needs ("bots", "apps", ...); empty when
+	// the platform did not name it.
+	Scope string
+}
+
+func (e *InsufficientScopeError) Error() string {
+	if e.Scope == "" {
+		return fmt.Sprintf("server error (%d): insufficient_scope", e.Status)
+	}
+	return fmt.Sprintf("server error (%d): insufficient_scope (scope %s)", e.Status, e.Scope)
+}
+
 // parseErrorResponse extracts an error message from an HTTP error response.
 func parseErrorResponse(resp *http.Response) error {
 	body, _ := io.ReadAll(resp.Body)
 	var errResp struct {
 		Error   string `json:"error"`
 		Message string `json:"message"`
+		Scope   string `json:"scope"`
 	}
 	if json.Unmarshal(body, &errResp) == nil {
+		if errResp.Error == "insufficient_scope" {
+			return &InsufficientScopeError{Status: resp.StatusCode, Scope: errResp.Scope}
+		}
 		msg := errResp.Message
 		if msg == "" {
 			msg = errResp.Error

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/store"
 	"github.com/gorilla/mux"
 )
 
@@ -64,5 +65,34 @@ func TestVNCOAuthRealLookupFailsClosed(t *testing.T) {
 	rec := httptest.NewRecorder()
 	if vncOAuthBotGate(rec, req, "chat-owner") || rec.Code != http.StatusForbidden {
 		t.Fatalf("non-Bot session passed: status=%d", rec.Code)
+	}
+}
+
+// With the real Bot stores, user B's OAuth token cannot open user A's Bot
+// computer (personal or team Bot); A's own token can.
+func TestVNCOAuthRealBotOwnerOnly(t *testing.T) {
+	f := newBotFixture(t)
+	personal := f.newBot(store.BotScopePersonal, "Mine", false, nil)
+	team := f.newBot(store.BotScopeTeam, "Team bot", false, nil)
+	as := func(user string) *http.Request {
+		r := f.request(user)
+		ctx, err := execution.WithPrincipal(r.Context(), execution.Principal{
+			Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodOAuth, Surface: execution.SurfaceStudio,
+			Subject: user, OrgSlug: "bots", TeamSlug: "general", Scopes: []string{"chat", "bots"}, Authenticated: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.WithContext(ctx)
+	}
+	for _, bt := range []*botTeam{personal, team} {
+		rec := httptest.NewRecorder()
+		if vncOAuthBotGate(rec, as(f.other), bt.bot.SessionID) || rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: another user opened the Bot computer: status=%d", bt.bot.Name, rec.Code)
+		}
+		rec = httptest.NewRecorder()
+		if !vncOAuthBotGate(rec, as(f.user), bt.bot.SessionID) {
+			t.Fatalf("%s: the owner was refused: status=%d body=%s", bt.bot.Name, rec.Code, rec.Body.String())
+		}
 	}
 }

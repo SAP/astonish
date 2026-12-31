@@ -17,6 +17,10 @@ import (
 // sessionFileError maps session-file store errors to HTTP statuses without
 // leaking internal causes to the client.
 func sessionFileError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errBotsScopeRequired) {
+		respondBotsScopeRequired(w)
+		return
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		err = store.ErrSessionFileNotFound
 	}

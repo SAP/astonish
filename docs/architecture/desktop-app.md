@@ -1503,7 +1503,9 @@ sign-in expired. The studio family refuses `bots` as a first segment
 check. `studioRouter` maps the web's `/api/studio/bots/*` there through a
 table of scoped families (`REMOTE_FAMILIES`, checked before the generic
 `/api/studio/` mapping; Apps is the other entry), and `/api/user/channels`
-(routine notify choices) to the narrower `/api/studio/channels` alias. The
+(routine notify choices) to the narrower `/api/studio/channels` alias (type,
+enabled and verified only: no external IDs or display names; it needs `bots`
+under OAuth). The
 Computer pane's status uses the new `GET /api/studio/bots/{id}/browser`, on
 the web too, so no Bot request leaves the two families. A `missing_scope`
 answer fires the window event `desktop:scope-missing` with `detail.scope`
@@ -1514,7 +1516,10 @@ and Bots each listen for their own scope.
 `<iframe>`, which cannot send the engine token or the platform bearer.
 `BrowserPane` resolves its viewer URL through a seam
 (`setBrowserViewerResolver` in `web/src/code/browserView.ts`; the default keeps
-the web's same-host URL), and the desktop installs a resolver
+the web's same-host URL; an installed resolver that fails is not replaced by
+that URL, which the webview cannot load: the pane shows "Couldn't connect to
+the browser: <message>" with Reconnect, and Reconnect drops the old URL
+before loading the new one), and the desktop installs a resolver
 (`desktopBrowserViewerUrl`) that asks the engine for a ticket
 (`pkg/desktop/engine/vnc.go`):
 
@@ -1526,11 +1531,23 @@ GET  /local/v1/vnc/<ticket>/<rest>        (ticket only; HTTP and WebSocket)
 
 - **Ticket.** 256 random bits (64 hex characters), bound to one session, one
   platform URL and the request's team. It expires after 30 minutes without
-  use and 12 hours after it was issued; at most 64 live tickets are kept (the
-  oldest is evicted). Every ticket is dropped when the sign-in changes (a new
+  use (a ticket with an open WebSocket is in use) and 12 hours after it was
+  issued; at most 64 live tickets are kept (the least recently used idle one
+  is evicted first). Every ticket is dropped when the sign-in changes (a new
   sign-in or a disconnect), and a ticket whose platform no longer matches the
   sign-in answers 404. Only the first 6 characters of a ticket are logged
   (`redactVNCPath`). Without `bots` a ticket is refused with `missing_scope`.
+- **Open tunnels end with their ticket.** Each ticket owns a context with a
+  deadline at issue + 12 hours; every proxied request (and so the upgraded
+  WebSocket, which `httputil.ReverseProxy` closes when the outbound request's
+  context ends) derives from it. Dropping the ticket (a new sign-in, a
+  disconnect, expiry or eviction) or reaching the deadline closes the open
+  viewer connection, not only future requests (`TestVNCTunnelClosedOnDisconnect`).
+- **Ticket issuance does not check Bot-ness.** The engine has no Bot store and
+  issues a ticket for any well-formed session id. The platform is the
+  authority: under OAuth its VNC route opens only the main session of a Bot
+  the caller owns (`vncOAuthBotGate`), so a ticket for any other session only
+  proxies that 403.
 - **Engine token exemption.** Only the exact `/local/v1/vnc/` prefix is
   exempt from the engine bearer (`requireLocalClient`), and the loopback Host
   check still applies. Its Origin must be absent, an app origin, or the
@@ -1547,6 +1564,14 @@ GET  /local/v1/vnc/<ticket>/<rest>        (ticket only; HTTP and WebSocket)
   report-only form), `WWW-Authenticate` and CORS headers are stripped, and the
   engine sets its own `Content-Security-Policy: frame-ancestors <app
   origins>`, so only the app may frame the viewer.
+- **Untrusted content on the engine origin.** The proxied KasmVNC page is
+  content from the Bot's container, served on the engine's loopback origin.
+  It cannot reach the engine token: the token lives only in the webview's
+  JavaScript memory and travels as an `Authorization` header the webview sets
+  itself; it is never a cookie (the engine sets none) or part of a URL, and
+  the app's own origin differs from the engine's, so the page can neither
+  read the app's memory nor make the browser attach the token. All it can do
+  is use its own ticket, i.e. reach that one session's viewer.
 - **Platform side.** Under OAuth `/api/browser/vnc/*` needs `bots` and a user
   principal, and opens only the main session of a Bot the caller owns (never
   a Code Cloud session).

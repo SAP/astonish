@@ -41,15 +41,16 @@ export function setBrowserViewerResolver(r: BrowserViewerResolver | null) {
   viewerResolver = r || defaultViewerResolver
 }
 
-/** The viewer URL for a proxy URL; the default (viewerUrlFor) when the resolver fails. */
+/**
+ * The viewer URL for a proxy URL. Without a custom resolver it is the
+ * same-host URL (viewerUrlFor). A custom resolver's failure (or empty answer)
+ * rejects: there is no same-host fallback where a resolver is installed (the
+ * desktop webview cannot load that URL), so the caller shows the error.
+ */
 export async function resolveBrowserViewerUrl(proxyUrl: string): Promise<string> {
-  try {
-    const url = await viewerResolver(proxyUrl)
-    return url || viewerUrlFor(proxyUrl)
-  } catch (err) {
-    console.warn('browser view: could not resolve the viewer URL, using the default', err)
-    return viewerUrlFor(proxyUrl)
-  }
+  const url = await viewerResolver(proxyUrl)
+  if (!url) throw new Error('no viewer URL')
+  return url
 }
 
 /**

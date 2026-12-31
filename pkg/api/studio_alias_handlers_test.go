@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/store/entstore"
 )
@@ -191,6 +192,10 @@ func TestStudioChannelsAliasNoSecrets(t *testing.T) {
 	if err := channels.Link(ctx, &store.UserChannel{UserID: other, ChannelType: "email", ExternalID: "other-secret@example.test", DisplayName: "Other"}); err != nil {
 		t.Fatal(err)
 	}
+	// An email link's display name is the address itself.
+	if err := channels.Link(ctx, &store.UserChannel{UserID: owner, ChannelType: "email", ExternalID: "owner.mail@example.test", DisplayName: "owner.mail@example.test"}); err != nil {
+		t.Fatal(err)
+	}
 	old := platformBackendInstance
 	platformBackendInstance = es
 	t.Cleanup(func() { platformBackendInstance = old })
@@ -208,18 +213,45 @@ func TestStudioChannelsAliasNoSecrets(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Channels) != 1 || body.Channels[0]["channel_type"] != "telegram" || body.Channels[0]["display_name"] != "@owner" {
-		t.Fatalf("channels = %v", body.Channels)
-	}
-	for key := range body.Channels[0] {
-		switch key {
-		case "channel_type", "display_name", "enabled", "verified":
-		default:
-			t.Fatalf("unexpected field %q in %v", key, body.Channels[0])
+	types := map[any]bool{}
+	for _, c := range body.Channels {
+		types[c["channel_type"]] = true
+		for key := range c {
+			switch key {
+			case "channel_type", "enabled", "verified":
+			default:
+				t.Fatalf("unexpected field %q in %v", key, c)
+			}
 		}
 	}
-	if raw := rec.Body.String(); strings.Contains(raw, "987654321") || strings.Contains(raw, "other-secret") || strings.Contains(raw, owner) {
-		t.Fatalf("secret leaked: %s", raw)
+	if len(body.Channels) != 2 || !types["telegram"] || !types["email"] {
+		t.Fatalf("channels = %v", body.Channels)
+	}
+	// No external ID or display name (email address, @username) anywhere.
+	for _, secret := range []string{"987654321", "other-secret", owner, "@owner", "owner.mail", "example.test", "display_name"} {
+		if raw := rec.Body.String(); strings.Contains(raw, secret) {
+			t.Fatalf("%q leaked: %s", secret, raw)
+		}
+	}
+
+	// A chat-only OAuth token gets 403 insufficient_scope (bots); with bots
+	// it gets the list.
+	for scopes, want := range map[string]int{"chat chat:tools": http.StatusForbidden, "chat chat:tools bots": http.StatusOK} {
+		pctx, err := execution.WithPrincipal(WithPlatformUser(context.Background(), &PlatformUser{ID: owner}), execution.Principal{
+			Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodOAuth, Surface: execution.SurfaceStudio,
+			Subject: owner, OrgSlug: "acme", TeamSlug: "general", Scopes: strings.Fields(scopes), Authenticated: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec = httptest.NewRecorder()
+		StudioChannelsHandler(rec, httptest.NewRequest(http.MethodGet, "/api/studio/channels", nil).WithContext(pctx))
+		if rec.Code != want {
+			t.Fatalf("%s: status=%d body=%s", scopes, rec.Code, rec.Body.String())
+		}
+		if want == http.StatusForbidden && !isBotsScopeRefusal(rec) {
+			t.Fatalf("%s: not an insufficient_scope answer: %v %s", scopes, rec.Header(), rec.Body.String())
+		}
 	}
 
 	// Without a user there is nothing to list.

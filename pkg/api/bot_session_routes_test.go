@@ -1,0 +1,215 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gorilla/mux"
+	adksession "google.golang.org/adk/session"
+
+	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/store"
+)
+
+// botRouteSessionStore is an in-memory session store for the generic
+// session routes: metadata, an (unsupported) ADK Get and empty transcripts.
+type botRouteSessionStore struct {
+	memSessionStore
+	listed []store.SessionMeta
+}
+
+func (s *botRouteSessionStore) ListSessionMetas(context.Context, string, string) ([]store.SessionMeta, error) {
+	return s.listed, nil
+}
+
+func (s *botRouteSessionStore) Get(context.Context, *adksession.GetRequest) (*adksession.GetResponse, error) {
+	return nil, errors.New("no transcript in this test")
+}
+
+func (s *botRouteSessionStore) ReadTranscriptEvents(context.Context, string, string, string) ([]*adksession.Event, error) {
+	return nil, nil
+}
+
+func (s *botRouteSessionStore) ListChildren(context.Context, string) ([]store.SessionMeta, error) {
+	return nil, nil
+}
+
+// botRouteRequest builds a request of user-1 with both session stores set
+// and, unless auth is empty, an execution principal authenticated by auth.
+func botRouteRequest(t *testing.T, method, target string, auth execution.AuthMethod, scopes ...string) *http.Request {
+	t.Helper()
+	metas := map[string]*store.SessionMeta{
+		"bot-sess":  {ID: "bot-sess", UserID: "user-1", AppName: BotAppName},
+		"chat-sess": {ID: "chat-sess", UserID: "user-1", AppName: studioChatAppName},
+	}
+	ss := &botRouteSessionStore{
+		memSessionStore: memSessionStore{metas: metas},
+		listed:          []store.SessionMeta{*metas["chat-sess"], *metas["bot-sess"]},
+	}
+	ctx := store.WithTenantContext(context.Background(), &store.TenantContext{OrgSlug: "acme", TeamSlug: "general", UserID: "user-1"})
+	ctx = WithPlatformUser(ctx, &PlatformUser{ID: "user-1", OrgSlug: "acme", TeamSlug: "general"})
+	ctx = store.WithServices(ctx, &store.Services{Mode: store.ModePlatform, PersonalSessions: ss, Sessions: ss})
+	if auth != "" {
+		var err error
+		ctx, err = execution.WithPrincipal(ctx, execution.Principal{
+			Kind: execution.PrincipalKindUser, Authentication: auth, Surface: execution.SurfaceStudio,
+			Subject: "user-1", OrgSlug: "acme", TeamSlug: "general", Scopes: scopes, Authenticated: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return httptest.NewRequest(method, target, strings.NewReader("")).WithContext(ctx)
+}
+
+// botSessionRouter wires the generic Studio session routes as handlers.go does.
+func botSessionRouter() *mux.Router {
+	r := mux.NewRouter()
+	r.HandleFunc("/api/studio/sessions", StudioSessionsHandler).Methods("GET")
+	r.HandleFunc("/api/studio/sessions/{id}/files", StudioSessionFilesHandler).Methods("GET")
+	r.HandleFunc("/api/studio/sessions/{id}", StudioSessionHandler).Methods("GET")
+	r.HandleFunc("/api/studio/sessions/{id}", StudioDeleteSessionHandler).Methods("DELETE")
+	r.HandleFunc("/api/studio/sessions/{id}/trace", StudioSessionTraceHandler).Methods("GET")
+	r.HandleFunc("/api/studio/sessions/{id}/subtask-events", StudioSubtaskEventsHandler).Methods("GET")
+	r.HandleFunc("/api/studio/sessions/{id}/stop", StudioStopHandler).Methods("POST")
+	r.HandleFunc("/api/studio/sessions/{id}/stream", StudioChatStreamHandler).Methods("GET")
+	r.HandleFunc("/api/studio/sessions/{id}/status", StudioChatStatusHandler).Methods("GET")
+	r.HandleFunc("/api/studio/sessions/{id}/model-status", GetSessionModelStatusHandler).Methods("GET")
+	r.HandleFunc("/api/studio/sessions/{id}/network-grants/approve", NetworkGrantApproveHandler).Methods("POST")
+	r.HandleFunc("/api/studio/sessions/{id}/network-grants/deny", NetworkGrantDenyHandler).Methods("POST")
+	r.HandleFunc("/api/studio/sessions/{id}/network-denials", NetworkDenialCheckHandler).Methods("GET")
+	r.HandleFunc("/api/studio/artifacts", StudioArtifactDownloadHandler).Methods("GET")
+	return r
+}
+
+func isBotsScopeRefusal(rec *httptest.ResponseRecorder) bool {
+	return rec.Code == http.StatusForbidden &&
+		rec.Header().Get("WWW-Authenticate") == `Bearer error="insufficient_scope", scope="bots"` &&
+		strings.Contains(rec.Body.String(), `"error":"insufficient_scope"`) &&
+		strings.Contains(rec.Body.String(), `"scope":"bots"`)
+}
+
+// TestBotSessionRoutesNeedBotsScope: a chat-only OAuth token reaches no Bot
+// session through the generic /api/studio/sessions routes; with bots, for a
+// non-Bot session, or for a cookie session, nothing changes.
+func TestBotSessionRoutesNeedBotsScope(t *testing.T) {
+	routes := []struct{ method, path string }{
+		{http.MethodGet, "/api/studio/sessions?app=" + BotAppName},
+		{http.MethodGet, "/api/studio/sessions/{id}?app=" + BotAppName},
+		{http.MethodGet, "/api/studio/sessions/{id}/stream"},
+		{http.MethodPost, "/api/studio/sessions/{id}/stop"},
+		{http.MethodGet, "/api/studio/sessions/{id}/status"},
+		{http.MethodGet, "/api/studio/sessions/{id}/model-status"},
+		{http.MethodGet, "/api/studio/sessions/{id}/trace"},
+		{http.MethodGet, "/api/studio/sessions/{id}/subtask-events?task_name=x"},
+		{http.MethodGet, "/api/studio/sessions/{id}/files"},
+		{http.MethodPost, "/api/studio/sessions/{id}/network-grants/approve"},
+		{http.MethodPost, "/api/studio/sessions/{id}/network-grants/deny"},
+		{http.MethodGet, "/api/studio/sessions/{id}/network-denials"},
+		{http.MethodGet, "/api/studio/artifacts?path=/tmp/x.md&session={id}"},
+	}
+	router := botSessionRouter()
+	serve := func(method, path string, auth execution.AuthMethod, scopes ...string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, botRouteRequest(t, method, path, auth, scopes...))
+		return rec
+	}
+	for _, rt := range routes {
+		bot := strings.ReplaceAll(rt.path, "{id}", "bot-sess")
+		chat := strings.ReplaceAll(strings.ReplaceAll(rt.path, "{id}", "chat-sess"), "app="+BotAppName, "app="+studioChatAppName)
+		if rec := serve(rt.method, bot, execution.AuthMethodOAuth, "chat", "chat:tools"); !isBotsScopeRefusal(rec) {
+			t.Errorf("chat-only %s %s: status=%d www=%q body=%s", rt.method, bot, rec.Code, rec.Header().Get("WWW-Authenticate"), rec.Body.String())
+		}
+		for name, rec := range map[string]*httptest.ResponseRecorder{
+			"bots scope":     serve(rt.method, bot, execution.AuthMethodOAuth, "chat", "chat:tools", "bots"),
+			"non-Bot":        serve(rt.method, chat, execution.AuthMethodOAuth, "chat", "chat:tools"),
+			"cookie":         serve(rt.method, bot, execution.AuthMethodPlatformJWT),
+			"no principal":   serve(rt.method, bot, ""),
+			"cookie non-Bot": serve(rt.method, chat, execution.AuthMethodPlatformJWT),
+		} {
+			if isBotsScopeRefusal(rec) || strings.Contains(rec.Body.String(), "insufficient_scope") {
+				t.Errorf("%s %s %s: refused for bots scope: %d %s", name, rt.method, rt.path, rec.Code, rec.Body.String())
+			}
+		}
+	}
+
+	// Deleting a Bot session by id (never allowed here; the Bot owns it) is
+	// refused for scope before anything else for a chat-only token.
+	if rec := serve(http.MethodDelete, "/api/studio/sessions/bot-sess?app="+BotAppName, execution.AuthMethodOAuth, "chat"); !isBotsScopeRefusal(rec) {
+		t.Fatalf("chat-only delete: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := serve(http.MethodDelete, "/api/studio/sessions/bot-sess?app="+BotAppName, execution.AuthMethodPlatformJWT); rec.Code != http.StatusConflict {
+		t.Fatalf("cookie delete: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// The default listing never shows a Bot session to a chat-only token,
+	// even when the store returns one; with bots or a cookie it is listed.
+	rec := serve(http.MethodGet, "/api/studio/sessions", execution.AuthMethodOAuth, "chat")
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "bot-sess") || !strings.Contains(rec.Body.String(), "chat-sess") {
+		t.Fatalf("chat-only default list: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, rec := range []*httptest.ResponseRecorder{
+		serve(http.MethodGet, "/api/studio/sessions", execution.AuthMethodOAuth, "chat", "bots"),
+		serve(http.MethodGet, "/api/studio/sessions", execution.AuthMethodPlatformJWT),
+	} {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "bot-sess") {
+			t.Fatalf("list with bots / cookie: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// requireSessionIDOwner fails closed for a chat-only token: a session the
+// lookup cannot find is not found (never a pass).
+func TestRequireSessionIDOwnerBotsScope(t *testing.T) {
+	for id, want := range map[string]int{"bot-sess": http.StatusForbidden, "missing": http.StatusNotFound} {
+		rec := httptest.NewRecorder()
+		if requireSessionIDOwner(rec, botRouteRequest(t, http.MethodGet, "/", execution.AuthMethodOAuth, "chat"), id) || rec.Code != want {
+			t.Fatalf("%s: status=%d", id, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	if !requireSessionIDOwner(rec, botRouteRequest(t, http.MethodGet, "/", execution.AuthMethodOAuth, "chat"), "chat-sess") {
+		t.Fatalf("chat session refused: %d", rec.Code)
+	}
+}
+
+// isBotChatTurn fails closed for an OAuth token without bots when the
+// session lookup is inconclusive; other callers keep the old answer.
+func TestIsBotChatTurnFailsClosed(t *testing.T) {
+	noStore := func(auth execution.AuthMethod, scopes ...string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/api/studio/chat", nil)
+		if auth == "" {
+			return r
+		}
+		ctx, err := execution.WithPrincipal(r.Context(), execution.Principal{
+			Kind: execution.PrincipalKindUser, Authentication: auth, Surface: execution.SurfaceStudio,
+			Subject: "user-1", OrgSlug: "acme", TeamSlug: "general", Scopes: scopes, Authenticated: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.WithContext(ctx)
+	}
+	if !isBotChatTurn(noStore(execution.AuthMethodOAuth, "chat"), "astonish", "s1") {
+		t.Fatal("chat-only OAuth without a store passed")
+	}
+	if !isBotChatTurn(botRouteRequest(t, http.MethodPost, "/", execution.AuthMethodOAuth, "chat"), "astonish", "missing") {
+		t.Fatal("chat-only OAuth with an unknown session passed")
+	}
+	if isBotChatTurn(botRouteRequest(t, http.MethodPost, "/", execution.AuthMethodOAuth, "chat"), "astonish", "chat-sess") {
+		t.Fatal("a known chat session was treated as a Bot turn")
+	}
+	for name, r := range map[string]*http.Request{
+		"bots":   noStore(execution.AuthMethodOAuth, "chat", "bots"),
+		"cookie": noStore(execution.AuthMethodPlatformJWT),
+		"none":   noStore(""),
+	} {
+		if isBotChatTurn(r, "astonish", "s1") {
+			t.Fatalf("%s: inconclusive lookup treated as a Bot turn", name)
+		}
+	}
+}

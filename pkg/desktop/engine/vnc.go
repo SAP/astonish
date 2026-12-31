@@ -27,7 +27,10 @@ import (
 // The 256-bit ticket is the credential of the second route. It is bound to
 // one session and one platform, expires after vncTicketIdle without use and
 // vncTicketMax after it was issued, and every ticket is dropped when the
-// sign-in changes (a new sign-in or a disconnect). Only the first 6
+// sign-in changes (a new sign-in or a disconnect). Dropping a ticket (sign-in
+// change, expiry, eviction) also closes the viewer connections opened with
+// it, and an open connection never outlives vncTicketMax: each ticket owns a
+// context that every proxied request derives from. Only the first 6
 // characters of a ticket are ever logged.
 const (
 	pathVNCTickets = "/local/v1/vnc-tickets"
@@ -56,6 +59,13 @@ type vncTicket struct {
 	team        string
 	created     time.Time
 	lastUsed    time.Time
+	// active counts the requests (in particular open WebSocket tunnels)
+	// using the ticket now; an active ticket is not idle.
+	active int
+	// ctx is done when the ticket is dropped or reaches vncTicketMax;
+	// every request proxied with the ticket ends then.
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // vncTickets is the in-memory ticket store.
@@ -69,7 +79,8 @@ func newVNCTickets() *vncTickets {
 }
 
 // issue returns a new ticket for sessionID at platformURL. Past vncTicketCap
-// tickets the oldest is evicted.
+// tickets the least recently used one is evicted (an idle one before one in
+// use), which closes its open viewer connections.
 func (v *vncTickets) issue(sessionID, platformURL, team string) (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -81,53 +92,99 @@ func (v *vncTickets) issue(sessionID, platformURL, team string) (string, error) 
 	defer v.mu.Unlock()
 	v.sweepLocked(now)
 	for len(v.tickets) >= vncTicketCap {
-		var oldest string
-		var at time.Time
+		var lru string
 		for k, tk := range v.tickets {
-			if oldest == "" || tk.created.Before(at) {
-				oldest, at = k, tk.created
+			if lru == "" || vncEvictBefore(tk, v.tickets[lru]) {
+				lru = k
 			}
 		}
-		delete(v.tickets, oldest)
+		v.dropLocked(lru)
 	}
-	v.tickets[t] = &vncTicket{sessionID: sessionID, platformURL: platformURL, team: team, created: now, lastUsed: now}
+	ctx, cancel := context.WithDeadline(context.Background(), now.Add(vncTicketMax))
+	v.tickets[t] = &vncTicket{sessionID: sessionID, platformURL: platformURL, team: team, created: now, lastUsed: now, ctx: ctx, cancel: cancel}
 	return t, nil
 }
 
-// lookup returns the ticket's binding and records the use; an unknown or
-// expired ticket returns false (and an expired one is deleted).
-func (v *vncTickets) lookup(t string) (vncTicket, bool) {
+// vncEvictBefore orders eviction candidates: idle before in use, then least
+// recently used first.
+func vncEvictBefore(a, b *vncTicket) bool {
+	if (a.active == 0) != (b.active == 0) {
+		return a.active == 0
+	}
+	return a.lastUsed.Before(b.lastUsed)
+}
+
+// acquire returns the ticket's binding for one request and records the use;
+// an unknown or expired ticket returns false (and an expired one is
+// dropped). release must be called when the request (or its tunnel) ends;
+// the ticket counts as used until then.
+func (v *vncTickets) acquire(t string) (tk vncTicket, release func(), ok bool) {
 	now := time.Now()
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	tk := v.tickets[t]
-	if tk == nil {
-		return vncTicket{}, false
+	p := v.tickets[t]
+	if p == nil {
+		return vncTicket{}, nil, false
 	}
-	if vncTicketExpired(tk, now) {
-		delete(v.tickets, t)
-		return vncTicket{}, false
+	if vncTicketExpired(p, now) {
+		v.dropLocked(t)
+		return vncTicket{}, nil, false
 	}
-	tk.lastUsed = now
-	return *tk, true
+	p.lastUsed = now
+	p.active++
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			v.mu.Lock()
+			p.active--
+			p.lastUsed = time.Now()
+			v.mu.Unlock()
+		})
+	}
+	return *p, release, true
 }
 
+// lookup is acquire for a use that ends at once.
+func (v *vncTickets) lookup(t string) (vncTicket, bool) {
+	tk, release, ok := v.acquire(t)
+	if ok {
+		release()
+	}
+	return tk, ok
+}
+
+// vncTicketExpired: past vncTicketMax, or idle (no request in progress) for
+// longer than vncTicketIdle.
 func vncTicketExpired(tk *vncTicket, now time.Time) bool {
-	return now.Sub(tk.lastUsed) > vncTicketIdle || now.Sub(tk.created) > vncTicketMax
+	if now.Sub(tk.created) > vncTicketMax || (tk.ctx != nil && tk.ctx.Err() != nil) {
+		return true
+	}
+	return tk.active == 0 && now.Sub(tk.lastUsed) > vncTicketIdle
 }
 
 func (v *vncTickets) sweepLocked(now time.Time) {
 	for k, tk := range v.tickets {
 		if vncTicketExpired(tk, now) {
-			delete(v.tickets, k)
+			v.dropLocked(k)
 		}
 	}
 }
 
-// clear drops every ticket (the sign-in changed).
+// dropLocked deletes ticket t and closes its viewer connections.
+func (v *vncTickets) dropLocked(t string) {
+	if tk := v.tickets[t]; tk != nil && tk.cancel != nil {
+		tk.cancel()
+	}
+	delete(v.tickets, t)
+}
+
+// clear drops every ticket and closes every open viewer connection (the
+// sign-in changed: a new sign-in or a disconnect).
 func (v *vncTickets) clear() {
 	v.mu.Lock()
-	v.tickets = map[string]*vncTicket{}
+	for k := range v.tickets {
+		v.dropLocked(k)
+	}
 	v.mu.Unlock()
 }
 
@@ -176,6 +233,10 @@ func (s *server) withVNC(next http.Handler) http.Handler {
 }
 
 // handleVNCTicket issues a viewer ticket for a Bot session (engine token).
+// The engine does not check that the session is a Bot's (it has no Bot
+// store): the platform's VNC route is the authority. Its vncOAuthBotGate
+// refuses an OAuth bearer for any session that is not one of the caller's
+// own Bots, so a ticket for another session only ever proxies that refusal.
 func (s *server) handleVNCTicket(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SessionID string `json:"sessionId"`
@@ -295,12 +356,21 @@ func (s *server) handleVNC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "viewer not found")
 		return
 	}
-	tk, ok := s.vnc.lookup(t)
+	tk, release, ok := s.vnc.acquire(t)
 	if !ok {
 		log.Printf("desktop-engine: vnc ticket %s… unknown or expired", shortTicket(t))
 		writeError(w, http.StatusNotFound, "viewer not found")
 		return
 	}
+	defer release()
+	// The proxied request (and an upgraded WebSocket tunnel, which
+	// ReverseProxy closes when the outbound request's context ends) lives
+	// only as long as both the client connection and the ticket.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(tk.ctx, cancel)
+	defer stop()
+	r = r.WithContext(ctx)
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return

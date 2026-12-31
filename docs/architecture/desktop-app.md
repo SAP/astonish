@@ -1433,7 +1433,10 @@ its own OAuth scope, `apps`, instead of widening `chat`
 (`docs/architecture/oauth-authorization.md`, "OAuth route table"). The engine
 requests `chat chat:tools apps` when the platform lists them in
 `astonish_cli_scopes` and records that offer as `offeredScopes` beside the
-granted `scopes` (`GET /local/v1/platform`).
+granted `scopes` (`GET /local/v1/platform`). The offer is re-read (at most once a
+minute, on `GET /local/v1/platform`; the app asks each time Apps opens), so a
+platform upgraded after the sign-in, or a sign-in that reached an older
+replica during a rollout, shows "sign in again" rather than "not offered".
 
 **Gateway.** A second family, `/local/v1/remote-apps/*` → `/api/apps/*`
 (`gatewayFamilies` in `pkg/desktop/engine/gateway.go`), with the same rules as

@@ -126,9 +126,11 @@ type platformMeta struct {
 	// Empty means unknown: a sign-in saved before the engine recorded them
 	// learns its scopes at the next token refresh.
 	Scopes []string `json:"scopes,omitempty"`
-	// OfferedScopes are the scopes the platform offered the desktop client
-	// at sign-in (astonish_cli_scopes in its OAuth metadata). They change
-	// only at a new sign-in. Empty means unknown or an older platform.
+	// OfferedScopes are the scopes the platform offers the desktop client
+	// (astonish_cli_scopes in its OAuth metadata), read at sign-in and
+	// re-read at most every offerRecheck while connected (refreshOffer), so
+	// a platform upgraded after the sign-in is seen. Empty means unknown or
+	// an older platform.
 	OfferedScopes []string `json:"offeredScopes,omitempty"`
 }
 
@@ -214,6 +216,11 @@ type platformManager struct {
 
 	// loginTimeout bounds the browser sign-in (tests shorten it).
 	loginTimeout time.Duration
+
+	// offerMu guards offerChecked, the last time refreshOffer read the
+	// platform's offered scopes.
+	offerMu      sync.Mutex
+	offerChecked time.Time
 
 	// Test hooks run by complete right before / after store.
 	beforeStore func()
@@ -366,6 +373,53 @@ func (m *platformManager) scopeKnownMissing(scope string) bool {
 		return false
 	}
 	return meta != nil && len(meta.Scopes) > 0 && !slices.Contains(meta.Scopes, scope)
+}
+
+// offerRecheck is how often refreshOffer re-reads the scopes the platform
+// offers (tests set it to 0); offerTimeout bounds that read.
+var (
+	offerRecheck = time.Minute
+	offerTimeout = 3 * time.Second
+)
+
+// refreshOffer re-reads the scopes the connected platform offers, at most
+// every offerRecheck, and saves them when they changed. The offer can change
+// after the sign-in (the platform was upgraded, or the sign-in reached an
+// older replica during a rollout), and the UI tells "sign in again" from
+// "not offered" by it. A failed read keeps the stored offer. No network call
+// runs under mu.
+func (m *platformManager) refreshOffer(ctx context.Context) {
+	m.offerMu.Lock()
+	if time.Since(m.offerChecked) < offerRecheck {
+		m.offerMu.Unlock()
+		return
+	}
+	m.offerChecked = time.Now()
+	m.offerMu.Unlock()
+
+	m.mu.Lock()
+	meta, err := m.loadMeta()
+	gen := m.gen
+	m.mu.Unlock()
+	if err != nil || meta == nil || meta.Expired {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, offerTimeout)
+	defer cancel()
+	offered, fail := m.discover(ctx, meta.URL)
+	if fail != nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, err := m.loadMeta()
+	if err != nil || cur == nil || cur.URL != meta.URL || m.gen != gen || slices.Equal(cur.OfferedScopes, offered) {
+		return
+	}
+	cur.OfferedScopes = offered
+	if err := m.saveMeta(cur); err != nil {
+		log.Printf("desktop-engine: save platform offer: %v", err)
+	}
 }
 
 func (m *platformManager) info() PlatformInfo {
@@ -888,7 +942,8 @@ func writeConnectError(w http.ResponseWriter, status int, f *connectFailure) {
 	writeJSON(w, status, map[string]string{"error": f.msg, "code": string(f.code)})
 }
 
-func (s *server) handlePlatform(w http.ResponseWriter, _ *http.Request) {
+func (s *server) handlePlatform(w http.ResponseWriter, r *http.Request) {
+	s.platform.refreshOffer(r.Context())
 	writeJSON(w, http.StatusOK, s.platform.info())
 }
 

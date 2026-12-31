@@ -416,6 +416,18 @@ describe('DesktopApp', () => {
     expect(appsSection.props!.platform).toMatchObject({ scopes: ['chat', 'apps'] })
   })
 
+  it('opening Apps re-reads the platform so a newly offered Apps is seen', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat', 'chat:tools'], offeredScopes: ['chat', 'chat:tools'] })
+    render(<DesktopApp />)
+    const tabs = await screen.findByRole('navigation', { name: 'Sections' })
+    await waitFor(() => expect(appsSection.props).not.toBeNull())
+    const calls = platformApi.fetchPlatform.mock.calls.length
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat', 'chat:tools'], offeredScopes: ['chat', 'chat:tools', 'apps'] })
+    await userEvent.click(within(tabs).getByRole('button', { name: /^Apps/ }))
+    await waitFor(() => expect(platformApi.fetchPlatform.mock.calls.length).toBeGreaterThan(calls))
+    await waitFor(() => expect(appsSection.props!.platform).toMatchObject({ offeredScopes: ['chat', 'chat:tools', 'apps'] }))
+  })
+
   it('Improve with AI from Apps opens a new chat with the app context', async () => {
     platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat', 'apps'] })
     render(<DesktopApp />)

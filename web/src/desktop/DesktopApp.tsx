@@ -518,6 +518,11 @@ export default function DesktopApp() {
     setView(AppView.Home)
     setSection(id)
   }
+  // Opening Apps re-reads the platform: the engine then re-checks what the
+  // platform offers (a platform upgraded after the sign-in starts offering
+  // Apps), so the banner matches the platform as it is now.
+  const appsShown = shownSection === AppSection.Apps && view !== AppView.Settings
+  useEffect(() => { if (appsShown) refreshPlatform() }, [appsShown, refreshPlatform])
   const improveApp = (msg: string, systemContext: string) => {
     setPendingChat({ message: msg, systemContext })
     newChat()

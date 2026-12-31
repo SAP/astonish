@@ -1464,3 +1464,42 @@ func TestPlatformInfoOfferedScopesRoundTrip(t *testing.T) {
 		t.Fatal("scopeKnownMissing wrong for scopes [chat]")
 	}
 }
+
+// TestPlatformOfferRefreshedAfterSignIn: a platform that starts offering
+// apps after the sign-in (an upgrade, or a sign-in that reached an older
+// replica during a rollout) is seen without a new sign-in, so the app says
+// "sign in again" instead of "not offered".
+func TestPlatformOfferRefreshedAfterSignIn(t *testing.T) {
+	old := offerRecheck
+	offerRecheck = time.Hour
+	t.Cleanup(func() { offerRecheck = old })
+	fp := newFakePlatform(t)
+	fp.set(func(f *fakePlatform) {
+		f.cliScopes = []string{"chat", "chat:tools"}
+		f.scope = "openid offline_access chat chat:tools"
+	})
+	e := startPlatformEngine(t, newMemSecrets(), "")
+	cs := e.startConnect(t, fp.srv.URL, false)
+	followAuthorize(t, cs.AuthorizeURL)
+	if p, out := e.waitFlow(t, cs.FlowID); p.Status != ConnectDone {
+		t.Fatalf("flow: %s", out)
+	}
+	if info, out := e.platform(t); slices.Contains(info.OfferedScopes, "apps") {
+		t.Fatalf("before the upgrade: %s", out)
+	}
+	fp.set(func(f *fakePlatform) { f.cliScopes = []string{"chat", "chat:tools", "apps"} })
+	// Within offerRecheck the stored offer is kept (no read per request).
+	if info, out := e.platform(t); slices.Contains(info.OfferedScopes, "apps") {
+		t.Fatalf("re-read before offerRecheck: %s", out)
+	}
+	offerRecheck = 0
+	info, out := e.platform(t)
+	if !slices.Equal(info.OfferedScopes, []string{"chat", "chat:tools", "apps"}) || slices.Contains(info.Scopes, "apps") {
+		t.Fatalf("after the upgrade: %s", out)
+	}
+	// An unreachable platform keeps the stored offer.
+	fp.srv.Close()
+	if info, out := e.platform(t); !slices.Contains(info.OfferedScopes, "apps") {
+		t.Fatalf("after a failed read: %s", out)
+	}
+}

@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, act, waitFor, fireEvent } from '@testing-library/react'
-import StudioChat from '../StudioChat'
+import StudioChat, { StudioChatSurface } from '../StudioChat'
 import { appendStreamingAgentText } from '../chat/streamingText'
 import type { AgentMessage } from '../chat/chatTypes'
-import { connectChat, connectChatStream, fetchCacheDiagnostics, fetchKnowledgeDebug, fetchSessionHistory, fetchSessionStatus, patchSessionModel } from '../../api/studioChat'
+import { connectChat, connectChatStream, fetchCacheDiagnostics, fetchKnowledgeDebug, fetchSessionHistory, fetchSessions, fetchSessionStatus, patchSessionModel } from '../../api/studioChat'
+import { fetchFleetSessions } from '../../api/fleetChat'
 
 // Mock all API modules
 vi.mock('../../api/studioChat', async original => ({
@@ -684,3 +685,94 @@ describe('StudioChat', () => {
   })
 })
 
+
+describe('StudioChat desktop surface', () => {
+  beforeEach(() => {
+    vi.mocked(connectChat).mockClear()
+    vi.mocked(connectChatStream).mockClear()
+    vi.mocked(fetchFleetSessions).mockClear()
+    vi.mocked(fetchSessions).mockReset().mockResolvedValue([])
+    vi.mocked(fetchSessionStatus).mockReset().mockResolvedValue({ sessionId: '', running: false })
+    vi.mocked(fetchSessionHistory).mockReset().mockResolvedValue({ id: '', title: '', messages: [] })
+  })
+
+  async function settle() {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  }
+
+  it('offers only the desktop slash commands', async () => {
+    render(<StudioChat theme="dark" hideSidebar surface={StudioChatSurface.Desktop} />)
+    await settle()
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: '/' } })
+    for (const cmd of ['/help', '/status', '/new', '/compact', '/distill']) expect(screen.getByText(cmd)).toBeInTheDocument()
+    for (const cmd of ['/fleet', '/fleet-plan', '/drill', '/drill-add', '/tutorial-drill']) expect(screen.queryByText(cmd)).not.toBeInTheDocument()
+  })
+
+  it('keeps every slash command on the web', async () => {
+    render(<StudioChat theme="dark" hideSidebar />)
+    await settle()
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: '/' } })
+    expect(screen.getByText('/fleet')).toBeInTheDocument()
+    expect(screen.getByText('/drill')).toBeInTheDocument()
+  })
+
+  it('never asks for fleet sessions', async () => {
+    render(<StudioChat theme="dark" hideSidebar surface={StudioChatSurface.Desktop} initialSessionId="d1" />)
+    await waitFor(() => expect(fetchSessionHistory).toHaveBeenCalledWith('d1'))
+    expect(fetchFleetSessions).not.toHaveBeenCalled()
+  })
+
+  it('reports streaming and turn done', async () => {
+    const streaming = vi.fn()
+    const done = vi.fn()
+    render(<StudioChat theme="dark" hideSidebar surface={StudioChatSurface.Desktop} onStreamingChange={streaming} onTurnDone={done} />)
+    await settle()
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: 'hello' } })
+    fireEvent.keyDown(screen.getByTestId('chat-input'), { key: 'Enter' })
+    await waitFor(() => expect(connectChat).toHaveBeenCalled())
+    expect(streaming).toHaveBeenLastCalledWith(true)
+    const p = vi.mocked(connectChat).mock.calls.at(-1)![0]
+    await act(async () => {
+      p.onEvent('session', { sessionId: 'n1', isNew: true })
+      p.onEvent('text', { text: 'hi' })
+      p.onEvent('done', {})
+    })
+    expect(done).toHaveBeenCalledWith('n1')
+    expect(streaming).toHaveBeenLastCalledWith(false)
+  })
+
+  it('re-attaches when the selected chat is running', async () => {
+    const view = render(<StudioChat theme="dark" hideSidebar surface={StudioChatSurface.Desktop} initialSessionId="a" />)
+    await waitFor(() => expect(fetchSessionHistory).toHaveBeenCalledWith('a'))
+    vi.mocked(fetchSessionStatus).mockResolvedValue({ sessionId: 'b', running: true })
+    view.rerender(<StudioChat theme="dark" hideSidebar surface={StudioChatSurface.Desktop} initialSessionId="b" />)
+    await waitFor(() => expect(connectChatStream).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'b' })))
+  })
+
+  it('starts a new chat on newChatSignal', async () => {
+    vi.mocked(fetchSessionHistory).mockResolvedValue({ id: 'x', title: 'X', messages: [{ type: 'user', role: 'user', content: 'Earlier' }] } as never)
+    const view = render(<StudioChat theme="dark" hideSidebar surface={StudioChatSurface.Desktop} initialSessionId="x" newChatSignal={0} />)
+    expect(await screen.findByText('Earlier')).toBeInTheDocument()
+    view.rerender(<StudioChat theme="dark" hideSidebar surface={StudioChatSurface.Desktop} initialSessionId="x" newChatSignal={1} />)
+    await waitFor(() => expect(screen.queryByText('Earlier')).not.toBeInTheDocument())
+    expect(screen.getByTestId('home-page')).toBeInTheDocument()
+  })
+
+  it('shows the banner and keeps the text while the composer is disabled', async () => {
+    render(<StudioChat theme="dark" hideSidebar surface={StudioChatSurface.Desktop} banner={<div role="status">Signed out</div>} composerDisabled />)
+    await settle()
+    expect(screen.getByRole('status')).toHaveTextContent('Signed out')
+    const input = screen.getByTestId('chat-input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'keep me' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await settle()
+    expect(connectChat).not.toHaveBeenCalled()
+    expect(input.value).toBe('keep me')
+  })
+
+  it('tells the host when the session list was reloaded', async () => {
+    const changed = vi.fn()
+    render(<StudioChat theme="dark" hideSidebar surface={StudioChatSurface.Desktop} onSessionListChanged={changed} />)
+    await waitFor(() => expect(changed).toHaveBeenCalled())
+  })
+})

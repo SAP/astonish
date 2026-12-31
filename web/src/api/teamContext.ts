@@ -20,6 +20,19 @@ import { refreshToken } from './auth'
 
 let _activeTeam: string | null = null
 let _tokenRefreshEnabled = true
+let _transport: typeof fetch | null = null
+
+/**
+ * Replace the fetch used by teamFetch. The desktop app routes Studio API
+ * calls through its local engine; null restores the global fetch.
+ */
+export function setRequestTransport(fn: typeof fetch | null) {
+  _transport = fn
+}
+
+function send(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
+  return (_transport ?? fetch)(input, init)
+}
 
 /** Configure token refresh after discovering the server authentication mode. */
 export function setTokenRefreshEnabled(enabled: boolean) {
@@ -28,13 +41,17 @@ export function setTokenRefreshEnabled(enabled: boolean) {
 
 const STORAGE_KEY = 'astonish_active_team'
 
-// Callback invoked when the middleware rejects a team (403).
-// App.tsx sets this to trigger a team reset + UI notification.
-let _onTeamRejected: ((teamSlug: string) => void) | null = null
+// Listeners invoked when the middleware rejects a team (403). App.tsx and
+// the desktop team switcher each register one.
+const _teamRejectedListeners = new Set<(teamSlug: string) => void>()
 
-/** Register a callback for when the middleware rejects a team selection. */
-export function onTeamRejected(cb: (teamSlug: string) => void) {
-  _onTeamRejected = cb
+/**
+ * Register a listener for when the middleware rejects a team selection.
+ * Returns a function that removes it again.
+ */
+export function onTeamRejected(cb: (teamSlug: string) => void): () => void {
+  _teamRejectedListeners.add(cb)
+  return () => { _teamRejectedListeners.delete(cb) }
 }
 
 // Callback invoked when a 401 cannot be recovered via token refresh.
@@ -131,7 +148,7 @@ export async function teamFetch(input: Parameters<typeof fetch>[0], init?: Param
     headers.set('X-Astonish-Team', effectiveTeam)
   }
 
-  const res = await fetch(input, { ...init, headers })
+  const res = await send(input, { ...init, headers })
 
   // If the middleware rejected this team (not a member), clear it.
   // Only trigger rejection handling for the global active team, not explicit overrides.
@@ -142,8 +159,8 @@ export async function teamFetch(input: Parameters<typeof fetch>[0], init?: Param
       if (body?.error?.includes('not a member of this team') || body?.message?.includes('not a member of this team')) {
         const rejectedTeam = _activeTeam
         setActiveTeam(null)
-        if (_onTeamRejected && rejectedTeam) {
-          _onTeamRejected(rejectedTeam)
+        if (rejectedTeam) {
+          for (const listener of [..._teamRejectedListeners]) listener(rejectedTeam)
         }
       }
     } catch { /* not JSON or other parse error — ignore */ }
@@ -155,7 +172,7 @@ export async function teamFetch(input: Parameters<typeof fetch>[0], init?: Param
     // (an aborted signal) also bounds a refresh that stalls.
     const refreshed = await abortableWait(refreshAccessTokenOnce(), init?.signal ?? undefined)
     if (refreshed) {
-      return fetch(input, { ...init, headers })
+      return send(input, { ...init, headers })
     }
     if (_onAuthExpired) {
       _onAuthExpired()

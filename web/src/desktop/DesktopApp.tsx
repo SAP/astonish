@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Loader2, RefreshCw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -28,13 +28,20 @@ import TitleBar from './TitleBar'
 import ConnectDialog from './ConnectDialog'
 import { disconnectPlatform, fetchPlatform, hostOf, lacksToolScope, PlatformState, type PlatformInfo } from './localPlatform'
 import { PLATFORM_EXPIRED_EVENT } from './remotePlatform'
-import PlatformChatView from './PlatformChatView'
-import PlatformNewChatView from './PlatformNewChatView'
+import { PlatformExpiredBanner, PlatformNoToolsBanner } from './platformBanners'
+import { StudioChatSurface } from '@/components/StudioChat'
+import { DOWNLOAD_SAVED_EVENT } from './studioRouter'
+import useDocumentTheme from './useDocumentTheme'
+import { notifyTurnDone } from './LocalSessionView'
+import { UNTITLED_SESSION } from './SidebarSessionRow'
 import usePlatformChats, { PlatformChatsStatus } from './usePlatformChats'
+import usePlatformTeams from './usePlatformTeams'
 import { AppSection, isAppSection, visibleSections, type AppSectionId } from './appSections'
 import ChatSidebar from './ChatSidebar'
-import type { MemoryScope } from '@/components/chat/ChatToolbar'
 import { loadSection, saveSection } from './desktopPrefs'
+
+// Studio's own chat (the same component as the web), loaded on first use.
+const StudioChat = lazy(() => import('@/components/StudioChat'))
 
 // Light/dark and brand before the first render.
 applyAppearance(loadAppearance())
@@ -127,7 +134,6 @@ export default function DesktopApp() {
     return isAppSection(saved) ? saved : AppSection.Code
   })
   const setSection = useCallback((id: AppSectionId) => { setSectionState(id); saveSection(id) }, [])
-  const [streamingChatId, setStreamingChatId] = useState<string | null>(null)
   const titleTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(titleTimer.current), [])
   useDesktopLifecycle()
@@ -181,6 +187,12 @@ export default function DesktopApp() {
     noticeTimer.current = window.setTimeout(() => setNotice(null), NOTICE_MS)
   }, [])
   useEffect(() => () => window.clearTimeout(noticeTimer.current), [])
+  // A file saved from a chat (Download, PDF, DOCX) lands in Downloads.
+  useEffect(() => {
+    const onSaved = (e: Event) => showNotice(`Saved to ${(e as CustomEvent<string>).detail}`)
+    window.addEventListener(DOWNLOAD_SAVED_EVENT, onSaved)
+    return () => window.removeEventListener(DOWNLOAD_SAVED_EVENT, onSaved)
+  }, [showNotice])
 
   // The engine died after it was ready (Tauri event or a network failure):
   // forget the cached URL/token and show the failure screen with Retry.
@@ -446,23 +458,47 @@ export default function DesktopApp() {
   }, [openChatId, listedTitle])
   const openChatTitle = listedTitle ?? (keptTitle.id === openChatId ? keptTitle.title : '')
   const { remove: removeChat } = platformChats
+  // The team switcher: a new team shows that team's chats, from a new chat.
+  const teams = usePlatformTeams(status === EngineStatus.Ready && platform?.state === PlatformState.Connected)
+  const { select: selectTeam, rejected: rejectedTeam, clearRejected } = teams
+  const switchTeam = useCallback((slug: string) => {
+    selectTeam(slug)
+    setChatSel(null)
+    refreshChats()
+  }, [selectTeam, refreshChats])
+  useEffect(() => {
+    if (!rejectedTeam) return
+    showNotice(`You are no longer a member of ${rejectedTeam}`)
+    clearRejected()
+    setChatSel(null)
+    refreshChats()
+  }, [rejectedTeam, clearRejected, showNotice, refreshChats])
   // "+" / New chat always opens a fresh composer, even from a new chat.
   const [newChatKey, setNewChatKey] = useState(0)
   const newChat = useCallback(() => { setNewChatKey(n => n + 1); setChatSel({ kind: PlatformChatKind.New }) }, [])
-  // The memory scope a new chat started with carries over to its chat view.
-  const [createdScope, setCreatedScope] = useState<{ id: string; scope: MemoryScope } | null>(null)
-  const onChatCreated = useCallback((id: string, scope: MemoryScope) => {
-    setCreatedScope({ id, scope })
-    setChatSel({ kind: PlatformChatKind.Chat, sessionId: id })
-    refreshChats()
-  }, [refreshChats])
+  // StudioChat reports the chat it shows (a new chat gets its id from the
+  // first turn's session event; New chat reports null).
+  const onChatSessionChange = useCallback((sid: string | null) => {
+    setChatSel(cur => {
+      if (sid) return cur?.kind === PlatformChatKind.Chat && cur.sessionId === sid ? cur : { kind: PlatformChatKind.Chat, sessionId: sid }
+      return cur?.kind === PlatformChatKind.New ? cur : null
+    })
+  }, [])
+  const openChatTitleRef = useRef('')
+  useEffect(() => { openChatTitleRef.current = openChatTitle })
+  const onStudioTurnDone = useCallback(() => {
+    onChatTurnDone()
+    if (document.hidden) notifyTurnDone(openChatTitleRef.current || UNTITLED_SESSION)
+  }, [onChatTurnDone])
   const deleteChat = useCallback(async (id: string) => {
     await removeChat(id)
     setChatSel(cur => (cur?.kind === PlatformChatKind.Chat && cur.sessionId === id ? null : cur))
   }, [removeChat])
-  // Leaving a chat unmounts its view: its turn no longer streams here.
-  useEffect(() => { setStreamingChatId(null) }, [openChatId])
-  const onChatStreamingChange = useCallback((s: boolean) => setStreamingChatId(s ? openChatId : null), [openChatId])
+  // The open chat is the one streaming (StudioChat shows one chat at a time).
+  const [chatStreaming, setChatStreaming] = useState(false)
+  const streamingChatId = chatStreaming ? openChatId : null
+  const onChatStreamingChange = useCallback((s: boolean) => setChatStreaming(s), [])
+  const theme = useDocumentTheme()
 
   // Platform sections show while signed in (connected, or expired so the
   // user can sign in again from there); disconnected hides them.
@@ -571,6 +607,7 @@ export default function DesktopApp() {
           host={chatHost}
           notice={notice}
           onOpenSettings={openSettings}
+          teams={{ list: teams.teams, current: teams.current, onSelect: switchTeam }}
           chats={{
             status: platformChats.status,
             chats: platformChats.chats,
@@ -586,34 +623,29 @@ export default function DesktopApp() {
           }}
         />
         <main className="flex min-w-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1">
-            {openChatId ? (
-              <PlatformChatView
-                key={openChatId}
-                sessionId={openChatId}
-                title={openChatTitle}
-                host={chatHost}
-                expired={expired}
-                noTools={lacksToolScope(platform)}
-                onTurnDone={onChatTurnDone}
-                onStreamingChange={onChatStreamingChange}
-                onSignIn={signInAgain}
-                initialMemoryScope={createdScope?.id === openChatId ? createdScope.scope : 'team'}
-              />
-            ) : (
-              // No chat open: a new chat, like Studio chat (its home, then
-              // the first message creates the chat).
-              <PlatformNewChatView
-                key={newChatKey}
+          {/* StudioChat's root is flex-1: it needs a flex parent to fill the
+              height (as in the web's App), or its message area collapses. */}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="studio-chat-host">
+            <Suspense fallback={null}>
+              <StudioChat
+                key={teams.current || 'default'}
+                theme={theme}
+                surface={StudioChatSurface.Desktop}
+                hideSidebar
+                isPlatformMode
                 userDisplayName={platform?.displayName || platform?.email}
-                host={chatHost}
-                expired={expired}
-                noTools={lacksToolScope(platform)}
-                onCreated={onChatCreated}
-                onChanged={refreshChats}
-                onSignIn={signInAgain}
+                initialSessionId={openChatId}
+                newChatSignal={newChatKey}
+                onSessionChange={onChatSessionChange}
+                onSessionListChanged={refreshChats}
+                onStreamingChange={onChatStreamingChange}
+                onTurnDone={onStudioTurnDone}
+                banner={expired
+                  ? <PlatformExpiredBanner host={chatHost} onSignIn={signInAgain} />
+                  : lacksToolScope(platform) ? <PlatformNoToolsBanner host={chatHost} onSignIn={signInAgain} /> : null}
+                composerDisabled={expired}
               />
-            )}
+            </Suspense>
           </div>
         </main>
       </div>

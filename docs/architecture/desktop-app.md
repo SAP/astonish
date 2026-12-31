@@ -1026,10 +1026,11 @@ otherwise answer unclean paths with a redirect to another engine route.
 
 **Headers.** Request allowlist: `Accept`, `Content-Type`, `Last-Event-ID`,
 `Accept-Language`, `If-None-Match`, `If-Modified-Since` (so the relayed
-`ETag` / `Last-Modified` can produce a 304); the engine sets `Authorization: Bearer <access>` and
-`X-Requested-With`. The engine token, `Cookie`, `Origin`, `Referer` and
-`X-Astonish-Team` are never forwarded: the team is the token's team (the
-server ignores the header on OAuth requests). Response allowlist:
+`ETag` / `Last-Modified` can produce a 304) and, since P5b, `X-Astonish-Team`
+(the team switcher; the platform honours it only for a team the user is a
+member of, see "Studio chat in the app (Phase 5b)"); the engine sets
+`Authorization: Bearer <access>` and `X-Requested-With`. The engine token,
+`Cookie`, `Origin` and `Referer` are never forwarded. Response allowlist:
 `Content-Type`, `Content-Length`, `Content-Disposition`, `Cache-Control`,
 `Last-Modified`, `ETag`, `X-Accel-Buffering`; `Set-Cookie` and
 `WWW-Authenticate` are dropped. Redirects are never followed (a 3xx becomes
@@ -1271,29 +1272,151 @@ A platform chat is laid out like Studio chat, reusing its components:
 
 - `ChatToolbar` (`web/src/components/chat/ChatToolbar.tsx`): the bar above
   the chat with the model, the per-session memory scope (Team / Personal) and
-  token usage (`UsagePopover`). Studio chat renders it with its extras (model
-  pickers, the superadmin Debug switch, Todo / Files / Apps buttons). The app
-  shows the chat's model read-only (`PlatformModelBadge`, from
-  `GET sessions/{id}/model-status`) and Studio's `ModelCredentialBanner` when
-  a pinned model has no credentials. Picking a model needs the platform's
-  provider and model lists, which are outside `/api/studio` and so not
-  reachable through the gateway (P5b). The memory scope is sent with each
-  turn (`memoryScope`), and a new chat hands its choice over to the chat view.
-  Usage starts from the history's `totalUsage` and adds the stream's `usage`
-  events.
+  token usage (`UsagePopover`). Since P5b the app renders Studio chat itself,
+  so the toolbar has Studio's model pickers too (see "Studio chat in the app
+  (Phase 5b)").
 - `ChatComposer` (`web/src/components/chat/ChatComposer.tsx`) with
   `useChatAttachments`: Studio's input pill (attach, text area, send / stop),
   the attachment strip, drag and drop and pasted files; Studio adds the slash
   popup and the session-memories button. Platform chats send no
   Auto-approve flag, like Studio chat.
 
-The transcript is still `CodeTranscript` (approvals, questions, tool
-activity); Studio's own message rendering is not shared yet.
+P5b replaced the P5a chat views (`CodeTranscript` and these shared parts)
+with Studio chat itself; see "Studio chat in the app (Phase 5b)".
 
 The engine and the gateway are unchanged, so `connect.sh
 chat` and `connect-live.sh` cover the platform side as before; Vitest covers
 the tabs (`TitleBar.test.tsx`), the sections and `ChatSidebar`
 (`ChatSidebar.test.tsx`) and the routing (`DesktopApp.test.tsx`).
+
+## Studio chat in the app (Phase 5b)
+
+The Chat section's main area is Studio's own chat, the same `StudioChat`
+component as the web (`web/src/components/StudioChat.tsx`), with the desktop's
+`ChatSidebar` beside it. One reducer (`applyChatEvent`) and one history
+mapper (`loadSessionHistory`) now serve the web and the app, live and
+restored, so reports, files, the model picker, network approvals, questions
+and slash commands behave as on the web.
+
+### Desktop props
+
+`StudioChat` takes optional props that default to the web's behaviour:
+
+| Prop | Desktop use |
+|---|---|
+| `surface` | `StudioChatSurface.Desktop`: slash commands are `/help /status /new /compact /distill` only; no fleet lookups; the `fleet_*` / `drill_*` redirects are ignored and their dialogs not rendered (D10) |
+| `hideSidebar`, `initialSessionId` | the desktop sidebar owns the list; a change of `initialSessionId` opens the chat like a sidebar click (re-attaching to a running turn) |
+| `newChatSignal` | each change starts a new chat ("+") |
+| `onSessionChange`, `onSessionListChanged` | select the row of the chat shown; refresh the list (a new chat, a title) |
+| `onStreamingChange`, `onTurnDone` | the row and title-bar spinners; the list refresh and the background notification |
+| `banner`, `composerDisabled` | the expired / no-tools banners; an expired sign-in disables the composer and keeps the typed text |
+
+The scroll position survives the section being hidden (`hidden` gives a zero
+height): scroll events at zero height are ignored and a `ResizeObserver`
+restores the position when the chat shows again.
+
+### Requests through the gateway
+
+Every Studio call goes through `teamFetch`. `setRequestTransport` swaps the
+fetch it uses (the web keeps the global one); the app installs
+`desktopStudioFetch` (`web/src/desktop/studioRouter.ts`, at startup in
+`main.tsx`), which:
+
+| Web path | Engine path |
+|---|---|
+| `/api/studio/<rest>` | `/local/v1/remote/<rest>` |
+| `/api/settings/providers/effective` | `/local/v1/remote/providers/effective` |
+| `/api/providers/<p>/models-metadata` | `/local/v1/remote/providers/<p>/models-metadata` |
+| `/api/teams` | `/local/v1/remote/teams` |
+| anything else | a local `404 {"error":"not available in the desktop app"}`, no request |
+
+The query is kept, `Cookie` and `Authorization` are dropped (the engine's
+CORS preflight allows the headers `teamFetch` adds, `X-Requested-With` and
+`X-Astonish-Team`; the engine adds its own token) and a `401 platform_expired` fires the expired event. The
+three non-Studio lists are served by read-only `/api/studio` aliases on the
+platform (`docs/architecture/oauth-authorization.md`, "Studio team override
+and aliases"), so the gateway still reaches `/api/studio/` only. Token
+refresh in `teamFetch` is off in the app: the engine owns the sign-in.
+
+Not wired in the app, so their calls get the local 404 and the UI degrades as
+on any error: the session memories panel, the Apps API (saved apps, an app's
+data sources, actions, AI calls and persistent state), Slides, the browser
+handoff, Fleet and Drill.
+
+### App previews
+
+A generated app renders in Studio's preview iframe (`AppPreview`), sandboxed
+with `allow-scripts` and no `allow-same-origin`; it talks to the page only by
+`postMessage`. The web loads the sandbox document from the same host
+(`/api/app-preview/sandbox-full`), but the webview's pages come from
+`tauri://`, so that relative URL finds nothing and the preview stays blank.
+The engine serves the same document (`pkg/apppreview`, shared with the
+platform route) at `GET /local/v1/app-preview/sandbox-full`, without the
+token (an iframe cannot send one; the document is static and holds no data),
+with the sandbox CSP (`connect-src 'none'`). `installDesktopStudio` points
+`AppPreview` there with a resolver (`setAppSandboxResolver`): each preview
+resolves the URL when it mounts from `getEngineInfo()`, whose cache is cleared
+when the engine restarts, so a preview opened after a restart on a new port
+(or after a late start) uses the current engine. The Tauri CSP already allows
+frames from `http://127.0.0.1:*`. An app that needs the Apps API (data sources,
+persistent state such as saved high scores) gets the local 404 for those
+calls for now.
+
+### Saving files
+
+The webview does not save blob downloads, and the app has no fs or
+save-dialog capability. Every save in Studio chat (an artifact, a file, a
+report's PDF or DOCX) goes through `saveBlob` (`web/src/utils/saveFile.ts`):
+`file-saver` on the web, a handler in the app that posts the bytes to the
+engine, `POST /local/v1/downloads?name=<file name>`
+(`pkg/desktop/engine/downloads.go`). The engine:
+
+- accepts a plain file name only: no `/`, `\`, NUL or control character;
+  leading dots dropped, so `.` and `..` are refused while a `..` inside a name
+  (`report..final.pdf`) is fine; cut to 200 bytes at most on a UTF-8
+  character boundary, keeping the extension;
+- writes into the Downloads folder (`~/Downloads`, or
+  `ASTONISH_DESKTOP_DOWNLOADS_DIR`), creating a new file with `O_EXCL` and
+  trying `name (1).ext` … `name (99).ext`, so nothing is ever overwritten;
+- caps the body at 110 MiB (413, also for a streamed body with no
+  Content-Length; the partial file is removed) and answers `{path, name}`;
+- on macOS sets `com.apple.quarantine` (`0081;<hex time>;Astonish;`) on the
+  new file, as a browser does for a download, so Gatekeeper checks an
+  agent-made file when it is first opened. A failure to set it is logged and
+  the save still succeeds.
+
+The app then shows "Saved to <path>" in the sidebar.
+
+### Team switcher
+
+`GET /api/studio/teams` lists the teams the user is a member of. With more
+than one, the Chat sidebar shows a Team select (`usePlatformTeams`). The
+choice is teamContext's active team (kept in localStorage), so `teamFetch` and
+`remoteFetch` send it as `X-Astonish-Team`; the gateway forwards it and the
+platform honours it only after a membership check (no admin bypass). A team
+change clears the open chat, remounts Studio chat and reloads the list. A
+remembered team the user is no longer in (absent from the list, or a 403
+"user is not a member of this team") falls back to the sign-in's team with
+the notice "You are no longer a member of <team>". Signing out forgets the
+choice.
+
+### Smoke
+
+- `bash tests/desktopsmoke/connect.sh chat-extras` runs `chat-reports` (a
+  report turn: artifact + report_marker, the detail's `isReport`, the
+  content, download and PDF; saves into the downloads folder without
+  overwriting; path names refused), `chat-models` (the provider and model
+  lists, a model pin, network denials with approve, approve broader and
+  deny) and `chat-teams` (the teams, another team's chats with the header, a
+  non-member team answers 403 and the sign-in stays connected) against the
+  fake platform.
+- `bash tests/desktopsmoke/connect-live.sh` (k8s-local) adds a real report
+  turn whose detail flags `isReport` and whose content and PDF read back, the
+  providers and teams aliases, and the team header (member works, non-member
+  403).
+- Vitest: `studioRouter`, `saveFile`, `teamContext` (the transport),
+  `StudioChat` (the desktop props), `ChatSidebar` (the Team select) and
+  `DesktopApp` (the Chat section with a StudioChat stub).
 
 ## Spike findings (Phase 0)
 
@@ -1341,9 +1464,10 @@ Not verified in Phase 0:
    - P5a: the section tabs (⌘1, ⌘2, …), each section keeping its state;
      platform chats moved from the Code sidebar to the Chat section — done,
      see "Platform sections (Phase 5a)".
-   - P5b: Chat extras: artifacts and the report view (`isReport`, PDF/DOCX
-     export, files through the gateway), the model picker, network
-     approvals, slash commands; the team switcher.
+   - P5b: Studio's own chat in the Chat section: artifacts and the report
+     view, files and exports saved to Downloads, the model picker, network
+     approvals, slash commands; the team switcher — done, see "Studio chat
+     in the app (Phase 5b)".
    - P5c and later: Flows, Bots, Apps, Slides, one per phase, each with its
      gateway routes, smoke modes and a live check.
    - Not planned: Fleet and Drill (D10).

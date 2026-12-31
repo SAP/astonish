@@ -68,23 +68,27 @@ vi.mock('../localPlatform', async importOriginal => ({
 }))
 
 const chatsApi = vi.hoisted(() => ({
-  listPlatformChats: vi.fn(), deletePlatformChat: vi.fn(), makePlatformTransport: vi.fn(),
+  listPlatformChats: vi.fn(), deletePlatformChat: vi.fn(),
 }))
 vi.mock('../platformChats', async importOriginal => ({
   ...(await importOriginal<typeof import('../platformChats')>()),
   ...chatsApi,
 }))
 
-/** A platform chat transport whose history and status the tests set. */
-function fakeChatTransport(history: Array<Record<string, unknown>> = []) {
-  return {
-    connect: vi.fn(() => new AbortController()),
-    attach: vi.fn(() => new AbortController()),
-    status: vi.fn().mockResolvedValue({ running: false }),
-    stop: vi.fn().mockResolvedValue(undefined),
-    history: vi.fn().mockResolvedValue(history),
+// StudioChat is the web's own chat (tested in components/__tests__); here a
+// stub records the props the Chat section passes it.
+const studio = vi.hoisted(() => ({ props: null as null | Record<string, any> }))
+vi.mock('@/components/StudioChat', async () => {
+  const React = await import('react')
+  function StudioChatStub(props: Record<string, any>) {
+    studio.props = props
+    const [text, setText] = React.useState('')
+    return React.createElement('div', { 'data-testid': 'studio-chat', 'data-session': props.initialSessionId || '' },
+      props.banner,
+      React.createElement('textarea', { 'data-testid': 'chat-input', value: text, disabled: !!props.composerDisabled, onChange: (e: any) => setText(e.target.value) }))
   }
-}
+  return { default: StudioChatStub, StudioChatSurface: { Web: 'web', Desktop: 'desktop' } }
+})
 
 vi.mock('../localEngine', async importOriginal => {
   const actual = await importOriginal<typeof import('../localEngine')>()
@@ -107,6 +111,7 @@ const session = (over: Partial<LocalSession> = {}): LocalSession => ({
 })
 
 beforeEach(() => {
+  studio.props = null
   Object.values(engine).forEach(fn => fn.mockReset())
   settingsApi.providerTypes.mockResolvedValue([{ id: 'openai', displayName: 'OpenAI', auth: 'api_key', fields: [], recommended: true }])
   settingsApi.listProviders.mockResolvedValue([])
@@ -116,7 +121,6 @@ beforeEach(() => {
   platformApi.fetchPlatform.mockResolvedValue({ state: 'disconnected' })
   Object.values(chatsApi).forEach(fn => fn.mockReset())
   chatsApi.listPlatformChats.mockResolvedValue([])
-  chatsApi.makePlatformTransport.mockImplementation(() => fakeChatTransport())
   platformApi.fetchCliLogin.mockResolvedValue(null)
   platformApi.cancelConnect.mockResolvedValue(undefined)
   tauri.invoke.mockReset()
@@ -269,9 +273,6 @@ describe('DesktopApp', () => {
     chatsApi.listPlatformChats.mockResolvedValue([
       { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 2 },
     ])
-    chatsApi.makePlatformTransport.mockImplementation(() => fakeChatTransport([
-      { type: 'user', content: 'draft the notes' }, { type: 'agent', content: 'here they are' },
-    ]))
     render(<DesktopApp />)
     // Code is the main area: its sidebar has repositories only, no chats.
     expect(await screen.findByTitle('/src/anvil')).toHaveAttribute('aria-current', 'page')
@@ -284,17 +285,91 @@ describe('DesktopApp', () => {
     expect(screen.getByRole('complementary', { name: 'Chats' })).toHaveTextContent('p.example')
     const list = await screen.findByRole('list', { name: 'Platform chats' })
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
-    expect(await screen.findByRole('heading', { name: 'Release notes' })).toBeInTheDocument()
-    expect(screen.getByTestId('session-context')).toHaveTextContent('p.example')
-    expect(await screen.findByText('here they are')).toBeInTheDocument()
+    // The chat is Studio's own chat, for the desktop, opened on that chat.
+    await waitFor(() => expect(screen.getByTestId('studio-chat')).toHaveAttribute('data-session', 'c1'))
+    expect(studio.props).toMatchObject({ surface: 'desktop', hideSidebar: true, isPlatformMode: true, initialSessionId: 'c1', composerDisabled: false })
     expect(within(list).getByRole('button', { name: 'session Release notes' })).toHaveAttribute('aria-current', 'page')
     // Each area keeps its selection: Code still has the repository, and
     // back in Platform the chat is still open.
     await userEvent.click(within(tabs).getByRole('button', { name: 'Code' }))
     expect(screen.getByTitle('/src/anvil')).toHaveAttribute('aria-current', 'page')
-    expect(screen.queryByRole('heading', { name: 'Release notes' })).toBeNull()
+    expect(screen.getByTestId('studio-chat').closest('[data-section]')).toHaveAttribute('hidden')
     await openPlatform()
-    expect(screen.getByRole('heading', { name: 'Release notes' })).toBeInTheDocument()
+    expect(screen.getByTestId('studio-chat')).toHaveAttribute('data-session', 'c1')
+    expect(screen.getByTestId('studio-chat').closest('[data-section]')).not.toHaveAttribute('hidden')
+  })
+
+  it('New chat signals Studio chat; the chat it reports becomes the selected row', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    chatsApi.listPlatformChats.mockResolvedValue([
+      { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
+      { id: 'c2', title: 'Other', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
+    ])
+    render(<DesktopApp />)
+    await openPlatform()
+    const list = await screen.findByRole('list', { name: 'Platform chats' })
+    await waitFor(() => expect(studio.props).not.toBeNull())
+    const before = studio.props!.newChatSignal
+    await userEvent.click(screen.getAllByRole('button', { name: 'New chat' })[0])
+    expect(studio.props!.newChatSignal).toBe(before + 1)
+    // A first message creates a chat: Studio chat reports it, the row selects.
+    act(() => { studio.props!.onSessionChange('c2') })
+    await waitFor(() => expect(within(list).getByRole('button', { name: 'session Other' })).toHaveAttribute('aria-current', 'page'))
+    expect(studio.props!.initialSessionId).toBe('c2')
+  })
+
+  it('the Team select switches the team: chats reload and a new chat shows', async () => {
+    const { getActiveTeam, setActiveTeam } = await import('@/api/teamContext')
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    chatsApi.listPlatformChats.mockResolvedValue([
+      { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
+    ])
+    engine.engineFetch.mockImplementation(async (path: string) => {
+      if (path.startsWith('/local/v1/remote/teams')) {
+        return new Response(JSON.stringify({ teams: [{ slug: 'core', name: 'Core' }, { slug: 'research', name: 'Research' }], current: 'core' }))
+      }
+      return new Response('{}')
+    })
+    render(<DesktopApp />)
+    await openPlatform()
+    const list = await screen.findByRole('list', { name: 'Platform chats' })
+    await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
+    await waitFor(() => expect(studio.props?.initialSessionId).toBe('c1'))
+    const select = await screen.findByRole('combobox', { name: 'Team' })
+    const calls = chatsApi.listPlatformChats.mock.calls.length
+    await userEvent.selectOptions(select, 'research')
+    expect(getActiveTeam()).toBe('research')
+    await waitFor(() => expect(studio.props?.initialSessionId).toBeNull())
+    expect(chatsApi.listPlatformChats.mock.calls.length).toBeGreaterThan(calls)
+    // Back to the sign-in's team clears the choice.
+    await userEvent.selectOptions(select, 'core')
+    expect(getActiveTeam()).toBeNull()
+    setActiveTeam(null)
+  })
+
+  it('a remembered team the user left falls back with a notice', async () => {
+    const { getActiveTeam, setActiveTeam } = await import('@/api/teamContext')
+    setActiveTeam('gone')
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    engine.engineFetch.mockImplementation(async (path: string) => {
+      if (path.startsWith('/local/v1/remote/teams')) {
+        return new Response(JSON.stringify({ teams: [{ slug: 'core', name: 'Core' }, { slug: 'research', name: 'Research' }], current: 'core' }))
+      }
+      return new Response('{}')
+    })
+    render(<DesktopApp />)
+    await openPlatform()
+    expect(await within(screen.getByRole('complementary', { name: 'Chats' })).findByText('You are no longer a member of gone')).toBeInTheDocument()
+    expect(getActiveTeam()).toBeNull()
+  })
+
+  it('a saved download shows where it went', async () => {
+    const { DOWNLOAD_SAVED_EVENT } = await import('../studioRouter')
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    render(<DesktopApp />)
+    await openPlatform()
+    act(() => { window.dispatchEvent(new CustomEvent(DOWNLOAD_SAVED_EVENT, { detail: '/Users/me/Downloads/report.pdf' })) })
+    expect(await within(screen.getByRole('complementary', { name: 'Chats' })).findByText('Saved to /Users/me/Downloads/report.pdf')).toBeInTheDocument()
   })
 
   it('⌘1 / ⌘2 switch sections, and the section is remembered', async () => {
@@ -419,8 +494,8 @@ describe('DesktopApp', () => {
     platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', displayName: 'Dev Admin' })
     render(<DesktopApp />)
     await openPlatform()
-    expect(await screen.findByRole('heading', { name: /Hello, Dev\./ })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'New chat' })).toBeInTheDocument()
+    expect(await screen.findByTestId('studio-chat')).toHaveAttribute('data-session', '')
+    expect(studio.props).toMatchObject({ userDisplayName: 'Dev Admin', surface: 'desktop' })
     expect(screen.getByTestId('chat-input')).toBeEnabled()
   })
 
@@ -434,13 +509,15 @@ describe('DesktopApp', () => {
     await openPlatform()
     const list = await screen.findByRole('list', { name: 'Platform chats' })
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
-    await screen.findByRole('heading', { name: 'Release notes' })
+    await waitFor(() => expect(screen.getByTestId('studio-chat')).toHaveAttribute('data-session', 'c1'))
     await userEvent.type(screen.getByTestId('chat-input'), 'half typed')
 
     platformApi.fetchPlatform.mockResolvedValue({ state: 'expired', url: 'https://p.example', email: 'dev@astonish.local' })
     act(() => { window.dispatchEvent(new CustomEvent(PLATFORM_EXPIRED_EVENT)) })
     expect(await screen.findByText('Your session on p.example expired. Sign in again to continue.')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Release notes' })).toBeInTheDocument()
+    expect(screen.getByTestId('studio-chat')).toHaveAttribute('data-session', 'c1')
+    expect(studio.props!.composerDisabled).toBe(true)
+    expect(screen.getByTestId('chat-input')).toBeDisabled()
     expect(screen.getByTestId('chat-input')).toHaveValue('half typed')
     const section = screen.getByRole('region', { name: 'Chats' })
     expect(within(section).getByText('Signed out of p.example')).toBeInTheDocument()
@@ -459,13 +536,13 @@ describe('DesktopApp', () => {
     await openPlatform()
     const list = await screen.findByRole('list', { name: 'Platform chats' })
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
-    await screen.findByRole('heading', { name: 'Release notes' })
+    await waitFor(() => expect(screen.getByTestId('studio-chat')).toHaveAttribute('data-session', 'c1'))
     const bar = screen.getByTestId('title-bar')
     await userEvent.click(within(bar).getByRole('button', { name: 'Account: dev@astonish.local' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: /Sign out…/ }))
     await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
     // Signed out: the Chat tab goes away and the window shows Code.
-    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Release notes' })).toBeNull())
+    await waitFor(() => expect(screen.queryByTestId('studio-chat')).toBeNull())
     expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull()
     expect(within(bar).getByRole('button', { name: 'Connect to a platform' })).toBeInTheDocument()
   })
@@ -496,7 +573,7 @@ describe('DesktopApp', () => {
     await openPlatform()
     const list = await screen.findByRole('list', { name: 'Platform chats' })
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
-    await screen.findByRole('heading', { name: 'Release notes' })
+    await waitFor(() => expect(screen.getByTestId('studio-chat')).toHaveAttribute('data-session', 'c1'))
     expect(screen.queryByText(/Tools are turned off/)).toBeNull()
   })
 
@@ -522,28 +599,23 @@ describe('DesktopApp', () => {
     chatsApi.listPlatformChats.mockResolvedValue([
       { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
     ])
-    const running = fakeChatTransport()
-    running.status.mockResolvedValue({ running: true })
-    chatsApi.makePlatformTransport.mockImplementation(() => running)
     render(<DesktopApp />)
     await openPlatform()
     const list = await screen.findByRole('list', { name: 'Platform chats' })
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
-    await waitFor(() => expect(running.attach).toHaveBeenCalled())
+    await waitFor(() => expect(studio.props?.initialSessionId).toBe('c1'))
+    act(() => { studio.props!.onStreamingChange(true) })
     await waitFor(() => expect(within(list).getByRole('button', { name: 'session Release notes' })).toContainElement(within(list).getByLabelText('Working')))
-    const stream = running.attach.mock.results[0].value as AbortController
-    // Switching to Code keeps the chat (and its turn) alive; its tab shows it works.
+    // Switching to Code keeps the chat mounted; its tab shows it works.
+    const chat = screen.getByTestId('studio-chat')
     const tabs = screen.getByRole('navigation', { name: 'Sections' })
     await userEvent.click(within(tabs).getByRole('button', { name: 'Code' }))
     expect(within(tabs).getByRole('button', { name: 'Chat, working' })).toBeInTheDocument()
-    // The live stream was not dropped, and its events still render.
-    expect(stream.signal.aborted).toBe(false)
-    expect(running.attach).toHaveBeenCalledTimes(1)
-    act(() => { (running.attach.mock.calls[0] as unknown as [{ onEvent: (t: string, d: Record<string, unknown>) => void }])[0].onEvent('text', { text: 'still streaming' }) })
+    expect(screen.getByTestId('studio-chat')).toBe(chat)
     await openPlatform()
-    expect(await screen.findByText('still streaming')).toBeInTheDocument()
-    // Leaving the chat inside the Chat section clears the spinner.
+    // Leaving the chat (New chat) clears the spinner.
     await userEvent.click(screen.getAllByRole('button', { name: 'New chat' })[0])
+    act(() => { studio.props!.onSessionChange(null); studio.props!.onStreamingChange(false) })
     await waitFor(() => expect(within(list).queryByLabelText('Working')).toBeNull())
   })
 

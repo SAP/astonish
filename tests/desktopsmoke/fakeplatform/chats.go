@@ -32,6 +32,35 @@ type chat struct {
 	updatedAt time.Time
 	messages  []map[string]any
 	run       *runner
+	// artifacts are the files the chat's turns wrote (session detail), and
+	// files their contents by path (the artifacts routes, P5b).
+	artifacts []map[string]any
+	files     map[string]string
+	// team the chat belongs to (P5b team switcher).
+	team string
+}
+
+// defaultTeam is the token's team; fakeTeams are the teams the user is in.
+const defaultTeam = "default"
+
+var fakeTeams = []map[string]string{{"slug": "default", "name": "Default"}, {"slug": "research", "name": "Research"}}
+
+// teamOf is the request's team: X-Astonish-Team, else the token's team.
+func teamOf(r *http.Request) string {
+	if t := r.Header.Get("X-Astonish-Team"); t != "" {
+		return t
+	}
+	return defaultTeam
+}
+
+// isMemberTeam reports whether the fake user belongs to team.
+func isMemberTeam(team string) bool {
+	for _, t := range fakeTeams {
+		if t["slug"] == team {
+			return true
+		}
+	}
+	return false
 }
 
 type chatStore struct {
@@ -40,17 +69,20 @@ type chatStore struct {
 	seq   int
 	chats map[string]*chat
 	order []string
+	// onNet records the network denial of a "net" turn (models.go).
+	onNet func(session string)
 }
 
 func newChatStore() *chatStore {
 	cs := &chatStore{chats: map[string]*chat{}}
 	cs.cond = sync.NewCond(&cs.mu)
 	now := time.Now().UTC()
-	cs.add(&chat{id: "s1", title: "Hello", createdAt: now, updatedAt: now, messages: []map[string]any{
+	cs.add(&chat{id: "s1", title: "Hello", team: defaultTeam, createdAt: now, updatedAt: now, messages: []map[string]any{
 		{"type": "user", "content": "hello"},
 		{"type": "agent", "content": "hi there"},
 	}})
-	cs.add(&chat{id: "s2", title: "World", createdAt: now, updatedAt: now})
+	cs.add(&chat{id: "s2", title: "World", team: defaultTeam, createdAt: now, updatedAt: now})
+	cs.add(&chat{id: "t1", title: "Team chat", team: "research", createdAt: now, updatedAt: now})
 	return cs
 }
 
@@ -60,12 +92,15 @@ func (cs *chatStore) add(c *chat) {
 	cs.order = append(cs.order, c.id)
 }
 
-func (cs *chatStore) list() []map[string]any {
+func (cs *chatStore) list(team string) []map[string]any {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	out := make([]map[string]any, 0, len(cs.order))
 	for _, id := range cs.order {
 		c := cs.chats[id]
+		if c.team != team {
+			continue
+		}
 		out = append(out, map[string]any{
 			"id": c.id, "title": c.title, "messageCount": len(c.messages),
 			"createdAt": c.createdAt.Format(time.RFC3339), "updatedAt": c.updatedAt.Format(time.RFC3339),
@@ -84,7 +119,7 @@ func (cs *chatStore) emit(r *runner, name string, data map[string]any) {
 }
 
 // start begins a turn on chat id (” creates a chat) and returns its runner.
-func (cs *chatStore) start(id, message string, tools bool) (*runner, string, bool) {
+func (cs *chatStore) start(id, team, message string, tools bool) (*runner, string, bool) {
 	cs.mu.Lock()
 	isNew := id == ""
 	var c *chat
@@ -95,9 +130,9 @@ func (cs *chatStore) start(id, message string, tools bool) (*runner, string, boo
 			title = title[:40]
 		}
 		now := time.Now().UTC()
-		c = &chat{id: fmt.Sprintf("c%d", cs.seq), title: title, createdAt: now, updatedAt: now}
+		c = &chat{id: fmt.Sprintf("c%d", cs.seq), title: title, team: team, createdAt: now, updatedAt: now}
 		cs.add(c)
-	} else if c = cs.chats[id]; c == nil {
+	} else if c = cs.chats[id]; c == nil || c.team != team {
 		cs.mu.Unlock()
 		return nil, "", false
 	}
@@ -120,7 +155,30 @@ func (cs *chatStore) runTurn(c *chat, r *runner, message string, isNew, tools bo
 		reply += s
 		cs.emit(r, "text", map[string]any{"text": s})
 	}
-	if message == "tool" {
+	if message == "net" {
+		// A turn whose sandbox was blocked from reaching a host (P5b).
+		if cs.onNet != nil {
+			cs.onNet(c.id)
+		}
+		cs.emit(r, "network_denial_hint", map[string]any{"denials": []map[string]any{netDenial()}, "sandbox_name": "sb1"})
+		text("blocked example.com")
+	} else if message == "report" {
+		// A report turn (P5b): the agent writes a Markdown file and marks it
+		// as the report, like the real chat runner.
+		const path = "/tmp/report.md"
+		cs.emit(r, "tool_call", map[string]any{"name": "write_file", "args": map[string]any{"path": path}})
+		cs.emit(r, "tool_result", map[string]any{"name": "write_file", "result": map[string]any{"ok": true}})
+		cs.mu.Lock()
+		if c.files == nil {
+			c.files = map[string]string{}
+		}
+		c.files[path] = "# Smoke report\nok\n"
+		c.artifacts = []map[string]any{{"path": path, "fileName": "report.md", "fileType": "Markdown", "toolName": "write_file", "isReport": true, "reportTitle": "Smoke report"}}
+		cs.mu.Unlock()
+		cs.emit(r, "artifact", map[string]any{"path": path, "tool_name": "write_file"})
+		cs.emit(r, "report_marker", map[string]any{"path": path, "title": "Smoke report"})
+		text("Here is the report.\n```astonish-report\npath: " + path + "\ntitle: Smoke report\n```")
+	} else if message == "tool" {
 		// Like the platform's agent: an OAuth caller's tool call needs
 		// chat:tools or tool:execute (AuthorizeAgentToolUse).
 		cs.emit(r, "tool_call", map[string]any{"name": "write_file", "args": map[string]any{"path": "/tmp/report.md"}})
@@ -244,15 +302,21 @@ func registerChatRoutes(mux *http.ServeMux, cs *chatStore, studio func(http.Hand
 	notFound := func(w http.ResponseWriter) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 	}
-	mux.HandleFunc("GET /api/studio/sessions", studio(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, cs.list())
+	mux.HandleFunc("GET /api/studio/sessions", studio(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, cs.list(teamOf(r)))
 	}))
 	mux.HandleFunc("GET /api/studio/sessions/{id}", studio(func(w http.ResponseWriter, r *http.Request) {
 		cs.mu.Lock()
 		c := cs.chats[r.PathValue("id")]
+		if c != nil && c.team != teamOf(r) {
+			c = nil
+		}
 		var body map[string]any
 		if c != nil {
 			body = map[string]any{"id": c.id, "title": c.title, "messages": append([]map[string]any{}, c.messages...)}
+			if len(c.artifacts) > 0 {
+				body["artifacts"] = append([]map[string]any{}, c.artifacts...)
+			}
 		}
 		cs.mu.Unlock()
 		if c == nil {
@@ -305,7 +369,7 @@ func registerChatRoutes(mux *http.ServeMux, cs *chatStore, studio func(http.Hand
 
 // handleChatTurn serves a non-empty POST /api/studio/chat.
 func (cs *chatStore) handleChatTurn(w http.ResponseWriter, r *http.Request, sessionID, message string, tools bool) {
-	run, _, ok := cs.start(sessionID, message, tools)
+	run, _, ok := cs.start(sessionID, teamOf(r), message, tools)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 		return

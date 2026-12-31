@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -773,73 +774,93 @@ func ListProviderModelsWithMetadataHandler(w http.ResponseWriter, r *http.Reques
 	if pCfg == nil {
 		pCfg = make(config.ProviderConfig)
 	}
+	body, err := listProviderModelsWithMetadata(r.Context(), providerID, pCfg, cfg)
+	if err != nil {
+		var pmErr *providerModelsError
+		if errors.As(err, &pmErr) {
+			respondError(w, pmErr.status, pmErr.msg)
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, body)
+}
+
+// providerModelsError carries the exact status and message the web
+// models-metadata route answers for a failed listing.
+type providerModelsError struct {
+	status int
+	msg    string
+}
+
+func (e *providerModelsError) Error() string { return e.msg }
+
+func fetchModelsError(err error) error {
+	return &providerModelsError{status: http.StatusInternalServerError, msg: "Failed to fetch models: " + err.Error()}
+}
+
+// listProviderModelsWithMetadata lists a provider's models with whatever
+// metadata its type offers, returning the body the models-metadata routes
+// answer. pCfg is the provider's instance config (empty when it is not
+// configured); cfg is the effective config the generic fallback resolves the
+// instance from. Failures are *providerModelsError.
+func listProviderModelsWithMetadata(ctx context.Context, providerID string, pCfg config.ProviderConfig, cfg *config.AppConfig) (map[string]any, error) {
 	providerType := config.GetProviderType(providerID, pCfg)
 
 	switch providerType {
 	case "openrouter":
-		apiKey := resolveProviderSecret(r.Context(), providerID, "api_key", "OPENROUTER_API_KEY", pCfg)
-		models, err := openrouter.ListModelsWithMetadata(r.Context(), apiKey)
+		apiKey := resolveProviderSecret(ctx, providerID, "api_key", "OPENROUTER_API_KEY", pCfg)
+		models, err := openrouter.ListModelsWithMetadata(ctx, apiKey)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
-			return
+			return nil, fetchModelsError(err)
 		}
-		respondJSON(w, http.StatusOK, map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models})
-		return
+		return map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models}, nil
 
 	case "anthropic":
-		apiKey := resolveProviderSecret(r.Context(), providerID, "api_key", "ANTHROPIC_API_KEY", pCfg)
-		models, err := anthropic.ListModelsWithMetadata(r.Context(), apiKey)
+		apiKey := resolveProviderSecret(ctx, providerID, "api_key", "ANTHROPIC_API_KEY", pCfg)
+		models, err := anthropic.ListModelsWithMetadata(ctx, apiKey)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
-			return
+			return nil, fetchModelsError(err)
 		}
-		respondJSON(w, http.StatusOK, map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models})
-		return
+		return map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models}, nil
 
 	case "gemini":
-		apiKey := resolveProviderSecret(r.Context(), providerID, "api_key", "GOOGLE_API_KEY", pCfg)
-		models, err := google.ListModelsWithMetadata(r.Context(), apiKey)
+		apiKey := resolveProviderSecret(ctx, providerID, "api_key", "GOOGLE_API_KEY", pCfg)
+		models, err := google.ListModelsWithMetadata(ctx, apiKey)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
-			return
+			return nil, fetchModelsError(err)
 		}
-		respondJSON(w, http.StatusOK, map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models})
-		return
+		return map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models}, nil
 
 	case "groq":
-		apiKey := resolveProviderSecret(r.Context(), providerID, "api_key", "GROQ_API_KEY", pCfg)
-		models, err := groq.ListModelsWithMetadata(r.Context(), apiKey)
+		apiKey := resolveProviderSecret(ctx, providerID, "api_key", "GROQ_API_KEY", pCfg)
+		models, err := groq.ListModelsWithMetadata(ctx, apiKey)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
-			return
+			return nil, fetchModelsError(err)
 		}
-		respondJSON(w, http.StatusOK, map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models})
-		return
+		return map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models}, nil
 
 	case "openai":
-		apiKey := resolveProviderSecret(r.Context(), providerID, "api_key", "OPENAI_API_KEY", pCfg)
-		models, err := openai_provider.ListModelsWithMetadata(r.Context(), apiKey)
+		apiKey := resolveProviderSecret(ctx, providerID, "api_key", "OPENAI_API_KEY", pCfg)
+		models, err := openai_provider.ListModelsWithMetadata(ctx, apiKey)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
-			return
+			return nil, fetchModelsError(err)
 		}
-		respondJSON(w, http.StatusOK, map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models})
-		return
+		return map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models}, nil
 
 	case "poe":
-		apiKey := resolveProviderSecret(r.Context(), providerID, "api_key", "POE_API_KEY", pCfg)
-		models, err := poe.ListModelsWithMetadata(r.Context(), apiKey)
+		apiKey := resolveProviderSecret(ctx, providerID, "api_key", "POE_API_KEY", pCfg)
+		models, err := poe.ListModelsWithMetadata(ctx, apiKey)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
-			return
+			return nil, fetchModelsError(err)
 		}
-		respondJSON(w, http.StatusOK, map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models})
-		return
+		return map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models}, nil
 
 	case "sap_ai_core":
-		clientID := resolveProviderSecret(r.Context(), providerID, "client_id", "AICORE_CLIENT_ID", pCfg)
-		clientSecret := resolveProviderSecret(r.Context(), providerID, "client_secret", "AICORE_CLIENT_SECRET", pCfg)
-		authURL := resolveProviderSecret(r.Context(), providerID, "auth_url", "AICORE_AUTH_URL", pCfg)
+		clientID := resolveProviderSecret(ctx, providerID, "client_id", "AICORE_CLIENT_ID", pCfg)
+		clientSecret := resolveProviderSecret(ctx, providerID, "client_secret", "AICORE_CLIENT_SECRET", pCfg)
+		authURL := resolveProviderSecret(ctx, providerID, "auth_url", "AICORE_AUTH_URL", pCfg)
 		baseURL := pCfg["base_url"]
 		if baseURL == "" {
 			baseURL = os.Getenv("AICORE_BASE_URL")
@@ -848,43 +869,35 @@ func ListProviderModelsWithMetadataHandler(w http.ResponseWriter, r *http.Reques
 		if resourceGroup == "" {
 			resourceGroup = os.Getenv("AICORE_RESOURCE_GROUP")
 		}
-		models, err := sap.ListModelsWithMetadata(r.Context(), clientID, clientSecret, authURL, baseURL, resourceGroup)
+		models, err := sap.ListModelsWithMetadata(ctx, clientID, clientSecret, authURL, baseURL, resourceGroup)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
-			return
+			return nil, fetchModelsError(err)
 		}
-		respondJSON(w, http.StatusOK, map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models})
-		return
+		return map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models}, nil
 
 	case "xai":
-		apiKey := resolveProviderSecret(r.Context(), providerID, "api_key", "XAI_API_KEY", pCfg)
-		models, err := xai.ListModelsWithMetadata(r.Context(), apiKey)
+		apiKey := resolveProviderSecret(ctx, providerID, "api_key", "XAI_API_KEY", pCfg)
+		models, err := xai.ListModelsWithMetadata(ctx, apiKey)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
-			return
+			return nil, fetchModelsError(err)
 		}
-		respondJSON(w, http.StatusOK, map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models})
-		return
+		return map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models}, nil
 
 	case "lm_studio":
 		baseURL := pCfg["base_url"]
-		models, err := lmstudio.ListModelsWithMetadata(r.Context(), baseURL)
+		models, err := lmstudio.ListModelsWithMetadata(ctx, baseURL)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
-			return
+			return nil, fetchModelsError(err)
 		}
-		respondJSON(w, http.StatusOK, map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models})
-		return
+		return map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models}, nil
 
 	case "ollama":
 		baseURL := pCfg["base_url"]
-		models, err := ollama.ListModelsWithMetadata(r.Context(), baseURL)
+		models, err := ollama.ListModelsWithMetadata(ctx, baseURL)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
-			return
+			return nil, fetchModelsError(err)
 		}
-		respondJSON(w, http.StatusOK, map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models})
-		return
+		return map[string]interface{}{"provider": providerID, "has_metadata": true, "models": models}, nil
 
 	case "openai_compat", "litellm":
 		envVar := ""
@@ -897,20 +910,19 @@ func ListProviderModelsWithMetadataHandler(w http.ResponseWriter, r *http.Reques
 		} else if baseURL == "" {
 			baseURL = "https://api.openai.com/v1"
 		}
-		apiKey := resolveProviderSecret(r.Context(), providerID, "api_key", envVar, pCfg)
+		apiKey := resolveProviderSecret(ctx, providerID, "api_key", envVar, pCfg)
 		var models []string
 		var err error
 		if providerType == "litellm" {
-			models, err = litellm.ListModels(r.Context(), apiKey, baseURL)
+			models, err = litellm.ListModels(ctx, apiKey, baseURL)
 		} else {
-			models, err = openai_compat.ListModels(r.Context(), apiKey, baseURL)
+			models, err = openai_compat.ListModels(ctx, apiKey, baseURL)
 		}
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
-			return
+			return nil, fetchModelsError(err)
 		}
 		// Model info is optional enrichment, never another source of available IDs.
-		metadata := openai_compat.FetchModelMetadata(r.Context(), apiKey, baseURL)
+		metadata := openai_compat.FetchModelMetadata(ctx, apiKey, baseURL)
 		modelInfos := make([]map[string]interface{}, 0, len(models))
 		hasMetadata := false
 		for _, m := range models {
@@ -936,15 +948,13 @@ func ListProviderModelsWithMetadataHandler(w http.ResponseWriter, r *http.Reques
 			}
 			modelInfos = append(modelInfos, info)
 		}
-		respondJSON(w, http.StatusOK, map[string]interface{}{"provider": providerID, "has_metadata": hasMetadata, "models": modelInfos})
-		return
+		return map[string]interface{}{"provider": providerID, "has_metadata": hasMetadata, "models": modelInfos}, nil
 	}
 
 	// For other providers, return basic model list wrapped as ModelInfo
-	models, err := provider.ListModelsForProvider(r.Context(), providerID, cfg)
+	models, err := provider.ListModelsForProvider(ctx, providerID, cfg)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "Failed to fetch models: "+err.Error())
-		return
+		return nil, fetchModelsError(err)
 	}
 
 	// Convert string list to basic ModelInfo format
@@ -956,11 +966,11 @@ func ListProviderModelsWithMetadataHandler(w http.ResponseWriter, r *http.Reques
 		})
 	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	return map[string]interface{}{
 		"provider":     providerID,
 		"has_metadata": false,
 		"models":       modelInfos,
-	})
+	}, nil
 }
 
 // VersionResponse represents the version API response

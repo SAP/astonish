@@ -32,6 +32,19 @@ describe('LocalModelChip', () => {
     expect(base.loadModels).toHaveBeenCalledWith('fake')
   })
 
+  it('Browse models keeps the provider just picked (the popover closing does not reset it)', async () => {
+    const loadModels = vi.fn(async (p: string) => (p === 'other' ? [{ id: 'other-x' }] : [{ id: 'fake-a' }]))
+    const onSelect = vi.fn().mockResolvedValue(undefined)
+    render(<LocalModelChip {...base} loadModels={loadModels} onSelect={onSelect} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Model' }))
+    await userEvent.click(await screen.findByRole('combobox', { name: 'Provider' }))
+    await userEvent.click(await screen.findByRole('option', { name: 'other' }))
+    await userEvent.click(screen.getByRole('button', { name: /Browse models/ }))
+    await userEvent.click((await screen.findAllByText('other-x'))[0])
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith('other', 'other-x'))
+    expect(loadModels).not.toHaveBeenCalledWith('fake')
+  })
+
   it('shows an error with Retry when switching fails', async () => {
     const onSelect = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue(undefined)
     render(<LocalModelChip {...base} onSelect={onSelect} />)

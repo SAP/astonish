@@ -105,7 +105,11 @@ export async function getEngineInfo(): Promise<EngineInfo> {
   throw new EngineUnavailableError()
 }
 
-export async function engineFetch(path: string, init: RequestInit = {}): Promise<Response> {
+/**
+ * A request to the engine with its token. Unlike engineFetch it never throws
+ * on an error status: the caller gets the engine's Response as is.
+ */
+export async function engineRequest(path: string, init: RequestInit = {}): Promise<Response> {
   const info = await getEngineInfo()
   const headers = new Headers(init.headers)
   headers.set('Authorization', `Bearer ${info.token}`)
@@ -113,7 +117,11 @@ export async function engineFetch(path: string, init: RequestInit = {}): Promise
   // bodies keep the Content-Type the browser derives (e.g. the multipart
   // boundary).
   if (typeof init.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-  const res = await fetch(`${info.baseUrl}${path}`, { ...init, headers })
+  return fetch(`${info.baseUrl}${path}`, { ...init, headers })
+}
+
+export async function engineFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const res = await engineRequest(path, init)
   if (!res.ok) {
     let body: Record<string, unknown> = {}
     try {
@@ -128,6 +136,18 @@ export async function engineFetch(path: string, init: RequestInit = {}): Promise
 }
 
 const API = '/local/v1'
+
+/** A file the engine saved into the Downloads folder. */
+export interface SavedDownload {
+  path: string
+  name: string
+}
+
+/** Saves a downloaded file into the user's Downloads folder (never overwrites). */
+export async function saveDownload(blob: Blob, name: string): Promise<SavedDownload> {
+  const res = await engineFetch(`${API}/downloads?name=${encodeURIComponent(name)}`, { method: 'POST', body: blob })
+  return res.json()
+}
 
 /** The engine's ws:// base URL and token (WebSocket routes take ?token=). */
 export async function engineWsBase(): Promise<{ base: string; token: string }> {

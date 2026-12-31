@@ -6,6 +6,7 @@ vi.mock('../localEngine', async importOriginal => {
   return { ...actual, engineFetch: engine.engineFetch }
 })
 
+import { setActiveTeam } from '@/api/teamContext'
 import { EngineError } from '../localEngine'
 import {
   PLATFORM_EXPIRED_EVENT, PlatformExpiredError, RemoteErrorCode, remoteFetch, remoteJSON, remotePath, remoteStream,
@@ -101,5 +102,20 @@ describe('remoteStream', () => {
     const err = await new Promise<Error>(resolve => { remoteStream('chat', {}, () => {}, undefined, resolve) })
     expect(err).toBeInstanceOf(PlatformExpiredError)
     expect(expiredEvents).toBe(1)
+  })
+})
+
+describe('remoteFetch team', () => {
+  afterEach(() => setActiveTeam(null))
+
+  it('sends the active team; a caller-set team wins; none without one', async () => {
+    engine.engineFetch.mockResolvedValue(new Response('[]'))
+    await remoteFetch('sessions')
+    expect(new Headers(engine.engineFetch.mock.calls[0][1].headers).has('X-Astonish-Team')).toBe(false)
+    setActiveTeam('research')
+    await remoteFetch('sessions')
+    expect(new Headers(engine.engineFetch.mock.calls[1][1].headers).get('X-Astonish-Team')).toBe('research')
+    await remoteFetch('sessions', { headers: { 'X-Astonish-Team': 'core' } })
+    expect(new Headers(engine.engineFetch.mock.calls[2][1].headers).get('X-Astonish-Team')).toBe('core')
   })
 })

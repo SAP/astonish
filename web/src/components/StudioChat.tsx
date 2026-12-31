@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react'
 import { Plus, Trash2, MessageSquare, ChevronRight, ChevronDown, Loader, Copy, Check, Code, RotateCcw, Clock, Search, Users, Info, FileText, Globe, ListChecks, AppWindow, Bug } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -279,7 +279,30 @@ interface StudioChatProps {
   userDisplayName?: string | null
   platformRole?: string
   isPlatformMode?: boolean
+  /** Where the chat runs; the desktop app hides Fleet and Drill. */
+  surface?: StudioChatSurfaceId
+  /** Each change starts a new chat (the host's "New chat" button). */
+  newChatSignal?: number
+  onStreamingChange?: (streaming: boolean) => void
+  /** A turn finished (the `done` event). */
+  onTurnDone?: (sessionId: string) => void
+  /** The session list was reloaded or a title arrived. */
+  onSessionListChanged?: () => void
+  /** Rendered under the toolbar (e.g. an expired sign-in). */
+  banner?: ReactNode
+  /** The composer is off; the typed text is kept. */
+  composerDisabled?: boolean
 }
+
+/** The host StudioChat runs in. */
+export const StudioChatSurface = {
+  Web: 'web',
+  Desktop: 'desktop',
+} as const
+export type StudioChatSurfaceId = typeof StudioChatSurface[keyof typeof StudioChatSurface]
+
+/** Slash commands the desktop app offers (no Fleet or Drill there). */
+const DESKTOP_SLASH_COMMANDS = new Set(['/help', '/status', '/new', '/compact', '/distill'])
 
 
 // Only transcript-producing events terminate a text segment. Metadata and thinking do not.
@@ -303,7 +326,16 @@ function writeDebugPreference(enabled: boolean) {
   catch { /* Browser storage may be unavailable in restricted contexts. */ }
 }
 
-export default function StudioChat({ theme, initialSessionId, pendingChatMessage, onPendingChatMessageConsumed, onSessionChange, userDisplayName, platformRole, isPlatformMode = false, hideSidebar = false }: StudioChatProps) {
+export default function StudioChat({ theme, initialSessionId, pendingChatMessage, onPendingChatMessageConsumed, onSessionChange, userDisplayName, platformRole, isPlatformMode = false, hideSidebar = false, surface = StudioChatSurface.Web, newChatSignal, onStreamingChange, onTurnDone, onSessionListChanged, banner, composerDisabled = false }: StudioChatProps) {
+  const desktop = surface === StudioChatSurface.Desktop
+  const desktopRef = useRef(desktop)
+  const onTurnDoneRef = useRef(onTurnDone)
+  const onSessionListChangedRef = useRef(onSessionListChanged)
+  useEffect(() => {
+    desktopRef.current = desktop
+    onTurnDoneRef.current = onTurnDone
+    onSessionListChangedRef.current = onSessionListChanged
+  })
   // Tracks whether the component is still mounted. Deferred timers (e.g. the
   // post-stream loadSessions below) may fire after unmount; guarding on this
   // prevents a state update against a destroyed React/jsdom environment.
@@ -393,6 +425,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
   const abortRef = useRef<AbortController | null>(null)
   const [generationProgress, setGenerationProgress] = useState<string | null>(null)
   const isNearBottomRef = useRef(true)
+  const savedTopRef = useRef(0)
   const [showScrollButton, setShowScrollButton] = useState(false)
   const memoryPollRunRef = useRef(0)
   // Stream generation counter: incremented each time a new SSE stream starts.
@@ -461,7 +494,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     { cmd: '/drill-add', desc: 'Add new drills to an existing suite' },
     { cmd: '/tutorial-drill', desc: 'Create a tutorial (narrated) drill with guided wizard' },
     { cmd: '/tutorial-drill-add', desc: 'Add tutorial drills to an existing tutorial suite' },
-  ], [])
+  ].filter(c => !desktop || DESKTOP_SLASH_COMMANDS.has(c.cmd)), [desktop])
 
   // Pre-compute which artifact paths should be rendered as embedded file viewers
   // inside the last agent message bubble instead of as standalone inline ArtifactCards.
@@ -785,8 +818,8 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
 
     const init = async () => {
       if (initialSessionId) {
-        // Check if this is an active fleet session
-        try {
+        // Check if this is an active fleet session (no Fleet in the desktop app)
+        if (!desktop) try {
           const data = await fetchFleetSessions()
           const activeFleet = (data.sessions || []).find((s: FleetSession) => s.id === initialSessionId)
           if (activeFleet) {
@@ -833,14 +866,24 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
 
     if (!sid) {
       // URL changed to /#/chat (no session) — reset to new chat
-      changeSession(null)
-      setMessages([])
+      selectionRef.current.newSession()
       return
     }
 
-    // URL changed to a different session — try to load it
-    loadSessionHistory(sid)
+    // URL changed to a different session — open it like a sidebar click
+    // (re-attaches when its turn is still running).
+    void selectionRef.current.select(sid)
   }, [initialSessionId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The host's "New chat" button (skips the first value).
+  const newChatSignalRef = useRef(newChatSignal)
+  useEffect(() => {
+    if (newChatSignalRef.current === newChatSignal) return
+    newChatSignalRef.current = newChatSignal
+    selectionRef.current.newSession()
+  }, [newChatSignal])
+
+  useEffect(() => { onStreamingChange?.(isStreaming) }, [isStreaming, onStreamingChange])
 
   // Plan-only updates replace the existing card without moving the reader.
   const previousScrollMessages = useRef(messages)
@@ -864,6 +907,10 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     const el = scrollRef.current
     if (!el) return
     const handleScroll = () => {
+      // Hidden (display:none) scrollers report 0 offsets: keep the last
+      // visible position instead of treating that as a scroll.
+      if (el.clientHeight === 0) return
+      savedTopRef.current = el.scrollTop
       const threshold = 80
       const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - threshold
       isNearBottomRef.current = atBottom
@@ -872,7 +919,20 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
       }
     }
     el.addEventListener('scroll', handleScroll, { passive: true })
-    return () => el.removeEventListener('scroll', handleScroll)
+    // Shown again after being hidden: restore the position (or follow the end).
+    let lastHeight = el.clientHeight
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => {
+      const h = el.clientHeight
+      if (lastHeight === 0 && h > 0) {
+        el.scrollTop = isNearBottomRef.current ? el.scrollHeight : savedTopRef.current
+      }
+      lastHeight = h
+    }) : null
+    ro?.observe(el)
+    return () => {
+      el.removeEventListener('scroll', handleScroll)
+      ro?.disconnect()
+    }
   }, []) // Re-attaches if scrollRef changes — but ref is stable
 
   const scrollToBottom = useCallback(() => {
@@ -897,6 +957,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
       const data = await fetchSessions()
       if (!isMountedRef.current) return
       setSessions(Array.isArray(data) ? data : [])
+      onSessionListChangedRef.current?.()
     } catch (err: any) {
       console.error('Failed to load sessions:', err)
       if (isMountedRef.current) setSessions([])
@@ -1258,6 +1319,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
               messageCount: 0,
             }, ...prev]
           })
+          onSessionListChangedRef.current?.()
         }
         break
 
@@ -1290,7 +1352,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         break
 
       case 'fleet_redirect':
-        if (!context.allowCommands) break
+        if (!context.allowCommands || desktopRef.current) break
         // /fleet [task] command opens the fleet dialog, optionally pre-populated
         setIsStreaming(false)
         setFleetDialogMessage((data.task as string) || '')
@@ -1298,7 +1360,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         break
 
       case 'fleet_plan_redirect':
-        if (!context.allowCommands) break
+        if (!context.allowCommands || desktopRef.current) break
         // /fleet-plan [hint] command: start plan creation in a fresh conversation.
         // If the backend found a plan_wizard in the template, use it as system context.
         // If no hint, show a template picker dialog so the user selects one first.
@@ -1343,7 +1405,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         break
 
       case 'drill_redirect':
-        if (!context.allowCommands) break
+        if (!context.allowCommands || desktopRef.current) break
         // /drill or /tutorial-drill [hint]: start drill/tutorial suite creation wizard
         setIsStreaming(false)
         {
@@ -1375,7 +1437,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         break
 
       case 'drill_add_redirect':
-        if (!context.allowCommands) break
+        if (!context.allowCommands || desktopRef.current) break
         // /drill-add or /tutorial-drill-add <suite>: add drills to an existing suite
         setIsStreaming(false)
         {
@@ -1587,6 +1649,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         // The emitted session ID, rather than a render-time activeSessionId,
         // identifies the turn whose asynchronous memory save should be polled.
         startSessionMemoryPolling(sessionId)
+        onTurnDoneRef.current?.(sessionId)
         break
 
       case 'usage': {
@@ -1697,7 +1760,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
 
     // Check if this is a fleet session (from sidebar data)
     const session = sessions.find(s => s.id === sessionId)
-    if (session && session.fleetKey) {
+    if (!desktop && session && session.fleetKey) {
       // Check if this fleet session is still active in the registry
       try {
         const data = await fetchFleetSessions()
@@ -1749,7 +1812,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     }
 
     await loadSessionHistory(sessionId)
-  }, [sessions, isFleetMode, connectToFleetStream, changeSession, reconnectToChatRunner, loadSessionHistory])
+  }, [desktop, sessions, isFleetMode, connectToFleetStream, changeSession, reconnectToChatRunner, loadSessionHistory])
 
   const handleNewSession = useCallback(() => {
     if (abortRef.current) {
@@ -1774,6 +1837,11 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     setSessionStartTime(null)
     if (inputRef.current) inputRef.current.focus()
   }, [isFleetMode, changeSession])
+
+  // External selection (URL, host sidebar) goes through the same paths as
+  // the built-in sidebar; read through a ref by the effects above.
+  const selectionRef = useRef({ select: handleSelectSession, newSession: handleNewSession })
+  useEffect(() => { selectionRef.current = { select: handleSelectSession, newSession: handleNewSession } })
 
   const handleDeleteSession = useCallback(async (e: React.MouseEvent, sessionId: string) => {
     e.stopPropagation()
@@ -2114,6 +2182,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
 
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault()
+    if (composerDisabled) return
     if (isStreaming && !isFleetMode) return
 
     // In fleet mode, send as human message to the fleet
@@ -2164,6 +2233,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
   }
 
   const handleSlashSelect = (cmd: string) => {
+    if (composerDisabled) return
     setShowSlashPopup(false)
     setSlashIndex(0)
     setInput('')
@@ -2603,6 +2673,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         )}
           </>}
         />
+        {banner}
         {/* Fleet session header */}
         {isFleetMode && fleetInfo && (
           <div className="flex items-center justify-between px-4 py-2" style={{ borderBottom: '1px solid var(--border-color)', background: 'rgba(6, 182, 212, 0.05)' }}>
@@ -3186,6 +3257,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
             // Enter without Shift submits (slash selection, fleet, or a turn)
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
+              if (composerDisabled) return
               if (showSlashPopup && filteredSlashCommands.length > 0) {
                 const selected = filteredSlashCommands[slashIndex] || filteredSlashCommands[0]
                 handleSlashSelect(selected.cmd)
@@ -3201,6 +3273,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
             handleKeyDown(e)
           }}
           attachments={attachmentState}
+          disabled={composerDisabled}
           textareaRef={inputRef}
           streaming={isStreaming}
           onStop={handleStop}
@@ -3299,7 +3372,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     </div>
 
     {/* Fleet start dialog */}
-    {showFleetDialog && (
+    {!desktop && showFleetDialog && (
       <FleetStartDialog
         onStart={handleFleetStart}
         onCancel={() => { setFleetDialogMessage(''); setShowFleetDialog(false) }}
@@ -3308,7 +3381,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     )}
 
     {/* Fleet template picker for bare /fleet-plan command */}
-    {showTemplatePicker && (
+    {!desktop && showTemplatePicker && (
       <FleetTemplatePicker
         onSelect={(templateKey) => {
           setShowTemplatePicker(false)

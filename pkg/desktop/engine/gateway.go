@@ -45,10 +45,12 @@ const (
 )
 
 // gatewayRequestHeaders are the only request headers copied to the platform.
-// The engine token (Authorization), Cookie, Origin, Referer and
-// X-Astonish-Team are never forwarded; the team is the token's team.
+// The engine token (Authorization), Cookie, Origin and Referer are never
+// forwarded. X-Astonish-Team (the team switcher, P5b) is: the platform
+// honours it only for a team the signed-in user is a member of
+// (OAuthStudioBearerMiddleware), otherwise the token's team applies.
 var gatewayRequestHeaders = []string{
-	"Accept", "Content-Type", "Last-Event-ID", "Accept-Language",
+	"Accept", "Content-Type", "Last-Event-ID", "Accept-Language", "X-Astonish-Team",
 	// Conditional requests, so the relayed ETag / Last-Modified can give 304s.
 	"If-None-Match", "If-Modified-Since",
 }

@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+
+	"github.com/SAP/astonish/pkg/apppreview"
 )
 
 // cspPolicy defines the Content-Security-Policy header for the Studio UI.
@@ -59,20 +61,9 @@ func studioCSP(r *http.Request) string {
 	return strings.Replace(cspPolicy, "frame-src 'self'", frame, 1)
 }
 
-// sandboxCSP is the Content-Security-Policy for the generative UI sandbox
-// iframe served at /api/app-preview/sandbox-full. It is intentionally
-// permissive (allows inline scripts, eval) because security isolation is
-// enforced by the iframe sandbox="allow-scripts" attribute WITHOUT
-// allow-same-origin — the document runs on an opaque origin and cannot
-// access the parent's DOM, cookies, localStorage, or make credentialed
-// requests. connect-src 'none' ensures no direct network access; all data
-// flows through postMessage to the parent.
-const sandboxCSP = "default-src 'none'; " +
-	"script-src 'unsafe-inline' 'unsafe-eval'; " +
-	"style-src 'unsafe-inline'; " +
-	"img-src data: blob:; " +
-	"font-src data:; " +
-	"connect-src 'none'"
+// sandboxCSP is the Content-Security-Policy of the generative UI sandbox
+// iframe served at /api/app-preview/sandbox-full (see pkg/apppreview).
+const sandboxCSP = apppreview.CSP
 
 // CSPMiddleware adds Content-Security-Policy and other security headers
 // to all responses. It should be applied inside auth but outside the

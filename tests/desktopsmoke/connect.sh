@@ -4,19 +4,21 @@
 # across an engine restart, refusal of a server without /api/studio/whoami,
 # and sign-out; and the engine gateway to the platform's Studio API (P4b):
 # forwarding with the platform bearer only, SSE streamed chunk by chunk,
-# path refusal and the switch to expired after a server-side revoke. Builds the real binary and runs the engine against a
+# path refusal and the switch to expired after a server-side revoke; the
+# Studio chat routes the app uses (P4c, P5b: reports and files, saves into
+# the downloads folder). Builds the real binary and runs the engine against a
 # throwaway config base, so the secrets go to an encrypted file there and
 # never to the user's Keychain.
 #
-#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat|refuse|disconnect|all]
+#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|chat|chat-extras|refuse|disconnect|all]
 set -euo pipefail
 
-IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry refuse disconnect)
+IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry chat-reports chat-models chat-teams refuse disconnect)
 
 MODE="${1:-all}"
 case "$MODE" in
-  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat|refuse|disconnect|all) ;;
-  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat|refuse|disconnect|all]"; exit 2 ;;
+  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|chat|chat-extras|refuse|disconnect|all) ;;
+  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|chat|chat-extras|refuse|disconnect|all]"; exit 2 ;;
 esac
 
 for cmd in go jq curl python3; do
@@ -78,7 +80,7 @@ start_platform() {
 start_engine() {
   rm -f "$FIFO" "$TMP/ready.out"
   mkfifo "$FIFO"
-  "$BIN" desktop-engine --config-base "$TMP/cfg" <"$FIFO" >"$TMP/ready.out" 2>"$TMP/engine.err" &
+  ASTONISH_DESKTOP_DOWNLOADS_DIR="$TMP/downloads" "$BIN" desktop-engine --config-base "$TMP/cfg" <"$FIFO" >"$TMP/ready.out" 2>"$TMP/engine.err" &
   ENGINE_PID=$!
   exec 9>"$FIFO"
   printf '%s\n' "$TOKEN" >&9
@@ -206,7 +208,7 @@ mode_gateway() {
 
   # A list through the engine, with headers the platform must never see.
   out="$(curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' -D "$TMP/hdrs" "${AUTH[@]}" \
-    -H 'Cookie: c=1' -H 'X-Astonish-Team: evil' -H 'Origin: tauri://localhost' -H 'Referer: tauri://localhost/x' \
+    -H 'Cookie: c=1' -H 'Origin: tauri://localhost' -H 'Referer: tauri://localhost/x' \
     "$BASE/remote/sessions?app=x")"
   [[ "$out" == 200 ]] || fail "GET /remote/sessions: $out $(cat "$TMP/body")"
   [[ "$(jq -c '[.[].id]' "$TMP/body")" == '["s1","s2"]' ]] || fail "sessions: $(cat "$TMP/body")"
@@ -215,9 +217,9 @@ mode_gateway() {
   last="$(curl -s "$PLATFORM_URL/debug/last-request")"
   [[ "$(jq -r .last.path <<<"$last")" == /api/studio/sessions && "$(jq -r .last.query <<<"$last")" == app=x ]] || fail "upstream request: $last"
   jq -e '.last.headers.Authorization[0] | startswith("Bearer fake-access-")' <<<"$last" >/dev/null || fail "upstream bearer: $last"
-  jq -e '.last.headers | has("Cookie") or has("X-Astonish-Team") or has("Origin") or has("Referer") | not' <<<"$last" >/dev/null || fail "forwarded a webview header: $last"
+  jq -e '.last.headers | has("Cookie") or has("Origin") or has("Referer") | not' <<<"$last" >/dev/null || fail "forwarded a webview header: $last"
   ! grep -q "$TOKEN" <<<"$last" || fail "the engine token reached the platform"
-  pass "the platform got /api/studio/sessions?app=x with the platform bearer and no engine token, cookie, origin or team"
+  pass "the platform got /api/studio/sessions?app=x with the platform bearer and no engine token, cookie or origin"
   ! grep -qi '^set-cookie\|^x-secret\|^www-authenticate' "$TMP/hdrs" || fail "relayed a platform header: $(cat "$TMP/hdrs")"
   pass "Set-Cookie and X-Secret are not passed back"
 
@@ -405,6 +407,122 @@ mode_chat_expiry() {
   pass "signing in again makes the chats reachable again"
 }
 
+mode_chat_reports() {
+  echo "==> chat-reports"
+  ensure_connected
+  local out cid first q
+  chat_post '{"sessionId":"","message":"report","appName":"astonish"}' "$TMP/report1"
+  [[ "$(sse_events "$TMP/report1")" == "session tool_call tool_result artifact report_marker text done" ]] || fail "report turn events: $(cat "$TMP/report1")"
+  grep -q '"path":"/tmp/report.md"' "$TMP/report1" || fail "artifact path: $(cat "$TMP/report1")"
+  first="$(grep -m1 '^data:' "$TMP/report1" | sed 's/^data: *//')"
+  cid="$(jq -r .sessionId <<<"$first")"
+  pass "a report turn streams artifact and report_marker for /tmp/report.md, then done ($cid)"
+
+  out="$(api GET "/remote/sessions/$cid?app=astonish")"; expect_code 200 "report chat detail"
+  jq -e '.artifacts[0] | .path == "/tmp/report.md" and .isReport == true and .fileType == "Markdown"' <<<"$out" >/dev/null || fail "detail artifacts: $out"
+  pass "the session detail lists the report with isReport (what the report panel opens after a reload)"
+  q="path=%2Ftmp%2Freport.md&session=$cid"
+  out="$(api GET "/remote/artifacts/content?$q")"; expect_code 200 "artifact content"
+  grep -q '# Smoke report' <<<"$out" || fail "artifact content: $out"
+  api GET "/remote/artifacts?$q" >/dev/null; expect_code 200 "artifact download"
+  out="$(api GET "/remote/artifacts/pdf?$q")"; expect_code 200 "artifact pdf"
+  [[ "$out" == %PDF* ]] || fail "artifact pdf: $out"
+  api GET "/remote/artifacts/content?path=%2Ftmp%2Fnope.md&session=$cid" >/dev/null; expect_code 404 "unknown artifact"
+  pass "the report's content, download and PDF export read through the gateway"
+
+  # Saving a download: a new file each time, never outside the folder.
+  out="$(printf '%%PDF-1.4 smoke' | curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -X POST --data-binary @- "$BASE/downloads?name=report.pdf")"
+  [[ "$out" == 200 ]] || fail "save 1: $out $(cat "$TMP/body")"
+  [[ "$(jq -r .name "$TMP/body")" == report.pdf ]] || fail "save 1: $(cat "$TMP/body")"
+  out="$(printf 'second' | curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -X POST --data-binary @- "$BASE/downloads?name=report.pdf")"
+  [[ "$out" == 200 && "$(jq -r .name "$TMP/body")" == "report (1).pdf" ]] || fail "save 2: $out $(cat "$TMP/body")"
+  [[ "$(cat "$TMP/downloads/report.pdf")" == "%PDF-1.4 smoke" && "$(cat "$TMP/downloads/report (1).pdf")" == second ]] || fail "saved files: $(ls -la "$TMP/downloads")"
+  out="$(curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -X POST --data-binary x "$BASE/downloads?name=..%2Fx")"
+  [[ "$out" == 400 ]] || fail "save with a path: $out"
+  [[ ! -e "$TMP/x" ]] || fail "a file was written outside the downloads folder"
+  out="$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' -X POST --data-binary x "$BASE/downloads?name=t.txt")"
+  [[ "$out" == 401 ]] || fail "save without the engine token: $out"
+  pass "saving a download writes report.pdf then report (1).pdf; path names and calls without the token are refused"
+
+  api DELETE "/remote/sessions/$cid" >/dev/null; expect_code 200 "delete report chat"
+  ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
+  pass "engine log holds no tokens"
+}
+
+mode_chat_models() {
+  echo "==> chat-models"
+  ensure_connected
+  local out cid first
+  out="$(api GET /remote/providers/effective)"; expect_code 200 "providers"
+  jq -e '.providers.fake.type == "openai"' <<<"$out" >/dev/null || fail "providers: $out"
+  out="$(api GET /remote/providers/fake/models-metadata)"; expect_code 200 "models"
+  jq -e 'any(.models[]; .id == "fake-2")' <<<"$out" >/dev/null || fail "models: $out"
+  api GET /remote/providers/nope/models-metadata >/dev/null; expect_code 404 "unknown provider"
+  pass "the model picker's provider and model lists read through the gateway"
+
+  chat_post '{"sessionId":"","message":"hi","appName":"astonish"}' "$TMP/models1"
+  first="$(grep -m1 '^data:' "$TMP/models1" | sed 's/^data: *//')"
+  cid="$(jq -r .sessionId <<<"$first")"
+  [[ -n "$cid" && "$cid" != null ]] || fail "model chat: $(cat "$TMP/models1")"
+  out="$(api PATCH "/remote/sessions/$cid/model" '{"provider":"fake","model":"fake-2"}')"; expect_code 200 "pin model"
+  out="$(api GET "/remote/sessions/$cid/model-status")"; expect_code 200 "model status"
+  jq -e '.pinnedProvider == "fake" and .pinnedModel == "fake-2" and .effectiveModel == "fake-2"' <<<"$out" >/dev/null || fail "model status: $out"
+  pass "picking a model pins it on the chat (PATCH, then model-status)"
+
+  chat_post '{"sessionId":"'"$cid"'","message":"net","appName":"astonish"}' "$TMP/net1"
+  grep -q '^event: network_denial_hint' "$TMP/net1" && grep -q '"chunk_id":"ch1"' "$TMP/net1" || fail "denial event: $(cat "$TMP/net1")"
+  out="$(api GET "/remote/sessions/$cid/network-denials")"; expect_code 200 "denials"
+  jq -e 'any(.denials[]; .chunk_id == "ch1") and .sandbox_name == "sb1"' <<<"$out" >/dev/null || fail "denials: $out"
+  api POST "/remote/sessions/$cid/network-grants/approve" '{"chunk_id":"ch1","sandbox_name":"sb1"}' >/dev/null; expect_code 200 "approve"
+  chat_post '{"sessionId":"'"$cid"'","message":"net","appName":"astonish"}' "$TMP/net2"
+  api POST "/remote/sessions/$cid/network-grants/approve-broader" '{"host":"*.example.com","port":443,"sandbox_name":"sb1"}' >/dev/null; expect_code 200 "approve broader"
+  api POST "/remote/sessions/$cid/network-grants/deny" '{"chunk_id":"ch1","sandbox_name":"sb1","reason":""}' >/dev/null; expect_code 200 "deny"
+  out="$(curl -s "$PLATFORM_URL/debug/grants")"
+  jq -e 'index("approve:ch1") != null and index("broader:*.example.com:443") != null and index("deny:ch1") != null' <<<"$out" >/dev/null || fail "grants: $out"
+  pass "a blocked host streams network_denial_hint; approve, approve broader and deny reach the platform"
+
+  api DELETE "/remote/sessions/$cid" >/dev/null; expect_code 200 "delete model chat"
+  ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
+  pass "engine log holds no tokens"
+}
+
+# tapi TEAM METHOD PATH -> like api, with X-Astonish-Team: TEAM
+tapi() {
+  local team="$1" method="$2" path="$3"
+  curl -s --max-time 60 -X "$method" -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -H "X-Astonish-Team: $team" "$BASE$path" >"$TMP/status" || echo 000 >"$TMP/status"
+  cat "$TMP/body"
+}
+
+mode_chat_teams() {
+  echo "==> chat-teams"
+  ensure_connected
+  local out last
+  out="$(api GET /remote/teams)"; expect_code 200 "teams"
+  jq -e '(.teams | map(.slug) | index("research")) != null and .current == "default"' <<<"$out" >/dev/null || fail "teams: $out"
+  pass "GET /remote/teams lists the user's teams (default, research) and the current one"
+
+  out="$(tapi research GET /remote/sessions)"; expect_code 200 "research chats"
+  jq -e 'any(.[]; .id == "t1") and all(.[]; .id != "s1")' <<<"$out" >/dev/null || fail "research chats: $out"
+  last="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  [[ "$(jq -r .last.team <<<"$last")" == research ]] || fail "upstream team: $last"
+  out="$(tapi research GET /remote/teams)"
+  [[ "$(jq -r .current <<<"$out")" == research ]] || fail "current with the header: $out"
+  pass "with X-Astonish-Team: research the gateway lists that team's chats (t1), and the platform saw the header"
+
+  out="$(api GET /remote/sessions)"; expect_code 200 "default chats"
+  jq -e 'any(.[]; .id == "s1") and all(.[]; .id != "t1")' <<<"$out" >/dev/null || fail "default chats: $out"
+  pass "without the header the token's team applies (s1, not t1)"
+
+  out="$(tapi nope GET /remote/sessions)"; expect_code 403 "non-member team"
+  grep -q 'not a member of this team' <<<"$out" || fail "non-member answer: $out"
+  out="$(api GET /platform)"
+  [[ "$(jq -r .state <<<"$out")" == connected ]] || fail "state after a 403: $out"
+  pass "a team the user is not in answers 403 'not a member of this team'; the sign-in stays connected"
+
+  ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
+  pass "engine log holds no tokens"
+}
+
 mode_refuse() {
   echo "==> refuse"
   ensure_connected
@@ -453,7 +571,11 @@ run_mode() {
     chat-open) mode_chat_open ;;
     chat-manage) mode_chat_manage ;;
     chat-expiry) mode_chat_expiry ;;
+    chat-reports) mode_chat_reports ;;
+    chat-models) mode_chat_models ;;
+    chat-teams) mode_chat_teams ;;
     chat) mode_chat_open; mode_chat_manage; mode_chat_expiry ;;
+    chat-extras) mode_chat_reports; mode_chat_models; mode_chat_teams ;;
     refuse) mode_refuse ;;
     disconnect) mode_disconnect ;;
     *) echo "skip $1: not implemented yet" ;;

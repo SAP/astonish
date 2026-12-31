@@ -1,6 +1,7 @@
 import { useRef, useEffect, useCallback, useState } from 'react'
 import { fetchAppData, fetchAppAction, fetchAppAI, fetchAppStateQuery, fetchAppStateExec } from '../../api/apps'
 import { buildAppCanvasThemeMessage } from '../../themes/appCanvas'
+import { resolveAppSandboxUrl } from './appSandbox'
 
 // The sandbox HTML is served directly by the backend with its own permissive
 // CSP (allowing inline scripts/eval). Origin isolation is enforced by the
@@ -8,7 +9,6 @@ import { buildAppCanvasThemeMessage } from '../../themes/appCanvas'
 // the document an opaque origin — it cannot access the parent's DOM, cookies,
 // localStorage, or make credentialed requests. The browser caches the response
 // via Cache-Control: public, max-age=86400, immutable.
-const SANDBOX_URL = '/api/app-preview/sandbox-full'
 
 interface AppPreviewProps {
   code: string
@@ -26,6 +26,9 @@ export default function AppPreview({ code, maxHeight = 500, appName = '', stateI
   const [height, setHeight] = useState(200)
   const [error, setError] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
+  // The sandbox document URL, resolved once per mount (in the desktop app it
+  // follows the current engine). The iframe renders once it is known.
+  const [src, setSrc] = useState<string | null>(null)
   const pendingCode = useRef<string | null>(null)
   // Track polling intervals for data_subscribe messages
   const pollingIntervals = useRef<Map<string, ReturnType<typeof setInterval>>>(new Map())
@@ -55,6 +58,16 @@ export default function AppPreview({ code, maxHeight = 500, appName = '', stateI
     obs.observe(root, { attributes: true, attributeFilter: ['class', 'data-theme'] })
     return () => obs.disconnect()
   }, [ready, sendTheme])
+
+  useEffect(() => {
+    let cancelled = false
+    void resolveAppSandboxUrl().then(url => {
+      if (!cancelled) setSrc(url)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Clean up polling intervals on unmount
   useEffect(() => {
@@ -337,9 +350,10 @@ export default function AppPreview({ code, maxHeight = 500, appName = '', stateI
 
   return (
     <div className={fillHeight ? 'relative w-full h-full min-h-0' : 'relative w-full'}>
+      {src && (
       <iframe
         ref={iframeRef}
-        src={SANDBOX_URL}
+        src={src}
         sandbox="allow-scripts allow-forms"
         style={{
           width: '100%',
@@ -353,6 +367,10 @@ export default function AppPreview({ code, maxHeight = 500, appName = '', stateI
         }}
         title="App Preview"
       />
+      )}
+      {!src && (
+        <div aria-hidden style={{ width: '100%', height: fillHeight ? '100%' : `${height}px` }} />
+      )}
       {error && (
         <div
           className="mt-2 px-3 py-2 rounded-lg text-xs font-mono"

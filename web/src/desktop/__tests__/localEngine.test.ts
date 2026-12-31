@@ -5,7 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invokeM
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
 
 import {
-  addRepository, engineFetch, EngineError, EngineUnavailableError, fetchHealth, getEngineInfo, resetEngineInfo,
+  addRepository, engineFetch, engineRequest, EngineError, EngineUnavailableError, fetchHealth, getEngineInfo, resetEngineInfo, saveDownload,
 } from '../localEngine'
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -75,5 +75,22 @@ describe('localEngine', () => {
     vi.stubEnv('VITE_ASTONISH_ENGINE_URL', 'http://127.0.0.1:9999/')
     vi.stubEnv('VITE_ASTONISH_ENGINE_TOKEN', 'env-token')
     await expect(getEngineInfo()).resolves.toEqual({ baseUrl: 'http://127.0.0.1:9999', token: 'env-token' })
+  })
+
+  it('engineRequest returns error answers without throwing', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(404, { error: 'nope' })))
+    const res = await engineRequest('/local/v1/remote/x')
+    expect(res.status).toBe(404)
+  })
+
+  it('saveDownload posts the blob to the downloads route', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { path: '/d/a b.pdf', name: 'a b.pdf' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const blob = new Blob(['%PDF'])
+    await expect(saveDownload(blob, 'a b.pdf')).resolves.toEqual({ path: '/d/a b.pdf', name: 'a b.pdf' })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:4321/local/v1/downloads?name=a%20b.pdf')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBe(blob)
   })
 })

@@ -8,6 +8,7 @@ import { artifactMediaKind, downloadLabelForArtifact } from '../../utils/artifac
 import { downloadMarkdownAsDocx } from '../../utils/markdownDocx'
 import ArtifactMediaPlayer from './ArtifactMediaPlayer'
 import type { SessionArtifact } from './chatTypes'
+import { saveBlob } from '../../utils/saveFile'
 
 // File type badge color mapping (same as FilePanel)
 function fileTypeBadgeStyle(fileType: string) {
@@ -100,8 +101,7 @@ export default function EmbeddedFileViewer({ artifact, sessionId, onOpenInPanel,
         return
       }
       const blob = await fetchArtifactBlob(artifact.path, sessionId || undefined)
-      const { saveAs } = await import('file-saver')
-      saveAs(blob, artifact.fileName)
+      await saveBlob(blob, artifact.fileName)
     } catch (err) {
       if (fileAccess) { setContent(''); setTruncated(false); setError('File access unavailable. Close and reopen to retry.') }
       setDownloadError(err instanceof Error ? err.message : String(err))
@@ -116,8 +116,7 @@ export default function EmbeddedFileViewer({ artifact, sessionId, onOpenInPanel,
     setExporting('pdf')
     try {
       const blob = await fetchArtifactPDFBlob(artifact.path, sessionId || undefined)
-      const { saveAs } = await import('file-saver')
-      saveAs(blob, artifact.fileName.replace(/\.[^.]+$/, '.pdf'))
+      await saveBlob(blob, artifact.fileName.replace(/\.[^.]+$/, '.pdf'))
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : String(err))
     } finally {

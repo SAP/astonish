@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 
 import type { ArtifactMessage } from './chatTypes'
 import { fetchArtifactBlob } from '../../api/studioChat'
+import { saveBlob } from '../../utils/saveFile'
 
 // Extracts filename from an absolute path
 function getFileName(path: string): string {
@@ -59,8 +60,7 @@ export default function ArtifactCard({ data, sessionId, onOpenInPanel, fileAcces
         return
       }
       const blob = await fetchArtifactBlob(data.path, sessionId || undefined)
-      const { saveAs } = await import('file-saver')
-      saveAs(blob, fileName)
+      await saveBlob(blob, fileName)
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : String(err))
     } finally {

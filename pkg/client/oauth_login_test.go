@@ -38,8 +38,8 @@ func TestBuildCLIAuthorizeURLUsesFirstPartyClientAndPKCE(t *testing.T) {
 	if query.Get("redirect_uri") != "http://127.0.0.1:54321/oauth/callback" {
 		t.Fatalf("redirect_uri = %q", query.Get("redirect_uri"))
 	}
-	if got := query.Get("scope"); got != "openid offline_access chat tool:execute" {
-		t.Fatalf("scope = %q, want chat and tool:execute plus protocol scopes", got)
+	if got := query.Get("scope"); got != "openid offline_access chat chat:tools" {
+		t.Fatalf("scope = %q, want chat and chat:tools plus protocol scopes", got)
 	}
 }
 
@@ -319,35 +319,65 @@ func TestRefreshOAuthTokenContextCancel(t *testing.T) {
 	}
 }
 
-// tool:execute is requested only from a server that lists it for the CLI
+// chat:tools is requested only from a server that lists it for the CLI
 // client; an older server (which answers invalid_scope to it) gets the
-// chat-only set.
+// chat-only set. A failed lookup is reported, not silent.
 func TestCLIScopesForFollowsServerMetadata(t *testing.T) {
+	cliScopeLookupBackoff = time.Millisecond
 	for _, tc := range []struct {
-		name string
-		meta string
-		want string
+		name    string
+		status  int
+		meta    string
+		want    string
+		wantErr bool
 	}{
-		{"current server", `{"authorization_endpoint":"x","astonish_cli_scopes":["chat","tool:execute"]}`, cliOAuthToolScopes},
-		{"older server", `{"authorization_endpoint":"x","scopes_supported":["openid","offline_access","tool:execute","chat"]}`, cliOAuthScopes},
-		{"chat only", `{"astonish_cli_scopes":["chat"]}`, cliOAuthScopes},
-		{"not json", `nope`, cliOAuthScopes},
+		{"current server", 200, `{"authorization_endpoint":"x","astonish_cli_scopes":["chat","chat:tools"]}`, cliOAuthToolScopes, false},
+		{"older server", 200, `{"authorization_endpoint":"x","scopes_supported":["openid","offline_access","tool:execute","chat"]}`, cliOAuthScopes, false},
+		{"chat only", 200, `{"astonish_cli_scopes":["chat"]}`, cliOAuthScopes, false},
+		{"tool:execute is not chat:tools", 200, `{"astonish_cli_scopes":["chat","tool:execute"]}`, cliOAuthScopes, false},
+		{"not json", 200, `nope`, cliOAuthScopes, true},
+		{"proxy error", 502, `bad gateway`, cliOAuthScopes, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			hits := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/.well-known/oauth-authorization-server" {
 					http.NotFound(w, r)
 					return
 				}
+				hits++
+				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.meta)
 			}))
 			defer srv.Close()
-			if got := cliScopesFor(srv.URL + "/"); got != tc.want {
-				t.Fatalf("scopes = %q, want %q", got, tc.want)
+			got, err := cliScopesFor(srv.URL + "/")
+			if got != tc.want || (err != nil) != tc.wantErr {
+				t.Fatalf("scopes = %q err = %v, want %q err %v", got, err, tc.want, tc.wantErr)
+			}
+			if tc.wantErr && (!errors.Is(err, ErrScopeLookup) || hits != 2) {
+				t.Fatalf("failed lookup: err %v hits %d, want ErrScopeLookup after 2 tries", err, hits)
 			}
 		})
 	}
-	if got := cliScopesFor("http://127.0.0.1:1"); got != cliOAuthScopes {
-		t.Fatalf("unreachable server: %q", got)
+	if got, err := cliScopesFor("http://127.0.0.1:1"); got != cliOAuthScopes || !errors.Is(err, ErrScopeLookup) {
+		t.Fatalf("unreachable server: %q %v", got, err)
+	}
+}
+
+// A transient failure is retried: the second read succeeds.
+func TestCLIScopesForRetriesOnce(t *testing.T) {
+	cliScopeLookupBackoff = time.Millisecond
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if hits == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, `{"astonish_cli_scopes":["chat","chat:tools"]}`)
+	}))
+	defer srv.Close()
+	if got, err := cliScopesFor(srv.URL); got != cliOAuthToolScopes || err != nil || hits != 2 {
+		t.Fatalf("scopes %q err %v hits %d", got, err, hits)
 	}
 }

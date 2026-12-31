@@ -122,7 +122,7 @@ func (cs *chatStore) runTurn(c *chat, r *runner, message string, isNew, tools bo
 	}
 	if message == "tool" {
 		// Like the platform's agent: an OAuth caller's tool call needs
-		// tool:execute (execution.CapabilityAuthorizer).
+		// chat:tools or tool:execute (AuthorizeAgentToolUse).
 		cs.emit(r, "tool_call", map[string]any{"name": "write_file", "args": map[string]any{"path": "/tmp/report.md"}})
 		result := map[string]any{"status": "ok", "path": "/tmp/report.md"}
 		if !tools {

@@ -104,11 +104,12 @@ describe('localPlatform', () => {
     expect(connectErrorText(ConnectErrorCode.Failed, h)).toBe('Sign-in failed.')
   })
 
-  it('lacksToolScope: only a known scope list without tool:execute lacks tools', () => {
+  it('lacksToolScope: only a known scope list without chat:tools or tool:execute lacks tools', () => {
     expect(lacksToolScope(null)).toBe(false)
     expect(lacksToolScope({ state: 'connected' })).toBe(false)
     expect(lacksToolScope({ state: 'connected', scopes: [] })).toBe(false)
     expect(lacksToolScope({ state: 'connected', scopes: ['openid', 'chat'] })).toBe(true)
     expect(lacksToolScope({ state: 'connected', scopes: ['chat', 'tool:execute'] })).toBe(false)
+    expect(lacksToolScope({ state: 'connected', scopes: ['chat', 'chat:tools'] })).toBe(false)
   })
 })

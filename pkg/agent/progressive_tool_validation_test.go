@@ -161,12 +161,17 @@ func TestChildEffectiveToolCallSelfWrapperMatchesExecutionAndDisabledScope(t *te
 }
 
 func TestProgressiveExecutorAuthorizationAndDisabledPreventRunner(t *testing.T) {
-	for _, mode := range []string{"disabled", "scope_denied", "scope_allowed"} {
+	for _, mode := range []string{"disabled", "scope_denied", "scope_allowed", "chat_tools_on_mcp"} {
 		t.Run(mode, func(t *testing.T) {
 			spy := newProgressiveValidationSpy(t, "load_file")
 			idx := syncTestToolIndex(t, &ToolGroup{Name: "core", Tools: []tool.Tool{spy}})
 			principal := execution.Principal{Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodOAuth, Surface: execution.SurfaceMCP, Subject: "user", OrgSlug: "org", TeamSlug: "team", Authenticated: true}
-			if mode != "scope_denied" {
+			switch mode {
+			case "scope_denied":
+			case "chat_tools_on_mcp":
+				// chat:tools lets a chat turn's agent use tools, never MCP.
+				principal.Scopes = []string{string(execution.CapabilityChat), string(execution.CapabilityChatTools)}
+			default:
 				principal.Scopes = []string{string(execution.CapabilityToolExecute)}
 			}
 			ctx, err := execution.WithPrincipal(context.Background(), principal)
@@ -182,7 +187,7 @@ func TestProgressiveExecutorAuthorizationAndDisabledPreventRunner(t *testing.T) 
 				if result.State != ProgressiveStateExecutionError || !strings.Contains(result.Error, "disabled") {
 					t.Fatalf("result=%+v", result)
 				}
-			case "scope_denied":
+			case "scope_denied", "chat_tools_on_mcp":
 				if result.State != ProgressiveStateAuthorizationDenied || !strings.Contains(result.Error, "tool:execute") {
 					t.Fatalf("result=%+v", result)
 				}

@@ -76,10 +76,10 @@ func (s *Server) discovery(w http.ResponseWriter, _ *http.Request) {
 		"grant_types_supported":                 []string{GrantAuthorizationCode, GrantRefreshToken, GrantClientCredentials},
 		"code_challenge_methods_supported":      []string{"S256"},
 		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
-		"scopes_supported":                      []string{"openid", "offline_access", ScopeToolExecute, ScopeA2A, ScopeChat},
+		"scopes_supported":                      []string{"openid", "offline_access", ScopeToolExecute, ScopeA2A, ScopeChat, ScopeChatTools},
 		// The capability scopes the first-party CLI client (also used by the
-		// desktop app) may request. Clients ask for tool:execute only when it
-		// is listed here: an older server answers invalid_scope to it.
+		// desktop app) may request. Clients ask for chat:tools only when it is
+		// listed here: an older server answers invalid_scope to it.
 		CLIScopesMetadataKey: cliClient().Scopes,
 	})
 }

@@ -64,7 +64,7 @@ func (e *ProgressiveToolExecutor) Execute(ctx tool.Context, name string, args ma
 		return ProgressiveToolResult{State: ProgressiveStateExecutionError, Tool: resolved.Name(), Error: fmt.Sprintf("tool %q is disabled", resolved.Name())}
 	}
 	if principal, ok := execution.PrincipalFromContext(ctx); ok {
-		if err := (execution.CapabilityAuthorizer{}).Authorize(principal, execution.CapabilityToolExecute); err != nil {
+		if err := (execution.CapabilityAuthorizer{}).AuthorizeAgentToolUse(principal); err != nil {
 			return ProgressiveToolResult{State: ProgressiveStateAuthorizationDenied, Tool: resolved.Name(), Error: err.Error()}
 		}
 	}

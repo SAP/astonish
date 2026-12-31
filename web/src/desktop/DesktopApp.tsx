@@ -378,7 +378,10 @@ export default function DesktopApp() {
   // A sign-in saved before the engine recorded scopes learns them at its
   // first token refresh (the first chat call): re-read the platform then so
   // a sign-in without tool permission shows its notice.
-  // Once per platform URL: an older server never reports scopes.
+  // Once per platform URL: an older server never reports scopes. If the
+  // engine's access token is still fresh at that point no refresh happened,
+  // the scopes stay unknown (counted as allowed) and the notice appears only
+  // after a later re-read (Connect dialog, expiry).
   const scopesKnown = !!platform?.scopes
   const chatsReady = platformChats.status === PlatformChatsStatus.Ready
   const scopeProbe = useRef('')
@@ -417,6 +420,8 @@ export default function DesktopApp() {
     await removeChat(id)
     setChatSel(cur => (cur?.kind === PlatformChatKind.Chat && cur.sessionId === id ? null : cur))
   }, [removeChat])
+  // Leaving a chat unmounts its view: its turn no longer streams here.
+  useEffect(() => { setStreamingChatId(null) }, [openChatId])
   const onChatStreamingChange = useCallback((s: boolean) => setStreamingChatId(s ? openChatId : null), [openChatId])
 
   const titleBar = (
@@ -551,6 +556,7 @@ export default function DesktopApp() {
               expired={platform?.state === PlatformState.Expired}
               noTools={lacksToolScope(platform)}
               onCreated={onChatCreated}
+              onChanged={refreshChats}
               onSignIn={signInAgain}
             />
           ) : (

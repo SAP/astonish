@@ -9,6 +9,9 @@ const (
 	ScopeA2A = "a2a"
 	// ScopeChat grants access to the conversational chat capability.
 	ScopeChat = "chat"
+	// ScopeChatTools lets the agent of a chat turn run its tools for the
+	// caller. It grants no access to the MCP endpoint (that is tool:execute).
+	ScopeChatTools = "chat:tools"
 )
 
 // ScopeDefinition is a capability administrators can grant to an OAuth client.
@@ -22,6 +25,7 @@ var capabilityScopes = []ScopeDefinition{
 	{Value: ScopeToolExecute, Label: "MCP access", Description: "Allows access to the protected MCP tool endpoint."},
 	{Value: ScopeA2A, Label: "A2A access", Description: "Allows access to the inbound A2A protocol endpoint."},
 	{Value: ScopeChat, Label: "Chat access", Description: "Allows conversational access to Astonish chat."},
+	{Value: ScopeChatTools, Label: "Chat tools", Description: "Allows the agent to use tools in chat turns. Does not grant MCP access."},
 }
 
 // ScopeDefinitions returns the supported client-grant catalog in display and

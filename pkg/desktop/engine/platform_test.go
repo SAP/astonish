@@ -1324,7 +1324,7 @@ func TestPlatformWhoAmINotJSONIsNotAstonish(t *testing.T) {
 // refresh.
 func TestPlatformScopesRecordedAtSignInAndRefresh(t *testing.T) {
 	fp := newFakePlatform(t)
-	fp.set(func(f *fakePlatform) { f.scope = "openid offline_access chat tool:execute" })
+	fp.set(func(f *fakePlatform) { f.scope = "openid offline_access chat chat:tools" })
 	sec := newMemSecrets()
 	e := startPlatformEngine(t, sec, "")
 	cs := e.startConnect(t, fp.srv.URL, false)
@@ -1333,7 +1333,7 @@ func TestPlatformScopesRecordedAtSignInAndRefresh(t *testing.T) {
 		t.Fatalf("flow: %s", out)
 	}
 	info, out := e.platform(t)
-	if !slices.Equal(info.Scopes, []string{"openid", "offline_access", "chat", "tool:execute"}) {
+	if !slices.Equal(info.Scopes, []string{"openid", "offline_access", "chat", "chat:tools"}) {
 		t.Fatalf("platform scopes: %s", out)
 	}
 	noToken(t, "platform", out)
@@ -1350,5 +1350,17 @@ func TestPlatformScopesRecordedAtSignInAndRefresh(t *testing.T) {
 	}
 	if got := m.info().Scopes; !slices.Equal(got, []string{"chat"}) {
 		t.Fatalf("scopes after refresh = %v, want [chat]", got)
+	}
+
+	// A refresh answer without "scope" keeps the recorded scopes.
+	fp2.set(func(f *fakePlatform) { f.scope = "" })
+	m.mu.Lock()
+	cur := m.access
+	m.mu.Unlock()
+	if _, _, err := m.refreshAfterReject(context.Background(), cur); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.info().Scopes; !slices.Equal(got, []string{"chat"}) {
+		t.Fatalf("scopes after a refresh without scope = %v, want [chat] kept", got)
 	}
 }

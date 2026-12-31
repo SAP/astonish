@@ -44,7 +44,9 @@ export interface PlatformInfo {
   scopes?: string[]
 }
 
-/** The OAuth scope the platform's agent needs to run tools for the app. */
+/** The OAuth scope that lets the platform's agent run tools in the app's chats. */
+export const CHAT_TOOLS_SCOPE = 'chat:tools'
+/** The broader scope (MCP access) that also allows it. */
 export const TOOL_EXECUTE_SCOPE = 'tool:execute'
 
 /**
@@ -53,7 +55,7 @@ export const TOOL_EXECUTE_SCOPE = 'tool:execute'
  * Unknown scopes count as allowed.
  */
 export function lacksToolScope(p: PlatformInfo | null | undefined): boolean {
-  return !!p?.scopes && p.scopes.length > 0 && !p.scopes.includes(TOOL_EXECUTE_SCOPE)
+  return !!p?.scopes && p.scopes.length > 0 && !p.scopes.includes(CHAT_TOOLS_SCOPE) && !p.scopes.includes(TOOL_EXECUTE_SCOPE)
 }
 
 export interface CliLogin {

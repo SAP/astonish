@@ -12,9 +12,9 @@ import { cn } from '@/lib/utils'
 import type { LocalSession, Repository } from './localEngine'
 import SidebarSessionRow, { filterSessions } from './SidebarSessionRow'
 import PlatformChatsSection, { type PlatformChatsSectionProps } from './PlatformChatsSection'
+import { revealLabel } from './localWorkbench'
 
 export { filterSessions }
-import { revealLabel } from './localWorkbench'
 
 /** Where the repository menu opens a folder. */
 export type RepositoryOpenTarget = 'editor' | 'finder'

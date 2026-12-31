@@ -41,6 +41,7 @@ func TestDiscovery_UsesOAuthJSONFieldNames(t *testing.T) {
 			map[string]any{"value": ScopeToolExecute, "label": "MCP access", "description": "Allows access to the protected MCP tool endpoint."},
 			map[string]any{"value": ScopeA2A, "label": "A2A access", "description": "Allows access to the inbound A2A protocol endpoint."},
 			map[string]any{"value": ScopeChat, "label": "Chat access", "description": "Allows conversational access to Astonish chat."},
+			map[string]any{"value": ScopeChatTools, "label": "Chat tools", "description": "Allows the agent to use tools in chat turns. Does not grant MCP access."},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {

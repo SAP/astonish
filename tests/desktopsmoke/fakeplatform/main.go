@@ -11,10 +11,10 @@
 //   - POST /api/studio/chat: with a message, a turn on a detached runner
 //     (session, text "pong: <message>", done; "wait" waits for stop; "tool"
 //     runs a write_file tool call that, like the real agent, is refused with
-//     authorization_denied unless the token holds tool:execute); an empty
+//     authorization_denied unless the token holds chat:tools); an empty
 //     message answers three SSE frames 300 ms apart (P4b);
 //   - token answers carry the granted "scope" (the requested scopes it
-//     offers: openid, offline_access, chat, tool:execute);
+//     offers to the CLI client: openid, offline_access, chat, chat:tools);
 //   - every Studio answer carries Set-Cookie and X-Secret, which the
 //     gateway must not pass back.
 //
@@ -64,12 +64,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 // grantScopes keeps the requested scopes this platform offers, like the
-// real first-party client (chat and tool:execute plus the protocol scopes).
+// real first-party CLI client (chat and chat:tools plus the protocol scopes;
+// tool:execute is refused, as on the real server).
 func grantScopes(requested string) string {
 	var out []string
 	for _, s := range strings.Fields(requested) {
 		switch s {
-		case "openid", "offline_access", "chat", "tool:execute":
+		case "openid", "offline_access", "chat", "chat:tools":
 			out = append(out, s)
 		}
 	}
@@ -104,7 +105,7 @@ func main() {
 			"issuer": base, "authorization_endpoint": base + "/oauth/authorize",
 			"token_endpoint": base + "/oauth/token", "revocation_endpoint": base + "/oauth/revoke",
 			"code_challenge_methods_supported": []string{"S256"},
-			"astonish_cli_scopes":              []string{"chat", "tool:execute"},
+			"astonish_cli_scopes":              []string{"chat", "chat:tools"},
 		})
 	})
 	mux.HandleFunc("GET /oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
@@ -217,7 +218,7 @@ func main() {
 		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
 		if req.Message != "" {
 			st.mu.Lock()
-			tools := hasScope(st.scopes[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")], "tool:execute")
+			tools := hasScope(st.scopes[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")], "chat:tools")
 			st.mu.Unlock()
 			chats.handleChatTurn(w, r, req.SessionID, req.Message, tools)
 			return

@@ -204,11 +204,11 @@ api GET /remote/sessions >/dev/null; expect_code 200 "list after the chat turn"
 jq -e --arg id "$LID" 'any(.[]; .id == $id)' "$TMP/body" >/dev/null || fail "new chat $LID not listed"
 pass "the new chat is listed and its history holds the turn"
 
-# 10. Tools: the sign-in must hold tool:execute, and a turn that has to use
-# a tool must not be refused (the platform's agent denies an OAuth caller's
-# tool calls without that scope).
+# 10. Tools: the sign-in must hold chat:tools and not tool:execute (MCP), and
+# a turn that has to use a tool must not be refused (the platform's agent
+# denies an OAuth caller's tool calls without chat:tools).
 out="$(api GET /platform)"
-jq -e '.scopes | index("chat") and index("tool:execute")' <<<"$out" >/dev/null || fail "the sign-in lacks chat/tool:execute: $(jq -c '.scopes' <<<"$out")"
+jq -e '(.scopes | index("chat") and index("chat:tools")) and ((.scopes | index("tool:execute")) | not)' <<<"$out" >/dev/null || fail "the sign-in scopes are not chat + chat:tools without tool:execute: $(jq -c '.scopes' <<<"$out")"
 pass "the sign-in was granted $(jq -r '.scopes | join(" ")' <<<"$out")"
 curl -sN --max-time 300 "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
   -d "$(jq -cn --arg id "$LID" '{sessionId:$id, appName:"astonish", message:"Use the write_file tool to write the text desktop-smoke-ok to the file desktop-smoke.txt, then use read_file to read it back and reply with its content."}')" \

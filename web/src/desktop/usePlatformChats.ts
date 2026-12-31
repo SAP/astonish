@@ -25,6 +25,9 @@ export interface PlatformChats {
   remove: (id: string) => Promise<void>
 }
 
+/** Window focus refreshes the list at most this often. */
+export const FOCUS_REFRESH_MS = 5000
+
 /** The platform's Studio chats for the sidebar (null platform: no platform support). */
 export default function usePlatformChats(platform: PlatformInfo | null): PlatformChats {
   const state = platform?.state
@@ -68,7 +71,14 @@ export default function usePlatformChats(platform: PlatformInfo | null): Platfor
 
   useEffect(() => {
     if (!connected) return
-    const onFocus = () => refresh()
+    // Quick window switches refresh at most once per FOCUS_REFRESH_MS.
+    let last = 0
+    const onFocus = () => {
+      const now = Date.now()
+      if (now - last < FOCUS_REFRESH_MS) return
+      last = now
+      refresh()
+    }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [connected, refresh])

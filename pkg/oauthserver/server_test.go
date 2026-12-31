@@ -367,7 +367,7 @@ func TestCLIAuthorizationAcceptsLoopbackRedirectAndAuthenticatedTenant(t *testin
 	}
 
 	redirect := "http://127.0.0.1:54321" + CLIRedirectPath
-	request := httptest.NewRequest(http.MethodGet, "/oauth/authorize?response_type=code&client_id="+CLIClientID+"&redirect_uri="+url.QueryEscape(redirect)+"&code_challenge_method=S256&code_challenge=test&scope=openid+offline_access+chat+tool%3Aexecute", nil)
+	request := httptest.NewRequest(http.MethodGet, "/oauth/authorize?response_type=code&client_id="+CLIClientID+"&redirect_uri="+url.QueryEscape(redirect)+"&code_challenge_method=S256&code_challenge=test&scope=openid+offline_access+chat+chat%3Atools", nil)
 	result := httptest.NewRecorder()
 	server.Handler().ServeHTTP(result, request)
 	if result.Code != http.StatusFound {
@@ -381,8 +381,8 @@ func TestCLIAuthorizationAcceptsLoopbackRedirectAndAuthenticatedTenant(t *testin
 			t.Fatalf("CLI authorization tenant binding = %#v", authorization)
 		}
 		// The CLI and the desktop app run agent turns whose tools need
-		// tool:execute next to chat.
-		if !contains(authorization.Scopes, ScopeChat) || !contains(authorization.Scopes, ScopeToolExecute) || !contains(authorization.Scopes, "offline_access") {
+		// chat:tools next to chat; tool:execute (MCP) is not granted.
+		if !contains(authorization.Scopes, ScopeChat) || !contains(authorization.Scopes, ScopeChatTools) || contains(authorization.Scopes, ScopeToolExecute) || !contains(authorization.Scopes, "offline_access") {
 			t.Fatalf("CLI authorization scopes = %v", authorization.Scopes)
 		}
 		if authorization.RedirectURI != redirect {
@@ -453,7 +453,25 @@ func TestDiscoveryAdvertisesCLIScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := doc[CLIScopesMetadataKey].([]any)
-	if len(got) != 2 || got[0] != ScopeChat || got[1] != ScopeToolExecute {
+	if len(got) != 2 || got[0] != ScopeChat || got[1] != ScopeChatTools {
 		t.Fatalf("%s = %#v", CLIScopesMetadataKey, doc[CLIScopesMetadataKey])
+	}
+}
+
+// The CLI client cannot obtain tool:execute, so its tokens never reach MCP.
+func TestCLIAuthorizationRejectsToolExecute(t *testing.T) {
+	backend := &memoryStore{clients: map[string]*store.OAuthClient{}, codes: map[string]store.OAuthAuthorization{}}
+	server, err := New(Config{Issuer: "https://issuer.example", Resource: "https://api.example"}, backend, func(context.Context, *http.Request) (Subject, error) {
+		return Subject{ID: "user", OrgID: "org", TeamID: "team"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect := "http://127.0.0.1:54321" + CLIRedirectPath
+	request := httptest.NewRequest(http.MethodGet, "/oauth/authorize?response_type=code&client_id="+CLIClientID+"&redirect_uri="+url.QueryEscape(redirect)+"&code_challenge_method=S256&code_challenge=test&scope=chat+tool%3Aexecute", nil)
+	result := httptest.NewRecorder()
+	server.Handler().ServeHTTP(result, request)
+	if result.Code != http.StatusBadRequest || !strings.Contains(result.Body.String(), "invalid_scope") {
+		t.Fatalf("authorize = %d %s, want invalid_scope", result.Code, result.Body.String())
 	}
 }

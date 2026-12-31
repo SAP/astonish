@@ -318,14 +318,15 @@ mode_chat_open() {
   [[ "$(jq -c '[.messages[-2:][].content]' <<<"$out")" == '["again","pong: again"]' ]] || fail "history after turn: $out"
   pass "continuing a chat streams session → text → done and the reply lands in its history"
 
-  # Tools: the sign-in holds tool:execute, so the agent's tool call runs.
+  # Tools: the sign-in holds chat:tools (not tool:execute, which would also
+  # open MCP), so the agent's tool call runs.
   out="$(api GET /platform)"
-  jq -e '.scopes | index("chat") and index("tool:execute")' <<<"$out" >/dev/null || fail "granted scopes: $out"
+  jq -e '(.scopes | index("chat") and index("chat:tools")) and ((.scopes | index("tool:execute")) | not)' <<<"$out" >/dev/null || fail "granted scopes: $out"
   chat_post '{"sessionId":"s1","message":"tool","appName":"astonish"}' "$TMP/chat-tool"
   grep -q '^event: tool_result' "$TMP/chat-tool" || fail "no tool_result: $(cat "$TMP/chat-tool")"
   grep '"status":"ok"' "$TMP/chat-tool" >/dev/null || fail "tool refused: $(cat "$TMP/chat-tool")"
   ! grep -q 'authorization_denied' "$TMP/chat-tool" || fail "tool refused: $(cat "$TMP/chat-tool")"
-  pass "the sign-in reports chat and tool:execute, and a tool call in a chat turn runs"
+  pass "the sign-in reports chat and chat:tools (no tool:execute), and a tool call in a chat turn runs"
 
   # A turn keeps running when its viewer goes away; /stream re-attaches.
   curl -sN --max-time 30 "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \

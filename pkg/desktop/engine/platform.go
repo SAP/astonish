@@ -138,7 +138,8 @@ type PlatformInfo struct {
 	Team          string        `json:"team"`
 	ServerVersion string        `json:"serverVersion"`
 	// Scopes the platform granted to this sign-in; omitted when unknown.
-	// Without "tool:execute" the platform's agent refuses every tool call.
+	// Without "chat:tools" (or "tool:execute") the platform's agent refuses
+	// every tool call in the app's chats.
 	Scopes []string `json:"scopes,omitempty"`
 }
 
@@ -890,6 +891,11 @@ func (s *server) handlePlatformConnect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeConnectError(w, http.StatusInternalServerError, failWith(ConnectFailure, err.Error()))
 		return
+	}
+	if pending.ScopeWarning != nil {
+		// The sign-in asks for chat only; the app's "Tools are turned off"
+		// notice (scopes without chat:tools) tells the user to sign in again.
+		log.Printf("desktop-engine: %v; signing in to %s for chat only", pending.ScopeWarning, hostOf(platformURL))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &connectFlow{id: newFlowID(), url: platformURL, authorizeURL: pending.AuthorizeURL, cancel: cancel, status: ConnectPending}

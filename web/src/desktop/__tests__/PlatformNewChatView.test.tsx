@@ -99,9 +99,37 @@ describe('PlatformNewChatView', () => {
     render(<PlatformNewChatView host="p.example" onCreated={vi.fn()} transport={t} />)
     await send('hello')
     await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
-    expect(t.ctrls[0].signal.aborted).toBe(true)
     expect(box()).toHaveValue('hello')
     expect(screen.queryByText('Starting…')).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('Stop before the id arrived still stops the chat the platform created, and refreshes the list', async () => {
+    const t = fakeTransport()
+    const onCreated = vi.fn()
+    const onChanged = vi.fn()
+    render(<PlatformNewChatView host="p.example" onCreated={onCreated} onChanged={onChanged} transport={t} />)
+    await send('hello')
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(box()).toHaveValue('hello')
+    // The stream is kept open to learn the id; the platform announces it late.
+    expect(t.ctrls[0].signal.aborted).toBe(false)
+    await act(async () => { t.turns[0].onEvent('session', { sessionId: 'c9', isNew: true }) })
+    expect(t.stop).toHaveBeenCalledWith('c9')
+    expect(onCreated).not.toHaveBeenCalled()
+    expect(t.ctrls[0].signal.aborted).toBe(true)
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalled())
+    // A second session event is ignored (stopped once).
+    act(() => { t.turns[0].onEvent('session', { sessionId: 'c9' }) })
+    expect(t.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('an error before the id refreshes the list (the platform may have created the chat)', async () => {
+    const t = fakeTransport()
+    const onChanged = vi.fn()
+    render(<PlatformNewChatView host="p.example" onCreated={vi.fn()} onChanged={onChanged} transport={t} />)
+    await send('hello')
+    act(() => { t.turns[0].onError?.(new Error('Could not reach p.example')) })
+    expect(onChanged).toHaveBeenCalled()
   })
 })

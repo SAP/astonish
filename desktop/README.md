@@ -156,7 +156,7 @@ themselves.
 - Engine smoke (real binary, temp config and CLI dir): `bash tests/desktopsmoke/engine.sh`
 - App smoke (macOS, launches the debug bundle): `bash tests/desktopsmoke/app.sh`
 - Connect smoke (real engine, fake platform): `bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat|refuse|disconnect|all]` (`chat` runs the three platform-chat modes: open and continue, new/stop/delete, expiry)
-- Live connect smoke (real OAuth + gateway against the k8s-local stack on :9494): `bash tests/desktopsmoke/connect-live.sh`. It also runs a real chat turn and a turn that must use tools (write and read back a file) through the gateway and deletes that chat, so the platform needs a model configured and must grant `tool:execute` to the CLI client.
+- Live connect smoke (real OAuth + gateway against the k8s-local stack on :9494): `bash tests/desktopsmoke/connect-live.sh`. It also runs a real chat turn and a turn that must use tools (write and read back a file) through the gateway and deletes that chat, so the platform needs a model configured and must grant `chat:tools` to the CLI client.
 - Session smoke (real binary, temp config, no model):
   `bash tests/desktopsmoke/session.sh [child|lock|engine|manage|workspace|live|all]` (default `all`)
   - `child` — `astonish desktop-session` protocol over its Unix socket (ready

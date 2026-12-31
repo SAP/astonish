@@ -1175,20 +1175,27 @@ components (`PlatformChatsSection`, `PlatformChatView`,
 
 ### Tool permission
 
-A chat turn whose agent uses tools needs the OAuth scope `tool:execute` next
-to `chat` (the agent refuses an OAuth caller's tool calls without it). The
-first-party CLI client may hold both, and the sign-in requests `tool:execute`
-when the platform advertises it in `astonish_cli_scopes` (see
-`oauth-authorization.md`). The engine records the granted scopes (token
-response `scope`) in `platform.json` and reports them as `scopes` in
-`GET /local/v1/platform`; a sign-in saved before that learns them at its next
-token refresh, and the app re-reads the platform once after the chat list
-loads. When the scopes are known and lack `tool:execute`, an open chat shows
-"Tools are turned off for this sign-in to <host>. Sign in again …"; chatting
-still works. The fake platform grants the requested scopes and refuses a
-`tool` turn's tool call with `authorization_denied` without `tool:execute`;
-`connect.sh chat-open` checks that a tool call runs, and `connect-live.sh`
-runs a real turn that writes and reads back a file.
+A chat turn whose agent uses tools needs the OAuth scope `chat:tools` next to
+`chat` (the agent refuses an OAuth caller's tool calls without it, or the
+broader `tool:execute`). The first-party CLI client may hold `chat` and
+`chat:tools` but not `tool:execute`, so the app's long-lived sign-in never
+opens the platform's MCP endpoint (see `oauth-authorization.md`). The sign-in
+requests `chat:tools` when the platform advertises it in
+`astonish_cli_scopes`; a failed metadata read is retried once, then logged,
+and the sign-in falls back to chat only. The engine records the granted
+scopes (token response `scope`) in `platform.json` and reports them as
+`scopes` in `GET /local/v1/platform`; a sign-in saved before that learns them
+at its next token refresh, and the app re-reads the platform once after the
+chat list loads (if the access token is still fresh then, no refresh has
+happened and the scopes stay unknown, which counts as allowed until the next
+re-read). A refresh answer without `scope` keeps the recorded scopes. When
+the scopes are known and lack `chat:tools` and `tool:execute`, an open chat
+shows "Tools are turned off for this sign-in to <host>. Sign in again …";
+chatting still works. The fake platform grants the requested scopes (chat:tools,
+never tool:execute, to the CLI client) and refuses a `tool` turn's tool call
+with `authorization_denied` without `chat:tools`; `connect.sh chat-open`
+checks that a tool call runs, and `connect-live.sh` runs a real turn that
+writes and reads back a file.
 
 ### Not in P4c
 
@@ -1257,7 +1264,7 @@ Not verified in Phase 0:
      "Connect to a platform (Phase 4a)".
    - P4b: engine gateway `/local/v1/remote/*` → `/api/studio/*` (token
      refresh, SSE) — done, see "Platform gateway (Phase 4b)".
-   - P4c: Studio chat in the app, and tool permission (`tool:execute`) for
+   - P4c: Studio chat in the app, and tool permission (`chat:tools`) for
      the first-party CLI client — done, see "Studio chat in the app
      (Phase 4c)". Chats sit in the Code sidebar for now.
 5. Platform area (D10): everything on the platform except Code, in its own

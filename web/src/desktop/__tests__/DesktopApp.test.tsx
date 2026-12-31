@@ -68,23 +68,12 @@ vi.mock('../localPlatform', async importOriginal => ({
 }))
 
 const chatsApi = vi.hoisted(() => ({
-  listPlatformChats: vi.fn(), deletePlatformChat: vi.fn(), makePlatformTransport: vi.fn(),
+  listPlatformChats: vi.fn(), deletePlatformChat: vi.fn(),
 }))
 vi.mock('../platformChats', async importOriginal => ({
   ...(await importOriginal<typeof import('../platformChats')>()),
   ...chatsApi,
 }))
-
-/** A platform chat transport whose history and status the tests set. */
-function fakeChatTransport(history: Array<Record<string, unknown>> = []) {
-  return {
-    connect: vi.fn(() => new AbortController()),
-    attach: vi.fn(() => new AbortController()),
-    status: vi.fn().mockResolvedValue({ running: false }),
-    stop: vi.fn().mockResolvedValue(undefined),
-    history: vi.fn().mockResolvedValue(history),
-  }
-}
 
 // StudioChat is the web's own chat (tested in components/__tests__); here a
 // stub records the props the Chat section passes it.
@@ -132,7 +121,6 @@ beforeEach(() => {
   platformApi.fetchPlatform.mockResolvedValue({ state: 'disconnected' })
   Object.values(chatsApi).forEach(fn => fn.mockReset())
   chatsApi.listPlatformChats.mockResolvedValue([])
-  chatsApi.makePlatformTransport.mockImplementation(() => fakeChatTransport())
   platformApi.fetchCliLogin.mockResolvedValue(null)
   platformApi.cancelConnect.mockResolvedValue(undefined)
   tauri.invoke.mockReset()
@@ -285,9 +273,6 @@ describe('DesktopApp', () => {
     chatsApi.listPlatformChats.mockResolvedValue([
       { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 2 },
     ])
-    chatsApi.makePlatformTransport.mockImplementation(() => fakeChatTransport([
-      { type: 'user', content: 'draft the notes' }, { type: 'agent', content: 'here they are' },
-    ]))
     render(<DesktopApp />)
     // Code is the main area: its sidebar has repositories only, no chats.
     expect(await screen.findByTitle('/src/anvil')).toHaveAttribute('aria-current', 'page')

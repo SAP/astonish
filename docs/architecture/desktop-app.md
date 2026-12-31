@@ -1233,8 +1233,9 @@ to Code, not a separate area. The section tabs sit in the middle of the title
 bar (`TitleBar.tsx`, `appSections.ts`): **Code**, then the platform sections
 that are built (only **Chat** today; Flows, Bots, Apps and Slides join in
 later phases and are not listed before they exist). ⌘1, ⌘2, … switch to the
-tabs in order. The default model and the account (or Connect) stay on the
-right.
+tabs in order. The default model and the account stay on the right: the
+account is an avatar with the initials only, and its menu shows the name,
+email, org / team, server and Sign out (Connect while signed out).
 
 - Platform sections show only while a platform is signed in (connected, or
   expired so the user can sign in again from there). Disconnected, or an

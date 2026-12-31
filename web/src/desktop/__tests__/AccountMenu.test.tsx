@@ -17,11 +17,12 @@ describe('AccountMenu', () => {
   it('shows the account and its details in the menu', async () => {
     render(<AccountMenu platform={connected} onSignOut={vi.fn()} onReconnect={vi.fn()} />)
     const pill = screen.getByRole('button', { name: 'Account: dev@astonish.local' })
-    expect(pill).toHaveTextContent('DU')
-    expect(pill).toHaveTextContent('dev@astonish.local')
+    // Only the initials show in the title bar; the identity is in the menu.
+    expect(pill).toHaveTextContent(/^DU$/)
     await userEvent.click(pill)
     const menu = await screen.findByRole('menu')
     expect(menu).toHaveTextContent('Dev User')
+    expect(menu).toHaveTextContent('dev@astonish.local')
     expect(menu).toHaveTextContent('Acme / Core')
     expect(menu).toHaveTextContent('p.example · v1.2.3')
     expect(screen.getByRole('menuitem', { name: /Sign out…/ })).toBeInTheDocument()

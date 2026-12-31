@@ -70,3 +70,17 @@ func TestAuthorizeAgentToolUse(t *testing.T) {
 		t.Fatalf("platform session: %v", err)
 	}
 }
+
+func TestAuthorizeApps(t *testing.T) {
+	t.Parallel()
+
+	p := Principal{Kind: PrincipalKindUser, Authentication: AuthMethodOAuth, Surface: SurfaceStudio, Subject: "user-1", OrgSlug: "org-1", TeamSlug: "team-1", Authenticated: true}
+	p.Scopes = []string{"chat", "apps"}
+	if err := (CapabilityAuthorizer{}).Authorize(p, CapabilityApps); err != nil {
+		t.Fatalf("Authorize(apps) with apps scope: %v", err)
+	}
+	p.Scopes = []string{"chat", "chat:tools"}
+	if err := (CapabilityAuthorizer{}).Authorize(p, CapabilityApps); err == nil {
+		t.Fatal("Authorize(apps) allowed an OAuth principal without apps scope")
+	}
+}

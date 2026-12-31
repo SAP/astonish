@@ -15,11 +15,32 @@ import (
 type studioOAuthValidatorStub struct {
 	principal execution.Principal
 	err       error
+	// tokens, when set, maps a raw bearer token to the principal (and its
+	// scopes) it validates as; required scopes are then enforced.
+	tokens map[string]execution.Principal
+	// oauth lists the raw tokens IsOAuthAccessToken recognises (valid or not).
+	oauth map[string]bool
 }
 
-func (s studioOAuthValidatorStub) ValidateBearer(_ context.Context, _ string, _ string, scopes []string, surface execution.Surface) (execution.Principal, error) {
+func (s studioOAuthValidatorStub) IsOAuthAccessToken(bearer string) bool {
+	return s.oauth[strings.TrimPrefix(bearer, "Bearer ")]
+}
+
+func (s studioOAuthValidatorStub) ValidateBearer(_ context.Context, bearer string, _ string, scopes []string, surface execution.Surface) (execution.Principal, error) {
 	if s.err != nil {
 		return execution.Principal{}, s.err
+	}
+	if s.tokens != nil {
+		p, ok := s.tokens[strings.TrimPrefix(bearer, "Bearer ")]
+		if !ok || surface != execution.SurfaceStudio {
+			return execution.Principal{}, errors.New("invalid token")
+		}
+		for _, required := range scopes {
+			if !p.HasScope(required) {
+				return execution.Principal{}, errors.New("missing scope")
+			}
+		}
+		return p, nil
 	}
 	if surface != execution.SurfaceStudio || len(scopes) != 1 || scopes[0] != string(execution.CapabilityChat) {
 		return execution.Principal{}, errors.New("unexpected Studio OAuth validation request")
@@ -226,5 +247,207 @@ func TestOAuthStudioBearerTeamHeaderSameTeamSkipsCheck(t *testing.T) {
 	rec := serveTeamOverride(t, access, "core", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status %d", rec.Code)
+	}
+}
+
+func appsPrincipal(scopes ...string) execution.Principal {
+	return execution.Principal{
+		Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodOAuth, Surface: execution.SurfaceStudio,
+		Subject: "user-1", OrgSlug: "org-id", TeamSlug: "team-id", Scopes: scopes, Authenticated: true,
+	}
+}
+
+func appsValidator() studioOAuthValidatorStub {
+	return studioOAuthValidatorStub{
+		tokens: map[string]execution.Principal{
+			"apps-token": appsPrincipal("chat", "chat:tools", "apps"),
+			"chat-token": appsPrincipal("chat", "chat:tools"),
+		},
+		oauth: map[string]bool{"apps-token": true, "chat-token": true, "expired-token": true},
+	}
+}
+
+func serveApps(t *testing.T, v studioOAuthValidatorStub, access OAuthTeamAccess, method, path, token, team string, next http.HandlerFunc) *httptest.ResponseRecorder {
+	t.Helper()
+	handler := OAuthStudioBearerMiddleware(v, func(_ context.Context, org, team string) (string, string, error) {
+		return org + "-slug", team + "-slug", nil
+	}, access, next)
+	req := httptest.NewRequest(method, path, nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if team != "" {
+		req.Header.Set("X-Astonish-Team", team)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestOAuthAppsBearerWithScope(t *testing.T) {
+	called := false
+	rec := serveApps(t, appsValidator(), nil, http.MethodGet, "/api/apps/my-app", "apps-token", "", func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		p, ok := execution.PrincipalFromContext(r.Context())
+		if !ok || !p.HasScope("apps") || p.OrgSlug != "org-id-slug" || p.TeamSlug != "team-id-slug" {
+			t.Fatalf("principal = %#v present=%v", p, ok)
+		}
+		if tc := store.TenantContextFrom(r.Context()); tc == nil || tc.OrgSlug != "org-id-slug" || tc.TeamSlug != "team-id-slug" || tc.UserID != "user-1" {
+			t.Fatalf("tenant = %+v", tc)
+		}
+		if u := GetPlatformUser(r); u == nil || u.ID != "user-1" || u.TeamSlug != "team-id-slug" {
+			t.Fatalf("platform user = %+v", u)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if !called || rec.Code != http.StatusNoContent {
+		t.Fatalf("called=%v status=%d body=%s", called, rec.Code, rec.Body.String())
+	}
+}
+
+func TestOAuthAppsBearerExactRoot(t *testing.T) {
+	called := false
+	rec := serveApps(t, appsValidator(), nil, http.MethodGet, "/api/apps", "apps-token", "", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := execution.PrincipalFromContext(r.Context()); !ok {
+			t.Fatal("no principal on /api/apps")
+		}
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if !called || rec.Code != http.StatusNoContent {
+		t.Fatalf("called=%v status=%d", called, rec.Code)
+	}
+	// A path that merely shares the prefix is not an Apps route.
+	rec = serveApps(t, appsValidator(), nil, http.MethodGet, "/api/appsx", "chat-token", "", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := execution.PrincipalFromContext(r.Context()); ok {
+			t.Fatal("principal installed on /api/appsx")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("/api/appsx status=%d", rec.Code)
+	}
+}
+
+func TestOAuthAppsBearerMissingScope(t *testing.T) {
+	rec := serveApps(t, appsValidator(), nil, http.MethodGet, "/api/apps", "chat-token", "", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("next handler must not be reached")
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="insufficient_scope", scope="apps"` {
+		t.Fatalf("WWW-Authenticate = %q", got)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `"error":"insufficient_scope"`) || !strings.Contains(body, `"scope":"apps"`) {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestOAuthAppsBearerSessionOnlyRoutes(t *testing.T) {
+	for _, path := range []string{"/api/apps/org", "/api/apps/org/x", "/api/apps/promote"} {
+		for _, token := range []string{"apps-token", "chat-token", "expired-token"} {
+			rec := serveApps(t, appsValidator(), nil, http.MethodGet, path, token, "", func(http.ResponseWriter, *http.Request) {
+				t.Fatalf("next handler reached for %s with %s", path, token)
+			})
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "this route needs a Studio session") {
+				t.Fatalf("%s with %s: status=%d body=%s", path, token, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	// A route that only starts like a session-only one is an ordinary app.
+	called := false
+	serveApps(t, appsValidator(), nil, http.MethodGet, "/api/apps/organizer", "apps-token", "", func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if !called {
+		t.Fatal("/api/apps/organizer was refused")
+	}
+}
+
+func TestOAuthAppsBearerLegacyFallsThrough(t *testing.T) {
+	for _, path := range []string{"/api/apps", "/api/apps/my-app", "/api/apps/org", "/api/apps/promote"} {
+		called := false
+		rec := serveApps(t, appsValidator(), nil, http.MethodGet, path, "legacy-platform-jwt", "", func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			if _, ok := execution.PrincipalFromContext(r.Context()); ok {
+				t.Fatal("principal installed for a legacy bearer")
+			}
+			if r.Header.Get("Authorization") != "Bearer legacy-platform-jwt" {
+				t.Fatal("legacy bearer was not passed on")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		if !called || rec.Code != http.StatusNoContent {
+			t.Fatalf("%s: called=%v status=%d", path, called, rec.Code)
+		}
+	}
+	// No bearer at all (cookie session) also falls through.
+	called := false
+	serveApps(t, appsValidator(), nil, http.MethodGet, "/api/apps", "", "", func(w http.ResponseWriter, _ *http.Request) { called = true })
+	if !called {
+		t.Fatal("cookie request did not fall through")
+	}
+}
+
+func TestOAuthAppsBearerExpiredOAuthToken(t *testing.T) {
+	rec := serveApps(t, appsValidator(), nil, http.MethodGet, "/api/apps", "expired-token", "", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("next handler must not be reached")
+	})
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "Studio OAuth authentication required") {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="invalid_token"` {
+		t.Fatalf("WWW-Authenticate = %q", got)
+	}
+}
+
+func TestOAuthAppsBearerTeamOverride(t *testing.T) {
+	access := func(_ context.Context, org, user, team string) (bool, error) {
+		return org == "org-id-slug" && user == "user-1" && team == "research", nil
+	}
+	rec := serveApps(t, appsValidator(), access, http.MethodGet, "/api/apps", "apps-token", "research", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := execution.PrincipalFromContext(r.Context())
+		tc := store.TenantContextFrom(r.Context())
+		if p.TeamSlug != "research" || tc == nil || tc.TeamSlug != "research" || r.Header.Get("X-Astonish-Team") != "research" {
+			t.Fatalf("team not overridden: principal %q tenant %+v", p.TeamSlug, tc)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("member: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = serveApps(t, appsValidator(), access, http.MethodGet, "/api/apps", "apps-token", "other", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("next handler must not be reached")
+	})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "not a member of this team") {
+		t.Fatalf("non-member: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// /api/studio keeps requiring chat: an apps-only token is not enough there,
+// and any non-OAuth bearer is still rejected rather than passed on.
+func TestOAuthStudioBearerUnchangedWithRouteTable(t *testing.T) {
+	v := appsValidator()
+	v.tokens["apps-only"] = appsPrincipal("apps")
+	for _, token := range []string{"apps-only", "legacy-platform-jwt"} {
+		rec := serveApps(t, v, nil, http.MethodGet, "/api/studio/sessions", token, "", func(http.ResponseWriter, *http.Request) {
+			t.Fatalf("next reached with %s", token)
+		})
+		if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") != `Bearer error="invalid_token"` {
+			t.Fatalf("%s: status=%d", token, rec.Code)
+		}
+	}
+	// Other routes are untouched by the middleware.
+	called := false
+	serveApps(t, v, nil, http.MethodGet, "/api/flows", "apps-token", "", func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if _, ok := execution.PrincipalFromContext(r.Context()); ok {
+			t.Fatal("principal installed on an unlisted route")
+		}
+	})
+	if !called {
+		t.Fatal("unlisted route not passed on")
 	}
 }

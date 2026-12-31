@@ -90,6 +90,25 @@ func (s *Server) validateBearer(ctx context.Context, bearer, resource string, re
 	return principal, nil
 }
 
+// IsOAuthAccessToken reports whether raw (a bearer token, with or without the
+// "Bearer " prefix) looks like an access token this server issued: its
+// unverified issuer is ours and it names a client. It does not validate the
+// token; callers use it to tell an invalid (e.g. expired) Astonish OAuth
+// token apart from a legacy platform JWT.
+func (s *Server) IsOAuthAccessToken(raw string) bool {
+	if s == nil {
+		return false
+	}
+	if token, err := bearerToken(raw); err == nil {
+		raw = token
+	}
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(raw, claims); err != nil {
+		return false
+	}
+	return s.config.Issuer != "" && claimString(claims, "iss") == s.config.Issuer && claimString(claims, "client_id") != ""
+}
+
 func bearerToken(value string) (string, error) {
 	parts := strings.Fields(value)
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || parts[1] == "" {

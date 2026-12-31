@@ -453,7 +453,7 @@ func TestDiscoveryAdvertisesCLIScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := doc[CLIScopesMetadataKey].([]any)
-	if len(got) != 2 || got[0] != ScopeChat || got[1] != ScopeChatTools {
+	if len(got) != 3 || got[0] != ScopeChat || got[1] != ScopeChatTools || got[2] != ScopeApps {
 		t.Fatalf("%s = %#v", CLIScopesMetadataKey, doc[CLIScopesMetadataKey])
 	}
 }
@@ -473,5 +473,108 @@ func TestCLIAuthorizationRejectsToolExecute(t *testing.T) {
 	server.Handler().ServeHTTP(result, request)
 	if result.Code != http.StatusBadRequest || !strings.Contains(result.Body.String(), "invalid_scope") {
 		t.Fatalf("authorize = %d %s, want invalid_scope", result.Code, result.Body.String())
+	}
+}
+
+// The CLI and desktop client may request apps, the Apps API permission. It
+// still never gains tool:execute.
+func TestCLIAuthorizationGrantsApps(t *testing.T) {
+	backend := &memoryStore{clients: map[string]*store.OAuthClient{}, codes: map[string]store.OAuthAuthorization{}}
+	server, err := New(Config{Issuer: "https://issuer.example", Resource: "https://api.example"}, backend, func(context.Context, *http.Request) (Subject, error) {
+		return Subject{ID: "user", OrgID: "org", TeamID: "team"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect := "http://127.0.0.1:54321" + CLIRedirectPath
+	request := httptest.NewRequest(http.MethodGet, "/oauth/authorize?response_type=code&client_id="+CLIClientID+"&redirect_uri="+url.QueryEscape(redirect)+"&code_challenge_method=S256&code_challenge=test&scope=openid+offline_access+chat+chat%3Atools+apps", nil)
+	result := httptest.NewRecorder()
+	server.Handler().ServeHTTP(result, request)
+	if result.Code != http.StatusFound {
+		t.Fatalf("authorize status = %d, body=%s", result.Code, result.Body.String())
+	}
+	if len(backend.codes) == 0 {
+		t.Fatal("no authorization recorded")
+	}
+	for _, authorization := range backend.codes {
+		if !contains(authorization.Scopes, ScopeApps) || !contains(authorization.Scopes, ScopeChat) || !contains(authorization.Scopes, ScopeChatTools) || contains(authorization.Scopes, ScopeToolExecute) {
+			t.Fatalf("CLI authorization scopes = %v", authorization.Scopes)
+		}
+	}
+}
+
+// A sign-in made before apps existed keeps its scopes on refresh: apps is
+// gained only by signing in again.
+func TestRefreshKeepsScopesWithoutApps(t *testing.T) {
+	backend := &memoryStore{clients: map[string]*store.OAuthClient{}, codes: map[string]store.OAuthAuthorization{}}
+	server, err := New(Config{Issuer: "https://issuer.example", Resource: "https://api.example"}, backend, func(context.Context, *http.Request) (Subject, error) {
+		return Subject{ID: "user", OrgID: "org", TeamID: "team"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect := "http://127.0.0.1:54321" + CLIRedirectPath
+	verifier := "a-long-pkce-verifier-for-refresh"
+	authorize := httptest.NewRequest(http.MethodGet, "/oauth/authorize?response_type=code&client_id="+CLIClientID+"&redirect_uri="+url.QueryEscape(redirect)+"&code_challenge_method=S256&code_challenge="+url.QueryEscape(pkceS256(verifier))+"&scope=offline_access+chat+chat%3Atools", nil)
+	result := httptest.NewRecorder()
+	server.Handler().ServeHTTP(result, authorize)
+	if result.Code != http.StatusFound {
+		t.Fatalf("authorize status = %d, body=%s", result.Code, result.Body.String())
+	}
+	code := mustCode(t, result.Header().Get("Location"))
+
+	tokenRequest := func(form url.Values) (accessToken, refreshToken string) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		result := httptest.NewRecorder()
+		server.Handler().ServeHTTP(result, request)
+		if result.Code != http.StatusOK {
+			t.Fatalf("token status = %d, body=%s", result.Code, result.Body.String())
+		}
+		var response struct {
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := json.NewDecoder(result.Body).Decode(&response); err != nil {
+			t.Fatal(err)
+		}
+		return response.AccessToken, response.RefreshToken
+	}
+	_, refresh := tokenRequest(url.Values{"grant_type": {GrantAuthorizationCode}, "client_id": {CLIClientID}, "code": {code}, "redirect_uri": {redirect}, "code_verifier": {verifier}})
+	if refresh == "" {
+		t.Fatal("no refresh token issued")
+	}
+	access, _ := tokenRequest(url.Values{"grant_type": {GrantRefreshToken}, "client_id": {CLIClientID}, "refresh_token": {refresh}})
+	principal, err := server.ValidateBearer(context.Background(), "Bearer "+access, "", nil, "studio")
+	if err != nil {
+		t.Fatalf("validate refreshed token: %v", err)
+	}
+	if principal.HasScope(ScopeApps) || !principal.HasScope(ScopeChat) || !principal.HasScope(ScopeChatTools) {
+		t.Fatalf("refreshed scopes = %v", principal.Scopes)
+	}
+}
+
+func TestIsOAuthAccessToken(t *testing.T) {
+	server := newValidatorServer(t)
+	ours := validValidatorToken(t, server, nil)
+	if !server.IsOAuthAccessToken(ours) || !server.IsOAuthAccessToken("Bearer "+ours) {
+		t.Fatal("our issued token was not recognised")
+	}
+	expired := validValidatorToken(t, server, jwt.MapClaims{"exp": time.Now().Add(-time.Hour).Unix()})
+	if !server.IsOAuthAccessToken(expired) {
+		t.Fatal("our expired token was not recognised")
+	}
+	other := validValidatorToken(t, server, jwt.MapClaims{"iss": "https://other.example"})
+	if server.IsOAuthAccessToken(other) {
+		t.Fatal("a token from another issuer was recognised")
+	}
+	random := signedToken(t, jwt.SigningMethodHS256, nil, "", jwt.MapClaims{"sub": "user", "exp": time.Now().Add(time.Hour).Unix()})
+	if server.IsOAuthAccessToken(random) {
+		t.Fatal("a random JWT was recognised")
+	}
+	noClient := validValidatorToken(t, server, jwt.MapClaims{"client_id": ""})
+	if server.IsOAuthAccessToken(noClient) || server.IsOAuthAccessToken("not-a-jwt") {
+		t.Fatal("a token without client or a non-JWT was recognised")
 	}
 }

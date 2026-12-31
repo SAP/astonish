@@ -1,11 +1,11 @@
 package api
 
 import (
-	"github.com/SAP/astonish/pkg/apppreview"
-
 	"net"
 	"net/http"
 	"strings"
+
+	"github.com/SAP/astonish/pkg/apppreview"
 )
 
 // cspPolicy defines the Content-Security-Policy header for the Studio UI.

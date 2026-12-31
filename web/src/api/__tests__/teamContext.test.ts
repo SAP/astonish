@@ -204,3 +204,39 @@ describe('teamFetch auth refresh', () => {
     expect(retryHeaders.get('X-Astonish-Team')).toBe('cronus')
   })
 })
+
+describe('team rejection listeners', () => {
+  afterEach(() => {
+    setRequestTransport(null)
+    setActiveTeam(null)
+  })
+
+  it('notifies every team-rejected listener and stops after unsubscribe', async () => {
+    const transport = vi.fn(async () => jsonResponse({ error: 'user is not a member of this team' }, 403))
+    setRequestTransport(transport as unknown as typeof fetch)
+    const first = vi.fn()
+    const second = vi.fn()
+    const offFirst = onTeamRejected(first)
+    const offSecond = onTeamRejected(second)
+
+    setActiveTeam('research')
+    const res = await teamFetch('/api/studio/sessions')
+    expect(res.status).toBe(403)
+    expect(first).toHaveBeenCalledWith('research')
+    expect(second).toHaveBeenCalledWith('research')
+    expect(getActiveTeam()).toBeNull()
+
+    offFirst()
+    setActiveTeam('other')
+    await teamFetch('/api/studio/sessions')
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).toHaveBeenCalledTimes(2)
+    expect(second).toHaveBeenLastCalledWith('other')
+
+    offSecond()
+    setActiveTeam('third')
+    await teamFetch('/api/studio/sessions')
+    expect(second).toHaveBeenCalledTimes(2)
+    expect(transport).toHaveBeenCalledTimes(3)
+  })
+})

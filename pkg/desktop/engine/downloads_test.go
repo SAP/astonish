@@ -2,11 +2,13 @@ package engine
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func saveDownloadReq(t *testing.T, e *runningEngine, name, body string, hdr map[string]string) *http.Response {
@@ -67,6 +69,75 @@ func TestSaveDownloadTooLarge(t *testing.T) {
 	t.Cleanup(func() { downloadsMaxBytes = old })
 	e := startEngine(t)
 	if resp := saveDownloadReq(t, e, "big.bin", "123456789", auth()); resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status %d, want 413", resp.StatusCode)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("a refused file was kept: %v", entries)
+	}
+}
+
+func TestSaveDownloadNames(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+		ok       bool
+	}{
+		{"report..final.pdf", "report..final.pdf", true},
+		{".hidden", "hidden", true},
+		{".", "", false},
+		{"..", "", false},
+		{"a\nb.txt", "", false},
+		{"a\tb.txt", "", false},
+		{"a\x7fb.txt", "", false},
+	} {
+		if got, ok := safeDownloadName(tc.in); ok != tc.ok || got != tc.want {
+			t.Errorf("safeDownloadName(%q) = %q, %v; want %q, %v", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+	long := strings.Repeat("é", 150) + ".pdf"
+	n, ok := safeDownloadName(long)
+	if !ok || !utf8.ValidString(n) || len(n) > downloadsNameMax || !strings.HasSuffix(n, ".pdf") {
+		t.Fatalf("long multibyte name: %q (%d bytes) %v", n, len(n), ok)
+	}
+}
+
+func TestSaveDownloadDotsInsideName(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(downloadsEnv, dir)
+	e := startEngine(t)
+	if resp := saveDownloadReq(t, e, "report..final.pdf", "x", auth()); resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d, want 200", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "report..final.pdf")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSaveDownloadStreamedTooLarge(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(downloadsEnv, dir)
+	old := downloadsMaxBytes
+	downloadsMaxBytes = 4
+	t.Cleanup(func() { downloadsMaxBytes = old })
+	e := startEngine(t)
+	// A MultiReader hides the length, so the client sends it chunked.
+	body := io.MultiReader(strings.NewReader("12345"), strings.NewReader("6789"))
+	req, err := http.NewRequest(http.MethodPost, e.base+pathDownloads+"?name=big.bin", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.ContentLength != 0 {
+		t.Fatalf("ContentLength = %d, want unknown", req.ContentLength)
+	}
+	req.ContentLength = -1
+	for k, v := range auth() {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status %d, want 413", resp.StatusCode)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {

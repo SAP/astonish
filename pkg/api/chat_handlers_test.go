@@ -545,10 +545,10 @@ func TestStudioChatHTTPScopedRuntimeFactory(t *testing.T) {
 
 func TestStudioChatHTTPRuntimeErrorMessages(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		err            error
-		wantMsg        string
-		forbiddenSub   string
+		name         string
+		err          error
+		wantMsg      string
+		forbiddenSub string
 	}{
 		{
 			name:         "prior-container-running",

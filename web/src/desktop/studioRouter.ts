@@ -5,7 +5,7 @@
 // It also plugs the file-save seam into the engine's Downloads route.
 import { setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
 import { setSaveFileHandler } from '@/utils/saveFile'
-import { setAppSandboxUrl } from '@/components/chat/appSandbox'
+import { setAppSandboxResolver } from '@/components/chat/appSandbox'
 import { engineRequest, getEngineInfo, saveDownload } from './localEngine'
 import { PLATFORM_EXPIRED_EVENT, RemoteErrorCode } from './remotePlatform'
 
@@ -85,9 +85,10 @@ export function installDesktopStudio(): void {
   setTokenRefreshEnabled(false)
   setSaveFileHandler(saveToDownloads)
   // App previews load the sandbox document from the engine (the webview's own
-  // origin has no /api/app-preview route). Set before the engine is reported
-  // ready: getEngineInfo resolves this callback first.
-  void getEngineInfo().then(info => setAppSandboxUrl(`${info.baseUrl}${APP_SANDBOX_PATH}`)).catch(() => {})
+  // origin has no /api/app-preview route). Each preview resolves the URL when
+  // it mounts; getEngineInfo is cached and the cache is cleared on restart, so
+  // the URL follows an engine that restarted on a new port or started late.
+  setAppSandboxResolver(async () => `${(await getEngineInfo()).baseUrl}${APP_SANDBOX_PATH}`)
 }
 
 /** The engine route of the app preview sandbox document. */

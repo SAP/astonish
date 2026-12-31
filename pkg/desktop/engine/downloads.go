@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 // The Downloads route (Desktop P5b). The app's webview cannot save a blob
@@ -50,10 +51,12 @@ func (s *server) downloadsDir() (string, error) {
 }
 
 // safeDownloadName returns a plain file name, or false when name has a path
-// part, is empty, or is only dots.
+// part or a control character, is empty, or is only dots. A ".." inside a
+// name ("report..final.pdf") is fine: with no separator it cannot leave the
+// folder, and leading dots are trimmed, so "." and ".." are refused.
 func safeDownloadName(name string) (string, bool) {
 	name = strings.TrimSpace(name)
-	if name == "" || strings.ContainsAny(name, "/\\\x00") || strings.Contains(name, "..") {
+	if name == "" || strings.ContainsAny(name, "/\\\x00") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return "", false
 	}
 	name = strings.TrimLeft(name, ".")
@@ -65,7 +68,10 @@ func safeDownloadName(name string) (string, bool) {
 		if len(ext) > 20 {
 			ext = ""
 		}
-		name = strings.TrimSpace(name[:downloadsNameMax-len(ext)]) + ext
+		// Cutting at a byte count can split a multibyte rune; drop the
+		// partial rune so the name stays valid UTF-8.
+		stem := strings.ToValidUTF8(name[:downloadsNameMax-len(ext)], "")
+		name = strings.TrimSpace(stem) + ext
 	}
 	return name, true
 }
@@ -131,6 +137,9 @@ func (s *server) handleSaveDownload(w http.ResponseWriter, r *http.Request) {
 		log.Printf("desktop-engine: downloads: write: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not save the file")
 		return
+	}
+	if err := markQuarantined(path); err != nil {
+		log.Printf("desktop-engine: downloads: quarantine: %v", err)
 	}
 	log.Printf("desktop-engine: saved a download (%s)", filepath.Base(path))
 	writeJSON(w, http.StatusOK, map[string]string{"path": path, "name": filepath.Base(path)})

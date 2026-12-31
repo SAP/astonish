@@ -308,14 +308,17 @@ The desktop app's Chat section reaches Studio only through `/api/studio/` with t
 - The middleware asks the org store `IsTeamMember(user, team)` (wired in `pkg/launcher/studio.go`). A member gets that team in the principal, the tenant context and the platform user. A non-member gets `403 {"error":"user is not a member of this team"}` (the text the web client already treats as a rejected team). A failed check answers 500.
 - There is no owner/admin bypass for OAuth tokens, unlike cookie sessions in `PlatformAuthMiddleware`: an admin's token still only reaches teams the admin belongs to.
 - The organization never changes, an empty header or the token's own team skips the check, and service principals ignore the header.
+- Whatever the decision, a request that carried the header reaches the handlers with it set to the principal's team, so a handler that reads `X-Astonish-Team` directly never sees an unchecked (ignored, padded or refused) value.
 
 **Read-only aliases** (OAuth `chat`, GET only):
 
 | Route | Answer |
 |---|---|
 | `/api/studio/providers/effective` | `{"providers":{<name>:{"type":<type>}}}`, names and types only, never keys or settings |
-| `/api/studio/providers/{providerId}/models-metadata` | the existing models-metadata handler (the model picker's list) |
+| `/api/studio/providers/{providerId}/models-metadata` | the models-metadata body of the web route (the model picker's list), see below |
 | `/api/studio/teams` | `{"teams":[{"slug","name"}],"current":<slug>}`, only the teams the user is a member of, and the request's team |
+
+The models alias (`StudioProviderModelsHandler`) makes a live call to the provider's list-models API with the server-held key, so it is narrower than the web route: it answers only for a provider in the caller's effective config (404 `provider not found` otherwise, with no upstream call), caches a successful answer for 60 s per org, team and provider, and answers a generic `502 {"error":"could not list the models of this provider"}` on failure (the upstream detail is logged, not returned). The web route `/api/providers/{providerId}/models-metadata` is unchanged.
 
 The prefix rule is unchanged: OAuth bearers are still accepted on `/api/studio/` only.
 

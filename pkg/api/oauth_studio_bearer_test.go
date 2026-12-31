@@ -145,10 +145,66 @@ func TestOAuthStudioBearerTeamHeaderNilAccess(t *testing.T) {
 		if p, _ := execution.PrincipalFromContext(r.Context()); p.TeamSlug != "core" {
 			t.Fatalf("team = %q, want the token's", p.TeamSlug)
 		}
+		if got := r.Header.Get("X-Astonish-Team"); got != "core" {
+			t.Fatalf("team header = %q, want it normalised to the token's team", got)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status %d", rec.Code)
+	}
+}
+
+func TestOAuthStudioBearerTeamHeaderServicePrincipalIgnored(t *testing.T) {
+	principal := teamOverridePrincipal()
+	principal.Kind = execution.PrincipalKindService
+	principal.ClientID = "svc-client"
+	access := func(context.Context, string, string, string) (bool, error) {
+		t.Fatal("no membership check for a non-user principal")
+		return false, nil
+	}
+	handler := OAuthStudioBearerMiddleware(studioOAuthValidatorStub{principal: principal}, nil, access, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p, _ := execution.PrincipalFromContext(r.Context()); p.TeamSlug != "core" {
+			t.Fatalf("team = %q, want the token's", p.TeamSlug)
+		}
+		if got := r.Header.Get("X-Astonish-Team"); got != "core" {
+			t.Fatalf("team header = %q, want it normalised to the token's team", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/studio/sessions", nil)
+	req.Header.Set("Authorization", "Bearer astonish-oauth-token")
+	req.Header.Set("X-Astonish-Team", "other")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := req.Header.Get("X-Astonish-Team"); got != "other" {
+		t.Fatalf("caller's request was mutated: header = %q", got)
+	}
+}
+
+func TestOAuthStudioBearerTeamHeaderTrimmed(t *testing.T) {
+	var asked string
+	access := func(_ context.Context, _, _, team string) (bool, error) {
+		asked = team
+		return true, nil
+	}
+	rec := serveTeamOverride(t, access, "  research  ", func(w http.ResponseWriter, r *http.Request) {
+		if p, _ := execution.PrincipalFromContext(r.Context()); p.TeamSlug != "research" {
+			t.Fatalf("team = %q, want research", p.TeamSlug)
+		}
+		if got := r.Header.Get("X-Astonish-Team"); got != "research" {
+			t.Fatalf("team header = %q, want research", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if asked != "research" {
+		t.Fatalf("membership asked for %q", asked)
 	}
 }
 

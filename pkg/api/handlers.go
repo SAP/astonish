@@ -1338,7 +1338,7 @@ func RegisterRoutes(router *mux.Router, svc *store.Services, backend store.Platf
 	// Read-only aliases for OAuth chat bearers (accepted on /api/studio only):
 	// the model picker's provider and model lists.
 	router.HandleFunc("/api/studio/providers/effective", StudioProviderNamesHandler).Methods("GET")
-	router.HandleFunc("/api/studio/providers/{providerId}/models-metadata", ListProviderModelsWithMetadataHandler).Methods("GET")
+	router.HandleFunc("/api/studio/providers/{providerId}/models-metadata", StudioProviderModelsHandler).Methods("GET")
 
 	// Fleet endpoints
 	router.HandleFunc("/api/fleets", ListFleetsHandler).Methods("GET")

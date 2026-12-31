@@ -2,14 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const engineRequest = vi.fn()
 const saveDownload = vi.fn()
+const engineBase = { url: 'http://127.0.0.1:4321' }
 vi.mock('../localEngine', () => ({
   engineRequest: (...a: unknown[]) => engineRequest(...a),
   saveDownload: (...a: unknown[]) => saveDownload(...a),
-  getEngineInfo: () => Promise.resolve({ baseUrl: 'http://127.0.0.1:4321', token: 't' }),
+  getEngineInfo: () => Promise.resolve({ baseUrl: engineBase.url, token: 't' }),
 }))
 
 import { desktopStudioFetch, desktopStudioPath, DOWNLOAD_SAVED_EVENT, installDesktopStudio, NOT_AVAILABLE, saveToDownloads } from '../studioRouter'
-import { getAppSandboxUrl, setAppSandboxUrl } from '@/components/chat/appSandbox'
+import { resolveAppSandboxUrl, setAppSandboxResolver } from '@/components/chat/appSandbox'
 import { setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
 import { setSaveFileHandler } from '@/utils/saveFile'
 import { PLATFORM_EXPIRED_EVENT } from '../remotePlatform'
@@ -88,11 +89,21 @@ describe('studioRouter', () => {
 })
 
 describe('installDesktopStudio', () => {
-  afterEach(() => { setAppSandboxUrl(null); setRequestTransport(null); setTokenRefreshEnabled(true); setSaveFileHandler(null) })
+  afterEach(() => {
+    engineBase.url = 'http://127.0.0.1:4321'
+    setAppSandboxResolver(null)
+    setRequestTransport(null)
+    setTokenRefreshEnabled(true)
+    setSaveFileHandler(null)
+  })
 
-  it('points app previews at the engine sandbox document', async () => {
-    expect(getAppSandboxUrl()).toBe('/api/app-preview/sandbox-full')
+  it('points app previews at the current engine sandbox document, following a restart', async () => {
+    expect(await resolveAppSandboxUrl()).toBe('/api/app-preview/sandbox-full')
+    engineBase.url = 'http://127.0.0.1:4321'
     installDesktopStudio()
-    await vi.waitFor(() => expect(getAppSandboxUrl()).toBe('http://127.0.0.1:4321/local/v1/app-preview/sandbox-full'))
+    expect(await resolveAppSandboxUrl()).toBe('http://127.0.0.1:4321/local/v1/app-preview/sandbox-full')
+    // The engine restarts on a new port: the next preview follows it.
+    engineBase.url = 'http://127.0.0.1:5555'
+    expect(await resolveAppSandboxUrl()).toBe('http://127.0.0.1:5555/local/v1/app-preview/sandbox-full')
   })
 })

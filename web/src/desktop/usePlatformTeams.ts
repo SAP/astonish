@@ -43,8 +43,7 @@ export default function usePlatformTeams(enabled: boolean): PlatformTeams {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    onTeamRejected(team => { setChosen(null); setRejected(team) })
-    return () => onTeamRejected(() => {})
+    return onTeamRejected(team => { setChosen(null); setRejected(team) })
   }, [])
 
   useEffect(() => {

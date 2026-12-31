@@ -61,6 +61,12 @@ func OAuthStudioBearerMiddleware(validator BearerPrincipalValidator, resolveTena
 			}
 			principal.TeamSlug = team
 		}
+		// Handlers that read X-Astonish-Team directly must see only the
+		// checked team: an ignored or padded header is replaced by it.
+		if _, present := r.Header[http.CanonicalHeaderKey(teamHeader)]; present {
+			r = r.Clone(r.Context())
+			r.Header.Set(teamHeader, principal.TeamSlug)
+		}
 		ctx, err := execution.WithPrincipal(r.Context(), principal)
 		if err != nil {
 			http.Error(w, "Studio OAuth principal is not authorized", http.StatusForbidden)
@@ -77,5 +83,3 @@ func OAuthStudioBearerMiddleware(validator BearerPrincipalValidator, resolveTena
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
-
-var _ context.Context

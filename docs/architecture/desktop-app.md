@@ -1354,8 +1354,11 @@ The engine serves the same document (`pkg/apppreview`, shared with the
 platform route) at `GET /local/v1/app-preview/sandbox-full`, without the
 token (an iframe cannot send one; the document is static and holds no data),
 with the sandbox CSP (`connect-src 'none'`). `installDesktopStudio` points
-`AppPreview` there (`setAppSandboxUrl`); the Tauri CSP already allows frames
-from `http://127.0.0.1:*`. An app that needs the Apps API (data sources,
+`AppPreview` there with a resolver (`setAppSandboxResolver`): each preview
+resolves the URL when it mounts from `getEngineInfo()`, whose cache is cleared
+when the engine restarts, so a preview opened after a restart on a new port
+(or after a late start) uses the current engine. The Tauri CSP already allows
+frames from `http://127.0.0.1:*`. An app that needs the Apps API (data sources,
 persistent state such as saved high scores) gets the local 404 for those
 calls for now.
 
@@ -1368,12 +1371,19 @@ report's PDF or DOCX) goes through `saveBlob` (`web/src/utils/saveFile.ts`):
 engine, `POST /local/v1/downloads?name=<file name>`
 (`pkg/desktop/engine/downloads.go`). The engine:
 
-- accepts a plain file name only (no `/`, `\`, NUL or `..`; leading dots
-  dropped; 200 bytes at most);
+- accepts a plain file name only: no `/`, `\`, NUL or control character;
+  leading dots dropped, so `.` and `..` are refused while a `..` inside a name
+  (`report..final.pdf`) is fine; cut to 200 bytes at most on a UTF-8
+  character boundary, keeping the extension;
 - writes into the Downloads folder (`~/Downloads`, or
   `ASTONISH_DESKTOP_DOWNLOADS_DIR`), creating a new file with `O_EXCL` and
   trying `name (1).ext` … `name (99).ext`, so nothing is ever overwritten;
-- caps the body at 110 MiB (413) and answers `{path, name}`.
+- caps the body at 110 MiB (413, also for a streamed body with no
+  Content-Length; the partial file is removed) and answers `{path, name}`;
+- on macOS sets `com.apple.quarantine` (`0081;<hex time>;Astonish;`) on the
+  new file, as a browser does for a download, so Gatekeeper checks an
+  agent-made file when it is first opened. A failure to set it is logged and
+  the save still succeeds.
 
 The app then shows "Saved to <path>" in the sidebar.
 

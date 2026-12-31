@@ -41,13 +41,17 @@ export function setTokenRefreshEnabled(enabled: boolean) {
 
 const STORAGE_KEY = 'astonish_active_team'
 
-// Callback invoked when the middleware rejects a team (403).
-// App.tsx sets this to trigger a team reset + UI notification.
-let _onTeamRejected: ((teamSlug: string) => void) | null = null
+// Listeners invoked when the middleware rejects a team (403). App.tsx and
+// the desktop team switcher each register one.
+const _teamRejectedListeners = new Set<(teamSlug: string) => void>()
 
-/** Register a callback for when the middleware rejects a team selection. */
-export function onTeamRejected(cb: (teamSlug: string) => void) {
-  _onTeamRejected = cb
+/**
+ * Register a listener for when the middleware rejects a team selection.
+ * Returns a function that removes it again.
+ */
+export function onTeamRejected(cb: (teamSlug: string) => void): () => void {
+  _teamRejectedListeners.add(cb)
+  return () => { _teamRejectedListeners.delete(cb) }
 }
 
 // Callback invoked when a 401 cannot be recovered via token refresh.
@@ -155,8 +159,8 @@ export async function teamFetch(input: Parameters<typeof fetch>[0], init?: Param
       if (body?.error?.includes('not a member of this team') || body?.message?.includes('not a member of this team')) {
         const rejectedTeam = _activeTeam
         setActiveTeam(null)
-        if (_onTeamRejected && rejectedTeam) {
-          _onTeamRejected(rejectedTeam)
+        if (rejectedTeam) {
+          for (const listener of [..._teamRejectedListeners]) listener(rejectedTeam)
         }
       }
     } catch { /* not JSON or other parse error — ignore */ }

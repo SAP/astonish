@@ -1,12 +1,10 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
-import { Send, Plus, Trash2, MessageSquare, ChevronRight, ChevronDown, Loader, Square, Copy, Check, Code, RotateCcw, Clock, Search, Users, User, Info, FileText, Globe, ListChecks, AppWindow, Brain, Paperclip, X, Bug } from 'lucide-react'
+import { Plus, Trash2, MessageSquare, ChevronRight, ChevronDown, Loader, Copy, Check, Code, RotateCcw, Clock, Search, Users, Info, FileText, Globe, ListChecks, AppWindow, Bug } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
 import { Button } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
-import { cn } from '@/lib/utils'
 
 import { markdownComponents } from './chat/markdownComponents'
 import { fetchSessions, fetchSessionHistory, deleteSession, connectChat, stopChat, fetchSessionStatus, connectChatStream, fetchNetworkDenials, fetchSessionModelStatus, patchSessionModel, fetchAvailableProviders } from '../api/studioChat'
@@ -46,12 +44,14 @@ import {
 import SessionMemoryPanel from './SessionMemoryPanel'
 import SessionSidebar from './chat/SessionSidebar'
 import { listSessionMemories } from '../api/platform'
-import UsagePopover from './chat/UsagePopover'
+import ChatToolbar from './chat/ChatToolbar'
 import type { TokenUsage } from './chat/UsagePopover'
 import ArtifactCard from './chat/ArtifactCard'
 import AppCodeIndicator from './chat/AppCodeIndicator'
 import NetworkDenialPrompt from './chat/NetworkDenialPrompt'
 import ModelCredentialBanner from './chat/ModelCredentialBanner'
+import ChatComposer from './chat/ChatComposer'
+import useChatAttachments from './chat/useChatAttachments'
 import DebugPanel from './chat/DebugPanel'
 import SessionModelPicker from './chat/SessionModelPicker'
 import PreChatModelPicker from './chat/PreChatModelPicker'
@@ -268,25 +268,6 @@ function SourceCitations({ urls }: { urls: string[] }) {
   )
 }
 
-// --- Attachment constants (outside component to avoid ESLint deps warnings) ---
-const MAX_ATTACHMENTS = 10
-const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10 MB
-const ACCEPTED_MIME_TYPES = [
-  'text/plain', 'text/html', 'text/css', 'text/csv', 'text/xml', 'text/markdown',
-  'application/json', 'application/xml', 'application/yaml', 'application/pdf',
-  'application/x-yaml',
-  'image/png', 'image/jpeg', 'image/gif', 'image/webp',
-]
-const ACCEPTED_EXTENSIONS = '.txt,.html,.htm,.css,.csv,.xml,.md,.json,.yaml,.yml,.log,.pdf,.png,.jpg,.jpeg,.gif,.webp'
-
-interface PendingAttachment {
-  id: string
-  file: File
-  preview: string | null  // data URL for image previews
-  mimeType: string
-  name: string
-}
-
 interface StudioChatProps {
   theme: string
   hideSidebar?: boolean
@@ -413,7 +394,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
   const [generationProgress, setGenerationProgress] = useState<string | null>(null)
   const isNearBottomRef = useRef(true)
   const [showScrollButton, setShowScrollButton] = useState(false)
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const memoryPollRunRef = useRef(0)
   // Stream generation counter: incremented each time a new SSE stream starts.
   // Captured in the onEvent closure — if streamGenRef.current has advanced past
@@ -465,9 +445,9 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     writeDebugPreference(enabled)
   }, [])
 
-  // Attachment state
-  const [attachments, setAttachments] = useState<PendingAttachment[]>([])
-  const [isDragOver, setIsDragOver] = useState(false)
+  // Attachment state (shared with the desktop app's platform chats)
+  const attachmentState = useChatAttachments(message => setMessages(prev => [...prev, { type: 'error', content: message }]))
+  const { attachments, toPayloads: prepareAttachmentPayloads, clear: clearAttachments } = attachmentState
 
   const slashCommands = useMemo(() => [
     { cmd: '/help', desc: 'Show available commands' },
@@ -1917,97 +1897,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     loadSessions()
   }, [fleetSessionId, changeSession])
 
-  // --- Attachment handlers ---
-
-  const validateAndAddFiles = useCallback((files: FileList | File[]) => {
-    const fileArray = Array.from(files)
-    const errors: string[] = []
-
-    const prev = attachments
-    const remaining = MAX_ATTACHMENTS - prev.length
-    const toAdd: PendingAttachment[] = []
-    for (const file of fileArray.slice(0, Math.max(0, remaining))) {
-      if (file.size > MAX_FILE_SIZE || file.size === 0) {
-        errors.push(`${file.name}: files must be non-empty and at most 10 MB`)
-        continue
-      }
-      const isAcceptedMime = ACCEPTED_MIME_TYPES.some(t => file.type.startsWith(t.replace('*', '')))
-      const ext = '.' + file.name.split('.').pop()?.toLowerCase()
-      if (!isAcceptedMime && !ACCEPTED_EXTENSIONS.split(',').includes(ext)) {
-        errors.push(`${file.name}: unsupported file type`)
-        continue
-      }
-      toAdd.push({ id: crypto.randomUUID(), file, preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null, mimeType: file.type || 'application/octet-stream', name: file.name })
-    }
-    if (fileArray.length > remaining) errors.push(`Maximum ${MAX_ATTACHMENTS} files allowed; some files were not attached`)
-    setAttachments([...prev, ...toAdd])
-    if (errors.length > 0) setMessages(prev => [...prev, { type: 'error', content: errors.join('; ') }])
-  }, [attachments])
-
-  const removeAttachment = useCallback((id: string) => {
-    setAttachments(prev => {
-      const removed = prev.find(a => a.id === id)
-      if (removed?.preview) URL.revokeObjectURL(removed.preview)
-      return prev.filter(a => a.id !== id)
-    })
-  }, [])
-
-  const clearAttachments = useCallback(() => {
-    setAttachments(prev => {
-      prev.forEach(a => { if (a.preview) URL.revokeObjectURL(a.preview) })
-      return []
-    })
-  }, [])
-
-  const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      validateAndAddFiles(e.target.files)
-      e.target.value = '' // Reset so same file can be re-selected
-    }
-  }, [validateAndAddFiles])
-
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setIsDragOver(true)
-  }, [])
-
-  const handleDragLeave = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setIsDragOver(false)
-  }, [])
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setIsDragOver(false)
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      validateAndAddFiles(e.dataTransfer.files)
-    }
-  }, [validateAndAddFiles])
-
-  // Convert pending attachments to API payloads (base64)
-  const prepareAttachmentPayloads = useCallback(async (): Promise<AttachmentPayload[]> => {
-    const payloads: AttachmentPayload[] = []
-    for (const att of attachments) {
-      const arrayBuffer = await att.file.arrayBuffer()
-      const bytes = new Uint8Array(arrayBuffer)
-      let binary = ''
-      for (let i = 0; i < bytes.byteLength; i++) {
-        binary += String.fromCharCode(bytes[i])
-      }
-      const base64 = btoa(binary)
-      payloads.push({
-        filename: att.name,
-        mimeType: att.mimeType,
-        data: base64,
-      })
-    }
-    return payloads
-  }, [attachments])
-
-  // --- End attachment handlers ---
 
   const sendMessage = useCallback(async (text: string, options: { systemContext?: string, pinnedToolGroups?: string[], approvedPlanExecution?: boolean } = {}) => {
     const planAction = !!options.approvedPlanExecution
@@ -2223,8 +2112,8 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     void sendMessage(answerText)
   }, [sendMessage])
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleSubmit = (e?: React.FormEvent) => {
+    e?.preventDefault()
     if (isStreaming && !isFleetMode) return
 
     // In fleet mode, send as human message to the fleet
@@ -2257,10 +2146,9 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
   }, [])
 
   // Handle input changes for slash command popup
-  const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const val = e.target.value
+  const handleInputChange = (val: string, el: HTMLTextAreaElement) => {
     setInput(val)
-    autoResize(e.target)
+    autoResize(el)
 
     if (val === '/') {
       setShowSlashPopup(true)
@@ -2562,12 +2450,9 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
       <div className="contents">
       {/* Chat Area */}
       <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-        {/* Toolbar bar — always visible */}
-        <div
-          className={'flex shrink-0 items-center justify-between border-b border-border bg-transparent px-3 py-1.5'}
-        >
-          {/* Left side — pre-chat model picker */}
-          <div className="flex items-center gap-1.5">
+        {/* Toolbar bar — always visible (shared ChatToolbar, also used by the desktop app) */}
+        <ChatToolbar
+          model={<>
             {!activeSessionId && (
               <PreChatModelPicker availableProviders={preChatProviders} provider={preChatProvider} model={preChatModel} onChange={(p, m) => { setPreChatProvider(p); setPreChatModel(m) }} />
             )}
@@ -2580,6 +2465,8 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                 onUpdate={setModelStatus}
               />
             )}
+          </>}
+          leftExtra={<>
             {canDebug && (
               <label className="flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-[11px] font-medium text-muted-foreground" title="Record cache diagnostics for new assistant turns">
                 <Bug size={11} />
@@ -2592,26 +2479,10 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                 />
               </label>
             )}
-            {/* Per-session memory scope toggle — defaults to team */}
-            <button
-              type="button"
-              onClick={() => setMemoryScope(prev => prev === 'team' ? 'personal' : 'team')}
-              className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                memoryScope === 'team'
-                  ? 'border border-primary/30 bg-primary/10 text-primary hover:bg-primary/15'
-                  : 'border border-blue-500/30 bg-blue-500/10 text-blue-500 hover:bg-blue-500/15'
-              }`}
-              title={memoryScope === 'team'
-                ? 'Team mode: memories are shared with the team. Click to switch to personal for this session.'
-                : 'Personal mode: memories are private to you for this session. Click to switch back to team.'}
-            >
-              {memoryScope === 'team' ? <Users size={11} /> : <User size={11} />}
-              <span>{memoryScope === 'team' ? 'Team' : 'Personal'}</span>
-            </button>
-          </div>
-
-          {/* Right side — Todo, Files, Apps, Model, Usage */}
-          <div className="flex items-center gap-1.5">
+          </>}
+          memoryScope={memoryScope}
+          onMemoryScopeChange={setMemoryScope}
+          rightExtra={<>
           {/* Todo button — shows plan steps in side panel (only when the latest plan has steps) */}
           {latestPlanWithSteps && (
           <button
@@ -2716,14 +2587,11 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
             </button>
           )}
 
-          {/* Usage popover — shows token counts */}
-          <UsagePopover
-            usage={tokenUsage}
-            isStreaming={isStreaming}
-            sessionStartTime={sessionStartTime}
-          />
-          </div>
-        </div>
+          </>}
+          usage={tokenUsage}
+          isStreaming={isStreaming}
+          sessionStartTime={sessionStartTime}
+          below={<>
         {modelStatus && modelStatus.pinnedProvider && modelStatus.credentialsAvailable === false && (
           <ModelCredentialBanner
             pinnedProvider={modelStatus.pinnedProvider}
@@ -2733,6 +2601,8 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
             onPickAnother={() => setModelPickerOpenSignal((n) => n + 1)}
           />
         )}
+          </>}
+        />
         {/* Fleet session header */}
         {isFleetMode && fleetInfo && (
           <div className="flex items-center justify-between px-4 py-2" style={{ borderBottom: '1px solid var(--border-color)', background: 'rgba(6, 182, 212, 0.05)' }}>
@@ -3307,194 +3177,52 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         )}
         </div>
 
-        {/* Input Area — equal padding above/below the pill; border sits outside that space */}
-        <div
-          className="relative bg-transparent px-4 pt-2 pb-4 sm:px-6"
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={handleDrop}
-        >
-          {/* Drag overlay */}
-          {isDragOver && (
-            <div className="absolute inset-0 z-50 flex items-center justify-center rounded-lg border-2 border-dashed border-primary bg-primary/10">
-              <div className="text-sm font-medium text-primary">
-                Drop files here
-              </div>
-            </div>
-          )}
-
-          {/* Slash command popup */}
-          {showSlashPopup && filteredSlashCommands.length > 0 && (
-            <div className="absolute bottom-full right-4 left-4 z-50 mx-auto mb-1 max-w-3xl overflow-hidden rounded-xl border border-border bg-popover p-1 shadow-[var(--shadow-elevated)]">
-              {filteredSlashCommands.map(({ cmd, desc }, i) => (
-                <button
-                  key={cmd}
-                  type="button"
-                  onClick={() => handleSlashSelect(cmd)}
-                  className={cn(
-                    'flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors',
-                    i === slashIndex ? 'bg-[color:var(--item-active)]' : 'hover:bg-[color:var(--item-hover)]'
-                  )}
-                >
-                  <code className="font-mono text-sm text-foreground">{cmd}</code>
-                  <span className="text-xs text-muted-foreground">{desc}</span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Attachment preview strip */}
-          {attachments.length > 0 && (
-            <div className="mx-auto flex w-full max-w-3xl items-center gap-2 overflow-x-auto pb-2">
-              {attachments.map(att => (
-                <div
-                  key={att.id}
-                  className="relative flex shrink-0 items-center gap-2 rounded-lg border border-border bg-secondary px-2 py-1.5 text-xs"
-                >
-                  {att.preview ? (
-                    <img src={att.preview} alt={att.name} className="size-8 rounded object-cover" />
-                  ) : (
-                    <FileText size={16} className="text-muted-foreground" />
-                  )}
-                  <span className="max-w-[120px] truncate text-secondary-foreground">{att.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => removeAttachment(att.id)}
-                    className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-destructive/20 hover:text-destructive"
-                    title="Remove"
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-              ))}
-              {attachments.length > 1 && (
-                <button
-                  type="button"
-                  onClick={clearAttachments}
-                  className="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-destructive/20 hover:text-destructive"
-                >
-                  Clear all
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Hidden file input */}
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept={ACCEPTED_EXTENSIONS}
-            onChange={handleFileSelect}
-            className="hidden"
-          />
-
-          <form
-            onSubmit={handleSubmit}
-            className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-[24px] border-0 bg-[color:var(--input-bg)] p-2 pl-3 shadow-[var(--input-shadow)]"
-          >
-            {isStreaming && (
-              <Button
-                type="button"
-                variant="destructive"
-                onClick={handleStop}
-                className="size-8 shrink-0 rounded-full p-0"
-                title="Stop"
-              >
-                <Square size={14} />
-              </Button>
-            )}
-            {hasSessionMemories && (
-              <Button
-                type="button"
-                variant="ghost"
-                className="size-8 shrink-0 rounded-full p-0"
-                title="View session memories — click to review and edit"
-                onClick={() => setShowMemoryPanel(true)}
-              >
-                <Brain size={16} className="text-foreground" />
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isStreaming && !isFleetMode}
-              className="size-8 shrink-0 rounded-full p-0"
-              title="Attach files (images, PDFs, text files)"
-            >
-              <Paperclip size={16} className={attachments.length > 0 ? 'text-foreground' : 'text-muted-foreground'} />
-            </Button>
-            <Textarea
-              data-testid="chat-input"
-              ref={inputRef}
-              value={input}
-              onChange={handleInputChange}
-              onKeyDown={(e) => {
-                // Enter without Shift submits the form
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  if (showSlashPopup && filteredSlashCommands.length > 0) {
-                    const selected = filteredSlashCommands[slashIndex] || filteredSlashCommands[0]
-                    handleSlashSelect(selected.cmd)
-                  } else if (isFleetMode && input.trim()) {
-                    sendFleetHumanMessage(input)
-                  } else if (!isStreaming && (input.trim() || attachments.length > 0)) {
-                    // Reuse slash validation from handleSubmit
-                    if (input.startsWith('/') && !input.includes(' ')) return
-                    sendMessage(input)
-                  }
-                  return
-                }
-                handleKeyDown(e)
-              }}
-              onPaste={(e) => {
-                // Handle pasted files (e.g., screenshots from clipboard)
-                const items = e.clipboardData?.items
-                if (items) {
-                  const files: File[] = []
-                  for (let i = 0; i < items.length; i++) {
-                    const item = items[i]
-                    if (item.kind === 'file') {
-                      const file = item.getAsFile()
-                      if (file) files.push(file)
-                    }
-                  }
-                  if (files.length > 0) {
-                    e.preventDefault()
-                    validateAndAddFiles(files)
-                  }
-                }
-              }}
-              // A running turn blocks submission, not drafting or focus. Disabling
-              // this DOM node makes focus() a no-op during plan revisions.
-              placeholder={
-                isFleetMode
-                  ? fleetState?.state === 'waiting_for_customer'
-                    ? `${fleetState.active_agent || 'An agent'} is waiting for your response...`
-                    : fleetState?.state === 'processing'
-                      ? `${fleetState.active_agent || 'Agent'} is working... You can still type.`
-                      : 'Type a message to the team...'
-                  : isStreaming
-                    ? 'Agent is responding...'
-                    : attachments.length > 0
-                      ? 'Add a message or press Enter to send attachments...'
-                      : 'Say hi, or drop a task in here…'
+        {/* Input Area — shared ChatComposer (also used by the desktop app) */}
+        <ChatComposer
+          value={input}
+          onChange={handleInputChange}
+          onSubmit={() => handleSubmit()}
+          onKeyDown={(e) => {
+            // Enter without Shift submits (slash selection, fleet, or a turn)
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault()
+              if (showSlashPopup && filteredSlashCommands.length > 0) {
+                const selected = filteredSlashCommands[slashIndex] || filteredSlashCommands[0]
+                handleSlashSelect(selected.cmd)
+              } else if (isFleetMode && input.trim()) {
+                sendFleetHumanMessage(input)
+              } else if (!isStreaming && (input.trim() || attachments.length > 0)) {
+                // Reuse slash validation from handleSubmit
+                if (input.startsWith('/') && !input.includes(' ')) return
+                sendMessage(input)
               }
-              rows={1}
-              className="min-h-8 max-h-[200px] flex-1 resize-none overflow-y-auto border-0 bg-transparent px-1 py-1.5 text-[length:var(--text-chat)] shadow-none focus-visible:border-0 focus-visible:ring-0 dark:bg-transparent dark:shadow-none"
-            />
-            <Button
-              data-testid="send-button"
-              type="submit"
-              disabled={(isStreaming && !isFleetMode) || (!input.trim() && attachments.length === 0)}
-              className="send-gradient size-8 shrink-0 rounded-full p-0 hover:opacity-85 disabled:opacity-30"
-              aria-label="Send message"
-            >
-              <Send size={15} />
-            </Button>
-          </form>
-        </div>
+              return
+            }
+            handleKeyDown(e)
+          }}
+          attachments={attachmentState}
+          textareaRef={inputRef}
+          streaming={isStreaming}
+          onStop={handleStop}
+          allowSendWhileStreaming={isFleetMode}
+          onOpenMemories={hasSessionMemories ? () => setShowMemoryPanel(true) : undefined}
+          slashCommands={showSlashPopup ? filteredSlashCommands : []}
+          slashIndex={slashIndex}
+          onSlashSelect={handleSlashSelect}
+          placeholder={
+            isFleetMode
+              ? fleetState?.state === 'waiting_for_customer'
+                ? `${fleetState.active_agent || 'An agent'} is waiting for your response...`
+                : fleetState?.state === 'processing'
+                  ? `${fleetState.active_agent || 'Agent'} is working... You can still type.`
+                  : 'Type a message to the team...'
+              : isStreaming
+                ? 'Agent is responding...'
+                : attachments.length > 0
+                  ? 'Add a message or press Enter to send attachments...'
+                  : 'Say hi, or drop a task in here…'
+          }
+        />
       </div>
 
       {/* Harness panel — ~1080px preferred, resizable; chat keeps a min floor */}

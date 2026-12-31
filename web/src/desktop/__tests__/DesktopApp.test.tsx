@@ -140,6 +140,17 @@ beforeEach(() => {
   })
 })
 
+/** The section shortcut modifier of this system (⌘ on the Mac, Ctrl elsewhere). */
+const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '')
+const MOD1 = IS_MAC ? '{Meta>}1{/Meta}' : '{Control>}1{/Control}'
+const MOD2 = IS_MAC ? '{Meta>}2{/Meta}' : '{Control>}2{/Control}'
+
+/** Switches to the Chat section with its title-bar tab. */
+async function openPlatform() {
+  const tabs = await screen.findByRole('navigation', { name: 'Sections' })
+  await userEvent.click(within(tabs).getByRole('button', { name: /^Chat/ }))
+}
+
 describe('DesktopApp', () => {
   it('shows Connecting then the empty Ready state', async () => {
     let resolveHealth: (v: unknown) => void = () => {}
@@ -262,26 +273,155 @@ describe('DesktopApp', () => {
       { type: 'user', content: 'draft the notes' }, { type: 'agent', content: 'here they are' },
     ]))
     render(<DesktopApp />)
+    // Code is the main area: its sidebar has repositories only, no chats.
+    expect(await screen.findByTitle('/src/anvil')).toHaveAttribute('aria-current', 'page')
+    expect(screen.queryByRole('list', { name: 'Platform chats' })).toBeNull()
+    // Code and Chat sit side by side in the title bar.
+    const tabs = screen.getByRole('navigation', { name: 'Sections' })
+    expect(within(tabs).getAllByRole('button').map(b => b.textContent)).toEqual(['Code', 'Chat'])
+    await openPlatform()
+    expect(within(tabs).getByRole('button', { name: /^Chat/ })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('complementary', { name: 'Chats' })).toHaveTextContent('p.example')
     const list = await screen.findByRole('list', { name: 'Platform chats' })
-    expect(within(list).getByRole('button', { name: 'session Release notes' })).toBeInTheDocument()
-    expect(screen.getByTitle('/src/anvil')).toHaveAttribute('aria-current', 'page')
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
     expect(await screen.findByRole('heading', { name: 'Release notes' })).toBeInTheDocument()
     expect(screen.getByTestId('session-context')).toHaveTextContent('p.example')
     expect(await screen.findByText('here they are')).toBeInTheDocument()
     expect(within(list).getByRole('button', { name: 'session Release notes' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByTitle('/src/anvil')).not.toHaveAttribute('aria-current')
-    // Selecting the repository again leaves the chat.
-    await userEvent.click(screen.getByTitle('/src/anvil'))
-    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Release notes' })).toBeNull())
+    // Each area keeps its selection: Code still has the repository, and
+    // back in Platform the chat is still open.
+    await userEvent.click(within(tabs).getByRole('button', { name: 'Code' }))
+    expect(screen.getByTitle('/src/anvil')).toHaveAttribute('aria-current', 'page')
+    expect(screen.queryByRole('heading', { name: 'Release notes' })).toBeNull()
+    await openPlatform()
+    expect(screen.getByRole('heading', { name: 'Release notes' })).toBeInTheDocument()
   })
 
-  it('disconnected: the Chats section offers Connect, which opens the dialog', async () => {
+  it('⌘1 / ⌘2 switch sections, and the section is remembered', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    const { unmount } = render(<DesktopApp />)
+    await screen.findByTitle('/src/anvil')
+    await screen.findByRole('navigation', { name: 'Sections' })
+    await userEvent.keyboard(MOD2)
+    expect(await screen.findByRole('complementary', { name: 'Chats' })).toBeInTheDocument()
+    await userEvent.keyboard(MOD1)
+    expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull()
+    await userEvent.keyboard(MOD2)
+    unmount()
     render(<DesktopApp />)
-    const section = await screen.findByRole('region', { name: 'Chats' })
-    await userEvent.click(within(section).getByRole('button', { name: /Connect to a platform/ }))
-    expect(await screen.findByRole('heading', { name: 'Connect to an Astonish platform' })).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Server address' })).toHaveValue('')
+    expect(await screen.findByRole('complementary', { name: 'Chats' })).toBeInTheDocument()
+  })
+
+  it('disconnected: no platform tabs at all; signing in adds them and shows the notice', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    window.localStorage.setItem('astonish-desktop-area', 'chat')
+    platformApi.startConnect.mockResolvedValue({ flowId: 'f1', authorizeUrl: 'https://p.example/oauth/authorize?x', opened: true })
+    platformApi.pollConnect.mockResolvedValue({ status: 'done', platform: { state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' } })
+    render(<DesktopApp />)
+    await screen.findByTitle('/src/anvil')
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Chats' })).toBeNull()
+    const bar = screen.getByTestId('title-bar')
+    await userEvent.click(within(bar).getByRole('button', { name: 'Connect to a platform' }))
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Server address' }), 'https://p.example')
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    await userEvent.click(screen.getByRole('button', { name: /^Continue|^Connect$|Sign in/ }))
+    const tabs = await screen.findByRole('navigation', { name: 'Sections' }, { timeout: 4000 })
+    expect(within(tabs).getByRole('button', { name: /^Chat/ })).toBeInTheDocument()
+    // The saved section was Chat, so it shows now: the confirmation is visible there.
+    expect(within(screen.getByRole('complementary', { name: 'Chats' })).getByRole('status')).toHaveTextContent('Connected to p.example as dev@astonish.local')
+  })
+
+  it('Settings keeps the open chat mounted (typed text survives); a tab switch returns home', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    render(<DesktopApp />)
+    await openPlatform()
+    await userEvent.type(await screen.findByTestId('chat-input'), 'half typed')
+    await userEvent.click(within(screen.getByRole('complementary', { name: 'Chats' })).getByRole('button', { name: 'Settings' }))
+    expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+    const tabs = screen.getByRole('navigation', { name: 'Sections' })
+    expect(within(tabs).getByRole('button', { name: /^Chat/ })).not.toHaveAttribute('aria-current')
+    await userEvent.click(within(tabs).getByRole('button', { name: /^Chat/ }))
+    expect(screen.queryByRole('heading', { name: 'Settings' })).toBeNull()
+    expect(screen.getByTestId('chat-input')).toHaveValue('half typed')
+  })
+
+  it('no section tabs during the first-run setup', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    engine.fetchConfigSummary.mockResolvedValue({ ...configured, configured: false, needsSetup: true, defaultProvider: '', defaultModel: '' })
+    render(<DesktopApp />)
+    expect(await screen.findByRole('button', { name: 'Set up later' })).toBeInTheDocument()
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull()
+    await userEvent.keyboard(MOD2)
+    expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull()
+  })
+
+  it('⌘ with a number past the tabs, or while a dialog is open, does nothing', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    render(<DesktopApp />)
+    await screen.findByRole('navigation', { name: 'Sections' })
+    const ev = new KeyboardEvent('keydown', { key: '3', metaKey: IS_MAC, ctrlKey: !IS_MAC, cancelable: true })
+    act(() => { window.dispatchEvent(ev) })
+    expect(ev.defaultPrevented).toBe(false)
+    await userEvent.click(within(screen.getByTestId('title-bar')).getByRole('button', { name: /Account:/ }))
+    await screen.findByRole('menu')
+    await userEvent.keyboard(MOD2)
+    expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull()
+  })
+
+  it('an invalid saved section falls back to Code; the shortcut key follows the system', async () => {
+    window.localStorage.setItem('astonish-desktop-area', 'bogus')
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    render(<DesktopApp />)
+    await screen.findByRole('navigation', { name: 'Sections' })
+    expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull()
+    const mac = IS_MAC
+    // The other system's modifier does nothing.
+    await userEvent.keyboard(mac ? '{Control>}2{/Control}' : '{Meta>}2{/Meta}')
+    expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull()
+    await userEvent.keyboard(mac ? '{Meta>}2{/Meta}' : '{Control>}2{/Control}')
+    expect(await screen.findByRole('complementary', { name: 'Chats' })).toBeInTheDocument()
+  })
+
+  it('a saved Chat section shows Code when the platform read hangs', async () => {
+    window.localStorage.setItem('astonish-desktop-area', 'chat')
+    engine.listRepositories.mockResolvedValue([repo()])
+    platformApi.fetchPlatform.mockReturnValue(new Promise(() => {}))
+    render(<DesktopApp />)
+    const repoRow = await screen.findByTitle('/src/anvil')
+    // Held (not shown) while the first platform read is pending…
+    expect(repoRow.closest('[data-section]')).toHaveAttribute('hidden')
+    // …then Code once the wait is over.
+    await waitFor(() => expect(repoRow.closest('[data-section]')).not.toHaveAttribute('hidden'), { timeout: 3000 })
+  })
+
+  it('expired: the Chat tab stays, with Sign in again', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'expired', url: 'https://p.example', email: 'dev@astonish.local' })
+    render(<DesktopApp />)
+    await openPlatform()
+    const side = screen.getByRole('complementary', { name: 'Chats' })
+    await userEvent.click(within(side).getByRole('button', { name: 'Sign in again' }))
+    expect(await screen.findByRole('textbox', { name: 'Server address' })).toHaveValue('https://p.example')
+  })
+
+  it('a remembered Chat section falls back to Code while disconnected', async () => {
+    window.localStorage.setItem('astonish-desktop-area', 'chat')
+    engine.listRepositories.mockResolvedValue([repo()])
+    render(<DesktopApp />)
+    expect(await screen.findByTitle('/src/anvil')).toBeVisible()
+    expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull()
+  })
+
+  it('opening Chat shows a ready new chat (Studio chat\'s home), like the web', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', displayName: 'Dev Admin' })
+    render(<DesktopApp />)
+    await openPlatform()
+    expect(await screen.findByRole('heading', { name: /Hello, Dev\./ })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'New chat' })).toBeInTheDocument()
+    expect(screen.getByTestId('chat-input')).toBeEnabled()
   })
 
   it('an expired sign-in during an open chat keeps it with a banner; Sign in again opens Connect pre-filled', async () => {
@@ -291,16 +431,17 @@ describe('DesktopApp', () => {
       { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
     ])
     render(<DesktopApp />)
+    await openPlatform()
     const list = await screen.findByRole('list', { name: 'Platform chats' })
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
     await screen.findByRole('heading', { name: 'Release notes' })
-    await userEvent.type(screen.getByRole('textbox', { name: 'Message Astonish' }), 'half typed')
+    await userEvent.type(screen.getByTestId('chat-input'), 'half typed')
 
     platformApi.fetchPlatform.mockResolvedValue({ state: 'expired', url: 'https://p.example', email: 'dev@astonish.local' })
     act(() => { window.dispatchEvent(new CustomEvent(PLATFORM_EXPIRED_EVENT)) })
     expect(await screen.findByText('Your session on p.example expired. Sign in again to continue.')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Release notes' })).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Message Astonish' })).toHaveValue('half typed')
+    expect(screen.getByTestId('chat-input')).toHaveValue('half typed')
     const section = screen.getByRole('region', { name: 'Chats' })
     expect(within(section).getByText('Signed out of p.example')).toBeInTheDocument()
 
@@ -308,13 +449,14 @@ describe('DesktopApp', () => {
     expect(await screen.findByRole('textbox', { name: 'Server address' })).toHaveValue('https://p.example')
   })
 
-  it('signing out closes the open chat and the section shows Connect', async () => {
+  it('signing out closes the open chat and removes the Chat tab', async () => {
     platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
     platformApi.disconnectPlatform.mockResolvedValue({ state: 'disconnected' })
     chatsApi.listPlatformChats.mockResolvedValue([
       { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
     ])
     render(<DesktopApp />)
+    await openPlatform()
     const list = await screen.findByRole('list', { name: 'Platform chats' })
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
     await screen.findByRole('heading', { name: 'Release notes' })
@@ -322,9 +464,10 @@ describe('DesktopApp', () => {
     await userEvent.click(within(bar).getByRole('button', { name: 'Account: dev@astonish.local' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: /Sign out…/ }))
     await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
+    // Signed out: the Chat tab goes away and the window shows Code.
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Release notes' })).toBeNull())
-    const section = screen.getByRole('region', { name: 'Chats' })
-    expect(within(section).getByRole('button', { name: /Connect to a platform/ })).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull()
+    expect(within(bar).getByRole('button', { name: 'Connect to a platform' })).toBeInTheDocument()
   })
 
   it('a sign-in without tool permission shows a notice over the chat; Sign in again opens Connect pre-filled', async () => {
@@ -333,12 +476,13 @@ describe('DesktopApp', () => {
       { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
     ])
     render(<DesktopApp />)
+    await openPlatform()
     const list = await screen.findByRole('list', { name: 'Platform chats' })
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
     const notice = await screen.findByRole('status')
     expect(notice).toHaveTextContent('Tools are turned off for this sign-in to p.example. Sign in again to let Astonish use tools (this needs an up-to-date platform).')
     // Chat still works: the composer is enabled.
-    expect(screen.getByRole('textbox', { name: 'Message Astonish' })).not.toBeDisabled()
+    expect(screen.getByTestId('chat-input')).not.toBeDisabled()
     await userEvent.click(within(notice).getByRole('button', { name: 'Sign in again' }))
     expect(await screen.findByRole('textbox', { name: 'Server address' })).toHaveValue('https://p.example')
   })
@@ -349,6 +493,7 @@ describe('DesktopApp', () => {
       { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
     ])
     render(<DesktopApp />)
+    await openPlatform()
     const list = await screen.findByRole('list', { name: 'Platform chats' })
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
     await screen.findByRole('heading', { name: 'Release notes' })
@@ -363,6 +508,7 @@ describe('DesktopApp', () => {
       { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
     ])
     render(<DesktopApp />)
+    await openPlatform()
     const list = await screen.findByRole('list', { name: 'Platform chats' })
     await waitFor(() => expect(platformApi.fetchPlatform).toHaveBeenCalledTimes(2))
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
@@ -370,7 +516,7 @@ describe('DesktopApp', () => {
     expect(platformApi.fetchPlatform).toHaveBeenCalledTimes(2)
   })
 
-  it('leaving a streaming chat clears its working spinner in the sidebar', async () => {
+  it('a streaming chat keeps running while Code is shown; leaving it clears its spinner', async () => {
     engine.listRepositories.mockResolvedValue([repo()])
     platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat', 'chat:tools'] })
     chatsApi.listPlatformChats.mockResolvedValue([
@@ -380,21 +526,35 @@ describe('DesktopApp', () => {
     running.status.mockResolvedValue({ running: true })
     chatsApi.makePlatformTransport.mockImplementation(() => running)
     render(<DesktopApp />)
+    await openPlatform()
     const list = await screen.findByRole('list', { name: 'Platform chats' })
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
     await waitFor(() => expect(running.attach).toHaveBeenCalled())
     await waitFor(() => expect(within(list).getByRole('button', { name: 'session Release notes' })).toContainElement(within(list).getByLabelText('Working')))
-    await userEvent.click(screen.getByTitle('/src/anvil'))
+    const stream = running.attach.mock.results[0].value as AbortController
+    // Switching to Code keeps the chat (and its turn) alive; its tab shows it works.
+    const tabs = screen.getByRole('navigation', { name: 'Sections' })
+    await userEvent.click(within(tabs).getByRole('button', { name: 'Code' }))
+    expect(within(tabs).getByRole('button', { name: 'Chat, working' })).toBeInTheDocument()
+    // The live stream was not dropped, and its events still render.
+    expect(stream.signal.aborted).toBe(false)
+    expect(running.attach).toHaveBeenCalledTimes(1)
+    act(() => { (running.attach.mock.calls[0] as unknown as [{ onEvent: (t: string, d: Record<string, unknown>) => void }])[0].onEvent('text', { text: 'still streaming' }) })
+    await openPlatform()
+    expect(await screen.findByText('still streaming')).toBeInTheDocument()
+    // Leaving the chat inside the Chat section clears the spinner.
+    await userEvent.click(screen.getAllByRole('button', { name: 'New chat' })[0])
     await waitFor(() => expect(within(list).queryByLabelText('Working')).toBeNull())
   })
 
-  it('a 501 platform (no platform support) shows no Chats section', async () => {
+  it('a 501 platform (no platform support) shows no section tabs and no Chats', async () => {
     const { EngineError } = await vi.importActual<typeof import('../localEngine')>('../localEngine')
     platformApi.fetchPlatform.mockRejectedValue(new EngineError(501, 'not implemented'))
     render(<DesktopApp />)
     expect(await screen.findByRole('heading', { name: 'Add a folder to start' })).toBeInTheDocument()
     await act(async () => { await Promise.resolve() })
     expect(screen.queryByRole('region', { name: 'Chats' })).toBeNull()
+    expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull()
     expect(chatsApi.listPlatformChats).not.toHaveBeenCalled()
   })
 

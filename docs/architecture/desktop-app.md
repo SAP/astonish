@@ -25,7 +25,7 @@ platform connection and Studio areas arrive in later phases.
 | D7 | Local Code uses the local providers in the shared `config.yaml` first; a connected server as model gateway is optional and later. |
 | D8 | Run location (This Mac / Cloud) is chosen per session at start. |
 | D9 | Repositories are matched across locations by normalized git remote. |
-| D10 | Two areas. **Code** is the main window: one Code UI for Code Local and Code Cloud (D5, D8), which behaves according to where the work runs. All other platform features (Chat, Flows, Bots, Apps, Slides) live in a separate **Platform** area with its own menu, opened from the main window. Fleet and Drill are not part of the desktop app for now. |
+| D10 | **Code** is the main section: one Code UI for Code Local and Code Cloud (D5, D8), which behaves according to where the work runs. The other platform features (Chat, Flows, Bots, Apps, Slides) are sections of the same window, tabs in the title bar next to Code, shown only while a platform is signed in. Fleet and Drill are not part of the desktop app for now. |
 
 ## Process model
 
@@ -1158,10 +1158,9 @@ the platform generates shows up. `DesktopApp` holds a typed
 replaces the repository home in the main area; selecting a repository or a
 local session clears it. The sidebar search filters chats too.
 
-This placement is interim: per D10, platform chats move out of the Code
-sidebar into the Platform area (phase P5a in "Later phases"). The
-components (`PlatformChatsSection`, `PlatformChatView`,
-`PlatformNewChatView`, `usePlatformChats`) are kept and re-homed there.
+Since P5a these components live in the Chat section (see "Platform sections
+(Phase 5a)"); the Code sidebar no longer lists chats, and selecting a
+repository or session no longer clears the chat selection.
 
 ### Signed out and expired
 
@@ -1199,7 +1198,7 @@ writes and reads back a file.
 
 ### Not in P4c
 
-- The separate Platform area: chats sit in the Code sidebar for now (P5a).
+- The Chat section of its own (done in P5a).
 - In-chat extras: the model picker, network approvals, artifacts and the
   report view (a Markdown file from the last turn that the backend marks
   `isReport` opens the report component, as in Studio; it needs the
@@ -1226,6 +1225,75 @@ recovers.
 - `bash tests/desktopsmoke/connect-live.sh` (k8s-local on :9494) also runs a
   real chat turn ("Reply with just the word pong."), checks its history and
   the list, then deletes it. It needs a model configured on the platform.
+
+## Platform sections (Phase 5a)
+
+Decision D10: the platform's features are sections of the same window, next
+to Code, not a separate area. The section tabs sit in the middle of the title
+bar (`TitleBar.tsx`, `appSections.ts`): **Code**, then the platform sections
+that are built (only **Chat** today; Flows, Bots, Apps and Slides join in
+later phases and are not listed before they exist). ⌘1, ⌘2, … switch to the
+tabs in order. The default model and the account stay on the right: the
+account is an avatar with the initials only, and its menu shows the name,
+email, org / team, server and Sign out (Connect while signed out).
+
+- Platform sections show only while a platform is signed in (connected, or
+  expired so the user can sign in again from there). Disconnected, or an
+  engine without platform support (501), shows no tabs at all: the window is
+  Code only, as before P4c. Signing out hides the tabs and returns to Code.
+- Each section has its own sidebar laid out like the Code one: Code keeps
+  the repositories sidebar (repositories and Code sessions only); Chat has
+  `ChatSidebar.tsx` (the host badge, a search box, the Chats list). Like
+  Studio chat, Chat's main view is a ready new chat when no chat is open:
+  Studio's home (`HomePage`: "Hello, <name>", suggestions that fill the
+  composer) with the toolbar and composer, so the first message creates the
+  chat; "+" starts a fresh one. An expired sign-in shows its banner there.
+- Every visible section stays mounted and the hidden ones get the `hidden`
+  attribute, so each keeps its state: a chat keeps streaming (and its typed
+  text) while Code shows, and a Code session keeps running while Chat shows.
+  A tab shows a dot while its section works and another one is shown. The
+  last section is saved in localStorage (`astonish-desktop-area`, via
+  `loadSection` / `saveSection`); a saved platform section falls back to
+  Code while signed out, and nothing (rather than Code for a moment) shows
+  until the first platform read answers (at most 1.5 s, then Code). Settings is drawn over the
+  sections, which stay mounted and hidden, so it keeps their state too;
+  choosing a tab from Settings returns to the main screen. The tabs are not
+  shown during the first-run setup. ⌘ (or Ctrl) with a number does nothing
+  while a dialog or menu is open, or past the last tab.
+- `display: none` drops an inner scroller's offset, so `CodeTranscript`
+  remembers its offset while visible and restores it when its section shows
+  again (a pinned transcript goes to the latest message as before).
+- The "Connected to …" notice shows in the visible section's sidebar.
+
+### Chat layout shared with Studio
+
+A platform chat is laid out like Studio chat, reusing its components:
+
+- `ChatToolbar` (`web/src/components/chat/ChatToolbar.tsx`): the bar above
+  the chat with the model, the per-session memory scope (Team / Personal) and
+  token usage (`UsagePopover`). Studio chat renders it with its extras (model
+  pickers, the superadmin Debug switch, Todo / Files / Apps buttons). The app
+  shows the chat's model read-only (`PlatformModelBadge`, from
+  `GET sessions/{id}/model-status`) and Studio's `ModelCredentialBanner` when
+  a pinned model has no credentials. Picking a model needs the platform's
+  provider and model lists, which are outside `/api/studio` and so not
+  reachable through the gateway (P5b). The memory scope is sent with each
+  turn (`memoryScope`), and a new chat hands its choice over to the chat view.
+  Usage starts from the history's `totalUsage` and adds the stream's `usage`
+  events.
+- `ChatComposer` (`web/src/components/chat/ChatComposer.tsx`) with
+  `useChatAttachments`: Studio's input pill (attach, text area, send / stop),
+  the attachment strip, drag and drop and pasted files; Studio adds the slash
+  popup and the session-memories button. Platform chats send no
+  Auto-approve flag, like Studio chat.
+
+The transcript is still `CodeTranscript` (approvals, questions, tool
+activity); Studio's own message rendering is not shared yet.
+
+The engine and the gateway are unchanged, so `connect.sh
+chat` and `connect-live.sh` cover the platform side as before; Vitest covers
+the tabs (`TitleBar.test.tsx`), the sections and `ChatSidebar`
+(`ChatSidebar.test.tsx`) and the routing (`DesktopApp.test.tsx`).
 
 ## Spike findings (Phase 0)
 
@@ -1267,14 +1335,12 @@ Not verified in Phase 0:
    - P4c: Studio chat in the app, and tool permission (`chat:tools`) for
      the first-party CLI client — done, see "Studio chat in the app
      (Phase 4c)". Chats sit in the Code sidebar for now.
-5. Platform area (D10): everything on the platform except Code, in its own
-   window/menu opened from the Code window. Each item reaches the platform
-   through the engine gateway only.
-   - P5a: the Platform area shell and its menu (Chat, Flows, Bots, Apps,
-     Slides; items not built yet are not shown), opened from the main
-     window and remembering its selection. Platform chats move here from the
-     Code sidebar; the Code sidebar shows repositories and Code sessions
-     only. Signed-out and expired states move with them.
+5. Platform sections (D10): the platform's features as title-bar tabs next
+   to Code, shown only while signed in. Each reaches the platform through the
+   engine gateway only.
+   - P5a: the section tabs (⌘1, ⌘2, …), each section keeping its state;
+     platform chats moved from the Code sidebar to the Chat section — done,
+     see "Platform sections (Phase 5a)".
    - P5b: Chat extras: artifacts and the report view (`isReport`, PDF/DOCX
      export, files through the gateway), the model picker, network
      approvals, slash commands; the team switcher.

@@ -8,6 +8,8 @@ vi.mock('@tauri-apps/plugin-notification', () => ({
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(), ask: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() => {}) }))
+const modelApi = vi.hoisted(() => ({ platformChatModel: vi.fn() }))
+vi.mock('../platformChats', async importOriginal => ({ ...(await importOriginal<typeof import('../platformChats')>()), ...modelApi }))
 
 import type { AgentChatAttachParams, AgentChatTransport } from '@/agents/useAgentChat'
 import type { ConnectChatParams } from '@/api/studioChat'
@@ -37,11 +39,11 @@ function fakeTransport(history: Array<Record<string, unknown>> = [], running = f
 }
 
 async function send(text: string) {
-  await userEvent.type(screen.getByRole('textbox', { name: 'Message Astonish' }), text)
-  await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await userEvent.type(screen.getByTestId('chat-input'), text)
+  await userEvent.click(screen.getByRole('button', { name: 'Send message' }))
 }
 
-beforeEach(() => { window.localStorage.clear() })
+beforeEach(() => { window.localStorage.clear(); modelApi.platformChatModel.mockReset(); modelApi.platformChatModel.mockResolvedValue(null) })
 
 describe('PlatformChatView', () => {
   it('shows the header, host pill and empty text', async () => {
@@ -84,11 +86,11 @@ describe('PlatformChatView', () => {
     await send('ping')
     expect(t.turns).toHaveLength(1)
     const p = t.turns[0]
-    expect(p).toMatchObject({ sessionId: 's1', message: 'ping', appName: 'astonish', autoApprove: false })
+    expect(p).toMatchObject({ sessionId: 's1', message: 'ping', appName: 'astonish' })
     expect(p.planMode).toBeUndefined()
     expect(p.graphPlanMode).toBeUndefined()
     expect(p.approvedPlanExecution).toBeUndefined()
-    expect(screen.getByRole('textbox', { name: 'Message Astonish' })).toHaveValue('')
+    expect(screen.getByTestId('chat-input')).toHaveValue('')
     t.emit('text', { text: 'pong' })
     expect(await screen.findByText('pong')).toBeInTheDocument()
   })
@@ -125,12 +127,12 @@ describe('PlatformChatView', () => {
     const onSignIn = vi.fn()
     const { rerender } = render(<PlatformChatView sessionId="s1" title="Hello" host="p.example" transport={t} onSignIn={onSignIn} />)
     await screen.findByText(PLATFORM_CHAT_EMPTY_TEXT)
-    await userEvent.type(screen.getByRole('textbox', { name: 'Message Astonish' }), 'keep me')
+    await userEvent.type(screen.getByTestId('chat-input'), 'keep me')
     rerender(<PlatformChatView sessionId="s1" title="Hello" host="p.example" transport={t} onSignIn={onSignIn} expired />)
     expect(screen.getByRole('status')).toHaveTextContent(platformExpiredText('p.example'))
     await userEvent.click(screen.getByRole('button', { name: 'Sign in again' }))
     expect(onSignIn).toHaveBeenCalled()
-    const box = screen.getByRole('textbox', { name: 'Message Astonish' })
+    const box = screen.getByTestId('chat-input')
     expect(box).toBeDisabled()
     expect(box).toHaveValue('keep me')
     expect(box).toHaveAttribute('placeholder', platformExpiredText('p.example'))
@@ -138,9 +140,24 @@ describe('PlatformChatView', () => {
 
     rerender(<PlatformChatView sessionId="s1" title="Hello" host="p.example" transport={t} onSignIn={onSignIn} />)
     expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.getByRole('textbox', { name: 'Message Astonish' })).toHaveValue('keep me')
-    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(screen.getByTestId('chat-input')).toHaveValue('keep me')
+    await userEvent.click(screen.getByRole('button', { name: 'Send message' }))
     expect(t.turns).toHaveLength(1)
     expect(t.turns[0].message).toBe('keep me')
+  })
+
+  it('has Studio chat\'s toolbar (model, Team / Personal, usage) and composer', async () => {
+    modelApi.platformChatModel.mockResolvedValue({ effectiveProvider: 'openai', effectiveModel: 'gpt-4o', pinnedProvider: '', pinnedModel: '', credentialsAvailable: true })
+    const t = fakeTransport()
+    render(<PlatformChatView sessionId="s1" title="Hello" host="p.example" transport={t} />)
+    expect(await screen.findByRole('button', { name: /Model: default/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Team' })).toBeInTheDocument()
+    expect(screen.getByTitle('Token usage')).toBeInTheDocument()
+    expect(screen.getByTestId('chat-input')).toHaveAttribute('placeholder', 'Say hi, or drop a task in here…')
+    expect(screen.getByTitle('Attach files (images, PDFs, text files)')).toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: 'Auto-approve' })).toBeNull()
+    await send('ping')
+    expect(screen.getByTitle('Stop')).toBeVisible()
+    expect(screen.getByTestId('chat-input')).toHaveAttribute('placeholder', 'Agent is responding...')
   })
 })

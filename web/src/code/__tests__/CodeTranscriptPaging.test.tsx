@@ -108,3 +108,29 @@ describe('CodeTranscript scroll position', () => {
     }
   })
 })
+
+describe('CodeTranscript in a hidden view', () => {
+  it('restores the scroll offset when its view shows again (display: none loses it)', () => {
+    const callbacks: Array<() => void> = []
+    const original = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class { constructor(cb: () => void) { callbacks.push(cb) } observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
+    try {
+      render(<CodeTranscript messages={conversation(10)} isStreaming={false} loading={false} />)
+      const el = screen.getByTestId('code-transcript')
+      let client = 600
+      Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => (client ? 6000 : 0) })
+      Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => client })
+      el.scrollTop = 2500
+      fireEvent.scroll(el) // the user scrolled up to read
+      client = 0 // the section is hidden
+      el.scrollTop = 0
+      fireEvent.scroll(el)
+      callbacks.forEach(cb => cb())
+      client = 600 // shown again
+      callbacks.forEach(cb => cb())
+      expect(el.scrollTop).toBe(2500)
+    } finally {
+      globalThis.ResizeObserver = original
+    }
+  })
+})

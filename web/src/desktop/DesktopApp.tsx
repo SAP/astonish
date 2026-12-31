@@ -31,6 +31,10 @@ import { PLATFORM_EXPIRED_EVENT } from './remotePlatform'
 import PlatformChatView from './PlatformChatView'
 import PlatformNewChatView from './PlatformNewChatView'
 import usePlatformChats, { PlatformChatsStatus } from './usePlatformChats'
+import { AppSection, isAppSection, visibleSections, type AppSectionId } from './appSections'
+import ChatSidebar from './ChatSidebar'
+import type { MemoryScope } from '@/components/chat/ChatToolbar'
+import { loadSection, saveSection } from './desktopPrefs'
 
 // Light/dark and brand before the first render.
 applyAppearance(loadAppearance())
@@ -49,7 +53,7 @@ function isSection(v: string | undefined): v is SettingsSectionId {
   return !!v && SETTINGS_SECTIONS.some(s => s.id === v)
 }
 
-/** What the main area shows instead of a repository: a platform chat. */
+/** What the Chat section shows: an open or a new chat. */
 export const PlatformChatKind = {
   Chat: 'chat',
   New: 'new',
@@ -69,6 +73,11 @@ export const EngineStatus = {
 export type EngineStatusId = typeof EngineStatus[keyof typeof EngineStatus]
 
 const NOTICE_MS = 3000
+/** How long a saved platform section waits for the first platform read. */
+export const PLATFORM_CHECK_MS = 1500
+
+/** ⌘ on the Mac, Ctrl elsewhere (section shortcuts). */
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '')
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -111,6 +120,13 @@ export default function DesktopApp() {
   const [connectOpen, setConnectOpen] = useState(false)
   const [connectUrl, setConnectUrl] = useState<string | undefined>(undefined)
   const [chatSel, setChatSel] = useState<PlatformChatSelection | null>(null)
+  // Sections (D10): Code, plus the platform ones while signed in. Each keeps
+  // its own selection.
+  const [section, setSectionState] = useState<AppSectionId>(() => {
+    const saved = loadSection()
+    return isAppSection(saved) ? saved : AppSection.Code
+  })
+  const setSection = useCallback((id: AppSectionId) => { setSectionState(id); saveSection(id) }, [])
   const [streamingChatId, setStreamingChatId] = useState<string | null>(null)
   const titleTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(titleTimer.current), [])
@@ -125,11 +141,15 @@ export default function DesktopApp() {
   }, [])
   // The platform connection is optional. A 501 (no platform support) keeps
   // it unknown; any other failure shows Connect so the user can still sign in.
+  // platformChecked: the first platform read answered (also 501), so the
+  // saved section can be shown without first flashing Code.
+  const [platformChecked, setPlatformChecked] = useState(false)
   const refreshPlatform = useCallback((isCancelled: () => boolean = () => false) => {
     fetchPlatform()
-      .then(p => { if (!isCancelled()) setPlatform(p) })
+      .then(p => { if (!isCancelled()) { setPlatform(p); setPlatformChecked(true) } })
       .catch(err => {
         if (isCancelled()) return
+        setPlatformChecked(true)
         if (err instanceof EngineError && err.status === 501) return
         console.warn('Could not read the platform connection:', err)
         setPlatform(prev => prev ?? { state: PlatformState.Disconnected })
@@ -144,7 +164,7 @@ export default function DesktopApp() {
   }, [refreshPlatform])
 
   // Selecting a repository shows its start page; sessions open from the sidebar.
-  const selectRepo = useCallback((id: string) => { setStartError(null); setChatSel(null); setSelection({ repoId: id, sessionId: null }) }, [])
+  const selectRepo = useCallback((id: string) => { setStartError(null); setSelection({ repoId: id, sessionId: null }) }, [])
   // The sidebar + opens the repository's start page and focuses its composer;
   // the session is created by the first message there (current branch or a
   // new workspace), so no empty session or unused workspace is ever made.
@@ -153,7 +173,7 @@ export default function DesktopApp() {
     selectRepo(id)
     setComposeSignal(n => n + 1)
   }, [selectRepo])
-  const openSession = useCallback((repoId: string, sessionId: string) => { setStartError(null); setChatSel(null); setSelection({ repoId, sessionId }) }, [])
+  const openSession = useCallback((repoId: string, sessionId: string) => { setStartError(null); setSelection({ repoId, sessionId }) }, [])
 
   const showNotice = useCallback((text: string) => {
     setNotice(text)
@@ -223,7 +243,11 @@ export default function DesktopApp() {
           })
           .catch(err => { if (!cancelled) setConfigError(message(err)) })
         setPlatform(null)
+        setPlatformChecked(false)
         refreshPlatform(() => cancelled)
+        // A platform read that hangs must not keep a saved platform section
+        // blank: show Code after a short wait (the read can still finish).
+        window.setTimeout(() => { if (!cancelled) setPlatformChecked(true) }, PLATFORM_CHECK_MS)
         void reload()
       } catch (err) {
         if (cancelled) return
@@ -235,12 +259,23 @@ export default function DesktopApp() {
     return () => { cancelled = true }
   }, [attempt, reload, refreshPlatform])
 
+  // The section switch for the keyboard handler (by tab index): set while the
+  // main screen or Settings shows (not the first-run setup).
+  const sectionSwitchRef = useRef<((index: number) => boolean) | null>(null)
   // ⌘, and the app menu's Settings… open Settings; Escape leaves it.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey && e.key === ',') {
         e.preventDefault()
         openSettings()
+        return
+      }
+      // ⌘1, ⌘2, … (Ctrl on other systems) switch to the visible sections in
+      // title-bar order; not while a dialog or menu is open over the window.
+      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+      if (mod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && sectionSwitchRef.current
+        && !document.querySelector('[role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]')) {
+        if (sectionSwitchRef.current(Number(e.key) - 1)) e.preventDefault()
         return
       }
       if (e.key === 'Escape' && view === AppView.Settings && !document.querySelector('[role="dialog"], [data-radix-popper-content-wrapper]')) {
@@ -411,8 +446,13 @@ export default function DesktopApp() {
   }, [openChatId, listedTitle])
   const openChatTitle = listedTitle ?? (keptTitle.id === openChatId ? keptTitle.title : '')
   const { remove: removeChat } = platformChats
-  const newChat = useCallback(() => setChatSel({ kind: PlatformChatKind.New }), [])
-  const onChatCreated = useCallback((id: string) => {
+  // "+" / New chat always opens a fresh composer, even from a new chat.
+  const [newChatKey, setNewChatKey] = useState(0)
+  const newChat = useCallback(() => { setNewChatKey(n => n + 1); setChatSel({ kind: PlatformChatKind.New }) }, [])
+  // The memory scope a new chat started with carries over to its chat view.
+  const [createdScope, setCreatedScope] = useState<{ id: string; scope: MemoryScope } | null>(null)
+  const onChatCreated = useCallback((id: string, scope: MemoryScope) => {
+    setCreatedScope({ id, scope })
     setChatSel({ kind: PlatformChatKind.Chat, sessionId: id })
     refreshChats()
   }, [refreshChats])
@@ -424,6 +464,25 @@ export default function DesktopApp() {
   useEffect(() => { setStreamingChatId(null) }, [openChatId])
   const onChatStreamingChange = useCallback((s: boolean) => setStreamingChatId(s ? openChatId : null), [openChatId])
 
+  // Platform sections show while signed in (connected, or expired so the
+  // user can sign in again from there); disconnected hides them.
+  const signedIn = platform?.state === PlatformState.Connected || platform?.state === PlatformState.Expired
+  const sections = visibleSections(status === EngineStatus.Ready && platformChats.status !== PlatformChatsStatus.Hidden && signedIn)
+  const shownSection: AppSectionId = sections.some(x => x.id === section) ? section : AppSection.Code
+  // Until the platform is known, a saved platform section shows nothing
+  // rather than Code for a moment.
+  const holdSection = section !== AppSection.Code && !platformChecked
+  const switchSection = (id: AppSectionId) => {
+    if (!sections.some(x => x.id === id)) return
+    setView(AppView.Home)
+    setSection(id)
+  }
+  const sectionSwitchEnabled = status === EngineStatus.Ready && !(view === AppView.Setup && !setupDeferred)
+  useEffect(() => {
+    sectionSwitchRef.current = sectionSwitchEnabled
+      ? (i: number) => { const t = sections[i]; if (!t) return false; switchSection(t.id); return true }
+      : null
+  })
   const titleBar = (
     <TitleBar
       config={status === EngineStatus.Ready ? config : null}
@@ -434,6 +493,10 @@ export default function DesktopApp() {
       onConnect={openConnect}
       onReconnect={signInAgain}
       onSignOut={signOut}
+      sections={status === EngineStatus.Ready && !(view === AppView.Setup && !setupDeferred) ? sections : []}
+      section={view === AppView.Settings ? undefined : shownSection}
+      onSectionChange={switchSection}
+      busySection={streamingChatId && shownSection !== AppSection.Chat ? AppSection.Chat : null}
     />
   )
   const connectDialog = (
@@ -482,31 +545,89 @@ export default function DesktopApp() {
       true,
     )
   }
-  if (view === AppView.Settings) {
-    return screen(
-      <div className="min-w-0 flex-1">
-        <SettingsView
-          section={settingsSection}
-          onSectionChange={setSettingsSection}
-          onBack={() => setView(AppView.Home)}
-          onConfigChanged={refreshConfig}
-          config={config}
-          repositories={repositories}
-          engineVersion={engineVersion}
+  // Settings shows over the sections instead of replacing them, so an open
+  // chat or Code session keeps streaming and keeps typed text behind it.
+  const inSettings = view === AppView.Settings
+  const settingsView = inSettings && (
+    <div className="min-w-0 flex-1">
+      <SettingsView
+        section={settingsSection}
+        onSectionChange={setSettingsSection}
+        onBack={() => setView(AppView.Home)}
+        onConfigChanged={refreshConfig}
+        config={config}
+        repositories={repositories}
+        engineVersion={engineVersion}
+      />
+    </div>
+  )
+  // Every visible section stays mounted; the hidden ones keep their state (a
+  // streaming chat or Code session, typed text) while another one (or
+  // Settings) shows.
+  const expired = platform?.state === PlatformState.Expired
+  const chatSection = sections.some(x => x.id === AppSection.Chat) && (
+      <div className="flex min-h-0 min-w-0 flex-1" data-section={AppSection.Chat} hidden={inSettings || shownSection !== AppSection.Chat}>
+        <ChatSidebar
+          host={chatHost}
+          notice={notice}
+          onOpenSettings={openSettings}
+          chats={{
+            status: platformChats.status,
+            chats: platformChats.chats,
+            error: platformChats.error,
+            activeChatId: openChatId,
+            streamingChatId,
+            host: chatHost,
+            onOpen: openChat,
+            onNew: newChat,
+            onDelete: deleteChat,
+            onSignIn: signInAgain,
+            onRetry: refreshChats,
+          }}
         />
-      </div>,
-      true,
-    )
-  }
+        <main className="flex min-w-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1">
+            {openChatId ? (
+              <PlatformChatView
+                key={openChatId}
+                sessionId={openChatId}
+                title={openChatTitle}
+                host={chatHost}
+                expired={expired}
+                noTools={lacksToolScope(platform)}
+                onTurnDone={onChatTurnDone}
+                onStreamingChange={onChatStreamingChange}
+                onSignIn={signInAgain}
+                initialMemoryScope={createdScope?.id === openChatId ? createdScope.scope : 'team'}
+              />
+            ) : (
+              // No chat open: a new chat, like Studio chat (its home, then
+              // the first message creates the chat).
+              <PlatformNewChatView
+                key={newChatKey}
+                userDisplayName={platform?.displayName || platform?.email}
+                host={chatHost}
+                expired={expired}
+                noTools={lacksToolScope(platform)}
+                onCreated={onChatCreated}
+                onChanged={refreshChats}
+                onSignIn={signInAgain}
+              />
+            )}
+          </div>
+        </main>
+      </div>
+  )
   return screen(
     <>
+      <div className="flex min-h-0 min-w-0 flex-1" data-section={AppSection.Code} hidden={inSettings || holdSection || shownSection !== AppSection.Code}>
       <RepositoriesSidebar
         repositories={repositories}
         loading={loadingRepos}
         sessions={sessions.byRepo}
         sessionsLoaded={sessions.loaded}
-        selectedId={chatSel ? null : selectedId}
-        activeSessionId={chatSel ? null : selection?.sessionId ?? null}
+        selectedId={selectedId}
+        activeSessionId={selection?.sessionId ?? null}
         creatingRepoId={creatingRepoId}
         streamingSessionId={streamingSessionId}
         notice={notice}
@@ -520,46 +641,10 @@ export default function DesktopApp() {
         onRemove={remove}
         onOpenRepository={(id, target) => { void openRepo(id, target) }}
         onOpenSettings={openSettings}
-        chats={{
-          status: platformChats.status,
-          chats: platformChats.chats,
-          error: platformChats.error,
-          activeChatId: openChatId,
-          streamingChatId,
-          host: chatHost,
-          onOpen: openChat,
-          onNew: newChat,
-          onDelete: deleteChat,
-          onConnect: openConnect,
-          onSignIn: signInAgain,
-          onRetry: refreshChats,
-        }}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         <CliInstallBanner />
         <div className="min-h-0 flex-1">
-          {openChatId ? (
-            <PlatformChatView
-              key={openChatId}
-              sessionId={openChatId}
-              title={openChatTitle}
-              host={chatHost}
-              expired={platform?.state === PlatformState.Expired}
-              noTools={lacksToolScope(platform)}
-              onTurnDone={onChatTurnDone}
-              onStreamingChange={onChatStreamingChange}
-              onSignIn={signInAgain}
-            />
-          ) : chatSel?.kind === PlatformChatKind.New ? (
-            <PlatformNewChatView
-              host={chatHost}
-              expired={platform?.state === PlatformState.Expired}
-              noTools={lacksToolScope(platform)}
-              onCreated={onChatCreated}
-              onChanged={refreshChats}
-              onSignIn={signInAgain}
-            />
-          ) : (
           <DesktopHome
             repositories={repositories}
             loading={loadingRepos}
@@ -576,9 +661,11 @@ export default function DesktopApp() {
             onManageProviders={() => openSettings(SettingsSection.Models)}
             onModelChanged={refreshConfig}
           />
-          )}
         </div>
       </main>
+      </div>
+      {chatSection}
+      {settingsView}
     </>,
     true,
   )

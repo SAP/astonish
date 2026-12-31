@@ -12,7 +12,6 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() =
 import type { AgentChatTransport } from '@/agents/useAgentChat'
 import type { ConnectChatParams } from '@/api/studioChat'
 import PlatformNewChatView, { NOT_STARTED_TEXT } from '../PlatformNewChatView'
-import { PLATFORM_CHAT_EMPTY_TEXT } from '../PlatformChatView'
 
 interface Fake extends AgentChatTransport {
   turns: ConnectChatParams[]
@@ -36,10 +35,10 @@ function fakeTransport(): Fake {
   return t
 }
 
-const box = () => screen.getByRole('textbox', { name: 'Message Astonish' })
+const box = () => screen.getByTestId('chat-input')
 async function send(text: string) {
   await userEvent.type(box(), text)
-  await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Send message' }))
 }
 
 beforeEach(() => { window.localStorage.clear() })
@@ -49,10 +48,11 @@ describe('PlatformNewChatView', () => {
     const t = fakeTransport()
     render(<PlatformNewChatView host="p.example" onCreated={vi.fn()} transport={t} />)
     expect(screen.getByRole('heading', { name: 'New chat' })).toBeInTheDocument()
-    expect(screen.getByText(PLATFORM_CHAT_EMPTY_TEXT)).toBeInTheDocument()
+    // Studio chat's home until the first message.
+    expect(screen.getByRole('heading', { name: /Hello, there\./ })).toBeInTheDocument()
     await send('hello')
     expect(t.turns).toHaveLength(1)
-    expect(t.turns[0]).toMatchObject({ sessionId: '', message: 'hello', appName: 'astonish', autoApprove: false })
+    expect(t.turns[0]).toMatchObject({ sessionId: '', message: 'hello', appName: 'astonish' })
     expect(t.turns[0].planMode).toBeUndefined()
     expect(t.turns[0].graphPlanMode).toBeUndefined()
     expect(screen.getByText('hello')).toBeInTheDocument()
@@ -68,7 +68,7 @@ describe('PlatformNewChatView', () => {
     act(() => { t.turns[0].onEvent('text', { text: 'ignored' }) })
     expect(onCreated).not.toHaveBeenCalled()
     act(() => { t.turns[0].onEvent('session', { sessionId: 'c1', isNew: true }) })
-    expect(onCreated).toHaveBeenCalledWith('c1')
+    expect(onCreated).toHaveBeenCalledWith('c1', 'team')
     expect(t.ctrls[0].signal.aborted).toBe(true)
     // An abort-caused error after the handover changes nothing.
     act(() => { t.turns[0].onError?.(new Error('aborted')) })
@@ -131,5 +131,23 @@ describe('PlatformNewChatView', () => {
     await send('hello')
     act(() => { t.turns[0].onError?.(new Error('Could not reach p.example')) })
     expect(onChanged).toHaveBeenCalled()
+  })
+
+  it('sends the chosen memory scope and hands it over', async () => {
+    const t = fakeTransport()
+    const onCreated = vi.fn()
+    render(<PlatformNewChatView host="p.example" onCreated={onCreated} transport={t} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Team' }))
+    expect(screen.getByRole('button', { name: 'Personal' })).toBeInTheDocument()
+    await send('private')
+    act(() => { t.turns[0].onEvent('session', { sessionId: 'c2' }) })
+    expect(onCreated).toHaveBeenCalledWith('c2', 'personal')
+  })
+
+  it('shows Studio chat\'s home with the user\'s name; a suggestion fills the composer', async () => {
+    render(<PlatformNewChatView host="p.example" onCreated={vi.fn()} userDisplayName="Dev Admin" transport={fakeTransport()} />)
+    expect(screen.getByRole('heading', { name: /Hello, Dev\./ })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Generate a Report' }))
+    expect(box()).toHaveValue('Generate a Report')
   })
 })

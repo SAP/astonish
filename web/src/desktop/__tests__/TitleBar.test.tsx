@@ -58,3 +58,21 @@ describe('TitleBar sign out', () => {
     await user.click(connect)
   })
 })
+
+describe('TitleBar sections', () => {
+  it('shows the section tabs when there is more than one, and switches', async () => {
+    const { APP_SECTIONS, AppSection } = await import('../appSections')
+    const onSectionChange = vi.fn()
+    const { rerender } = render(<TitleBar sections={[APP_SECTIONS[0]]} section={AppSection.Code} />)
+    expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull()
+    rerender(<TitleBar sections={[...APP_SECTIONS]} section={AppSection.Code} onSectionChange={onSectionChange} busySection={AppSection.Chat} />)
+    const nav = screen.getByRole('navigation', { name: 'Sections' })
+    expect(nav).toHaveTextContent('Code')
+    expect(screen.getByRole('button', { name: 'Code' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('button', { name: /Chat/ })).toHaveAttribute('title', 'Chat (⌘2)')
+    // The dot is decorative; the tab's name says it works.
+    expect(screen.getByRole('button', { name: 'Chat, working' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Chat/ }))
+    expect(onSectionChange).toHaveBeenCalledWith(AppSection.Chat)
+  })
+})

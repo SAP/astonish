@@ -1,4 +1,5 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AlertCircle, ArrowDown, Check, Cloud, Info, ListChecks, Loader2, PanelRight, RotateCcw, ShieldQuestion } from 'lucide-react'
@@ -44,6 +45,8 @@ export interface CodeTranscriptProps {
   onRetry?: () => void
   /** Shown when the transcript is empty (defaults to the Code Cloud text). */
   emptyText?: string
+  /** Replaces the empty text with a whole view (e.g. Studio chat's home). */
+  emptyContent?: ReactNode
   /**
    * Downloads a workspace file. When set, links in agent messages that point
    * at workspace files (workspace:outputs/a.pdf, /root/workspace/a.zip,
@@ -159,7 +162,7 @@ function ApprovalArgs({ toolName, args }: { toolName: string; args?: Record<stri
 /** Messages rendered at first; earlier ones load in pages of this size. */
 export const TRANSCRIPT_PAGE = 150
 
-function CodeTranscript({ messages, isStreaming, loading, starting = false, container, workingText, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace, onOpenFile, onOpenDossier }: CodeTranscriptProps) {
+function CodeTranscript({ messages, isStreaming, loading, starting = false, container, workingText, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", emptyContent, onDownloadFile, workspace, onOpenFile, onOpenDossier }: CodeTranscriptProps) {
   const files = useMemo<FileLinkOptions | null>(() => (onDownloadFile || onOpenFile || onOpenDossier ? { download: onDownloadFile, workspace, onOpenFile, onOpenDossier } : null), [onDownloadFile, workspace, onOpenFile, onOpenDossier])
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
@@ -203,20 +206,34 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
   const contentRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(pinned)
   pinnedRef.current = pinned
+  // A transcript inside a hidden view (display: none, e.g. the desktop app's
+  // inactive section) has no layout and loses its scroll offset: remember the
+  // last offset while visible and put it back when the view shows again.
+  const savedTop = useRef(0)
+  const wasHidden = useRef(false)
   useEffect(() => {
     const el = scrollRef.current
     const content = contentRef.current
     if (!el || !content || typeof ResizeObserver === 'undefined') return
     const obs = new ResizeObserver(() => {
+      if (el.clientHeight === 0) { wasHidden.current = true; return }
+      if (wasHidden.current) {
+        wasHidden.current = false
+        if (!pinnedRef.current) { el.scrollTop = savedTop.current; return }
+      }
       if (pinnedRef.current && anchor.current === null) el.scrollTop = el.scrollHeight
     })
     obs.observe(content)
+    obs.observe(el)
     return () => obs.disconnect()
   }, [])
 
   const onScroll = () => {
     const el = scrollRef.current
     if (!el) return
+    // Hidden: no layout, offsets read 0; ignore so neither the pin nor paging changes.
+    if (el.clientHeight === 0) return
+    savedTop.current = el.scrollTop
     setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 48)
     if (hidden > 0 && el.scrollTop < 120 && anchor.current === null) showEarlier()
   }
@@ -394,7 +411,7 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
           ) : messages.length === 0 && starting ? (
             <StartingCard source={source} />
           ) : messages.length === 0 ? (
-            <p className="py-16 text-center text-sm text-muted-foreground">{emptyText}</p>
+            emptyContent ?? <p className="py-16 text-center text-sm text-muted-foreground">{emptyText}</p>
           ) : (
             <>
               {hidden > 0 && (

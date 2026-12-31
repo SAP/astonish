@@ -7,7 +7,7 @@ vi.mock('../localEngine', async importOriginal => {
 })
 
 import { EngineError } from '../localEngine'
-import { deletePlatformChat, listPlatformChats, makePlatformTransport, platformChatHistory } from '../platformChats'
+import { deletePlatformChat, listPlatformChats, makePlatformTransport, platformChatHistory, platformChatModel } from '../platformChats'
 import { PLATFORM_EXPIRED_EVENT, PlatformExpiredError } from '../remotePlatform'
 
 function json(body: unknown): Response {
@@ -112,5 +112,31 @@ describe('makePlatformTransport', () => {
     })
     expect(err).toBeInstanceOf(PlatformExpiredError)
     expect(expired).toBe(1)
+  })
+
+  it('sends the memory scope, reports usage events and the history usage', async () => {
+    const usage: unknown[] = []
+    const history: unknown[] = []
+    const t = makePlatformTransport({ memoryScope: () => 'personal', onUsage: u => usage.push(u), onHistoryUsage: u => history.push(u) })
+    engine.engineFetch.mockResolvedValueOnce(sse('event: usage\ndata: {"input_tokens":3,"output_tokens":2,"total_tokens":5}\n\nevent: done\ndata: {}\n\n'))
+    const events: string[] = []
+    await new Promise<void>(resolve => {
+      t.connect({ sessionId: 's1', message: 'hi', onEvent: type => events.push(type), onDone: resolve })
+    })
+    const body = JSON.parse(engine.engineFetch.mock.calls[0][1].body as string)
+    expect(body.memoryScope).toBe('personal')
+    expect(events).toEqual(['usage', 'done'])
+    expect(usage).toEqual([{ inputTokens: 3, outputTokens: 2, totalTokens: 5 }])
+    engine.engineFetch.mockResolvedValueOnce(json({ messages: [{ type: 'user', content: 'x' }], totalUsage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 } }))
+    expect(await t.history('s1', 'astonish')).toHaveLength(1)
+    expect(history).toEqual([{ inputTokens: 10, outputTokens: 4, totalTokens: 14 }])
+  })
+
+  it('reads a chat\'s model status', async () => {
+    engine.engineFetch.mockResolvedValueOnce(json({ effectiveProvider: 'openai', effectiveModel: 'gpt-4o', pinnedProvider: 'openai', pinnedModel: 'gpt-4o', credentialsAvailable: false }))
+    expect(await platformChatModel('s1')).toEqual({ effectiveProvider: 'openai', effectiveModel: 'gpt-4o', pinnedProvider: 'openai', pinnedModel: 'gpt-4o', credentialsAvailable: false })
+    expect(engine.engineFetch.mock.calls[0][0]).toBe('/local/v1/remote/sessions/s1/model-status')
+    engine.engineFetch.mockResolvedValueOnce(json({}))
+    expect(await platformChatModel('s1')).toBeNull()
   })
 })

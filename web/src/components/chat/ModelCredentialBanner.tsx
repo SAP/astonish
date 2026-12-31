@@ -6,7 +6,8 @@ interface ModelCredentialBannerProps {
   pinnedModel: string;
   effectiveProvider: string;
   effectiveModel: string;
-  onPickAnother: () => void;
+  /** Omitted: no "Pick another model" action (the picker is not available). */
+  onPickAnother?: () => void;
 }
 
 const ModelCredentialBanner: React.FC<ModelCredentialBannerProps> = ({
@@ -28,10 +29,15 @@ const ModelCredentialBanner: React.FC<ModelCredentialBannerProps> = ({
 
   return (
     <div className="bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 rounded px-3 py-2 text-sm">
-      Model '{pinnedModel}' unavailable — using '{effectiveModel}' instead.{' '}
-      <button onClick={onPickAnother} className="underline font-medium">
-        Pick another model.
-      </button>
+      Model '{pinnedModel}' unavailable — using '{effectiveModel}' instead.
+      {onPickAnother && (
+        <>
+          {' '}
+          <button onClick={onPickAnother} className="underline font-medium">
+            Pick another model.
+          </button>
+        </>
+      )}
     </div>
   );
 };

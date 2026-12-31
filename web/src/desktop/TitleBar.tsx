@@ -1,6 +1,7 @@
 import { AlertTriangle, Bot, Cloud } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
+import { sectionShortcut, type AppSectionId, type AppSectionInfo } from './appSections'
 import type { ConfigSummary } from './localEngine'
 import { isTauri } from './localEngine'
 import AccountMenu from './AccountMenu'
@@ -24,29 +25,38 @@ export interface TitleBarProps {
   onSignOut?: () => Promise<void>
   /** Opens the Connect dialog pre-filled (expired session); falls back to onConnect. */
   onReconnect?: () => void
+  /** The window's sections (Code, plus platform ones while signed in); the
+   *  tabs show in the middle when there is more than one. */
+  sections?: AppSectionInfo[]
+  section?: AppSectionId
+  onSectionChange?: (section: AppSectionId) => void
+  /** A section with work running while another one shows (a dot on its tab). */
+  busySection?: AppSectionId | null
 }
 
 export const PILL = 'inline-flex h-6 max-w-full items-center gap-1.5 rounded-md px-2 text-xs transition outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
 
 /**
  * The window's title bar (the macOS window uses an overlay title bar): the
- * traffic lights on the left (the sidebar shows the app name), the default model in the middle and Connect on
- * the right. Empty space drags the window; a double-click zooms it.
+ * traffic lights on the left, the section tabs (Code, Chat, …) in the
+ * middle, and the default model and Connect / the account on the right.
+ * Empty space drags the window; a double-click zooms it.
  */
 export default function TitleBar({
   config, configError, onOpenModels, onSetup, platform = null, onConnect, onSignOut, onReconnect,
+  sections = [], section, onSectionChange, busySection = null,
 }: TitleBarProps) {
   const tauri = isTauri()
-  let middle = null
+  let model = null
   if (configError) {
-    middle = (
+    model = (
       <button type="button" className={cn(PILL, 'text-destructive hover:bg-[color:var(--item-hover)]')} title={configError} onClick={onOpenModels}>
         <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
         <span className="truncate">The Astonish configuration could not be read</span>
       </button>
     )
   } else if (config && !config.configured) {
-    middle = (
+    model = (
       <button type="button" className={cn(PILL, 'text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground')} onClick={onSetup ?? onOpenModels}>
         <span className="size-1.5 shrink-0 rounded-full bg-[color:var(--warning)]" aria-hidden />
         <span className="truncate">No model configured</span>
@@ -54,7 +64,7 @@ export default function TitleBar({
       </button>
     )
   } else if (config) {
-    middle = (
+    model = (
       <button type="button" aria-label={`Model: ${config.defaultProvider} · ${config.defaultModel || 'default'}`}
         title="Default model — change it in Settings › Models & providers"
         className={cn(PILL, 'text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground')} onClick={onOpenModels}>
@@ -73,10 +83,38 @@ export default function TitleBar({
         tauri ? 'pl-20' : 'pl-3',
       )}
     >
-      <div data-tauri-drag-region className="pointer-events-none absolute inset-y-0 left-1/2 flex w-1/2 -translate-x-1/2 items-center justify-center">
-        <div className="pointer-events-auto flex min-w-0 max-w-full justify-center">{middle}</div>
-      </div>
-      <div data-tauri-drag-region className="ml-auto flex min-w-0 items-center">
+      {sections.length > 1 && (
+        <div data-tauri-drag-region className="pointer-events-none absolute inset-y-0 left-1/2 flex -translate-x-1/2 items-center justify-center">
+          <nav aria-label="Sections" className="pointer-events-auto flex items-center gap-0.5">
+            {sections.map((s, i) => {
+              const active = s.id === section
+              const Icon = s.icon
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  title={`${s.label} (${sectionShortcut(i)})`}
+                  onClick={() => onSectionChange?.(s.id)}
+                  className={cn(PILL, 'relative h-7 px-2.5 text-[13px]',
+                    active ? 'bg-[color:var(--item-active)] font-medium text-foreground' : 'text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground')}
+                >
+                  <Icon className="size-3.5 shrink-0" aria-hidden />
+                  {s.label}
+                  {busySection === s.id && !active && (
+                    <>
+                      <span className="absolute right-1 top-1 size-1.5 rounded-full bg-primary" aria-hidden />
+                      <span className="sr-only">, working</span>
+                    </>
+                  )}
+                </button>
+              )
+            })}
+          </nav>
+        </div>
+      )}
+      <div data-tauri-drag-region className={cn('ml-auto flex min-w-0 items-center gap-1', sections.length > 1 && 'max-w-[30%]')}>
+        {model && <div className="flex min-w-0">{model}</div>}
         {platform && platform.state === PlatformState.Disconnected && (
           <button type="button" title="Sign in to an Astonish platform" aria-label="Connect to a platform" onClick={onConnect}
             className={cn(PILL, 'border border-[color:var(--border-soft)] text-foreground hover:bg-[color:var(--item-hover)]')}>

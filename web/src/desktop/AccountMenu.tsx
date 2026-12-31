@@ -26,8 +26,9 @@ export function initialsOf(name: string | undefined, email: string | undefined):
 }
 
 /**
- * The signed-in account in the title bar: a pill with a menu (identity, org /
- * team, server, Sign out). An expired session shows "Sign in again".
+ * The signed-in account in the title bar: an avatar with the initials; its
+ * menu shows the identity, org / team, server and Sign out. An expired
+ * session shows "Sign in again".
  */
 export default function AccountMenu({ platform, onSignOut, onReconnect }: AccountMenuProps) {
   const [confirming, setConfirming] = useState(false)
@@ -64,12 +65,11 @@ export default function AccountMenu({ platform, onSignOut, onReconnect }: Accoun
     <>
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
-          <button type="button" aria-label={`Account: ${platform.email ?? ''}`}
-            className={cn(PILL, 'text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground')}>
-            <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-primary text-[9px] font-semibold text-primary-foreground" aria-hidden>
+          <button type="button" aria-label={`Account: ${platform.email ?? ''}`} title={platform.email}
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-full outline-none transition hover:ring-2 hover:ring-[color:var(--border-soft)] focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:ring-2 data-[state=open]:ring-[color:var(--border-soft)]">
+            <span className="inline-flex size-6 items-center justify-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground" aria-hidden>
               {initialsOf(platform.displayName, platform.email)}
             </span>
-            <span className="truncate">{platform.email}</span>
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-56">

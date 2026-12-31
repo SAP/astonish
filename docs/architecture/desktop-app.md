@@ -25,6 +25,7 @@ platform connection and Studio areas arrive in later phases.
 | D7 | Local Code uses the local providers in the shared `config.yaml` first; a connected server as model gateway is optional and later. |
 | D8 | Run location (This Mac / Cloud) is chosen per session at start. |
 | D9 | Repositories are matched across locations by normalized git remote. |
+| D10 | Two areas. **Code** is the main window: one Code UI for Code Local and Code Cloud (D5, D8), which behaves according to where the work runs. All other platform features (Chat, Flows, Bots, Apps, Slides) live in a separate **Platform** area with its own menu, opened from the main window. Fleet and Drill are not part of the desktop app for now. |
 
 ## Process model
 
@@ -1157,6 +1158,11 @@ the platform generates shows up. `DesktopApp` holds a typed
 replaces the repository home in the main area; selecting a repository or a
 local session clears it. The sidebar search filters chats too.
 
+This placement is interim: per D10, platform chats move out of the Code
+sidebar into the Platform area (phase P5a in "Later phases"). The
+components (`PlatformChatsSection`, `PlatformChatView`,
+`PlatformNewChatView`, `usePlatformChats`) are kept and re-homed there.
+
 ### Signed out and expired
 
 - **Disconnected:** the section shows "Connect to a platform". Signing out
@@ -1186,8 +1192,14 @@ runs a real turn that writes and reads back a file.
 
 ### Not in P4c
 
-The model picker, network approvals, artifacts and reports, fleet and slash
-commands (P4d); the team switcher (P4e).
+- The separate Platform area: chats sit in the Code sidebar for now (P5a).
+- In-chat extras: the model picker, network approvals, artifacts and the
+  report view (a Markdown file from the last turn that the backend marks
+  `isReport` opens the report component, as in Studio; it needs the
+  artifact events and platform file access through the gateway), and slash
+  commands (P5b).
+- The team switcher (P5b).
+- Fleet is not planned for the desktop app (D10).
 
 Known risk: the gateway's 30 s response-header limit is unchanged. A cold
 platform's first chat can exceed it and answer `platform_unreachable`; Retry
@@ -1245,13 +1257,27 @@ Not verified in Phase 0:
      "Connect to a platform (Phase 4a)".
    - P4b: engine gateway `/local/v1/remote/*` → `/api/studio/*` (token
      refresh, SSE) — done, see "Platform gateway (Phase 4b)".
-   - P4c: Studio chat in the app — done, see "Studio chat in the app
-     (Phase 4c)".
-   - P4d: Studio chat extras (models, network approvals, artifacts, fleet).
-   - P4e: team switcher and polish.
-
-   Code Cloud in the app needs the server to accept OAuth bearers on
-   `/api/code`; that is planned separately.
-5. Code "Run on: This Mac / Cloud", then full platform parity.
-6. Distribution: signing, notarization, Windows and Linux (auto-update and an
+   - P4c: Studio chat in the app, and tool permission (`tool:execute`) for
+     the first-party CLI client — done, see "Studio chat in the app
+     (Phase 4c)". Chats sit in the Code sidebar for now.
+5. Platform area (D10): everything on the platform except Code, in its own
+   window/menu opened from the Code window. Each item reaches the platform
+   through the engine gateway only.
+   - P5a: the Platform area shell and its menu (Chat, Flows, Bots, Apps,
+     Slides; items not built yet are not shown), opened from the main
+     window and remembering its selection. Platform chats move here from the
+     Code sidebar; the Code sidebar shows repositories and Code sessions
+     only. Signed-out and expired states move with them.
+   - P5b: Chat extras: artifacts and the report view (`isReport`, PDF/DOCX
+     export, files through the gateway), the model picker, network
+     approvals, slash commands; the team switcher.
+   - P5c and later: Flows, Bots, Apps, Slides, one per phase, each with its
+     gateway routes, smoke modes and a live check.
+   - Not planned: Fleet and Drill (D10).
+6. One Code window for Code Local and Code Cloud (D5, D8): run location
+   chosen per session ("This Mac" / "Cloud"), repositories matched by git
+   remote (D9), the same transcript and workbench UI, behaving according to
+   where the work runs. Needs the server to accept OAuth bearers on
+   `/api/code` (planned separately).
+7. Distribution: signing, notarization, Windows and Linux (auto-update and an
    ad-hoc signed macOS dmg arrived in Phase 3).

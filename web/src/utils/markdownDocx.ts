@@ -1,6 +1,7 @@
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import remarkGfm from 'remark-gfm'
+import { saveBlob } from './saveFile'
 
 /** Replace a file name's extension (or append one) with `ext` (e.g. ".docx"). */
 export function withExtension(fileName: string, ext: string): string {
@@ -26,6 +27,5 @@ export async function markdownToDocxBlob(markdown: string): Promise<Blob> {
 /** Convert markdown to DOCX and save it as `<fileName without ext>.docx`. */
 export async function downloadMarkdownAsDocx(markdown: string, fileName: string): Promise<void> {
   const blob = await markdownToDocxBlob(markdown)
-  const { saveAs } = await import('file-saver')
-  saveAs(blob, withExtension(fileName, '.docx'))
+  await saveBlob(blob, withExtension(fileName, '.docx'))
 }

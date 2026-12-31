@@ -4,19 +4,21 @@
 # across an engine restart, refusal of a server without /api/studio/whoami,
 # and sign-out; and the engine gateway to the platform's Studio API (P4b):
 # forwarding with the platform bearer only, SSE streamed chunk by chunk,
-# path refusal and the switch to expired after a server-side revoke. Builds the real binary and runs the engine against a
+# path refusal and the switch to expired after a server-side revoke; the
+# Studio chat routes the app uses (P4c, P5b: reports and files, saves into
+# the downloads folder). Builds the real binary and runs the engine against a
 # throwaway config base, so the secrets go to an encrypted file there and
 # never to the user's Keychain.
 #
-#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat|refuse|disconnect|all]
+#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat|chat-extras|refuse|disconnect|all]
 set -euo pipefail
 
-IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry refuse disconnect)
+IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry chat-reports refuse disconnect)
 
 MODE="${1:-all}"
 case "$MODE" in
-  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat|refuse|disconnect|all) ;;
-  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat|refuse|disconnect|all]"; exit 2 ;;
+  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat|chat-extras|refuse|disconnect|all) ;;
+  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat|chat-extras|refuse|disconnect|all]"; exit 2 ;;
 esac
 
 for cmd in go jq curl python3; do
@@ -78,7 +80,7 @@ start_platform() {
 start_engine() {
   rm -f "$FIFO" "$TMP/ready.out"
   mkfifo "$FIFO"
-  "$BIN" desktop-engine --config-base "$TMP/cfg" <"$FIFO" >"$TMP/ready.out" 2>"$TMP/engine.err" &
+  ASTONISH_DESKTOP_DOWNLOADS_DIR="$TMP/downloads" "$BIN" desktop-engine --config-base "$TMP/cfg" <"$FIFO" >"$TMP/ready.out" 2>"$TMP/engine.err" &
   ENGINE_PID=$!
   exec 9>"$FIFO"
   printf '%s\n' "$TOKEN" >&9
@@ -405,6 +407,48 @@ mode_chat_expiry() {
   pass "signing in again makes the chats reachable again"
 }
 
+mode_chat_reports() {
+  echo "==> chat-reports"
+  ensure_connected
+  local out cid first q
+  chat_post '{"sessionId":"","message":"report","appName":"astonish"}' "$TMP/report1"
+  [[ "$(sse_events "$TMP/report1")" == "session tool_call tool_result artifact report_marker text done" ]] || fail "report turn events: $(cat "$TMP/report1")"
+  grep -q '"path":"/tmp/report.md"' "$TMP/report1" || fail "artifact path: $(cat "$TMP/report1")"
+  first="$(grep -m1 '^data:' "$TMP/report1" | sed 's/^data: *//')"
+  cid="$(jq -r .sessionId <<<"$first")"
+  pass "a report turn streams artifact and report_marker for /tmp/report.md, then done ($cid)"
+
+  out="$(api GET "/remote/sessions/$cid?app=astonish")"; expect_code 200 "report chat detail"
+  jq -e '.artifacts[0] | .path == "/tmp/report.md" and .isReport == true and .fileType == "Markdown"' <<<"$out" >/dev/null || fail "detail artifacts: $out"
+  pass "the session detail lists the report with isReport (what the report panel opens after a reload)"
+  q="path=%2Ftmp%2Freport.md&session=$cid"
+  out="$(api GET "/remote/artifacts/content?$q")"; expect_code 200 "artifact content"
+  grep -q '# Smoke report' <<<"$out" || fail "artifact content: $out"
+  api GET "/remote/artifacts?$q" >/dev/null; expect_code 200 "artifact download"
+  out="$(api GET "/remote/artifacts/pdf?$q")"; expect_code 200 "artifact pdf"
+  [[ "$out" == %PDF* ]] || fail "artifact pdf: $out"
+  api GET "/remote/artifacts/content?path=%2Ftmp%2Fnope.md&session=$cid" >/dev/null; expect_code 404 "unknown artifact"
+  pass "the report's content, download and PDF export read through the gateway"
+
+  # Saving a download: a new file each time, never outside the folder.
+  out="$(printf '%%PDF-1.4 smoke' | curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -X POST --data-binary @- "$BASE/downloads?name=report.pdf")"
+  [[ "$out" == 200 ]] || fail "save 1: $out $(cat "$TMP/body")"
+  [[ "$(jq -r .name "$TMP/body")" == report.pdf ]] || fail "save 1: $(cat "$TMP/body")"
+  out="$(printf 'second' | curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -X POST --data-binary @- "$BASE/downloads?name=report.pdf")"
+  [[ "$out" == 200 && "$(jq -r .name "$TMP/body")" == "report (1).pdf" ]] || fail "save 2: $out $(cat "$TMP/body")"
+  [[ "$(cat "$TMP/downloads/report.pdf")" == "%PDF-1.4 smoke" && "$(cat "$TMP/downloads/report (1).pdf")" == second ]] || fail "saved files: $(ls -la "$TMP/downloads")"
+  out="$(curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -X POST --data-binary x "$BASE/downloads?name=..%2Fx")"
+  [[ "$out" == 400 ]] || fail "save with a path: $out"
+  [[ ! -e "$TMP/x" ]] || fail "a file was written outside the downloads folder"
+  out="$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' -X POST --data-binary x "$BASE/downloads?name=t.txt")"
+  [[ "$out" == 401 ]] || fail "save without the engine token: $out"
+  pass "saving a download writes report.pdf then report (1).pdf; path names and calls without the token are refused"
+
+  api DELETE "/remote/sessions/$cid" >/dev/null; expect_code 200 "delete report chat"
+  ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
+  pass "engine log holds no tokens"
+}
+
 mode_refuse() {
   echo "==> refuse"
   ensure_connected
@@ -453,7 +497,9 @@ run_mode() {
     chat-open) mode_chat_open ;;
     chat-manage) mode_chat_manage ;;
     chat-expiry) mode_chat_expiry ;;
+    chat-reports) mode_chat_reports ;;
     chat) mode_chat_open; mode_chat_manage; mode_chat_expiry ;;
+    chat-extras) mode_chat_reports ;;
     refuse) mode_refuse ;;
     disconnect) mode_disconnect ;;
     *) echo "skip $1: not implemented yet" ;;

@@ -13,6 +13,10 @@
 //     runs a write_file tool call that, like the real agent, is refused with
 //     authorization_denied unless the token holds chat:tools); an empty
 //     message answers three SSE frames 300 ms apart (P4b);
+//   - P5b: the "report" message writes /tmp/report.md (tool_call,
+//     tool_result, artifact, report_marker, a text with an astonish-report
+//     fence) and the session detail lists it with isReport; GET
+//     /api/studio/artifacts/content, /artifacts and /artifacts/pdf serve it;
 //   - token answers carry the granted "scope" (the requested scopes it
 //     offers to the CLI client: openid, offline_access, chat, chat:tools);
 //   - every Studio answer carries Set-Cookie and X-Secret, which the
@@ -210,6 +214,7 @@ func main() {
 	}
 	chats := newChatStore()
 	registerChatRoutes(mux, chats, studio)
+	registerExtrasRoutes(mux, chats, studio)
 	mux.HandleFunc("POST /api/studio/chat", studio(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			SessionID string `json:"sessionId"`

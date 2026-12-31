@@ -1,0 +1,86 @@
+// Studio chat inside the desktop app (Desktop P5b). The shared StudioChat
+// component calls the Studio API through teamFetch; this module plugs a
+// transport into teamFetch that sends those calls through the local engine's
+// gateway (/local/v1/remote/*), so the webview never holds a platform token.
+// It also plugs the file-save seam into the engine's Downloads route.
+import { setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
+import { setSaveFileHandler } from '@/utils/saveFile'
+import { engineRequest, saveDownload } from './localEngine'
+import { PLATFORM_EXPIRED_EVENT, RemoteErrorCode } from './remotePlatform'
+
+/** Window event with the saved path (detail) after a download was saved. */
+export const DOWNLOAD_SAVED_EVENT = 'desktop:download-saved'
+
+const REMOTE = '/local/v1/remote/'
+const STUDIO = '/api/studio/'
+
+/**
+ * The web paths outside /api/studio that the desktop maps to their
+ * /api/studio aliases on the platform. Every other non-Studio path answers a
+ * local 404.
+ */
+export const DESKTOP_STUDIO_ROUTES: ReadonlyArray<{ web: RegExp; remote: (m: RegExpMatchArray) => string }> = [
+  { web: /^\/api\/settings\/providers\/effective$/, remote: () => 'providers/effective' },
+  { web: /^\/api\/providers\/([^/]+)\/models-metadata$/, remote: m => `providers/${m[1]}/models-metadata` },
+  { web: /^\/api\/teams$/, remote: () => 'teams' },
+]
+
+export const NOT_AVAILABLE = 'not available in the desktop app'
+
+function requestUrl(input: Parameters<typeof fetch>[0]): string {
+  if (typeof input === 'string') return input
+  if (input instanceof URL) return input.href
+  return input.url
+}
+
+/** The engine path for a Studio web path, or null when it is not reachable. */
+export function desktopStudioPath(url: string): string | null {
+  const u = new URL(url, 'http://desktop.invalid')
+  const path = u.pathname
+  if (path.startsWith(STUDIO) && path.length > STUDIO.length) {
+    return REMOTE + path.slice(STUDIO.length) + u.search
+  }
+  for (const r of DESKTOP_STUDIO_ROUTES) {
+    const m = path.match(r.web)
+    if (m) return REMOTE + r.remote(m) + u.search
+  }
+  return null
+}
+
+async function isExpired(res: Response): Promise<boolean> {
+  if (res.status !== 401) return false
+  try {
+    const body = await res.clone().json()
+    return body?.code === RemoteErrorCode.Expired
+  } catch {
+    return false
+  }
+}
+
+/** teamFetch's transport in the desktop app. */
+export const desktopStudioFetch: typeof fetch = async (input, init) => {
+  const mapped = desktopStudioPath(requestUrl(input))
+  if (!mapped) {
+    return new Response(JSON.stringify({ error: NOT_AVAILABLE }), { status: 404, headers: { 'Content-Type': 'application/json' } })
+  }
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+  headers.delete('Cookie')
+  headers.delete('Authorization')
+  const res = await engineRequest(mapped, { ...init, headers })
+  if (await isExpired(res)) window.dispatchEvent(new Event(PLATFORM_EXPIRED_EVENT))
+  return res
+}
+
+/** Saves through the engine and announces the saved path. */
+export async function saveToDownloads(blob: Blob, name: string): Promise<void> {
+  const saved = await saveDownload(blob, name)
+  window.dispatchEvent(new CustomEvent(DOWNLOAD_SAVED_EVENT, { detail: saved.path }))
+}
+
+/** Routes Studio API calls and file saves through the engine (once, at startup). */
+export function installDesktopStudio(): void {
+  setRequestTransport(desktopStudioFetch)
+  // The engine owns the platform sign-in; the webview has nothing to refresh.
+  setTokenRefreshEnabled(false)
+  setSaveFileHandler(saveToDownloads)
+}

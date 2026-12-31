@@ -20,6 +20,19 @@ import { refreshToken } from './auth'
 
 let _activeTeam: string | null = null
 let _tokenRefreshEnabled = true
+let _transport: typeof fetch | null = null
+
+/**
+ * Replace the fetch used by teamFetch. The desktop app routes Studio API
+ * calls through its local engine; null restores the global fetch.
+ */
+export function setRequestTransport(fn: typeof fetch | null) {
+  _transport = fn
+}
+
+function send(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
+  return (_transport ?? fetch)(input, init)
+}
 
 /** Configure token refresh after discovering the server authentication mode. */
 export function setTokenRefreshEnabled(enabled: boolean) {
@@ -131,7 +144,7 @@ export async function teamFetch(input: Parameters<typeof fetch>[0], init?: Param
     headers.set('X-Astonish-Team', effectiveTeam)
   }
 
-  const res = await fetch(input, { ...init, headers })
+  const res = await send(input, { ...init, headers })
 
   // If the middleware rejected this team (not a member), clear it.
   // Only trigger rejection handling for the global active team, not explicit overrides.
@@ -155,7 +168,7 @@ export async function teamFetch(input: Parameters<typeof fetch>[0], init?: Param
     // (an aborted signal) also bounds a refresh that stalls.
     const refreshed = await abortableWait(refreshAccessTokenOnce(), init?.signal ?? undefined)
     if (refreshed) {
-      return fetch(input, { ...init, headers })
+      return send(input, { ...init, headers })
     }
     if (_onAuthExpired) {
       _onAuthExpired()

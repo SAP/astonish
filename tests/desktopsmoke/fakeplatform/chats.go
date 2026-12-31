@@ -32,6 +32,10 @@ type chat struct {
 	updatedAt time.Time
 	messages  []map[string]any
 	run       *runner
+	// artifacts are the files the chat's turns wrote (session detail), and
+	// files their contents by path (the artifacts routes, P5b).
+	artifacts []map[string]any
+	files     map[string]string
 }
 
 type chatStore struct {
@@ -120,7 +124,23 @@ func (cs *chatStore) runTurn(c *chat, r *runner, message string, isNew, tools bo
 		reply += s
 		cs.emit(r, "text", map[string]any{"text": s})
 	}
-	if message == "tool" {
+	if message == "report" {
+		// A report turn (P5b): the agent writes a Markdown file and marks it
+		// as the report, like the real chat runner.
+		const path = "/tmp/report.md"
+		cs.emit(r, "tool_call", map[string]any{"name": "write_file", "args": map[string]any{"path": path}})
+		cs.emit(r, "tool_result", map[string]any{"name": "write_file", "result": map[string]any{"ok": true}})
+		cs.mu.Lock()
+		if c.files == nil {
+			c.files = map[string]string{}
+		}
+		c.files[path] = "# Smoke report\nok\n"
+		c.artifacts = []map[string]any{{"path": path, "fileName": "report.md", "fileType": "Markdown", "toolName": "write_file", "isReport": true, "reportTitle": "Smoke report"}}
+		cs.mu.Unlock()
+		cs.emit(r, "artifact", map[string]any{"path": path, "tool_name": "write_file"})
+		cs.emit(r, "report_marker", map[string]any{"path": path, "title": "Smoke report"})
+		text("Here is the report.\n```astonish-report\npath: " + path + "\ntitle: Smoke report\n```")
+	} else if message == "tool" {
 		// Like the platform's agent: an OAuth caller's tool call needs
 		// chat:tools or tool:execute (AuthorizeAgentToolUse).
 		cs.emit(r, "tool_call", map[string]any{"name": "write_file", "args": map[string]any{"path": "/tmp/report.md"}})
@@ -253,6 +273,9 @@ func registerChatRoutes(mux *http.ServeMux, cs *chatStore, studio func(http.Hand
 		var body map[string]any
 		if c != nil {
 			body = map[string]any{"id": c.id, "title": c.title, "messages": append([]map[string]any{}, c.messages...)}
+			if len(c.artifacts) > 0 {
+				body["artifacts"] = append([]map[string]any{}, c.artifacts...)
+			}
 		}
 		cs.mu.Unlock()
 		if c == nil {

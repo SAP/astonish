@@ -49,11 +49,16 @@ export interface LocalSessionViewProps {
 
 type OnEvent = (type: string, data: Record<string, unknown>) => void
 
+/** The background notification for a finished turn. */
+export function notifyTurnDone(title: string): void {
+  void notify(`${title}: finished`)
+}
+
 /** Wraps a transport so approval and done events raise background notifications. */
 export function withNotifications(base: AgentChatTransport, title: () => string): AgentChatTransport {
   const tap = (onEvent: OnEvent): OnEvent => (type, data) => {
     if (type === 'approval') void notify(`${title()}: needs your approval`)
-    else if (type === 'done') void notify(`${title()}: finished`)
+    else if (type === 'done') notifyTurnDone(title())
     onEvent(type, data)
   }
   return {

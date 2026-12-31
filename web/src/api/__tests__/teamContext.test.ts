@@ -6,6 +6,8 @@ import {
   onAuthExpired,
   onTeamRejected,
   setTokenRefreshEnabled,
+  setRequestTransport,
+  getActiveTeam,
 } from '../teamContext'
 
 vi.mock('../auth', async (importOriginal) => {

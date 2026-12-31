@@ -70,6 +70,9 @@ type Options struct {
 	// production, an encrypted file with ConfigBase); nil answers 501 on the
 	// platform routes.
 	PlatformSecrets PlatformSecrets
+	// DownloadsDir is where POST /local/v1/downloads saves files; "" =
+	// $ASTONISH_DESKTOP_DOWNLOADS_DIR, else ~/Downloads.
+	DownloadsDir string
 
 	// opener overrides how editor/Finder/browser programs start (tests).
 	opener opener
@@ -132,21 +135,22 @@ func Run(ctx context.Context, opts Options) error {
 		childCmd = defaultChildCommand(opts.ConfigBase)
 	}
 	srv := &server{
-		version:       opts.Version,
-		configBase:    opts.ConfigBase,
-		configDir:     configDir,
-		repos:         NewRepositoryStore(configDir),
-		cliEnv:        defaultCLIEnv,
-		store:         opts.Sessions,
-		sessions:      newSessionManager(childCmd, opts.sessionIdle, opts.sessionReapEvery),
-		opener:        opts.opener,
-		terminals:     newTerminalManager(),
-		services:      newServiceManager(),
-		settings:      opts.Settings,
-		extensions:    opts.Extensions,
-		hiddenPorts:   devOriginPorts(opts.DevOrigins),
-		authFlows:     newAuthFlows(),
-		configChanged: opts.configChanged,
+		version:              opts.Version,
+		configBase:           opts.ConfigBase,
+		configDir:            configDir,
+		repos:                NewRepositoryStore(configDir),
+		cliEnv:               defaultCLIEnv,
+		store:                opts.Sessions,
+		sessions:             newSessionManager(childCmd, opts.sessionIdle, opts.sessionReapEvery),
+		opener:               opts.opener,
+		terminals:            newTerminalManager(),
+		services:             newServiceManager(),
+		settings:             opts.Settings,
+		extensions:           opts.Extensions,
+		hiddenPorts:          devOriginPorts(opts.DevOrigins),
+		authFlows:            newAuthFlows(),
+		configChanged:        opts.configChanged,
+		downloadsDirOverride: opts.DownloadsDir,
 	}
 	if opts.PlatformSecrets != nil {
 		srv.platform = newPlatformManager(opts.PlatformSecrets, configDir, opts.opener)
@@ -236,6 +240,8 @@ type server struct {
 	configChanged func(gen uint64)
 	// platform is the platform connection (nil = platform routes answer 501).
 	platform *platformManager
+	// downloadsDirOverride is Options.DownloadsDir.
+	downloadsDirOverride string
 }
 
 // bumpConfig records that the shared configuration changed: idle session
@@ -256,6 +262,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("DELETE "+pathRepositories+"/{id}", s.handleRemoveRepository)
 	mux.HandleFunc("GET "+pathCLIStatus, s.handleCLIStatus)
 	mux.HandleFunc("POST "+pathCLIInstall, s.handleCLIInstall)
+	mux.HandleFunc("POST "+pathDownloads, s.handleSaveDownload)
 	mux.HandleFunc("GET "+pathSpikeSSE, handleSpikeSSE)
 	mux.HandleFunc("GET "+pathSpikeWS, handleSpikeWS())
 	s.registerSessionRoutes(mux)

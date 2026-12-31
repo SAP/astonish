@@ -8,6 +8,7 @@ import { artifactMediaKind, downloadLabelForArtifact } from '../../utils/artifac
 import { downloadMarkdownAsDocx } from '../../utils/markdownDocx'
 import ArtifactMediaPlayer from './ArtifactMediaPlayer'
 import type { SessionArtifact } from './chatTypes'
+import { saveBlob } from '../../utils/saveFile'
 
 interface FilePanelProps {
   artifacts: SessionArtifact[]
@@ -142,8 +143,7 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose, 
         return
       }
       const blob = await fetchArtifactBlob(overlayPath, sessionId || undefined)
-      const { saveAs } = await import('file-saver')
-      saveAs(blob, overlayArtifact?.fileName || 'file')
+      await saveBlob(blob, overlayArtifact?.fileName || 'file')
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -158,8 +158,7 @@ export default function FilePanel({ artifacts, initialPath, sessionId, onClose, 
     setExporting('pdf')
     try {
       const blob = await fetchArtifactPDFBlob(overlayPath, sessionId || undefined)
-      const { saveAs } = await import('file-saver')
-      saveAs(blob, (overlayArtifact?.fileName || 'file').replace(/\.[^.]+$/, '.pdf'))
+      await saveBlob(blob, (overlayArtifact?.fileName || 'file').replace(/\.[^.]+$/, '.pdf'))
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : String(err))
     } finally {

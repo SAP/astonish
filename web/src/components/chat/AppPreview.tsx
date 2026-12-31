@@ -1,6 +1,7 @@
 import { useRef, useEffect, useCallback, useState } from 'react'
 import { fetchAppData, fetchAppAction, fetchAppAI, fetchAppStateQuery, fetchAppStateExec } from '../../api/apps'
 import { buildAppCanvasThemeMessage } from '../../themes/appCanvas'
+import { getAppSandboxUrl } from './appSandbox'
 
 // The sandbox HTML is served directly by the backend with its own permissive
 // CSP (allowing inline scripts/eval). Origin isolation is enforced by the
@@ -8,7 +9,6 @@ import { buildAppCanvasThemeMessage } from '../../themes/appCanvas'
 // the document an opaque origin — it cannot access the parent's DOM, cookies,
 // localStorage, or make credentialed requests. The browser caches the response
 // via Cache-Control: public, max-age=86400, immutable.
-const SANDBOX_URL = '/api/app-preview/sandbox-full'
 
 interface AppPreviewProps {
   code: string
@@ -339,7 +339,7 @@ export default function AppPreview({ code, maxHeight = 500, appName = '', stateI
     <div className={fillHeight ? 'relative w-full h-full min-h-0' : 'relative w-full'}>
       <iframe
         ref={iframeRef}
-        src={SANDBOX_URL}
+        src={getAppSandboxUrl()}
         sandbox="allow-scripts allow-forms"
         style={{
           width: '100%',

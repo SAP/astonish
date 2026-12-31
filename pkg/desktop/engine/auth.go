@@ -67,6 +67,13 @@ func requireLocalClient(token string, allowedOrigins []string, next http.Handler
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		// The app preview sandbox document is loaded by an <iframe>, which
+		// cannot send the bearer; it is the same static document for everyone
+		// and holds no data (apps get their data by postMessage from the page).
+		if r.URL.Path == pathAppSandbox && r.Method == http.MethodGet {
+			next.ServeHTTP(w, r)
+			return
+		}
 		got := bearerToken(r)
 		if got == "" && tokenQueryAllowed(r.URL.Path) {
 			got = r.URL.Query().Get("token")

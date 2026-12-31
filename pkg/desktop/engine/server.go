@@ -263,6 +263,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET "+pathCLIStatus, s.handleCLIStatus)
 	mux.HandleFunc("POST "+pathCLIInstall, s.handleCLIInstall)
 	mux.HandleFunc("POST "+pathDownloads, s.handleSaveDownload)
+	mux.HandleFunc("GET "+pathAppSandbox, handleAppSandbox)
 	mux.HandleFunc("GET "+pathSpikeSSE, handleSpikeSSE)
 	mux.HandleFunc("GET "+pathSpikeWS, handleSpikeWS())
 	s.registerSessionRoutes(mux)

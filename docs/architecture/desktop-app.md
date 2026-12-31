@@ -1330,16 +1330,34 @@ fetch it uses (the web keeps the global one); the app installs
 | `/api/teams` | `/local/v1/remote/teams` |
 | anything else | a local `404 {"error":"not available in the desktop app"}`, no request |
 
-The query is kept, `Cookie` and `Authorization` are dropped (the engine adds
-its own token) and a `401 platform_expired` fires the expired event. The
+The query is kept, `Cookie` and `Authorization` are dropped (the engine's
+CORS preflight allows the headers `teamFetch` adds, `X-Requested-With` and
+`X-Astonish-Team`; the engine adds its own token) and a `401 platform_expired` fires the expired event. The
 three non-Studio lists are served by read-only `/api/studio` aliases on the
 platform (`docs/architecture/oauth-authorization.md`, "Studio team override
 and aliases"), so the gateway still reaches `/api/studio/` only. Token
 refresh in `teamFetch` is off in the app: the engine owns the sign-in.
 
 Not wired in the app, so their calls get the local 404 and the UI degrades as
-on any error: the session memories panel, Apps, Slides, the browser handoff,
-Fleet and Drill.
+on any error: the session memories panel, the Apps API (saved apps, an app's
+data sources, actions, AI calls and persistent state), Slides, the browser
+handoff, Fleet and Drill.
+
+### App previews
+
+A generated app renders in Studio's preview iframe (`AppPreview`), sandboxed
+with `allow-scripts` and no `allow-same-origin`; it talks to the page only by
+`postMessage`. The web loads the sandbox document from the same host
+(`/api/app-preview/sandbox-full`), but the webview's pages come from
+`tauri://`, so that relative URL finds nothing and the preview stays blank.
+The engine serves the same document (`pkg/apppreview`, shared with the
+platform route) at `GET /local/v1/app-preview/sandbox-full`, without the
+token (an iframe cannot send one; the document is static and holds no data),
+with the sandbox CSP (`connect-src 'none'`). `installDesktopStudio` points
+`AppPreview` there (`setAppSandboxUrl`); the Tauri CSP already allows frames
+from `http://127.0.0.1:*`. An app that needs the Apps API (data sources,
+persistent state such as saved high scores) gets the local 404 for those
+calls for now.
 
 ### Saving files
 

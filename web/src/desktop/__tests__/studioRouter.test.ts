@@ -5,9 +5,13 @@ const saveDownload = vi.fn()
 vi.mock('../localEngine', () => ({
   engineRequest: (...a: unknown[]) => engineRequest(...a),
   saveDownload: (...a: unknown[]) => saveDownload(...a),
+  getEngineInfo: () => Promise.resolve({ baseUrl: 'http://127.0.0.1:4321', token: 't' }),
 }))
 
-import { desktopStudioFetch, desktopStudioPath, DOWNLOAD_SAVED_EVENT, NOT_AVAILABLE, saveToDownloads } from '../studioRouter'
+import { desktopStudioFetch, desktopStudioPath, DOWNLOAD_SAVED_EVENT, installDesktopStudio, NOT_AVAILABLE, saveToDownloads } from '../studioRouter'
+import { getAppSandboxUrl, setAppSandboxUrl } from '@/components/chat/appSandbox'
+import { setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
+import { setSaveFileHandler } from '@/utils/saveFile'
 import { PLATFORM_EXPIRED_EVENT } from '../remotePlatform'
 
 function json(status: number, body: unknown): Response {
@@ -80,5 +84,15 @@ describe('studioRouter', () => {
     window.removeEventListener(DOWNLOAD_SAVED_EVENT, onSaved)
     expect(saveDownload).toHaveBeenCalledWith(blob, 'r.pdf')
     expect(seen).toHaveBeenCalledWith('/Users/me/Downloads/r.pdf')
+  })
+})
+
+describe('installDesktopStudio', () => {
+  afterEach(() => { setAppSandboxUrl(null); setRequestTransport(null); setTokenRefreshEnabled(true); setSaveFileHandler(null) })
+
+  it('points app previews at the engine sandbox document', async () => {
+    expect(getAppSandboxUrl()).toBe('/api/app-preview/sandbox-full')
+    installDesktopStudio()
+    await vi.waitFor(() => expect(getAppSandboxUrl()).toBe('http://127.0.0.1:4321/local/v1/app-preview/sandbox-full'))
   })
 })

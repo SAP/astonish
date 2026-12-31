@@ -5,7 +5,8 @@
 // It also plugs the file-save seam into the engine's Downloads route.
 import { setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
 import { setSaveFileHandler } from '@/utils/saveFile'
-import { engineRequest, saveDownload } from './localEngine'
+import { setAppSandboxUrl } from '@/components/chat/appSandbox'
+import { engineRequest, getEngineInfo, saveDownload } from './localEngine'
 import { PLATFORM_EXPIRED_EVENT, RemoteErrorCode } from './remotePlatform'
 
 /** Window event with the saved path (detail) after a download was saved. */
@@ -83,4 +84,11 @@ export function installDesktopStudio(): void {
   // The engine owns the platform sign-in; the webview has nothing to refresh.
   setTokenRefreshEnabled(false)
   setSaveFileHandler(saveToDownloads)
+  // App previews load the sandbox document from the engine (the webview's own
+  // origin has no /api/app-preview route). Set before the engine is reported
+  // ready: getEngineInfo resolves this callback first.
+  void getEngineInfo().then(info => setAppSandboxUrl(`${info.baseUrl}${APP_SANDBOX_PATH}`)).catch(() => {})
 }
+
+/** The engine route of the app preview sandbox document. */
+export const APP_SANDBOX_PATH = '/local/v1/app-preview/sandbox-full'

@@ -33,6 +33,7 @@ import PlatformNewChatView from './PlatformNewChatView'
 import usePlatformChats, { PlatformChatsStatus } from './usePlatformChats'
 import { AppSection, isAppSection, visibleSections, type AppSectionId } from './appSections'
 import ChatSidebar from './ChatSidebar'
+import type { MemoryScope } from '@/components/chat/ChatToolbar'
 import PlatformHome from './PlatformHome'
 import { loadArea, saveArea } from './desktopPrefs'
 
@@ -431,7 +432,10 @@ export default function DesktopApp() {
   const openChatTitle = listedTitle ?? (keptTitle.id === openChatId ? keptTitle.title : '')
   const { remove: removeChat } = platformChats
   const newChat = useCallback(() => setChatSel({ kind: PlatformChatKind.New }), [])
-  const onChatCreated = useCallback((id: string) => {
+  // The memory scope a new chat started with carries over to its chat view.
+  const [createdScope, setCreatedScope] = useState<{ id: string; scope: MemoryScope } | null>(null)
+  const onChatCreated = useCallback((id: string, scope: MemoryScope) => {
+    setCreatedScope({ id, scope })
     setChatSel({ kind: PlatformChatKind.Chat, sessionId: id })
     refreshChats()
   }, [refreshChats])
@@ -573,6 +577,7 @@ export default function DesktopApp() {
                 onTurnDone={onChatTurnDone}
                 onStreamingChange={onChatStreamingChange}
                 onSignIn={signInAgain}
+                initialMemoryScope={createdScope?.id === openChatId ? createdScope.scope : 'team'}
               />
             ) : chatSel?.kind === PlatformChatKind.New ? (
               <PlatformNewChatView

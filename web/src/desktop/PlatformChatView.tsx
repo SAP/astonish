@@ -1,23 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Cloud, MessageSquare } from 'lucide-react'
+import { Cloud } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 
 import useAgentChat, { type AgentChatTransport } from '@/agents/useAgentChat'
 import type { AttachmentPayload } from '@/api/studioChat'
-import CodeComposer from '@/code/CodeComposer'
+import ChatComposer from '@/components/chat/ChatComposer'
+import ChatToolbar, { type MemoryScope } from '@/components/chat/ChatToolbar'
+import type { TokenUsage } from '@/components/chat/UsagePopover'
+import useChatAttachments from '@/components/chat/useChatAttachments'
 import CodeTranscript from '@/code/CodeTranscript'
-import { CodeMode } from '@/code/codeModes'
-import { loadAutoApproveDefault } from './desktopPrefs'
 import { withNotifications } from './LocalSessionView'
 import { makePlatformTransport, PLATFORM_CHAT_APP } from './platformChats'
+import { PlatformModelBadge, PlatformModelBanner, usePlatformChatModel } from './PlatformModelBadge'
 import { UNTITLED_SESSION } from './SidebarSessionRow'
 
 export const PLATFORM_CHAT_EMPTY_TEXT = 'Ask anything — this chat runs on your platform.'
 
 export interface PlatformTurnOpts {
-  autoApprove: boolean
   attachments?: AttachmentPayload[]
+}
+
+export const ZERO_USAGE: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+
+/** The placeholder of a platform chat's composer, like Studio chat's. */
+export function platformChatPlaceholder(streaming: boolean, hasAttachments: boolean): string {
+  if (streaming) return 'Agent is responding...'
+  if (hasAttachments) return 'Add a message or press Enter to send attachments...'
+  return 'Say hi, or drop a task in here…'
 }
 
 export interface PlatformChatViewProps {
@@ -31,6 +41,8 @@ export interface PlatformChatViewProps {
   onTurnDone?: () => void
   onStreamingChange?: (streaming: boolean) => void
   onSignIn?: () => void
+  /** The memory scope to start with (a new chat hands its choice over). */
+  initialMemoryScope?: MemoryScope
   /** Overrides the platform transport (tests). */
   transport?: AgentChatTransport
 }
@@ -78,46 +90,67 @@ export function PlatformNoToolsBanner({ host, onSignIn }: { host: string; onSign
   )
 }
 
-/** The fixed mode pill of platform chats (Studio chats have no modes). */
-export const CHAT_MODE_PILL = (
-  <span className="inline-flex items-center gap-1 rounded-full border border-[color:var(--border-soft)] px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-    <MessageSquare className="size-3" aria-hidden /> Chat
-  </span>
-)
-
-/** One Studio chat on the platform: history, live turns, approvals, questions, stop. */
-export default function PlatformChatView({ sessionId, title, host, expired = false, noTools = false, onTurnDone, onStreamingChange, onSignIn, transport: override }: PlatformChatViewProps) {
+/**
+ * One Studio chat on the platform, laid out like Studio chat: the toolbar
+ * (model, Team / Personal memory, usage), the transcript, and Studio's
+ * composer (attach, drag and drop, pasted images, send / stop).
+ */
+export default function PlatformChatView({ sessionId, title, host, expired = false, noTools = false, onTurnDone, onStreamingChange, onSignIn, initialMemoryScope = 'team', transport: override }: PlatformChatViewProps) {
   const shown = title || UNTITLED_SESSION
   const titleRef = useRef(shown)
   useEffect(() => { titleRef.current = shown }, [shown])
-  const transport = useMemo(() => withNotifications(override ?? makePlatformTransport(), () => titleRef.current), [override])
+  const [memoryScope, setMemoryScope] = useState<MemoryScope>(initialMemoryScope)
+  const scopeRef = useRef(memoryScope)
+  useEffect(() => { scopeRef.current = memoryScope }, [memoryScope])
+  const [usage, setUsage] = useState<TokenUsage>(ZERO_USAGE)
+  const [turnStart, setTurnStart] = useState<number | null>(null)
+  const [turns, setTurns] = useState(0)
+  const transport = useMemo(() => withNotifications(override ?? makePlatformTransport({
+    memoryScope: () => scopeRef.current,
+    onUsage: u => setUsage(prev => ({ inputTokens: prev.inputTokens + u.inputTokens, outputTokens: prev.outputTokens + u.outputTokens, totalTokens: prev.totalTokens + u.totalTokens })),
+    onHistoryUsage: setUsage,
+  }), () => titleRef.current), [override])
+  const turnDone = useCallback(() => { setTurns(n => n + 1); onTurnDone?.() }, [onTurnDone])
   const chat = useAgentChat<PlatformTurnOpts>(sessionId, {
     appName: PLATFORM_CHAT_APP,
     transport,
-    onTurnDone,
-    requestFlags: o => ({ autoApprove: o.autoApprove, ...(o.attachments?.length ? { attachments: o.attachments } : {}) }),
+    onTurnDone: turnDone,
+    requestFlags: o => ({ ...(o.attachments?.length ? { attachments: o.attachments } : {}) }),
   })
   useEffect(() => { onStreamingChange?.(chat.isStreaming) }, [chat.isStreaming, onStreamingChange])
+  const model = usePlatformChatModel(sessionId, turns)
 
   const [input, setInput] = useState('')
-  const [images, setImages] = useState<AttachmentPayload[]>([])
-  const [autoApprove, setAutoApprove] = useState(loadAutoApproveDefault)
-  const submit = useCallback(() => {
-    if (expired) return
-    if (!input.trim() && images.length === 0) return
-    chat.send(input, { autoApprove, attachments: images })
-    setInput('')
-    setImages([])
-  }, [chat, input, images, autoApprove, expired])
-
+  const [composerError, setComposerError] = useState<string | null>(null)
+  const files = useChatAttachments(setComposerError)
   const { send, answerQuestion, lastUserText } = chat
-  const onApproval = useCallback((opt: string) => send(opt, { autoApprove }), [send, autoApprove])
-  const onAnswerQuestion = useCallback((id: string, a: string) => answerQuestion(id, a, { autoApprove }), [answerQuestion, autoApprove])
-  const onRetry = useMemo(() => (lastUserText ? () => send(lastUserText, { autoApprove }) : undefined), [lastUserText, send, autoApprove])
+  const submit = useCallback(async () => {
+    if (expired || chat.isStreaming) return
+    if (!input.trim() && files.attachments.length === 0) return
+    const attachments = files.attachments.length ? await files.toPayloads() : undefined
+    setComposerError(null)
+    setTurnStart(Date.now())
+    send(input, { attachments })
+    setInput('')
+    files.clear()
+  }, [expired, chat.isStreaming, input, files, send])
+
+  const onApproval = useCallback((opt: string) => send(opt, {}), [send])
+  const onAnswerQuestion = useCallback((id: string, a: string) => answerQuestion(id, a, {}), [answerQuestion])
+  const onRetry = useMemo(() => (lastUserText ? () => send(lastUserText, {}) : undefined), [lastUserText, send])
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PlatformChatHeader title={shown} host={host} working={chat.isStreaming} />
+      <ChatToolbar
+        model={<PlatformModelBadge model={model} />}
+        memoryScope={memoryScope}
+        onMemoryScopeChange={setMemoryScope}
+        usage={usage}
+        isStreaming={chat.isStreaming}
+        sessionStartTime={turnStart}
+        below={<PlatformModelBanner model={model} />}
+      />
       {expired && <PlatformExpiredBanner host={host} onSignIn={onSignIn} />}
       {!expired && noTools && <PlatformNoToolsBanner host={host} onSignIn={onSignIn} />}
       <section className="relative flex min-h-0 min-w-0 flex-1 flex-col">
@@ -131,29 +164,19 @@ export default function PlatformChatView({ sessionId, title, host, expired = fal
           onAnswerQuestion={expired ? undefined : onAnswerQuestion}
           onRetry={expired ? undefined : onRetry}
         />
-        <div className="mx-auto w-full max-w-3xl px-6 pb-5">
-          <CodeComposer
-            variant="docked"
-            value={input}
-            onChange={setInput}
-            onSubmit={submit}
-            mode={CodeMode.Normal}
-            onModeChange={() => {}}
-            modeSlot={CHAT_MODE_PILL}
-            placeholder={`Message Astonish on ${host}…`}
-            autoApprove={autoApprove}
-            onAutoApproveChange={setAutoApprove}
-            allowFactory={false}
-            autoApproveHint={`Tools run on ${host}`}
-            busy={chat.isStreaming}
-            onStop={chat.stop}
-            images={images}
-            onImagesChange={setImages}
-            disabled={expired}
-            disabledReason={expired ? platformExpiredText(host) : undefined}
-            autoFocus
-          />
-        </div>
+        <ChatComposer
+          value={input}
+          onChange={setInput}
+          onSubmit={() => { void submit() }}
+          attachments={files}
+          streaming={chat.isStreaming}
+          onStop={chat.stop}
+          disabled={expired}
+          ariaLabel={`Message Astonish on ${host}`}
+          placeholder={expired ? platformExpiredText(host) : platformChatPlaceholder(chat.isStreaming, files.attachments.length > 0)}
+          above={composerError ? <p role="alert" className="pb-2 text-xs text-destructive">{composerError}</p> : undefined}
+          autoFocus
+        />
       </section>
     </div>
   )

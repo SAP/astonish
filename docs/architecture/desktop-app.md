@@ -1255,7 +1255,32 @@ email, org / team, server and Sign out (Connect while signed out).
   from Settings returns to the main screen; the tabs are not shown during
   the first-run setup.
 
-The engine, the gateway and the chat views are unchanged, so `connect.sh
+### Chat layout shared with Studio
+
+A platform chat is laid out like Studio chat, reusing its components:
+
+- `ChatToolbar` (`web/src/components/chat/ChatToolbar.tsx`): the bar above
+  the chat with the model, the per-session memory scope (Team / Personal) and
+  token usage (`UsagePopover`). Studio chat renders it with its extras (model
+  pickers, the superadmin Debug switch, Todo / Files / Apps buttons). The app
+  shows the chat's model read-only (`PlatformModelBadge`, from
+  `GET sessions/{id}/model-status`) and Studio's `ModelCredentialBanner` when
+  a pinned model has no credentials. Picking a model needs the platform's
+  provider and model lists, which are outside `/api/studio` and so not
+  reachable through the gateway (P5b). The memory scope is sent with each
+  turn (`memoryScope`), and a new chat hands its choice over to the chat view.
+  Usage starts from the history's `totalUsage` and adds the stream's `usage`
+  events.
+- `ChatComposer` (`web/src/components/chat/ChatComposer.tsx`) with
+  `useChatAttachments`: Studio's input pill (attach, text area, send / stop),
+  the attachment strip, drag and drop and pasted files; Studio adds the slash
+  popup and the session-memories button. Platform chats send no
+  Auto-approve flag, like Studio chat.
+
+The transcript is still `CodeTranscript` (approvals, questions, tool
+activity); Studio's own message rendering is not shared yet.
+
+The engine and the gateway are unchanged, so `connect.sh
 chat` and `connect-live.sh` cover the platform side as before; Vitest covers
 the tabs (`TitleBar.test.tsx`), the sections and `ChatSidebar`
 (`ChatSidebar.test.tsx`) and the routing (`DesktopApp.test.tsx`).

@@ -36,10 +36,10 @@ function fakeTransport(): Fake {
   return t
 }
 
-const box = () => screen.getByRole('textbox', { name: 'Message Astonish' })
+const box = () => screen.getByTestId('chat-input')
 async function send(text: string) {
   await userEvent.type(box(), text)
-  await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Send message' }))
 }
 
 beforeEach(() => { window.localStorage.clear() })
@@ -52,7 +52,7 @@ describe('PlatformNewChatView', () => {
     expect(screen.getByText(PLATFORM_CHAT_EMPTY_TEXT)).toBeInTheDocument()
     await send('hello')
     expect(t.turns).toHaveLength(1)
-    expect(t.turns[0]).toMatchObject({ sessionId: '', message: 'hello', appName: 'astonish', autoApprove: false })
+    expect(t.turns[0]).toMatchObject({ sessionId: '', message: 'hello', appName: 'astonish' })
     expect(t.turns[0].planMode).toBeUndefined()
     expect(t.turns[0].graphPlanMode).toBeUndefined()
     expect(screen.getByText('hello')).toBeInTheDocument()
@@ -68,7 +68,7 @@ describe('PlatformNewChatView', () => {
     act(() => { t.turns[0].onEvent('text', { text: 'ignored' }) })
     expect(onCreated).not.toHaveBeenCalled()
     act(() => { t.turns[0].onEvent('session', { sessionId: 'c1', isNew: true }) })
-    expect(onCreated).toHaveBeenCalledWith('c1')
+    expect(onCreated).toHaveBeenCalledWith('c1', 'team')
     expect(t.ctrls[0].signal.aborted).toBe(true)
     // An abort-caused error after the handover changes nothing.
     act(() => { t.turns[0].onError?.(new Error('aborted')) })
@@ -131,5 +131,16 @@ describe('PlatformNewChatView', () => {
     await send('hello')
     act(() => { t.turns[0].onError?.(new Error('Could not reach p.example')) })
     expect(onChanged).toHaveBeenCalled()
+  })
+
+  it('sends the chosen memory scope and hands it over', async () => {
+    const t = fakeTransport()
+    const onCreated = vi.fn()
+    render(<PlatformNewChatView host="p.example" onCreated={onCreated} transport={t} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Team' }))
+    expect(screen.getByRole('button', { name: 'Personal' })).toBeInTheDocument()
+    await send('private')
+    act(() => { t.turns[0].onEvent('session', { sessionId: 'c2' }) })
+    expect(onCreated).toHaveBeenCalledWith('c2', 'personal')
   })
 })

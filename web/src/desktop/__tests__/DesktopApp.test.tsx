@@ -345,13 +345,13 @@ describe('DesktopApp', () => {
     const list = await screen.findByRole('list', { name: 'Platform chats' })
     await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
     await screen.findByRole('heading', { name: 'Release notes' })
-    await userEvent.type(screen.getByRole('textbox', { name: 'Message Astonish' }), 'half typed')
+    await userEvent.type(screen.getByTestId('chat-input'), 'half typed')
 
     platformApi.fetchPlatform.mockResolvedValue({ state: 'expired', url: 'https://p.example', email: 'dev@astonish.local' })
     act(() => { window.dispatchEvent(new CustomEvent(PLATFORM_EXPIRED_EVENT)) })
     expect(await screen.findByText('Your session on p.example expired. Sign in again to continue.')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Release notes' })).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Message Astonish' })).toHaveValue('half typed')
+    expect(screen.getByTestId('chat-input')).toHaveValue('half typed')
     const section = screen.getByRole('region', { name: 'Chats' })
     expect(within(section).getByText('Signed out of p.example')).toBeInTheDocument()
 
@@ -392,7 +392,7 @@ describe('DesktopApp', () => {
     const notice = await screen.findByRole('status')
     expect(notice).toHaveTextContent('Tools are turned off for this sign-in to p.example. Sign in again to let Astonish use tools (this needs an up-to-date platform).')
     // Chat still works: the composer is enabled.
-    expect(screen.getByRole('textbox', { name: 'Message Astonish' })).not.toBeDisabled()
+    expect(screen.getByTestId('chat-input')).not.toBeDisabled()
     await userEvent.click(within(notice).getByRole('button', { name: 'Sign in again' }))
     expect(await screen.findByRole('textbox', { name: 'Server address' })).toHaveValue('https://p.example')
   })

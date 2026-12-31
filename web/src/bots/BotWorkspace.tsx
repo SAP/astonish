@@ -1,8 +1,8 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { Loader2, PanelRight, Pause, Play, Trash2, X } from 'lucide-react'
 
-import { BOT_APP, botAttachmentMessage, startBotBrowser, deleteBot, downloadBotFile, listBotFiles, pauseBot, readBotFileContent, resumeBot, type BotView } from '@/api/bots'
-import { fetchCodeBrowserStatus, roleSessionId as roleSessionIdOf } from '@/api/code'
+import { BOT_APP, botAttachmentMessage, fetchBotBrowserStatus, startBotBrowser, deleteBot, downloadBotFile, listBotFiles, pauseBot, readBotFileContent, resumeBot, type BotView } from '@/api/bots'
+import { roleSessionId as roleSessionIdOf } from '@/api/code'
 import AgentTabs, { LEAD_TAB } from '@/agents/AgentTabs'
 import AgentWorkspaceLayout, { type AgentPanelTab } from '@/agents/AgentWorkspaceLayout'
 import { tabRolesFromRun } from '@/agents/types'
@@ -90,7 +90,9 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
   // Computer: the Code Cloud Computer pane on the Bot's container. A human
   // step opens it with its reason and Done.
   const compute = useBotCompute(bot.id, chat.messages, run, chat.loading, !paused)
-  const computeApi = useMemo(() => ({ status: fetchCodeBrowserStatus, start: () => startBotBrowser(initial.id) }), [initial.id])
+  // The Computer pane's session argument is ignored: the Bot's own route
+  // reads its computer's browser (owner-checked).
+  const computeApi = useMemo(() => ({ status: () => fetchBotBrowserStatus(initial.id), start: () => startBotBrowser(initial.id) }), [initial.id])
   // Browser activity only marks the tab (the user's panel is not taken over);
   // a human step opens it.
   const browserLive = compute.signal > 0 && panelTab !== BotPanelTab.Computer

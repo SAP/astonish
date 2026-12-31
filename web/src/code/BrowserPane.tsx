@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ExternalLink, Loader2, Monitor, MonitorOff, Play, RotateCcw } from 'lucide-react'
 
 import { fetchCodeBrowserStatus, startCodeBrowser, type CodeBrowserStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { persistentStatusError, viewerUrlFor } from './browserView'
+import { persistentStatusError, resolveBrowserViewerUrl } from './browserView'
 
 export interface BrowserPaneProps {
   sessionId: string
@@ -136,7 +136,18 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
 
   const live = isRunning(status)
   const proxyUrl = live ? status?.proxy_url ?? '' : ''
-  const viewer = useMemo(() => (proxyUrl ? viewerUrlFor(proxyUrl) : ''), [proxyUrl])
+  // The viewer URL resolves asynchronously (the desktop app asks its engine
+  // for a ticketed URL); a result for an older proxy URL is never used.
+  // Reconnect resolves again (a desktop ticket may have expired).
+  const [resolved, setResolved] = useState<{ proxy: string; url: string } | null>(null)
+  useEffect(() => {
+    if (!proxyUrl) return
+    let cancelled = false
+    void resolveBrowserViewerUrl(proxyUrl).then(url => { if (!cancelled) setResolved({ proxy: proxyUrl, url }) })
+    return () => { cancelled = true }
+  }, [proxyUrl, reload])
+  const viewer = proxyUrl && resolved?.proxy === proxyUrl ? resolved.url : ''
+  const resolving = !!proxyUrl && !viewer
   const stateLabel = !running ? 'paused' : starting ? 'starting' : live ? 'running' : statusError ? 'unavailable' : (status?.state && status.state !== 'running' ? status.state : 'not started')
 
   return (
@@ -156,7 +167,7 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
           {running && live && !shown && (
             <Button size="sm" onClick={() => setShown(true)}><Monitor aria-hidden /> Show browser</Button>
           )}
-          {running && live && shown && (
+          {running && live && shown && viewer && (
             <>
               <Button size="sm" variant="ghost" onClick={() => setReload(n => n + 1)} title="Reconnect the viewer"><RotateCcw aria-hidden /> Reconnect</Button>
               <Button size="sm" variant="ghost" onClick={() => setShown(false)} title="Hide the viewer (the browser keeps running)"><MonitorOff aria-hidden /> Hide</Button>
@@ -185,7 +196,7 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center" data-testid="browser-pane-idle">
           <span className="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
-            {starting ? <Loader2 className="size-5 animate-spin" aria-hidden /> : <Monitor className="size-5" aria-hidden />}
+            {starting || (shown && resolving) ? <Loader2 className="size-5 animate-spin" aria-hidden /> : <Monitor className="size-5" aria-hidden />}
           </span>
           {!running ? (
             <>
@@ -205,6 +216,8 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
               <p className="text-sm font-medium text-foreground">Browser unavailable</p>
               <p className="max-w-sm break-words text-xs text-destructive" role="alert" data-testid="browser-status-error">{statusError}</p>
             </>
+          ) : live && shown && resolving ? (
+            <p className="text-sm font-medium text-foreground">Connecting to the browser…</p>
           ) : live ? (
             <>
               <p className="text-sm font-medium text-foreground">The browser is running</p>

@@ -1232,7 +1232,7 @@ recovers.
 Decision D10: the platform's features are sections of the same window, next
 to Code, not a separate area. The section tabs sit in the middle of the title
 bar (`TitleBar.tsx`, `appSections.ts`): **Code**, then the platform sections
-that are built (**Chat** and, since P5c, **Apps**; Flows, Bots and Slides join in
+that are built (**Chat**, since P5c **Apps** and since P5d **Bots**; Flows and Slides join in
 later phases and are not listed before they exist). ⌘1, ⌘2, … switch to the
 tabs in order. The default model and the account stay on the right: the
 account is an avatar with the initials only, and its menu shows the name,
@@ -1340,7 +1340,8 @@ refresh in `teamFetch` is off in the app: the engine owns the sign-in.
 
 Not wired in the app, so their calls get the local 404 and the UI degrades as
 on any error: the session memories panel, Slides, the browser handoff, Fleet
-and Drill. The Apps API is wired since P5c (see "Apps (Phase 5c)").
+and Drill. The Apps API is wired since P5c (see "Apps (Phase 5c)"), the
+Bots API since P5d (see "Bots (Phase 5d)").
 
 ### App previews
 
@@ -1451,7 +1452,7 @@ The engine also maps the platform's own 403 `insufficient_scope`
 (`WWW-Authenticate: ... scope="apps"`) to the same `missing_scope` answer,
 without marking the sign-in expired.
 `studioRouter` maps the web's `/api/apps/*` there (org and promote keep the
-local 404); a `missing_scope` answer fires `desktop:apps-scope-missing`, and
+local 404); a `missing_scope` answer fires `desktop:scope-missing` (since P5d, with `detail.scope`), and
 for the preview's data, action, AI and state calls it becomes the in-band
 error "Sign in again to use Apps".
 
@@ -1466,6 +1467,113 @@ actions, AI calls and persistent state through the same path.
 `connect.sh apps` covers the engine against the fake platform (including a
 platform that does not offer `apps`); `connect-live.sh` saves, lists, reads,
 writes state for and deletes an app on k8s-local.
+
+## Bots (Phase 5d)
+
+Signed in, the window has a **Bots** tab after Code, Chat and Apps (⌘4). It
+renders the web's own `BotsApp` (`web/src/desktop/BotsSection.tsx`), keyed by
+the active team, so switching team reloads the roster. Navigation is local
+state instead of the URL (`parseBotPath` turns BotsApp's `/bots/<scope>/<id>`
+paths into the open Bot). What the web shows works the same: the roster
+(personal and team Bots) with its home and "New Bot", the startup overlay
+while a new Bot's computer provisions, a Bot's workspace (the Lead and
+specialist tabs, the composer with attachments; Activity, Team with
+proposals, Routines with test / pause / resume / delete and notify channels,
+Files and Identity), pause, resume and delete, and the **Computer** pane with
+the Bot's live browser (a human handoff opens it with "Your turn" and Done).
+
+**Permission.** A Bot holds a retained sandbox container, a long-running Lead
+with specialists and routines, and a live browser, so Bots have their own
+OAuth scope, `bots`, instead of riding on `chat`
+(`docs/architecture/oauth-authorization.md`, "OAuth route table"). The engine
+requests `chat chat:tools apps bots` when the platform lists them in
+`astonish_cli_scopes`; the offer is tracked in `offeredScopes` as for Apps.
+Bot chat turns go through the existing chat gateway; the platform refuses a
+Bot turn without `bots` (403 `insufficient_scope`).
+
+**Gateway.** A third family, `/local/v1/remote-bots/*` →
+`/api/studio/bots/*` (`gatewayFamilies`), with the same rules as the other
+families. The bare `/local/v1/remote-bots/` is the roster. When the
+sign-in's known scopes lack `bots` the engine answers 403
+`{"code":"missing_scope","scope":"bots","error":"Sign in again to use Bots"}`
+itself, without a platform call, and maps the platform's own
+`insufficient_scope` (`scope="bots"`) to the same answer without marking the
+sign-in expired. The studio family refuses `bots` as a first segment
+(`/local/v1/remote/bots…` is `bad_path`), so Bot calls cannot skip the scope
+check. `studioRouter` maps the web's `/api/studio/bots/*` there through a
+table of scoped families (`REMOTE_FAMILIES`, checked before the generic
+`/api/studio/` mapping; Apps is the other entry), and `/api/user/channels`
+(routine notify choices) to the narrower `/api/studio/channels` alias. The
+Computer pane's status uses the new `GET /api/studio/bots/{id}/browser`, on
+the web too, so no Bot request leaves the two families. A `missing_scope`
+answer fires the window event `desktop:scope-missing` with `detail.scope`
+(`SCOPE_MISSING_EVENT`, replacing P5c's `desktop:apps-scope-missing`); Apps
+and Bots each listen for their own scope.
+
+**Computer view through engine tickets.** The pane shows KasmVNC in an
+`<iframe>`, which cannot send the engine token or the platform bearer.
+`BrowserPane` resolves its viewer URL through a seam
+(`setBrowserViewerResolver` in `web/src/code/browserView.ts`; the default keeps
+the web's same-host URL), and the desktop installs a resolver
+(`desktopBrowserViewerUrl`) that asks the engine for a ticket
+(`pkg/desktop/engine/vnc.go`):
+
+```
+POST /local/v1/vnc-tickets {sessionId}   (engine token) -> {"path":"/local/v1/vnc/<ticket>/"}
+GET  /local/v1/vnc/<ticket>/<rest>        (ticket only; HTTP and WebSocket)
+     -> <platform>/api/browser/vnc/<sessionId>/<rest>  with the bearer and the team header
+```
+
+- **Ticket.** 256 random bits (64 hex characters), bound to one session, one
+  platform URL and the request's team. It expires after 30 minutes without
+  use and 12 hours after it was issued; at most 64 live tickets are kept (the
+  oldest is evicted). Every ticket is dropped when the sign-in changes (a new
+  sign-in or a disconnect), and a ticket whose platform no longer matches the
+  sign-in answers 404. Only the first 6 characters of a ticket are logged
+  (`redactVNCPath`). Without `bots` a ticket is refused with `missing_scope`.
+- **Engine token exemption.** Only the exact `/local/v1/vnc/` prefix is
+  exempt from the engine bearer (`requireLocalClient`), and the loopback Host
+  check still applies. Its Origin must be absent, an app origin, or the
+  engine's own origin (the viewer page's WebSocket sends that); anything else
+  is 403. An unknown or expired ticket is 404. Only GET and HEAD are proxied,
+  and the path after the ticket must stay below the session's viewer prefix
+  (no empty, `.` or `..` segments, encoded separators or dots, backslashes).
+- **Proxy.** HTTP and the `websockify` WebSocket go to the platform's
+  `/api/browser/vnc/<session>/…` with the bearer and `X-Astonish-Team`; the
+  WebSocket carries the platform's own Origin. Cookie, Authorization and
+  Referer from the iframe are not forwarded, and `team` / `token` query
+  parameters are dropped. Upstream redirects are refused. The upstream
+  `Set-Cookie`, `X-Frame-Options`, `Content-Security-Policy` (and its
+  report-only form), `WWW-Authenticate` and CORS headers are stripped, and the
+  engine sets its own `Content-Security-Policy: frame-ancestors <app
+  origins>`, so only the app may frame the viewer.
+- **Platform side.** Under OAuth `/api/browser/vnc/*` needs `bots` and a user
+  principal, and opens only the main session of a Bot the caller owns (never
+  a Code Cloud session).
+
+**States.** Expired: the expired banner. Signed in without `bots` (an older
+sign-in): "Bots needs a new sign-in to <host>." with Sign in again. A
+platform that does not offer `bots`: "<host> does not offer Bots to the
+desktop app yet." No roster is requested in those states. The banners are
+generic (`scopeAccess(p, scope)` / `ScopeAccess`, `PlatformScopeBanner` and
+`PlatformNotOfferedBanner` with a feature name); Apps keeps its texts.
+
+**CLI.** `astonish bots` on a sign-in without `bots` prints "your sign-in
+does not include Bots; run 'astonish login' again".
+
+`connect.sh bots` covers the engine against the fake platform: the sign-in
+holds `bots`; create, list, get, pause, resume, file upload / list / content,
+routines and the team view through `/remote-bots`; the browser status; a VNC
+ticket loading an HTTP page (no `X-Frame-Options` or `Set-Cookie`, the
+engine's `frame-ancestors`) and a WebSocket echo; unknown tickets and foreign
+Origins refused; `/remote/bots` refused locally; tickets dropped on a new
+sign-in; and a platform that does not offer `bots` answered `missing_scope`
+locally. `connect-live.sh` creates a real Bot on k8s-local, waits for its
+computer, lists it and its files, starts its browser, loads the VNC page
+through an engine ticket and deletes the Bot.
+
+Not verified: the click-through in the real Tauri window and the live VNC
+WebSocket inside WKWebView.
 
 ## Spike findings (Phase 0)
 
@@ -1519,7 +1627,10 @@ Not verified in Phase 0:
      in the app (Phase 5b)".
    - P5c: Apps, with a dedicated `apps` OAuth scope and the
      `/local/v1/remote-apps/*` gateway family — done, see "Apps (Phase 5c)".
-   - Later: Flows, Bots, Slides, one per phase, each with its gateway routes,
+   - P5d: Bots, with a dedicated `bots` OAuth scope, the
+     `/local/v1/remote-bots/*` gateway family and the Computer view through
+     engine VNC tickets — done, see "Bots (Phase 5d)".
+   - Next: Slides and Flows, one per phase, each with its gateway routes,
      smoke modes and a live check.
    - Not planned: Fleet and Drill (D10).
 6. One Code window for Code Local and Code Cloud (D5, D8): run location

@@ -347,6 +347,11 @@ export const BOT_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
  * Uploads one file into the Bot's computer (`uploads/` in its workspace).
  * A .zip is also extracted into a folder next to it unless extract is false.
  */
+/** The Bot computer's browser status (owner-checked; never starts it). */
+export async function fetchBotBrowserStatus(id: string): Promise<CodeBrowserStatus> {
+  return json<CodeBrowserStatus>(await teamFetch(botPath(id, '/browser')))
+}
+
 /** Starts (or reuses) the Bot computer's browser for the Computer view (Code Cloud's implementation). */
 export async function startBotBrowser(id: string): Promise<CodeBrowserStatus> {
   return json<CodeBrowserStatus>(await teamFetch(botPath(id, '/browser'), post))

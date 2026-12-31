@@ -44,6 +44,20 @@ func requireLocalClient(token string, allowedOrigins []string, next http.Handler
 			return
 		}
 		origin := r.Header.Get("Origin")
+		// The Bot computer viewer (vnc.go) is loaded by an <iframe>, which
+		// cannot send the bearer: its 256-bit ticket in the path is the
+		// credential, checked by handleVNC. Exactly the /local/v1/vnc/
+		// prefix is exempt. Its Origin must be absent, an app origin, or
+		// the engine's own origin (the viewer page's KasmVNC WebSocket
+		// sends it).
+		if isVNCPath(r) {
+			if origin != "" && !allowed[origin] && origin != "http://"+r.Host {
+				writeError(w, http.StatusForbidden, "forbidden origin")
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		if origin != "" {
 			if !allowed[origin] {
 				writeError(w, http.StatusForbidden, "forbidden origin")

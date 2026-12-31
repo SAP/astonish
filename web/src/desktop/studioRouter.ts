@@ -2,32 +2,72 @@
 // component calls the Studio API through teamFetch; this module plugs a
 // transport into teamFetch that sends those calls through the local engine's
 // gateway (/local/v1/remote/*), so the webview never holds a platform token.
-// It also plugs the file-save seam into the engine's Downloads route.
-import { setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
+// It also plugs the file-save seam into the engine's Downloads route. Apps
+// (/api/apps/*) and Bots (/api/studio/bots/*) have their own scoped gateways.
+import { getActiveTeam, setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
 import { setSaveFileHandler } from '@/utils/saveFile'
 import { setAppSandboxResolver } from '@/components/chat/appSandbox'
+import { setBrowserViewerResolver } from '@/code/browserView'
 import { engineRequest, getEngineInfo, saveDownload } from './localEngine'
 import { PLATFORM_EXPIRED_EVENT, RemoteErrorCode } from './remotePlatform'
-import { APPS_SCOPE } from './localPlatform'
+import { APPS_SCOPE, BOTS_SCOPE } from './localPlatform'
 
 /** Window event with the saved path (detail) after a download was saved. */
 export const DOWNLOAD_SAVED_EVENT = 'desktop:download-saved'
 
 const REMOTE = '/local/v1/remote/'
 const STUDIO = '/api/studio/'
-const REMOTE_APPS = '/local/v1/remote-apps/'
-const APPS = '/api/apps'
 
-/** Window event when an Apps call was refused because the sign-in lacks the apps scope. */
-export const APPS_SCOPE_MISSING_EVENT = 'desktop:apps-scope-missing'
+/**
+ * Window event when a call was refused because the sign-in lacks a scope
+ * (a CustomEvent; detail.scope is the missing scope, e.g. apps or bots).
+ */
+export const SCOPE_MISSING_EVENT = 'desktop:scope-missing'
+export interface ScopeMissingDetail { scope: string }
 /** The engine's error code for a sign-in without a needed scope. */
 export const MISSING_SCOPE_CODE = 'missing_scope'
 /** What an app preview's data/state/AI call answers without the apps scope. */
 export const APPS_SIGN_IN_TEXT = 'Sign in again to use Apps'
-/** First path segments under /api/apps that stay on the web (org administration). */
-const APPS_LOCAL_ONLY = new Set(['org', 'promote'])
-/** The app preview endpoints that answer errors in-band (200 + error). */
-const APPS_INBAND = /^\/api\/apps\/(data|action|ai|state\/query|state\/exec)$/
+/** What a Bots call answers in-band without the bots scope (none do today). */
+export const BOTS_SIGN_IN_TEXT = 'Sign in again to use Bots'
+
+/** A web API family that the engine serves through its own scoped gateway. */
+interface RemoteFamily {
+  /** The web prefix (matches itself and anything under it). */
+  web: string
+  /** The engine gateway prefix. */
+  remote: string
+  /** The OAuth scope the family needs. */
+  scope: string
+  /** First path segments that stay on the web (answer a local 404). */
+  localOnly: ReadonlySet<string>
+  /** Paths (relative to web) whose POST answers report errors in-band (200 + error). */
+  inBand: ReadonlySet<string>
+  /** The in-band error text for a missing scope. */
+  missingText: string
+}
+
+/** Checked before the generic /api/studio/ mapping (Bots live under it). */
+const REMOTE_FAMILIES: readonly RemoteFamily[] = [
+  {
+    web: '/api/apps', remote: '/local/v1/remote-apps/', scope: APPS_SCOPE,
+    localOnly: new Set(['org', 'promote']),
+    inBand: new Set(['data', 'action', 'ai', 'state/query', 'state/exec']),
+    missingText: APPS_SIGN_IN_TEXT,
+  },
+  {
+    web: '/api/studio/bots', remote: '/local/v1/remote-bots/', scope: BOTS_SCOPE,
+    localOnly: new Set(), inBand: new Set(), missingText: BOTS_SIGN_IN_TEXT,
+  },
+]
+
+function familyOf(path: string): RemoteFamily | undefined {
+  return REMOTE_FAMILIES.find(f => path === f.web || path.startsWith(f.web + '/'))
+}
+
+function familyRest(f: RemoteFamily, path: string): string {
+  return path.slice(f.web.length).replace(/^\//, '')
+}
 
 /**
  * The web paths outside /api/studio that the desktop maps to their
@@ -38,6 +78,7 @@ export const DESKTOP_STUDIO_ROUTES: ReadonlyArray<{ web: RegExp; remote: (m: Reg
   { web: /^\/api\/settings\/providers\/effective$/, remote: () => 'providers/effective' },
   { web: /^\/api\/providers\/([^/]+)\/models-metadata$/, remote: m => `providers/${m[1]}/models-metadata` },
   { web: /^\/api\/teams$/, remote: () => 'teams' },
+  { web: /^\/api\/user\/channels$/, remote: () => 'channels' },
 ]
 
 export const NOT_AVAILABLE = 'not available in the desktop app'
@@ -52,10 +93,11 @@ function requestUrl(input: Parameters<typeof fetch>[0]): string {
 export function desktopStudioPath(url: string): string | null {
   const u = new URL(url, 'http://desktop.invalid')
   const path = u.pathname
-  if (path === APPS || path.startsWith(APPS + '/')) {
-    const rest = path.slice(APPS.length).replace(/^\//, '')
-    if (APPS_LOCAL_ONLY.has(rest.split('/')[0])) return null
-    return REMOTE_APPS + rest + u.search
+  const family = familyOf(path)
+  if (family) {
+    const rest = familyRest(family, path)
+    if (family.localOnly.has(rest.split('/')[0])) return null
+    return family.remote + rest + u.search
   }
   if (path.startsWith(STUDIO) && path.length > STUDIO.length) {
     return REMOTE + path.slice(STUDIO.length) + u.search
@@ -77,16 +119,27 @@ async function isExpired(res: Response): Promise<boolean> {
   }
 }
 
-async function isMissingScope(res: Response): Promise<boolean> {
+async function isMissingScope(res: Response, scope: string): Promise<boolean> {
   if (res.status !== 403) return false
   try {
     const body = await res.clone().json()
     if (body?.code === MISSING_SCOPE_CODE) return true
     // The platform's own answer, relayed by an older engine.
-    return body?.error === 'insufficient_scope' && body?.scope === APPS_SCOPE
+    return body?.error === 'insufficient_scope' && body?.scope === scope
   } catch {
     return false
   }
+}
+
+/** Announces that the sign-in lacks a scope. */
+export function dispatchScopeMissing(scope: string): void {
+  window.dispatchEvent(new CustomEvent<ScopeMissingDetail>(SCOPE_MISSING_EVENT, { detail: { scope } }))
+}
+
+/** The scope a SCOPE_MISSING_EVENT names ('' when none). */
+export function scopeOfEvent(e: Event): string {
+  const d = (e as CustomEvent<ScopeMissingDetail | undefined>).detail
+  return typeof d?.scope === 'string' ? d.scope : ''
 }
 
 function requestIdOf(body: BodyInit | null | undefined): string | undefined {
@@ -112,13 +165,14 @@ export const desktopStudioFetch: typeof fetch = async (input, init) => {
   const res = await engineRequest(mapped, { ...init, headers })
   if (await isExpired(res)) window.dispatchEvent(new Event(PLATFORM_EXPIRED_EVENT))
   const path = new URL(url, 'http://desktop.invalid').pathname
-  if ((path === APPS || path.startsWith(APPS + '/')) && await isMissingScope(res)) {
-    window.dispatchEvent(new Event(APPS_SCOPE_MISSING_EVENT))
+  const family = familyOf(path)
+  if (family && await isMissingScope(res, family.scope)) {
+    dispatchScopeMissing(family.scope)
     // App previews pass these answers to the app's iframe; they report
     // errors in-band, so the app shows the sign-in hint instead of HTTP 403.
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
-    if (method === 'POST' && APPS_INBAND.test(path)) {
-      return new Response(JSON.stringify({ requestId: requestIdOf(init?.body), error: APPS_SIGN_IN_TEXT }), {
+    if (method === 'POST' && family.inBand.has(familyRest(family, path))) {
+      return new Response(JSON.stringify({ requestId: requestIdOf(init?.body), error: family.missingText }), {
         status: 200, headers: { 'Content-Type': 'application/json' },
       })
     }
@@ -143,6 +197,40 @@ export function installDesktopStudio(): void {
   // it mounts; getEngineInfo is cached and the cache is cleared on restart, so
   // the URL follows an engine that restarted on a new port or started late.
   setAppSandboxResolver(async () => `${(await getEngineInfo()).baseUrl}${APP_SANDBOX_PATH}`)
+  // The Computer pane loads a Bot's browser through an engine ticket (an
+  // iframe cannot send the engine token).
+  setBrowserViewerResolver(desktopBrowserViewerUrl)
+}
+
+/** The platform's VNC viewer path of a browser status proxy_url. */
+const VNC_PROXY = /^\/api\/browser\/vnc\/([^/]+)\/$/
+/** The engine route that issues VNC viewer tickets. */
+export const VNC_TICKETS_PATH = '/local/v1/vnc-tickets'
+
+/**
+ * The engine's ticketed viewer URL for a browser status proxy_url
+ * (/api/browser/vnc/<session>/). The ticket path carries no engine token;
+ * the ticket itself, bound to the session, is the credential.
+ */
+export async function desktopBrowserViewerUrl(proxyUrl: string): Promise<string> {
+  const m = new URL(proxyUrl, 'http://desktop.invalid').pathname.match(VNC_PROXY)
+  if (!m) throw new Error(`unexpected browser proxy URL: ${proxyUrl}`)
+  const sessionId = decodeURIComponent(m[1])
+  const res = await engineRequest(VNC_TICKETS_PATH, {
+    method: 'POST',
+    body: JSON.stringify({ sessionId }),
+    headers: { 'Content-Type': 'application/json', 'X-Astonish-Team': getActiveTeam() ?? '' },
+  })
+  if (await isExpired(res)) window.dispatchEvent(new Event(PLATFORM_EXPIRED_EVENT))
+  if (await isMissingScope(res, BOTS_SCOPE)) {
+    dispatchScopeMissing(BOTS_SCOPE)
+    throw new Error(BOTS_SIGN_IN_TEXT)
+  }
+  if (!res.ok) throw new Error(`VNC ticket failed (HTTP ${res.status})`)
+  const body = await res.json() as { path?: unknown }
+  const path = typeof body?.path === 'string' ? body.path : ''
+  if (!path.startsWith('/local/v1/vnc/')) throw new Error('VNC ticket: unexpected path')
+  return `${(await getEngineInfo()).baseUrl}${path}?path=${encodeURIComponent(path.slice(1) + 'websockify')}#resize=scale`
 }
 
 /** The engine route of the app preview sandbox document. */

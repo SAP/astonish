@@ -26,29 +26,42 @@ func handleBotsCommand(args []string) error {
 		return err
 	}
 	if len(args) == 0 || args[0] == "list" || args[0] == "ls" {
-		return botsList(c, os.Stdout)
+		return botsScopeHint(botsList(c, os.Stdout))
 	}
 	switch args[0] {
 	case "team", "show":
 		if len(args) < 2 {
 			return fmt.Errorf("usage: astonish bots team <name>")
 		}
-		return botsTeam(c, os.Stdout, args[1])
+		return botsScopeHint(botsTeam(c, os.Stdout, args[1]))
 	case "chat", "send":
 		if len(args) < 2 {
 			return fmt.Errorf("usage: astonish bots chat <name> [message]")
 		}
 		b, err := c.FindBot(args[1])
 		if err != nil {
-			return err
+			return botsScopeHint(err)
 		}
 		if len(args) > 2 {
-			return botsSend(c, os.Stdout, b, strings.Join(args[2:], " "))
+			return botsScopeHint(botsSend(c, os.Stdout, b, strings.Join(args[2:], " ")))
 		}
-		return botsChatLoop(c, os.Stdin, os.Stdout, b)
+		return botsScopeHint(botsChatLoop(c, os.Stdin, os.Stdout, b))
 	}
 	printBotsUsage()
 	return fmt.Errorf("unknown subcommand: %s", args[0])
+}
+
+// errBotsScope is returned when the platform refuses a Bots call because
+// the sign-in lacks the bots scope (403 insufficient_scope).
+var errBotsScope = fmt.Errorf("your sign-in does not include Bots; run 'astonish login' again")
+
+// botsScopeHint turns the platform's insufficient_scope refusal into a
+// re-login hint; any other error is returned unchanged.
+func botsScopeHint(err error) error {
+	if err != nil && strings.Contains(err.Error(), "insufficient_scope") {
+		return errBotsScope
+	}
+	return err
 }
 
 func printBotsUsage() {
@@ -205,7 +218,10 @@ func botsChatLoop(c *client.Client, in io.Reader, w io.Writer, b *client.Bot) er
 		if msg == "" {
 			continue
 		}
-		if err := botsSend(c, w, b, msg); err != nil {
+		if err := botsScopeHint(botsSend(c, w, b, msg)); err != nil {
+			if err == errBotsScope {
+				return err
+			}
 			fmt.Fprintf(w, "error: %v\n", err)
 		}
 	}

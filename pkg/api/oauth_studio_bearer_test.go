@@ -484,3 +484,133 @@ func TestOAuthStudioBearerUnchangedWithRouteTable(t *testing.T) {
 		t.Fatal("unlisted route not passed on")
 	}
 }
+
+func botsValidator() studioOAuthValidatorStub {
+	return studioOAuthValidatorStub{
+		tokens: map[string]execution.Principal{
+			"bots-token": appsPrincipal("chat", "chat:tools", "apps", "bots"),
+			"chat-token": appsPrincipal("chat", "chat:tools"),
+		},
+		oauth: map[string]bool{"bots-token": true, "chat-token": true, "expired-token": true},
+	}
+}
+
+func TestOAuthBotsBearerWithScope(t *testing.T) {
+	for _, path := range []string{"/api/studio/bots", "/api/studio/bots/bot-1", "/api/studio/bots/bot-1/files", "/api/browser/vnc/sess-1/vnc.html"} {
+		called := false
+		rec := serveApps(t, botsValidator(), nil, http.MethodGet, path, "bots-token", "", func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			p, ok := execution.PrincipalFromContext(r.Context())
+			if !ok || !p.HasScope("bots") || p.TeamSlug != "team-id-slug" {
+				t.Fatalf("%s: principal = %#v present=%v", path, p, ok)
+			}
+			if u := GetPlatformUser(r); u == nil || u.ID != "user-1" {
+				t.Fatalf("%s: platform user = %+v", path, u)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		if !called || rec.Code != http.StatusNoContent {
+			t.Fatalf("%s: called=%v status=%d body=%s", path, called, rec.Code, rec.Body.String())
+		}
+	}
+	// A path that merely shares the prefix stays on the chat route.
+	called := false
+	serveApps(t, botsValidator(), nil, http.MethodGet, "/api/studio/botsx", "chat-token", "", func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if !called {
+		t.Fatal("/api/studio/botsx was refused to a chat token")
+	}
+}
+
+func TestOAuthBotsBearerChatOnlyRefused(t *testing.T) {
+	for _, path := range []string{"/api/studio/bots", "/api/studio/bots/bot-1/routines"} {
+		rec := serveApps(t, botsValidator(), nil, http.MethodPost, path, "chat-token", "", func(http.ResponseWriter, *http.Request) {
+			t.Fatalf("next handler reached for %s", path)
+		})
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="insufficient_scope", scope="bots"` {
+			t.Fatalf("%s: WWW-Authenticate = %q", path, got)
+		}
+		if body := rec.Body.String(); !strings.Contains(body, `"error":"insufficient_scope"`) || !strings.Contains(body, `"scope":"bots"`) {
+			t.Fatalf("%s: body = %s", path, body)
+		}
+	}
+}
+
+func TestOAuthBotsBearerLegacyRefused(t *testing.T) {
+	for _, token := range []string{"legacy-platform-jwt", "expired-token"} {
+		rec := serveApps(t, botsValidator(), nil, http.MethodGet, "/api/studio/bots", token, "", func(http.ResponseWriter, *http.Request) {
+			t.Fatalf("next handler reached with %s", token)
+		})
+		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "Studio OAuth authentication required") {
+			t.Fatalf("%s: status=%d body=%s", token, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="invalid_token"` {
+			t.Fatalf("%s: WWW-Authenticate = %q", token, got)
+		}
+	}
+	// A cookie session (no bearer) is unchanged.
+	called := false
+	serveApps(t, botsValidator(), nil, http.MethodGet, "/api/studio/bots", "", "", func(http.ResponseWriter, *http.Request) { called = true })
+	if !called {
+		t.Fatal("cookie request did not fall through")
+	}
+}
+
+func TestOAuthBotsBearerServicePrincipalRefused(t *testing.T) {
+	principal := appsPrincipal("chat", "chat:tools", "bots")
+	principal.Kind = execution.PrincipalKindService
+	principal.ClientID = "svc-client"
+	v := studioOAuthValidatorStub{
+		tokens: map[string]execution.Principal{"svc-token": principal},
+		oauth:  map[string]bool{"svc-token": true},
+	}
+	for _, path := range []string{"/api/studio/bots", "/api/browser/vnc/sess-1/"} {
+		rec := serveApps(t, v, nil, http.MethodGet, path, "svc-token", "", func(http.ResponseWriter, *http.Request) {
+			t.Fatalf("next handler reached for a service principal on %s", path)
+		})
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Bots needs a user sign-in") {
+			t.Fatalf("%s: status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestOAuthVNCBearerLegacyFallsThrough(t *testing.T) {
+	called := false
+	rec := serveApps(t, botsValidator(), nil, http.MethodGet, "/api/browser/vnc/sess-1/vnc.html", "legacy-platform-jwt", "", func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if _, ok := execution.PrincipalFromContext(r.Context()); ok {
+			t.Fatal("principal installed for a legacy bearer")
+		}
+		if r.Header.Get("Authorization") != "Bearer legacy-platform-jwt" {
+			t.Fatal("legacy bearer was not passed on")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if !called || rec.Code != http.StatusNoContent {
+		t.Fatalf("called=%v status=%d", called, rec.Code)
+	}
+	// An expired Astonish OAuth token gets invalid_token so clients refresh.
+	rec = serveApps(t, botsValidator(), nil, http.MethodGet, "/api/browser/vnc/sess-1/", "expired-token", "", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("next handler reached with an expired token")
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expired: status=%d", rec.Code)
+	}
+}
+
+func TestOAuthVNCBearerChatOnlyRefused(t *testing.T) {
+	rec := serveApps(t, botsValidator(), nil, http.MethodGet, "/api/browser/vnc/sess-1/websockify", "chat-token", "", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("next handler must not be reached")
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="insufficient_scope", scope="bots"` {
+		t.Fatalf("WWW-Authenticate = %q", got)
+	}
+}

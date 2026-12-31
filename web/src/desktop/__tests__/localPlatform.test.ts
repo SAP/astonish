@@ -6,8 +6,8 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
 
 import { resetEngineInfo } from '../localEngine'
 import {
-  appsAccess, AppsAccess, cancelConnect, ConnectError, ConnectErrorCode, connectErrorText, disconnectPlatform, fetchCliLogin, fetchPlatform, hostOf, lacksToolScope,
-  pollConnect, reopenConnect, startConnect,
+  appsAccess, AppsAccess, BOTS_SCOPE, cancelConnect, ConnectError, ConnectErrorCode, connectErrorText, disconnectPlatform, fetchCliLogin, fetchPlatform, hostOf, lacksToolScope,
+  pollConnect, reopenConnect, scopeAccess, ScopeAccess, startConnect,
 } from '../localPlatform'
 
 const BASE = 'http://127.0.0.1:4321/local/v1/platform'
@@ -130,5 +130,27 @@ describe('appsAccess', () => {
   })
   it('a platform that does not offer apps', () => {
     expect(appsAccess({ state: 'connected', scopes: ['chat'], offeredScopes: ['chat', 'chat:tools'] })).toBe(AppsAccess.NotOffered)
+  })
+})
+
+describe('scopeAccess (bots)', () => {
+  it('unknown or empty scopes count as available (older engines)', () => {
+    expect(scopeAccess(null, BOTS_SCOPE)).toBe(ScopeAccess.Available)
+    expect(scopeAccess({ state: 'connected' }, BOTS_SCOPE)).toBe(ScopeAccess.Available)
+    expect(scopeAccess({ state: 'connected', scopes: [] }, BOTS_SCOPE)).toBe(ScopeAccess.Available)
+  })
+  it('a sign-in with bots is available', () => {
+    expect(scopeAccess({ state: 'connected', scopes: ['chat', 'bots'] }, BOTS_SCOPE)).toBe(ScopeAccess.Available)
+  })
+  it('a sign-in with apps only needs a new sign-in for bots', () => {
+    expect(scopeAccess({ state: 'connected', scopes: ['chat', 'apps'], offeredScopes: ['chat', 'apps', 'bots'] }, BOTS_SCOPE)).toBe(ScopeAccess.SignInAgain)
+    expect(scopeAccess({ state: 'connected', scopes: ['chat'] }, BOTS_SCOPE)).toBe(ScopeAccess.SignInAgain)
+    expect(scopeAccess({ state: 'connected', scopes: ['chat'], offeredScopes: [] }, BOTS_SCOPE)).toBe(ScopeAccess.SignInAgain)
+  })
+  it('a platform that does not offer bots', () => {
+    expect(scopeAccess({ state: 'connected', scopes: ['chat', 'apps'], offeredScopes: ['chat', 'apps'] }, BOTS_SCOPE)).toBe(ScopeAccess.NotOffered)
+  })
+  it('the apps aliases are the generic access', () => {
+    expect(AppsAccess).toBe(ScopeAccess)
   })
 })

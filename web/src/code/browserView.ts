@@ -25,6 +25,34 @@ export function viewerUrlFor(proxyUrl: string, origin = window.location.origin, 
 }
 
 /**
+ * Where the Computer pane loads a browser's viewer from. The web loads it
+ * from the same host (viewerUrlFor); the desktop app's webview has no such
+ * route, so it installs a resolver that asks the local engine for a ticketed
+ * viewer URL. Resolved per proxy URL, so it follows an engine restart.
+ */
+export type BrowserViewerResolver = (proxyUrl: string) => Promise<string>
+
+const defaultViewerResolver: BrowserViewerResolver = proxyUrl => Promise.resolve(viewerUrlFor(proxyUrl))
+
+let viewerResolver: BrowserViewerResolver = defaultViewerResolver
+
+/** Override (or, with null, restore) how a browser viewer URL is resolved. */
+export function setBrowserViewerResolver(r: BrowserViewerResolver | null) {
+  viewerResolver = r || defaultViewerResolver
+}
+
+/** The viewer URL for a proxy URL; the default (viewerUrlFor) when the resolver fails. */
+export async function resolveBrowserViewerUrl(proxyUrl: string): Promise<string> {
+  try {
+    const url = await viewerResolver(proxyUrl)
+    return url || viewerUrlFor(proxyUrl)
+  } catch (err) {
+    console.warn('browser view: could not resolve the viewer URL, using the default', err)
+    return viewerUrlFor(proxyUrl)
+  }
+}
+
+/**
  * Message for a status failure that retrying will not fix (the caller may not
  * view this session's browser, or the endpoint rejects the request), or null
  * for a transient failure (network, 5xx) that the poll keeps retrying.

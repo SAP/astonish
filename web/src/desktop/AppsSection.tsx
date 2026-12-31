@@ -6,9 +6,9 @@ import { useCallback, useEffect, useState } from 'react'
 
 import AppsView from '@/components/AppsView'
 import { forkAppToPersonal, publishAppToTeam, type AppListItem } from '@/api/apps'
-import { appsAccess, AppsAccess, PlatformState, type PlatformInfo } from './localPlatform'
+import { APPS_SCOPE, appsAccess, AppsAccess, PlatformState, type PlatformInfo } from './localPlatform'
 import { PlatformAppsNotOfferedBanner, PlatformAppsScopeBanner, PlatformExpiredBanner } from './platformBanners'
-import { APPS_SCOPE_MISSING_EVENT } from './studioRouter'
+import { SCOPE_MISSING_EVENT, scopeOfEvent } from './studioRouter'
 
 /** The event AppsView listens to for reloading its list. */
 const APPS_UPDATED_EVENT = 'astonish:apps-updated'
@@ -40,9 +40,9 @@ export default function AppsSection({ theme, platform, host, teamKey, onSignIn, 
   const [appName, setAppName] = useState('')
   useEffect(() => {
     if (!onScopeMissing) return
-    const on = () => onScopeMissing()
-    window.addEventListener(APPS_SCOPE_MISSING_EVENT, on)
-    return () => window.removeEventListener(APPS_SCOPE_MISSING_EVENT, on)
+    const on = (e: Event) => { if (scopeOfEvent(e) === APPS_SCOPE) onScopeMissing() }
+    window.addEventListener(SCOPE_MISSING_EVENT, on)
+    return () => window.removeEventListener(SCOPE_MISSING_EVENT, on)
   }, [onScopeMissing])
   // A new team shows that team's list.
   useEffect(() => { setAppName('') }, [teamKey])

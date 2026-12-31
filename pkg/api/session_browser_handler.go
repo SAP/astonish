@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -36,18 +37,33 @@ func SessionBrowserStatusHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "session id is required")
 		return
 	}
+	resp, status, err := sessionBrowserStatus(r, id)
+	if err != nil {
+		respondError(w, status, err.Error())
+		return
+	}
+	respondJSON(w, status, resp)
+}
+
+// errSessionBrowserNotFound answers a missing or foreign session (404).
+var errSessionBrowserNotFound = errors.New("container not found")
+
+// sessionBrowserStatus is the browser status of the session (or container)
+// id, authorized against the caller's tenant-scoped registry. It returns the
+// HTTP status to answer with; a missing or foreign session is 404. It never
+// starts or touches the browser. SessionBrowserStatusHandler and
+// BotBrowserStatusHandler share it.
+func sessionBrowserStatus(r *http.Request, id string) (SessionBrowserStatusResponse, int, error) {
 	reg, err := sandboxSessionRegistryForRequest(r)
 	if err != nil {
-		respondError(w, http.StatusNotFound, "container not found")
-		return
+		return SessionBrowserStatusResponse{}, http.StatusNotFound, errSessionBrowserNotFound
 	}
 	sessionID := sessionIDForProxyContainer(r, id)
 	if sessionID == "" {
-		respondError(w, http.StatusNotFound, "container not found")
-		return
+		return SessionBrowserStatusResponse{}, http.StatusNotFound, errSessionBrowserNotFound
 	}
-	if authorizeSandboxSession(w, r, reg, sessionID) == nil {
-		return
+	if sess, ok := lookupSandboxSession(reg, sessionID); !ok || sess == nil || !sandboxSessionVisible(r, reg, sess.SessionID) {
+		return SessionBrowserStatusResponse{}, http.StatusNotFound, errSessionBrowserNotFound
 	}
 	resp := SessionBrowserStatusResponse{
 		State:    sessionBrowserStateUnavailable,
@@ -63,5 +79,5 @@ func SessionBrowserStatusHandler(w http.ResponseWriter, r *http.Request) {
 			resp.LastUsedAt = &ts
 		}
 	}
-	respondJSON(w, http.StatusOK, resp)
+	return resp, http.StatusOK, nil
 }

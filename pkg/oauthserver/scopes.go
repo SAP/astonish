@@ -15,6 +15,9 @@ const (
 	// ScopeApps grants access to the Apps API (/api/apps). Data sources that
 	// run tools also need chat:tools.
 	ScopeApps = "apps"
+	// ScopeBots grants access to the Bots API (/api/studio/bots), the Bot's
+	// computer (/api/browser/vnc) and Bot chat turns.
+	ScopeBots = "bots"
 )
 
 // ScopeDefinition is a capability administrators can grant to an OAuth client.
@@ -30,6 +33,7 @@ var capabilityScopes = []ScopeDefinition{
 	{Value: ScopeChat, Label: "Chat access", Description: "Allows conversational access to Astonish chat."},
 	{Value: ScopeChatTools, Label: "Chat tools", Description: "Allows the agent to use tools in chat turns. Does not grant MCP access."},
 	{Value: ScopeApps, Label: "Apps access", Description: "Lets the client list, run, edit and share your Apps, including app data sources that call public HTTP APIs. Data sources that run tools or use stored credentials also need Chat tools."},
+	{Value: ScopeBots, Label: "Bots access", Description: "Lets the client create and run your Bots, their computer and routines. Bot tools also need Chat tools."},
 }
 
 // ScopeDefinitions returns the supported client-grant catalog in display and

@@ -10,9 +10,11 @@ vi.mock('../localEngine', () => ({
 }))
 
 import {
-  APPS_SCOPE_MISSING_EVENT, APPS_SIGN_IN_TEXT, desktopStudioFetch, desktopStudioPath, DOWNLOAD_SAVED_EVENT, installDesktopStudio, NOT_AVAILABLE,
-  saveToDownloads,
+  APPS_SIGN_IN_TEXT, desktopBrowserViewerUrl, desktopStudioFetch, desktopStudioPath, DOWNLOAD_SAVED_EVENT, installDesktopStudio, NOT_AVAILABLE,
+  saveToDownloads, SCOPE_MISSING_EVENT, scopeOfEvent,
 } from '../studioRouter'
+import { resolveBrowserViewerUrl, setBrowserViewerResolver, viewerUrlFor } from '@/code/browserView'
+import { setActiveTeam } from '@/api/teamContext'
 import { resolveAppSandboxUrl, setAppSandboxResolver } from '@/components/chat/appSandbox'
 import { setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
 import { setSaveFileHandler } from '@/utils/saveFile'
@@ -34,6 +36,8 @@ describe('studioRouter', () => {
     expect(desktopStudioPath('/api/settings/providers/effective')).toBe('/local/v1/remote/providers/effective')
     expect(desktopStudioPath('/api/providers/openai/models-metadata')).toBe('/local/v1/remote/providers/openai/models-metadata')
     expect(desktopStudioPath('/api/teams')).toBe('/local/v1/remote/teams')
+    expect(desktopStudioPath('/api/user/channels')).toBe('/local/v1/remote/channels')
+    expect(desktopStudioPath('/api/user/channels/x')).toBeNull()
     expect(desktopStudioPath('/api/memories/session/s1')).toBeNull()
     expect(desktopStudioPath('/api/studio/')).toBeNull()
   })
@@ -99,46 +103,83 @@ describe('studioRouter', () => {
 
   it('a missing apps scope on an app data call answers in-band and fires the event', async () => {
     engineRequest.mockResolvedValue(json(403, { code: 'missing_scope', scope: 'apps', error: 'Sign in again to use Apps' }))
-    const seen = vi.fn()
-    window.addEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    const seen = vi.fn((e: Event) => scopeOfEvent(e))
+    window.addEventListener(SCOPE_MISSING_EVENT, seen)
     const res = await desktopStudioFetch('/api/apps/data', { method: 'POST', body: JSON.stringify({ requestId: 'r7', source: 'static:x' }) })
-    window.removeEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    window.removeEventListener(SCOPE_MISSING_EVENT, seen)
     expect(engineRequest.mock.calls[0][0]).toBe('/local/v1/remote-apps/data')
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ requestId: 'r7', error: APPS_SIGN_IN_TEXT })
     expect(seen).toHaveBeenCalledTimes(1)
+    expect(seen.mock.results[0].value).toBe('apps')
   })
 
   it('a platform-style insufficient_scope on an app data call answers in-band and fires the event', async () => {
     engineRequest.mockResolvedValue(json(403, { error: 'insufficient_scope', scope: 'apps' }))
-    const seen = vi.fn()
-    window.addEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    const seen = vi.fn((e: Event) => scopeOfEvent(e))
+    window.addEventListener(SCOPE_MISSING_EVENT, seen)
     const res = await desktopStudioFetch('/api/apps/data', { method: 'POST', body: JSON.stringify({ requestId: 'r8', source: 'static:x' }) })
-    window.removeEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    window.removeEventListener(SCOPE_MISSING_EVENT, seen)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ requestId: 'r8', error: 'Sign in again to use Apps' })
     expect(seen).toHaveBeenCalledTimes(1)
+    expect(seen.mock.results[0].value).toBe('apps')
   })
 
   it('a missing apps scope on the list stays a 403 (and fires the event)', async () => {
     engineRequest.mockResolvedValue(json(403, { code: 'missing_scope', scope: 'apps', error: 'Sign in again to use Apps' }))
-    const seen = vi.fn()
-    window.addEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    const seen = vi.fn((e: Event) => scopeOfEvent(e))
+    window.addEventListener(SCOPE_MISSING_EVENT, seen)
     const res = await desktopStudioFetch('/api/apps')
-    window.removeEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    window.removeEventListener(SCOPE_MISSING_EVENT, seen)
     expect(res.status).toBe(403)
     expect((await res.json()).code).toBe('missing_scope')
     expect(seen).toHaveBeenCalledTimes(1)
+    expect(seen.mock.results[0].value).toBe('apps')
   })
 
   it('other 403s on Apps routes fire no event', async () => {
     engineRequest.mockResolvedValue(json(403, { error: 'forbidden' }))
-    const seen = vi.fn()
-    window.addEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    const seen = vi.fn((e: Event) => scopeOfEvent(e))
+    window.addEventListener(SCOPE_MISSING_EVENT, seen)
     const res = await desktopStudioFetch('/api/apps/data', { method: 'POST', body: '{}' })
-    window.removeEventListener(APPS_SCOPE_MISSING_EVENT, seen)
+    window.removeEventListener(SCOPE_MISSING_EVENT, seen)
     expect(res.status).toBe(403)
     expect(seen).not.toHaveBeenCalled()
+  })
+
+  it('maps the Bots routes to the bots gateway, keeping the query', () => {
+    expect(desktopStudioPath('/api/studio/bots')).toBe('/local/v1/remote-bots/')
+    expect(desktopStudioPath('/api/studio/bots/')).toBe('/local/v1/remote-bots/')
+    expect(desktopStudioPath('/api/studio/bots/b1')).toBe('/local/v1/remote-bots/b1')
+    expect(desktopStudioPath('/api/studio/bots/b1/files/content?path=a%2Fb.md')).toBe('/local/v1/remote-bots/b1/files/content?path=a%2Fb.md')
+    expect(desktopStudioPath('/api/studio/bots/b1/routines/r1/test')).toBe('/local/v1/remote-bots/b1/routines/r1/test')
+    expect(desktopStudioPath('/api/studio/botsx')).toBe('/local/v1/remote/botsx')
+  })
+
+  it('a missing bots scope stays a 403 and fires the event with scope bots', async () => {
+    engineRequest.mockResolvedValue(json(403, { code: 'missing_scope', scope: 'bots', error: 'Sign in again to use Bots' }))
+    const seen = vi.fn((e: Event) => scopeOfEvent(e))
+    window.addEventListener(SCOPE_MISSING_EVENT, seen)
+    const res = await desktopStudioFetch('/api/studio/bots/b1/pause', { method: 'POST' })
+    window.removeEventListener(SCOPE_MISSING_EVENT, seen)
+    expect(engineRequest.mock.calls[0][0]).toBe('/local/v1/remote-bots/b1/pause')
+    expect(res.status).toBe(403)
+    expect((await res.json()).code).toBe('missing_scope')
+    expect(seen).toHaveBeenCalledTimes(1)
+    expect(seen.mock.results[0].value).toBe('bots')
+  })
+
+  it('a platform-style insufficient_scope for bots fires the bots event; one for apps on a Bots route does not', async () => {
+    const seen = vi.fn((e: Event) => scopeOfEvent(e))
+    window.addEventListener(SCOPE_MISSING_EVENT, seen)
+    engineRequest.mockResolvedValueOnce(json(403, { error: 'insufficient_scope', scope: 'bots' }))
+    expect((await desktopStudioFetch('/api/studio/bots')).status).toBe(403)
+    engineRequest.mockResolvedValueOnce(json(403, { error: 'insufficient_scope', scope: 'apps' }))
+    expect((await desktopStudioFetch('/api/studio/bots')).status).toBe(403)
+    window.removeEventListener(SCOPE_MISSING_EVENT, seen)
+    expect(seen).toHaveBeenCalledTimes(1)
+    expect(seen.mock.results[0].value).toBe('bots')
   })
 
   it('announces a saved download', async () => {
@@ -161,6 +202,9 @@ describe('installDesktopStudio', () => {
     setRequestTransport(null)
     setTokenRefreshEnabled(true)
     setSaveFileHandler(null)
+    setBrowserViewerResolver(null)
+    setActiveTeam(null)
+    engineRequest.mockReset()
   })
 
   it('points app previews at the current engine sandbox document, following a restart', async () => {
@@ -171,5 +215,34 @@ describe('installDesktopStudio', () => {
     // The engine restarts on a new port: the next preview follows it.
     engineBase.url = 'http://127.0.0.1:5555'
     expect(await resolveAppSandboxUrl()).toBe('http://127.0.0.1:5555/local/v1/app-preview/sandbox-full')
+  })
+
+  it('points the Computer view at a ticketed engine URL', async () => {
+    expect(await resolveBrowserViewerUrl('/api/browser/vnc/s1/')).toBe(viewerUrlFor('/api/browser/vnc/s1/'))
+    engineRequest.mockResolvedValue(json(200, { path: '/local/v1/vnc/tkt123/' }))
+    setActiveTeam('design')
+    installDesktopStudio()
+    const url = await resolveBrowserViewerUrl('/api/browser/vnc/s1/')
+    expect(url).toBe('http://127.0.0.1:4321/local/v1/vnc/tkt123/?path=local%2Fv1%2Fvnc%2Ftkt123%2Fwebsockify#resize=scale')
+    const [path, init] = engineRequest.mock.calls[0]
+    expect(path).toBe('/local/v1/vnc-tickets')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body)).toEqual({ sessionId: 's1' })
+    expect(new Headers(init.headers).get('X-Astonish-Team')).toBe('design')
+  })
+
+  it('the ticket resolver fails on a bad proxy_url without a request', async () => {
+    await expect(desktopBrowserViewerUrl('/api/sessions/s1/browser')).rejects.toThrow()
+    await expect(desktopBrowserViewerUrl('/api/browser/vnc/s1/x')).rejects.toThrow()
+    expect(engineRequest).not.toHaveBeenCalled()
+  })
+
+  it('a ticket refused for a missing bots scope fires the event and fails', async () => {
+    engineRequest.mockResolvedValue(json(403, { code: 'missing_scope', scope: 'bots' }))
+    const seen = vi.fn((e: Event) => scopeOfEvent(e))
+    window.addEventListener(SCOPE_MISSING_EVENT, seen)
+    await expect(desktopBrowserViewerUrl('/api/browser/vnc/s1/')).rejects.toThrow('Sign in again to use Bots')
+    window.removeEventListener(SCOPE_MISSING_EVENT, seen)
+    expect(seen.mock.results[0].value).toBe('bots')
   })
 })

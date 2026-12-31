@@ -893,6 +893,14 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 	if req.SessionID != "" && !requireSessionIDOwner(w, r, req.SessionID) {
 		return
 	}
+	// A Bot turn (Lead or specialist) from an OAuth client needs the bots
+	// scope as well as chat. Server-started role turns reuse the caller's
+	// principal, so they are gated the same way.
+	if principal.Authentication == execution.AuthMethodOAuth && !principal.HasScope(string(execution.CapabilityBots)) &&
+		isBotChatTurn(r, effectiveApp, req.SessionID) {
+		respondBotsScopeRequired(w)
+		return
+	}
 	// Process role sessions accept only server-started turns, whatever app
 	// namespace the client names (the binding, not the request, decides).
 	if req.SessionID != "" {

@@ -61,3 +61,35 @@ func TestBotsListAndSend(t *testing.T) {
 		t.Fatalf("chat request: %v", sent)
 	}
 }
+
+// TestBotsScopeHint: a sign-in without the bots scope gets the platform's
+// 403 insufficient_scope; the commands print the re-login hint instead.
+func TestBotsScopeHint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="bots"`)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"error":"insufficient_scope","scope":"bots"}`)
+	}))
+	defer srv.Close()
+	c := client.NewWithConfig(srv.URL)
+	want := "your sign-in does not include Bots; run 'astonish login' again"
+	var out bytes.Buffer
+	if err := botsScopeHint(botsList(c, &out)); err == nil || err.Error() != want {
+		t.Fatalf("list: %v", err)
+	}
+	if err := botsScopeHint(botsTeam(c, &out, "scout")); err == nil || err.Error() != want {
+		t.Fatalf("team: %v", err)
+	}
+	b := &client.Bot{ID: "b1", Name: "Scout", SessionID: "s1"}
+	if err := botsScopeHint(botsSend(c, &out, b, "hi")); err == nil || err.Error() != want {
+		t.Fatalf("send: %v", err)
+	}
+	if err := botsScopeHint(botsChatLoop(c, strings.NewReader("hi\n"), &out, b)); err == nil || err.Error() != want {
+		t.Fatalf("chat loop: %v", err)
+	}
+	// Other errors are unchanged.
+	if err := botsScopeHint(fmt.Errorf("server error (500): boom")); err == nil || err.Error() != "server error (500): boom" {
+		t.Fatalf("other error: %v", err)
+	}
+}

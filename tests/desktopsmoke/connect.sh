@@ -6,19 +6,20 @@
 # forwarding with the platform bearer only, SSE streamed chunk by chunk,
 # path refusal and the switch to expired after a server-side revoke; the
 # Studio chat routes the app uses (P4c, P5b: reports and files, saves into
-# the downloads folder). Builds the real binary and runs the engine against a
+# the downloads folder); and the Apps gateway (P5c: /local/v1/remote-apps to
+# /api/apps with the apps scope). Builds the real binary and runs the engine against a
 # throwaway config base, so the secrets go to an encrypted file there and
 # never to the user's Keychain.
 #
-#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|chat|chat-extras|refuse|disconnect|all]
+#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|chat|chat-extras|refuse|disconnect|all]
 set -euo pipefail
 
-IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry chat-reports chat-models chat-teams refuse disconnect)
+IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry chat-reports chat-models chat-teams apps refuse disconnect)
 
 MODE="${1:-all}"
 case "$MODE" in
-  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|chat|chat-extras|refuse|disconnect|all) ;;
-  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|chat|chat-extras|refuse|disconnect|all]"; exit 2 ;;
+  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|chat|chat-extras|refuse|disconnect|all) ;;
+  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|chat|chat-extras|refuse|disconnect|all]"; exit 2 ;;
 esac
 
 for cmd in go jq curl python3; do
@@ -30,11 +31,12 @@ TMP="$(mktemp -d)"
 ENGINE_PID=""
 PLATFORM_PID=""
 OLD_PID=""
+NOAPPS_PID=""
 FIFO="$TMP/stdin.fifo"
 
 cleanup() {
   exec 9>&- 2>/dev/null || true
-  for pid in "$ENGINE_PID" "$PLATFORM_PID" "$OLD_PID"; do
+  for pid in "$ENGINE_PID" "$PLATFORM_PID" "$OLD_PID" "$NOAPPS_PID"; do
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null || true; fi
   done
   sleep 0.3
@@ -523,6 +525,98 @@ mode_chat_teams() {
   pass "engine log holds no tokens"
 }
 
+mode_apps() {
+  echo "==> apps"
+  ensure_connected
+  local out last before noapps_url
+  out="$(api GET /platform)"; expect_code 200 "platform"
+  jq -e '(.scopes | index("apps")) != null and (.offeredScopes | index("apps")) != null' <<<"$out" >/dev/null ||
+    { sign_in "$PLATFORM_URL"; [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in: $(cat "$TMP/flow")"; out="$(api GET /platform)"; }
+  jq -e '(.scopes | index("chat") and index("chat:tools") and index("apps")) and (.offeredScopes == ["chat","chat:tools","apps"])' <<<"$out" >/dev/null || fail "apps scopes: $out"
+  no_token "$TMP/body" "GET /platform"
+  pass "the sign-in holds chat, chat:tools and apps, and offeredScopes lists apps"
+
+  api PUT /remote-apps/demo '{"description":"Demo","code":"export default function App(){return null}","version":1}' >/dev/null; expect_code 200 "save app"
+  out="$(api GET /remote-apps/)"; expect_code 200 "list apps"
+  jq -e 'any(.apps[]; .slug == "demo" and .scope == "personal")' <<<"$out" >/dev/null || fail "app list: $out"
+  last="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  [[ "$(jq -r .last.path <<<"$last")" == /api/apps ]] || fail "upstream list path: $last"
+  jq -e '.last.headers.Authorization[0] | startswith("Bearer fake-access-")' <<<"$last" >/dev/null || fail "upstream bearer: $last"
+  out="$(api GET /remote-apps/demo)"; expect_code 200 "get app"
+  [[ "$(jq -r .app.code <<<"$out")" == "export default function App(){return null}" ]] || fail "app code: $out"
+  pass "an app is saved, listed (personal) and read back through /remote-apps (the list is /api/apps)"
+
+  out="$(api POST /remote-apps/data '{"sourceId":"static:x","args":{"a":1},"appName":"demo","requestId":"r1"}')"; expect_code 200 "app data"
+  jq -e '.data.sourceId == "static:x" and .data.echo.a == 1' <<<"$out" >/dev/null || fail "app data: $out"
+  api POST /remote-apps/state/exec '{"appName":"demo","sql":"INSERT INTO kv VALUES (?,?)","params":["best","42"],"requestId":"r2"}' >/dev/null; expect_code 200 "state exec"
+  out="$(api POST /remote-apps/state/query '{"appName":"demo","sql":"SELECT k, v FROM kv","params":[],"requestId":"r3"}')"; expect_code 200 "state query"
+  jq -e '.data == [{"k":"best","v":"42"}]' <<<"$out" >/dev/null || fail "state query: $out"
+  pass "data, state exec and state query work through the gateway"
+
+  out="$(api PATCH /remote-apps/demo/model '{"provider":"fake","model":"fake-2"}')"; expect_code 200 "pin app model"
+  [[ "$(jq -r .pinnedModel <<<"$out")" == fake-2 ]] || fail "pin: $out"
+  out="$(api GET /remote-apps/demo)"
+  [[ "$(jq -r .pinnedModel <<<"$out")" == fake-2 ]] || fail "pin after reload: $out"
+  pass "the app's model pin is saved (fake-2)"
+
+  api POST /remote-apps/publish '{"slug":"demo"}' >/dev/null; expect_code 200 "publish"
+  out="$(api GET /remote-apps/)"
+  jq -e 'any(.apps[]; .slug == "demo" and .scope == "team")' <<<"$out" >/dev/null || fail "list after publish: $out"
+  api DELETE '/remote-apps/demo?scope=personal' >/dev/null; expect_code 200 "delete personal copy"
+  api POST /remote-apps/fork '{"slug":"demo","source":"team"}' >/dev/null; expect_code 200 "fork"
+  out="$(api GET /remote-apps/)"
+  jq -e 'any(.apps[]; .slug == "demo" and .scope == "personal") and any(.apps[]; .slug == "demo" and .scope == "team")' <<<"$out" >/dev/null || fail "list after fork: $out"
+  pass "publish copies the app to the team; fork copies it back to personal"
+
+  before="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  api GET /remote-apps/org >/dev/null; expect_code 400 "org list"
+  [[ "$(jq -r .code "$TMP/body")" == bad_path ]] || fail "org: $(cat "$TMP/body")"
+  api GET /remote-apps/org/demo >/dev/null; expect_code 400 "org app"
+  api POST /remote-apps/promote '{"slug":"demo"}' >/dev/null; expect_code 400 "promote"
+  [[ "$(jq -r .code "$TMP/body")" == bad_path ]] || fail "promote: $(cat "$TMP/body")"
+  [[ "$(curl -s "$PLATFORM_URL/debug/last-request")" == "$before" ]] || fail "an org route reached the platform"
+  pass "org and promote are refused locally (bad_path) without reaching the platform"
+
+  api DELETE /remote-apps/demo >/dev/null; expect_code 200 "delete app"
+  api DELETE '/remote-apps/demo?scope=team' >/dev/null; expect_code 200 "delete team app"
+  out="$(api GET /remote-apps/)"
+  jq -e 'all(.apps[]; .slug != "demo")' <<<"$out" >/dev/null || fail "list after delete: $out"
+  pass "delete removes the app"
+  grep -q 'remote GET /api/apps -> 200' "$(LOG)" || fail "apps gateway calls not logged"
+  ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
+  pass "engine log records apps calls without tokens"
+
+  # A platform that does not offer apps to the desktop client.
+  export FAKE_PLATFORM_NO_APPS=1
+  start_fake noapps -email dev@astonish.local
+  unset FAKE_PLATFORM_NO_APPS
+  NOAPPS_PID=$LAST_PID
+  noapps_url="http://127.0.0.1:$(jq -r .port "$TMP/noapps.out")"
+  pass "fake platform without apps on $noapps_url"
+  sign_in "$noapps_url"
+  [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "no-apps sign-in: $(cat "$TMP/flow")"
+  out="$(api GET /platform)"; expect_code 200 "platform (no apps)"
+  [[ "$(jq -r .url <<<"$out")" == "$noapps_url" ]] || fail "connected to: $out"
+  jq -e '((.scopes | index("chat")) != null) and ((.scopes | index("apps")) == null) and ((.offeredScopes | index("apps")) == null) and ((.offeredScopes | index("chat")) != null)' <<<"$out" >/dev/null || fail "no-apps scopes: $out"
+  pass "the sign-in to it lacks apps, and offeredScopes lack apps"
+  out="$(api GET /remote-apps/)"; expect_code 403 "apps without the scope"
+  [[ "$(jq -r .code <<<"$out")" == missing_scope && "$(jq -r .scope <<<"$out")" == apps ]] || fail "missing scope: $out"
+  api POST /remote-apps/data '{"sourceId":"static:x","appName":"demo"}' >/dev/null; expect_code 403 "data without the scope"
+  last="$(curl -s "$noapps_url/debug/last-request")"
+  ! jq -e '.last.path // "" | startswith("/api/apps")' <<<"$last" >/dev/null || fail "an apps call reached the platform: $last"
+  api GET /remote/sessions >/dev/null; expect_code 200 "chat on the no-apps platform"
+  out="$(api GET /platform)"
+  [[ "$(jq -r .state <<<"$out")" == connected ]] || fail "state after missing_scope: $out"
+  pass "the gateway answers 403 missing_scope locally (no /api/apps request); chat still works"
+
+  # Back to the main platform for the other modes.
+  sign_in "$PLATFORM_URL"
+  [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in back: $(cat "$TMP/flow")"
+  kill "$NOAPPS_PID" 2>/dev/null || true; wait "$NOAPPS_PID" 2>/dev/null || true; NOAPPS_PID=""
+  out="$(api GET /remote-apps/)"; expect_code 200 "apps after signing in back"
+  pass "signing in to the main platform again restores Apps"
+}
+
 mode_refuse() {
   echo "==> refuse"
   ensure_connected
@@ -574,8 +668,9 @@ run_mode() {
     chat-reports) mode_chat_reports ;;
     chat-models) mode_chat_models ;;
     chat-teams) mode_chat_teams ;;
+    apps) mode_apps ;;
     chat) mode_chat_open; mode_chat_manage; mode_chat_expiry ;;
-    chat-extras) mode_chat_reports; mode_chat_models; mode_chat_teams ;;
+    chat-extras) mode_chat_reports; mode_chat_models; mode_chat_teams; mode_apps ;;
     refuse) mode_refuse ;;
     disconnect) mode_disconnect ;;
     *) echo "skip $1: not implemented yet" ;;

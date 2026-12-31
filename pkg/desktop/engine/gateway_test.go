@@ -642,3 +642,115 @@ func (s *syncLog) String() string {
 	defer s.mu.Unlock()
 	return s.buf.String()
 }
+
+// connectedAppsGateway connects with the platform granting scope ("" = the
+// token answer omits scope, so the sign-in's scopes are unknown).
+func connectedAppsGateway(t *testing.T, scope string, handle http.HandlerFunc) (*platformEngine, *fakePlatform, *studioRecorder) {
+	t.Helper()
+	fp := newFakePlatform(t)
+	fp.set(func(f *fakePlatform) { f.scope = scope })
+	e := startPlatformEngine(t, newMemSecrets(), "")
+	connectOK(t, e, fp)
+	return e, fp, newStudio(fp, handle)
+}
+
+func appsEcho(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"path": r.URL.Path})
+}
+
+func TestGatewayAppsMapping(t *testing.T) {
+	e, _, st := connectedAppsGateway(t, "openid offline_access chat chat:tools apps", appsEcho)
+	for _, tc := range []struct{ local, want, query string }{
+		{pathRemoteApps, "/api/apps", ""},
+		{pathRemoteApps + "x/model", "/api/apps/x/model", ""},
+		{pathRemoteApps + "demo?team=core", "/api/apps/demo", "team=core"},
+		{pathRemoteApps + "state/query", "/api/apps/state/query", ""},
+		{pathRemoteApps + "organizer", "/api/apps/organizer", ""},
+	} {
+		resp := e.do(t, http.MethodGet, tc.local, nil, auth())
+		body := readAll(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %d %s", tc.local, resp.StatusCode, body)
+		}
+		got := st.last(t)
+		if got.path != tc.want || got.query != tc.query {
+			t.Fatalf("%s: upstream %s ? %s, want %s ? %s", tc.local, got.path, got.query, tc.want, tc.query)
+		}
+		if !strings.HasPrefix(got.header.Get("Authorization"), "Bearer access-") {
+			t.Fatalf("%s: upstream Authorization %q", tc.local, got.header.Get("Authorization"))
+		}
+	}
+	n := st.count()
+	for _, p := range []string{
+		"org", "org/x", "ORG", "promote", "promote/x", "../studio/sessions", "%2e%2e/x", "a%2fb", "a//b", "a/..", "x/",
+	} {
+		resp := e.do(t, http.MethodGet, pathRemoteApps+p, nil, auth())
+		body := readAll(t, resp)
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, `"code":"bad_path"`) {
+			t.Fatalf("%q: got %d %s", p, resp.StatusCode, body)
+		}
+	}
+	resp := e.do(t, http.MethodPost, pathRemoteApps+"promote", strings.NewReader(`{}`), auth("Content-Type", "application/json"))
+	if body := readAll(t, resp); resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "bad_path") {
+		t.Fatalf("POST promote: %d %s", resp.StatusCode, body)
+	}
+	if st.count() != n {
+		t.Fatalf("%d refused requests reached the platform", st.count()-n)
+	}
+	// The studio family is unchanged: its bare prefix is still refused.
+	resp = e.do(t, http.MethodGet, pathRemote, nil, auth())
+	if body := readAll(t, resp); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bare remote: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestGatewayAppsMissingScope(t *testing.T) {
+	e, _, st := connectedAppsGateway(t, "openid offline_access chat chat:tools", appsEcho)
+	for _, p := range []string{"", "demo", "data"} {
+		resp := e.do(t, http.MethodGet, pathRemoteApps+p, nil, auth())
+		body := readAll(t, resp)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, `"code":"missing_scope"`) || !strings.Contains(body, `"scope":"apps"`) {
+			t.Fatalf("%q: got %d %s", p, resp.StatusCode, body)
+		}
+	}
+	if n := st.count(); n != 0 {
+		t.Fatalf("%d requests reached the platform", n)
+	}
+	// Chat routes still forward for this sign-in.
+	resp := e.do(t, http.MethodGet, pathRemote+"sessions", nil, auth())
+	if body := readAll(t, resp); resp.StatusCode != http.StatusOK {
+		t.Fatalf("studio: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestGatewayAppsUnknownScopesForwards(t *testing.T) {
+	e, _, st := connectedAppsGateway(t, "", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="apps"`)
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "insufficient_scope", "scope": "apps"})
+	})
+	resp := e.do(t, http.MethodGet, pathRemoteApps, nil, auth())
+	body := readAll(t, resp)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "insufficient_scope") {
+		t.Fatalf("got %d %s", resp.StatusCode, body)
+	}
+	if st.count() != 1 || st.last(t).path != "/api/apps" {
+		t.Fatalf("upstream requests: %d", st.count())
+	}
+	// The platform's 403 is relayed; the sign-in is not expired.
+	if info, out := e.platform(t); info.State != PlatformConnected {
+		t.Fatalf("platform after 403: %s", out)
+	}
+}
+
+func TestGatewayAppsForwardsTeamHeader(t *testing.T) {
+	e, _, st := connectedAppsGateway(t, "chat apps", appsEcho)
+	resp := e.do(t, http.MethodGet, pathRemoteApps, nil, auth("X-Astonish-Team", "research", "Cookie", "c=1", "Origin", "tauri://localhost"))
+	_ = readAll(t, resp)
+	got := st.last(t)
+	if got.path != "/api/apps" || got.header.Get("X-Astonish-Team") != "research" {
+		t.Fatalf("upstream %s team %q", got.path, got.header.Get("X-Astonish-Team"))
+	}
+	if got.header.Get("Cookie") != "" || got.header.Get("Origin") != "" {
+		t.Fatalf("webview headers forwarded: %v", got.header)
+	}
+}

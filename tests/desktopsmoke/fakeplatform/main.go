@@ -5,9 +5,18 @@
 // gateway smoke (P4b) it also serves, with a valid bearer only (otherwise
 // 401 with WWW-Authenticate like the real server):
 //
-//   - GET /api/studio/sessions: two sessions (s1, s2);
-//   - POST /api/studio/chat: three SSE frames 300 ms apart, with a
-//     Set-Cookie and an X-Secret header the gateway must not pass back.
+//   - GET /api/studio/sessions: the chats (seeded s1 "Hello", s2 "World");
+//   - GET/DELETE /api/studio/sessions/{id}, .../status, .../stop and
+//     .../stream (replay plus live follow of a running turn; 404 when idle);
+//   - POST /api/studio/chat: with a message, a turn on a detached runner
+//     (session, text "pong: <message>", done; "wait" waits for stop; "tool"
+//     runs a write_file tool call that, like the real agent, is refused with
+//     authorization_denied unless the token holds chat:tools); an empty
+//     message answers three SSE frames 300 ms apart (P4b);
+//   - token answers carry the granted "scope" (the requested scopes it
+//     offers to the CLI client: openid, offline_access, chat, chat:tools);
+//   - every Studio answer carries Set-Cookie and X-Secret, which the
+//     gateway must not pass back.
 //
 // Debug routes: GET /debug/revoked lists the revoked tokens, GET
 // /debug/last-request shows the last /api/studio request as received
@@ -24,6 +33,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -40,6 +50,9 @@ type state struct {
 	refresh map[string]bool
 	used    map[string]bool
 	access  map[string]bool
+	// scopes per code, access token and refresh token (granted = requested
+	// minus anything this platform does not offer).
+	scopes  map[string]string
 	revoked []string
 	last    map[string]any
 }
@@ -50,12 +63,35 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// grantScopes keeps the requested scopes this platform offers, like the
+// real first-party CLI client (chat and chat:tools plus the protocol scopes;
+// tool:execute is refused, as on the real server).
+func grantScopes(requested string) string {
+	var out []string
+	for _, s := range strings.Fields(requested) {
+		switch s {
+		case "openid", "offline_access", "chat", "chat:tools":
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func hasScope(scopes, want string) bool {
+	for _, s := range strings.Fields(scopes) {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
 func main() {
 	noWhoAmI := flag.Bool("no-whoami", false, "serve no /api/studio/whoami (an older server)")
 	email := flag.String("email", "dev@astonish.local", "the signed-in user's email")
 	flag.Parse()
 
-	st := &state{codes: map[string]string{}, refresh: map[string]bool{}, used: map[string]bool{}, access: map[string]bool{}}
+	st := &state{codes: map[string]string{}, refresh: map[string]bool{}, used: map[string]bool{}, access: map[string]bool{}, scopes: map[string]string{}}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -69,6 +105,7 @@ func main() {
 			"issuer": base, "authorization_endpoint": base + "/oauth/authorize",
 			"token_endpoint": base + "/oauth/token", "revocation_endpoint": base + "/oauth/revoke",
 			"code_challenge_methods_supported": []string{"S256"},
+			"astonish_cli_scopes":              []string{"chat", "chat:tools"},
 		})
 	})
 	mux.HandleFunc("GET /oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +121,7 @@ func main() {
 		st.seq++
 		code := fmt.Sprintf("code-%d", st.seq)
 		st.codes[code] = q.Get("code_challenge")
+		st.scopes[code] = grantScopes(q.Get("scope"))
 		st.mu.Unlock()
 		redirect.RawQuery = url.Values{"code": {code}, "state": {q.Get("state")}}.Encode()
 		// Test fake: redirect_uri is checked above to be a 127.0.0.1 loopback callback.
@@ -97,10 +135,12 @@ func main() {
 		bad := func() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "invalid grant"})
 		}
+		var scope string
 		switch r.Form.Get("grant_type") {
 		case "authorization_code":
 			ch, ok := st.codes[r.Form.Get("code")]
 			delete(st.codes, r.Form.Get("code"))
+			scope = st.scopes[r.Form.Get("code")]
 			sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 			if !ok || base64.RawURLEncoding.EncodeToString(sum[:]) != ch {
 				bad()
@@ -114,6 +154,7 @@ func main() {
 			}
 			delete(st.refresh, rt)
 			st.used[rt] = true
+			scope = st.scopes[rt]
 		default:
 			bad()
 			return
@@ -121,7 +162,8 @@ func main() {
 		st.seq++
 		at, rt := fmt.Sprintf("fake-access-%d", st.seq), fmt.Sprintf("fake-refresh-%d", st.seq)
 		st.access[at], st.refresh[rt] = true, true
-		writeJSON(w, http.StatusOK, map[string]any{"access_token": at, "refresh_token": rt, "expires_in": 900, "token_type": "Bearer"})
+		st.scopes[at], st.scopes[rt] = scope, scope
+		writeJSON(w, http.StatusOK, map[string]any{"access_token": at, "refresh_token": rt, "expires_in": 900, "token_type": "Bearer", "scope": scope})
 	})
 	mux.HandleFunc("POST /oauth/revoke", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -166,10 +208,22 @@ func main() {
 			h(w, r)
 		}
 	}
-	mux.HandleFunc("GET /api/studio/sessions", studio(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, []map[string]string{{"id": "s1", "title": "Hello"}, {"id": "s2", "title": "World"}})
-	}))
+	chats := newChatStore()
+	registerChatRoutes(mux, chats, studio)
 	mux.HandleFunc("POST /api/studio/chat", studio(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			SessionID string `json:"sessionId"`
+			Message   string `json:"message"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+		if req.Message != "" {
+			st.mu.Lock()
+			tools := hasScope(st.scopes[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")], "chat:tools")
+			st.mu.Unlock()
+			chats.handleChatTurn(w, r, req.SessionID, req.Message, tools)
+			return
+		}
+		// An empty message: the P4b gateway smoke's three timed frames.
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)

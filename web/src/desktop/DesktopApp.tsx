@@ -26,8 +26,11 @@ import { SettingsSection, SETTINGS_SECTIONS, type SettingsSectionId } from './se
 import SetupView from './settings/SetupView'
 import TitleBar from './TitleBar'
 import ConnectDialog from './ConnectDialog'
-import { disconnectPlatform, fetchPlatform, hostOf, PlatformState, type PlatformInfo } from './localPlatform'
+import { disconnectPlatform, fetchPlatform, hostOf, lacksToolScope, PlatformState, type PlatformInfo } from './localPlatform'
 import { PLATFORM_EXPIRED_EVENT } from './remotePlatform'
+import PlatformChatView from './PlatformChatView'
+import PlatformNewChatView from './PlatformNewChatView'
+import usePlatformChats, { PlatformChatsStatus } from './usePlatformChats'
 
 // Light/dark and brand before the first render.
 applyAppearance(loadAppearance())
@@ -45,6 +48,18 @@ export const OPEN_SETTINGS_EVENT = 'app://open-settings'
 function isSection(v: string | undefined): v is SettingsSectionId {
   return !!v && SETTINGS_SECTIONS.some(s => s.id === v)
 }
+
+/** What the main area shows instead of a repository: a platform chat. */
+export const PlatformChatKind = {
+  Chat: 'chat',
+  New: 'new',
+} as const
+export type PlatformChatSelection =
+  | { kind: typeof PlatformChatKind.Chat; sessionId: string }
+  | { kind: typeof PlatformChatKind.New }
+
+/** Delay of the second chat-list refresh after a turn (the platform sets the title). */
+const TITLE_REFRESH_MS = 1500
 
 export const EngineStatus = {
   Connecting: 'connecting',
@@ -95,6 +110,10 @@ export default function DesktopApp() {
   const [platform, setPlatform] = useState<PlatformInfo | null>(null)
   const [connectOpen, setConnectOpen] = useState(false)
   const [connectUrl, setConnectUrl] = useState<string | undefined>(undefined)
+  const [chatSel, setChatSel] = useState<PlatformChatSelection | null>(null)
+  const [streamingChatId, setStreamingChatId] = useState<string | null>(null)
+  const titleTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(titleTimer.current), [])
   useDesktopLifecycle()
 
   const openSettings = useCallback((section?: string) => {
@@ -125,7 +144,7 @@ export default function DesktopApp() {
   }, [refreshPlatform])
 
   // Selecting a repository shows its start page; sessions open from the sidebar.
-  const selectRepo = useCallback((id: string) => { setStartError(null); setSelection({ repoId: id, sessionId: null }) }, [])
+  const selectRepo = useCallback((id: string) => { setStartError(null); setChatSel(null); setSelection({ repoId: id, sessionId: null }) }, [])
   // The sidebar + opens the repository's start page and focuses its composer;
   // the session is created by the first message there (current branch or a
   // new workspace), so no empty session or unused workspace is ever made.
@@ -134,7 +153,7 @@ export default function DesktopApp() {
     selectRepo(id)
     setComposeSignal(n => n + 1)
   }, [selectRepo])
-  const openSession = useCallback((repoId: string, sessionId: string) => { setStartError(null); setSelection({ repoId, sessionId }) }, [])
+  const openSession = useCallback((repoId: string, sessionId: string) => { setStartError(null); setChatSel(null); setSelection({ repoId, sessionId }) }, [])
 
   const showNotice = useCallback((text: string) => {
     setNotice(text)
@@ -345,10 +364,65 @@ export default function DesktopApp() {
   const signOut = useCallback(async () => {
     setPlatform(await disconnectPlatform())
   }, [])
+  const platformChats = usePlatformChats(status === EngineStatus.Ready ? platform : null)
+  const { refresh: refreshChats } = platformChats
   const onConnected = useCallback((p: PlatformInfo) => {
     setPlatform(p)
     showNotice(`Connected to ${hostOf(p.url ?? '')} as ${p.email ?? ''}`)
-  }, [showNotice])
+    refreshChats()
+  }, [showNotice, refreshChats])
+  const openConnect = useCallback(() => { setConnectUrl(undefined); setConnectOpen(true) }, [])
+  const signInAgain = useCallback(() => { setConnectUrl(platform?.url || undefined); setConnectOpen(true) }, [platform?.url])
+  // Signing out (here or elsewhere) closes an open platform chat; an expired
+  // sign-in keeps it open behind its banner so nothing typed is lost.
+  // A sign-in saved before the engine recorded scopes learns them at its
+  // first token refresh (the first chat call): re-read the platform then so
+  // a sign-in without tool permission shows its notice.
+  // Once per platform URL: an older server never reports scopes. If the
+  // engine's access token is still fresh at that point no refresh happened,
+  // the scopes stay unknown (counted as allowed) and the notice appears only
+  // after a later re-read (Connect dialog, expiry).
+  const scopesKnown = !!platform?.scopes
+  const chatsReady = platformChats.status === PlatformChatsStatus.Ready
+  const scopeProbe = useRef('')
+  const probeUrl = platform?.url ?? ''
+  useEffect(() => {
+    if (!chatsReady || scopesKnown || scopeProbe.current === probeUrl) return
+    scopeProbe.current = probeUrl
+    refreshPlatform()
+  }, [chatsReady, scopesKnown, probeUrl, refreshPlatform])
+  const platformState = platform?.state
+  useEffect(() => {
+    if (platformState === PlatformState.Disconnected) setChatSel(null)
+  }, [platformState])
+  const chatHost = hostOf(platform?.url ?? '')
+  const openChat = useCallback((id: string) => setChatSel({ kind: PlatformChatKind.Chat, sessionId: id }), [])
+  const onChatTurnDone = useCallback(() => {
+    refreshChats()
+    window.clearTimeout(titleTimer.current)
+    titleTimer.current = window.setTimeout(refreshChats, TITLE_REFRESH_MS)
+  }, [refreshChats])
+  const openChatId = chatSel?.kind === PlatformChatKind.Chat ? chatSel.sessionId : null
+  // An expired sign-in clears the list, but an open chat keeps its title.
+  const listedTitle = openChatId ? platformChats.chats.find(c => c.id === openChatId)?.title : undefined
+  const [keptTitle, setKeptTitle] = useState({ id: '', title: '' })
+  useEffect(() => {
+    if (openChatId && listedTitle !== undefined) setKeptTitle({ id: openChatId, title: listedTitle })
+  }, [openChatId, listedTitle])
+  const openChatTitle = listedTitle ?? (keptTitle.id === openChatId ? keptTitle.title : '')
+  const { remove: removeChat } = platformChats
+  const newChat = useCallback(() => setChatSel({ kind: PlatformChatKind.New }), [])
+  const onChatCreated = useCallback((id: string) => {
+    setChatSel({ kind: PlatformChatKind.Chat, sessionId: id })
+    refreshChats()
+  }, [refreshChats])
+  const deleteChat = useCallback(async (id: string) => {
+    await removeChat(id)
+    setChatSel(cur => (cur?.kind === PlatformChatKind.Chat && cur.sessionId === id ? null : cur))
+  }, [removeChat])
+  // Leaving a chat unmounts its view: its turn no longer streams here.
+  useEffect(() => { setStreamingChatId(null) }, [openChatId])
+  const onChatStreamingChange = useCallback((s: boolean) => setStreamingChatId(s ? openChatId : null), [openChatId])
 
   const titleBar = (
     <TitleBar
@@ -357,8 +431,8 @@ export default function DesktopApp() {
       onOpenModels={() => openSettings(SettingsSection.Models)}
       onSetup={() => { setSetupDeferred(false); setView(AppView.Setup) }}
       platform={status === EngineStatus.Ready ? platform : null}
-      onConnect={() => { setConnectUrl(undefined); setConnectOpen(true) }}
-      onReconnect={() => { setConnectUrl(platform?.url || undefined); setConnectOpen(true) }}
+      onConnect={openConnect}
+      onReconnect={signInAgain}
       onSignOut={signOut}
     />
   )
@@ -431,8 +505,8 @@ export default function DesktopApp() {
         loading={loadingRepos}
         sessions={sessions.byRepo}
         sessionsLoaded={sessions.loaded}
-        selectedId={selectedId}
-        activeSessionId={selection?.sessionId ?? null}
+        selectedId={chatSel ? null : selectedId}
+        activeSessionId={chatSel ? null : selection?.sessionId ?? null}
         creatingRepoId={creatingRepoId}
         streamingSessionId={streamingSessionId}
         notice={notice}
@@ -446,10 +520,46 @@ export default function DesktopApp() {
         onRemove={remove}
         onOpenRepository={(id, target) => { void openRepo(id, target) }}
         onOpenSettings={openSettings}
+        chats={{
+          status: platformChats.status,
+          chats: platformChats.chats,
+          error: platformChats.error,
+          activeChatId: openChatId,
+          streamingChatId,
+          host: chatHost,
+          onOpen: openChat,
+          onNew: newChat,
+          onDelete: deleteChat,
+          onConnect: openConnect,
+          onSignIn: signInAgain,
+          onRetry: refreshChats,
+        }}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         <CliInstallBanner />
         <div className="min-h-0 flex-1">
+          {openChatId ? (
+            <PlatformChatView
+              key={openChatId}
+              sessionId={openChatId}
+              title={openChatTitle}
+              host={chatHost}
+              expired={platform?.state === PlatformState.Expired}
+              noTools={lacksToolScope(platform)}
+              onTurnDone={onChatTurnDone}
+              onStreamingChange={onChatStreamingChange}
+              onSignIn={signInAgain}
+            />
+          ) : chatSel?.kind === PlatformChatKind.New ? (
+            <PlatformNewChatView
+              host={chatHost}
+              expired={platform?.state === PlatformState.Expired}
+              noTools={lacksToolScope(platform)}
+              onCreated={onChatCreated}
+              onChanged={refreshChats}
+              onSignIn={signInAgain}
+            />
+          ) : (
           <DesktopHome
             repositories={repositories}
             loading={loadingRepos}
@@ -466,6 +576,7 @@ export default function DesktopApp() {
             onManageProviders={() => openSettings(SettingsSection.Models)}
             onModelChanged={refreshConfig}
           />
+          )}
         </div>
       </main>
     </>,

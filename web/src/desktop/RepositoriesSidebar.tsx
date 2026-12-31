@@ -10,8 +10,11 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 import type { LocalSession, Repository } from './localEngine'
-import SidebarSessionRow, { UNTITLED_SESSION } from './SidebarSessionRow'
+import SidebarSessionRow, { filterSessions } from './SidebarSessionRow'
+import PlatformChatsSection, { type PlatformChatsSectionProps } from './PlatformChatsSection'
 import { revealLabel } from './localWorkbench'
+
+export { filterSessions }
 
 /** Where the repository menu opens a folder. */
 export type RepositoryOpenTarget = 'editor' | 'finder'
@@ -44,19 +47,14 @@ export interface RepositoriesSidebarProps {
   onOpenRepository?: (id: string, target: RepositoryOpenTarget) => void
   /** Opens Settings (optionally at a section). */
   onOpenSettings?: (section?: string) => void
+  /** The platform's Studio chats (Chats section); omitted: no section. */
+  chats?: Omit<PlatformChatsSectionProps, 'query'>
 }
 
 // Row styles shared with the Code Cloud sidebar (web/src/code/CodeSidebar.tsx).
 const ROW_ACTIVE = 'border-[color:var(--border-soft)] bg-[color:var(--item-active)] text-foreground'
 const ROW_IDLE = 'border-transparent text-foreground/90 hover:bg-[color:var(--item-hover)]'
 const ICON_BUTTON = 'inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40'
-
-/** Sessions whose title (or the untitled label) contains query, case-insensitively. */
-export function filterSessions(list: LocalSession[], query: string): LocalSession[] {
-  const q = query.trim().toLowerCase()
-  if (!q) return list
-  return list.filter(s => (s.title || UNTITLED_SESSION).toLowerCase().includes(q))
-}
 
 function SectionHeader({ label, count, action }: { label: string; count: number; action?: ReactNode }) {
   return (
@@ -72,7 +70,7 @@ export default function RepositoriesSidebar({
   repositories, loading, sessions = {}, sessionsLoaded, selectedId, activeSessionId = null, creatingRepoId = null,
   notice, error, streamingSessionId = null,
   onSelect, onOpenSession, onNewSession, onRenameSession, onDeleteSession, onAdd, onRemove, onOpenRepository,
-  onOpenSettings,
+  onOpenSettings, chats,
 }: RepositoriesSidebarProps) {
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -84,10 +82,12 @@ export default function RepositoriesSidebar({
     return out
   }, [repositories, sessions, query])
   const visibleRepos = searching ? repositories.filter(r => filtered[r.id].length > 0) : repositories
+  const chatList = chats?.chats ?? []
+  const chatMatches = searching ? filterSessions(chatList, query).length : chatList.length
 
   return (
     <aside
-      aria-label="Local sessions"
+      aria-label="Sessions"
       className="flex h-full w-64 shrink-0 flex-col min-h-0 border-r border-border bg-[color:var(--sidebar-background)]"
     >
       <div className="flex items-center gap-2.5 px-3 pt-3.5 pb-1">
@@ -108,7 +108,7 @@ export default function RepositoriesSidebar({
             </button>
           )}
         />
-        {(hasSessions || searching) && (
+        {(hasSessions || searching || chatList.length > 0) && (
           <div className="relative px-1 pb-1.5">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-[calc(50%+3px)] text-muted-foreground" aria-hidden />
             <input
@@ -122,7 +122,7 @@ export default function RepositoriesSidebar({
             />
           </div>
         )}
-        {searching && visibleRepos.length === 0 && (
+        {searching && visibleRepos.length === 0 && chatMatches === 0 && (
           <p role="status" className="mx-1 px-2 py-1.5 text-xs text-muted-foreground">No sessions match “{query.trim()}”</p>
         )}
         {notice && <p role="status" className="px-2 pb-1.5 text-xs text-muted-foreground">{notice}</p>}
@@ -248,6 +248,7 @@ export default function RepositoriesSidebar({
             )
           })}
         </ul>
+        {chats && <PlatformChatsSection {...chats} query={query} />}
       </nav>
 
       <div className="border-t border-border px-3 py-3 text-xs">

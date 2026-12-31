@@ -47,8 +47,10 @@ func TestFirstPartyPublicClients(t *testing.T) {
 	if !isFirstPartyPublicClient(cliClient()) || !isFirstPartyPublicClient(chromeExtensionClient()) {
 		t.Fatal("expected CLI and Chrome extension to be first-party public clients")
 	}
-	if got := cliClient().Scopes; len(got) != 1 || got[0] != ScopeChat {
-		t.Fatalf("CLI granted scopes = %#v, want [%q]", got, ScopeChat)
+	// The CLI and the desktop app run agent turns whose tools need
+	// chat:tools; they must not hold tool:execute (MCP access).
+	if got := cliClient().Scopes; len(got) != 2 || got[0] != ScopeChat || got[1] != ScopeChatTools {
+		t.Fatalf("CLI granted scopes = %#v, want [%q %q]", got, ScopeChat, ScopeChatTools)
 	}
 	if isFirstPartyPublicClient(&store.OAuthClient{ClientID: "ast_other"}) {
 		t.Fatal("registered clients must not inherit first-party tenant binding")

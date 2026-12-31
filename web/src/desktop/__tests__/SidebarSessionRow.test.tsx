@@ -30,6 +30,18 @@ async function openMenu(title = 'Fix the build') {
 }
 
 describe('SidebarSessionRow', () => {
+  it('without onRename and onDelete there is no actions menu (platform chats so far)', () => {
+    renderRow({ onRename: undefined, onDelete: undefined })
+    expect(screen.queryByRole('button', { name: 'Session actions for Fix the build' })).toBeNull()
+  })
+
+  it('with only onDelete the menu has Delete but no Rename', async () => {
+    renderRow({ onRename: undefined })
+    await openMenu()
+    expect(await screen.findByRole('menuitem', { name: /Delete/ })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /Rename/ })).toBeNull()
+  })
+
   it('opens the session on click', async () => {
     const p = renderRow()
     await userEvent.click(screen.getByRole('button', { name: 'session Fix the build' }))

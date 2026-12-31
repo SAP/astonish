@@ -40,6 +40,22 @@ export interface PlatformInfo {
   org?: string
   team?: string
   serverVersion?: string
+  /** Scopes the platform granted to this sign-in; absent when unknown. */
+  scopes?: string[]
+}
+
+/** The OAuth scope that lets the platform's agent run tools in the app's chats. */
+export const CHAT_TOOLS_SCOPE = 'chat:tools'
+/** The broader scope (MCP access) that also allows it. */
+export const TOOL_EXECUTE_SCOPE = 'tool:execute'
+
+/**
+ * True when the sign-in is known to lack tool permission (an older sign-in
+ * made before the platform granted it): chats work, every tool is refused.
+ * Unknown scopes count as allowed.
+ */
+export function lacksToolScope(p: PlatformInfo | null | undefined): boolean {
+  return !!p?.scopes && p.scopes.length > 0 && !p.scopes.includes(CHAT_TOOLS_SCOPE) && !p.scopes.includes(TOOL_EXECUTE_SCOPE)
 }
 
 export interface CliLogin {

@@ -13,6 +13,9 @@ const (
 	CapabilityMemoryWrite Capability = "memory:write"
 	CapabilityIntegration Capability = "integration:use"
 	CapabilityToolExecute Capability = "tool:execute"
+	// CapabilityChatTools lets the agent of a chat turn run its own tools
+	// for the caller. Unlike tool:execute it grants no MCP endpoint access.
+	CapabilityChatTools Capability = "chat:tools"
 )
 
 // Authorizer makes a capability decision for a principal at the execution
@@ -39,4 +42,19 @@ func (CapabilityAuthorizer) Authorize(principal Principal, capability Capability
 		return fmt.Errorf("principal lacks required scope %q", capability)
 	}
 	return nil
+}
+
+// AuthorizeAgentToolUse decides whether the agent may run a tool for the
+// principal. tool:execute always allows it. chat:tools allows it on every
+// surface except MCP: it is the narrower grant first-party chat clients
+// hold, and must never open the MCP tool endpoint.
+func (a CapabilityAuthorizer) AuthorizeAgentToolUse(principal Principal) error {
+	err := a.Authorize(principal, CapabilityToolExecute)
+	if err == nil || principal.Surface == SurfaceMCP {
+		return err
+	}
+	if a.Authorize(principal, CapabilityChatTools) == nil {
+		return nil
+	}
+	return err
 }

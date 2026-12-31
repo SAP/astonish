@@ -8,15 +8,15 @@
 # throwaway config base, so the secrets go to an encrypted file there and
 # never to the user's Keychain.
 #
-#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|refuse|disconnect|all]
+#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat|refuse|disconnect|all]
 set -euo pipefail
 
-IMPLEMENTED=(connect persist gateway refuse disconnect)
+IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry refuse disconnect)
 
 MODE="${1:-all}"
 case "$MODE" in
-  connect|persist|gateway|refuse|disconnect|all) ;;
-  *) echo "usage: $0 [connect|persist|gateway|refuse|disconnect|all]"; exit 2 ;;
+  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat|refuse|disconnect|all) ;;
+  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat|refuse|disconnect|all]"; exit 2 ;;
 esac
 
 for cmd in go jq curl python3; do
@@ -260,6 +260,151 @@ mode_gateway() {
   pass "engine log records gateway calls without tokens"
 }
 
+# sse_texts FILE -> the concatenated "text" of the data lines of text events
+sse_texts() {
+  python3 - "$1" <<'PY'
+import json, sys
+ev, out = None, []
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.rstrip("\r\n")
+    if line.startswith("event:"):
+        ev = line[6:].strip()
+    elif line.startswith("data:") and ev == "text":
+        out.append(json.loads(line[5:].strip()).get("text", ""))
+    elif line == "":
+        ev = None
+print("".join(out), end="")
+PY
+}
+# sse_events FILE -> the event names in order, space separated
+sse_events() { grep '^event:' "$1" | sed 's/^event: *//' | tr '\n' ' ' | sed 's/ $//'; }
+
+# chat_post JSON OUT [MAXTIME] -> POST /remote/chat streamed into OUT
+chat_post() {
+  curl -sN --max-time "${3:-30}" "${AUTH[@]}" -X POST -H 'Content-Type: application/json' -d "$1" "$BASE/remote/chat" >"$2" || true
+}
+
+# wait_for FILE TEXT -> until FILE contains TEXT (10 s)
+wait_for() {
+  for _ in $(seq 1 100); do
+    grep -q "$2" "$1" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  fail "timed out waiting for '$2' in $1: $(cat "$1" 2>/dev/null)"
+}
+
+mode_chat_open() {
+  echo "==> chat-open"
+  ensure_connected
+  local out ids bg
+  out="$(api GET /remote/sessions)"; expect_code 200 "list chats"
+  ids="$(jq -c '[.[].id][0:2]' <<<"$out")"
+  [[ "$ids" == '["s1","s2"]' ]] || fail "chat list: $out"
+  jq -e 'all(.[]; has("title") and has("updatedAt") and has("messageCount"))' <<<"$out" >/dev/null || fail "chat fields: $out"
+  pass "GET /remote/sessions lists the platform's chats (s1, s2) with titles and times"
+
+  out="$(api GET '/remote/sessions/s1?app=astonish')"; expect_code 200 "history s1"
+  [[ "$(jq -c '[.messages[].content]' <<<"$out")" == '["hello","hi there"]' ]] || fail "history s1: $out"
+  pass "a chat's history loads through the gateway"
+
+  out="$(api GET /remote/sessions/s1/status)"; expect_code 200 "status s1"
+  [[ "$(jq -r .running <<<"$out")" == false ]] || fail "status s1: $out"
+
+  chat_post '{"sessionId":"s1","message":"again","appName":"astonish"}' "$TMP/chat1"
+  [[ "$(sse_events "$TMP/chat1")" == "session text text done" ]] || fail "turn events: $(cat "$TMP/chat1")"
+  grep -q '"sessionId":"s1"' "$TMP/chat1" || fail "session event: $(cat "$TMP/chat1")"
+  [[ "$(sse_texts "$TMP/chat1")" == "pong: again" ]] || fail "turn text: $(sse_texts "$TMP/chat1")"
+  out="$(api GET '/remote/sessions/s1?app=astonish')"
+  [[ "$(jq -c '[.messages[-2:][].content]' <<<"$out")" == '["again","pong: again"]' ]] || fail "history after turn: $out"
+  pass "continuing a chat streams session → text → done and the reply lands in its history"
+
+  # Tools: the sign-in holds chat:tools (not tool:execute, which would also
+  # open MCP), so the agent's tool call runs.
+  out="$(api GET /platform)"
+  jq -e '(.scopes | index("chat") and index("chat:tools")) and ((.scopes | index("tool:execute")) | not)' <<<"$out" >/dev/null || fail "granted scopes: $out"
+  chat_post '{"sessionId":"s1","message":"tool","appName":"astonish"}' "$TMP/chat-tool"
+  grep -q '^event: tool_result' "$TMP/chat-tool" || fail "no tool_result: $(cat "$TMP/chat-tool")"
+  grep '"status":"ok"' "$TMP/chat-tool" >/dev/null || fail "tool refused: $(cat "$TMP/chat-tool")"
+  ! grep -q 'authorization_denied' "$TMP/chat-tool" || fail "tool refused: $(cat "$TMP/chat-tool")"
+  pass "the sign-in reports chat and chat:tools (no tool:execute), and a tool call in a chat turn runs"
+
+  # A turn keeps running when its viewer goes away; /stream re-attaches.
+  curl -sN --max-time 30 "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+    -d '{"sessionId":"s2","message":"wait","appName":"astonish"}' "$BASE/remote/chat" >"$TMP/chat2" &
+  bg=$!
+  wait_for "$TMP/chat2" waiting
+  kill "$bg" 2>/dev/null || true; wait "$bg" 2>/dev/null || true
+  out="$(api GET /remote/sessions/s2/status)"
+  [[ "$(jq -r .running <<<"$out")" == true ]] || fail "status after the viewer left: $out"
+  curl -sN --max-time 3 "${AUTH[@]}" "$BASE/remote/sessions/s2/stream" >"$TMP/chat3" || true
+  grep -q '"text":"waiting"' "$TMP/chat3" && [[ "$(sse_events "$TMP/chat3" | cut -d' ' -f1)" == session ]] || fail "re-attach replay: $(cat "$TMP/chat3")"
+  pass "a running turn survives its viewer leaving, and /stream replays it from the start"
+
+  ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
+  pass "engine log holds no tokens"
+}
+
+mode_chat_manage() {
+  echo "==> chat-manage"
+  ensure_connected
+  local out cid bg first
+  chat_post '{"sessionId":"","message":"hi","appName":"astonish"}' "$TMP/new1"
+  [[ "$(sse_events "$TMP/new1" | cut -d' ' -f1)" == session ]] || fail "new chat first event: $(cat "$TMP/new1")"
+  first="$(grep -m1 '^data:' "$TMP/new1" | sed 's/^data: *//')"
+  cid="$(jq -r .sessionId <<<"$first")"
+  [[ -n "$cid" && "$cid" != null && "$cid" != s1 && "$cid" != s2 ]] || fail "new chat id: $(cat "$TMP/new1")"
+  jq -e '.isNew == true' <<<"$first" >/dev/null || fail "isNew: $first"
+  [[ "$(sse_texts "$TMP/new1")" == "pong: hi" ]] || fail "new chat text: $(sse_texts "$TMP/new1")"
+  [[ "$(sse_events "$TMP/new1" | awk '{print $NF}')" == done ]] || fail "new chat end: $(cat "$TMP/new1")"
+  pass "a new chat's id ($cid) arrives in the first session event, then the reply streams to done"
+  out="$(api GET /remote/sessions)"; expect_code 200 "list after new chat"
+  [[ "$(jq -r --arg id "$cid" '.[] | select(.id == $id) | .title' <<<"$out")" == hi ]] || fail "new chat not listed: $out"
+  out="$(api GET "/remote/sessions/$cid?app=astonish")"; expect_code 200 "new chat history"
+  [[ "$(jq -c '[.messages[].content]' <<<"$out")" == '["hi","pong: hi"]' ]] || fail "new chat history: $out"
+  pass "the new chat is listed with its title and its history holds the turn"
+
+  curl -sN --max-time 30 "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+    -d '{"sessionId":"'"$cid"'","message":"wait","appName":"astonish"}' "$BASE/remote/chat" >"$TMP/stop1" &
+  bg=$!
+  wait_for "$TMP/stop1" waiting
+  api POST "/remote/sessions/$cid/stop" >/dev/null; expect_code 200 "stop"
+  wait "$bg" 2>/dev/null || true
+  grep -q '\[stopped\]' "$TMP/stop1" || fail "stopped stream: $(cat "$TMP/stop1")"
+  [[ "$(sse_events "$TMP/stop1" | awk '{print $NF}')" == done ]] || fail "stopped stream end: $(cat "$TMP/stop1")"
+  out="$(api GET "/remote/sessions/$cid/status")"
+  [[ "$(jq -r .running <<<"$out")" == false ]] || fail "status after stop: $out"
+  pass "stop ends a running turn: its stream closes with done and the chat is idle"
+
+  api DELETE "/remote/sessions/$cid" >/dev/null; expect_code 200 "delete"
+  out="$(api GET /remote/sessions)"
+  jq -e --arg id "$cid" 'all(.[]; .id != $id)' <<<"$out" >/dev/null || fail "deleted chat still listed: $out"
+  api GET "/remote/sessions/$cid?app=astonish" >/dev/null; expect_code 404 "deleted chat history"
+  pass "delete removes the chat from the list and its history answers 404"
+
+  api DELETE /remote/sessions/nope >/dev/null; expect_code 404 "delete unknown"
+  out="$(api GET /platform)"
+  [[ "$(jq -r .state <<<"$out")" == connected ]] || fail "state after a 404: $out"
+  pass "deleting an unknown chat answers 404 and the sign-in stays connected"
+}
+
+mode_chat_expiry() {
+  echo "==> chat-expiry"
+  ensure_connected
+  local out
+  curl -s -o /dev/null -X POST "$PLATFORM_URL/debug/revoke-all" || fail "revoke-all"
+  out="$(api GET /remote/sessions)"; expect_code 401 "list after a server-side revoke"
+  [[ "$(jq -r .code <<<"$out")" == platform_expired ]] || fail "list after revoke: $out"
+  out="$(api POST /remote/chat '{"sessionId":"s1","message":"x","appName":"astonish"}')"; expect_code 401 "chat after a server-side revoke"
+  [[ "$(jq -r .code <<<"$out")" == platform_expired ]] || fail "chat after revoke: $out"
+  out="$(api GET /platform)"
+  [[ "$(jq -r .state <<<"$out")" == expired ]] || fail "state after revoke: $out"
+  pass "after a server-side revoke, chat calls answer platform_expired and the sign-in is expired"
+  ensure_connected
+  out="$(api GET /remote/sessions)"; expect_code 200 "list after signing in again"
+  jq -e 'any(.[]; .id == "s1")' <<<"$out" >/dev/null || fail "list after sign-in: $out"
+  pass "signing in again makes the chats reachable again"
+}
+
 mode_refuse() {
   echo "==> refuse"
   ensure_connected
@@ -305,6 +450,10 @@ run_mode() {
     connect) mode_connect ;;
     persist) mode_persist ;;
     gateway) mode_gateway ;;
+    chat-open) mode_chat_open ;;
+    chat-manage) mode_chat_manage ;;
+    chat-expiry) mode_chat_expiry ;;
+    chat) mode_chat_open; mode_chat_manage; mode_chat_expiry ;;
     refuse) mode_refuse ;;
     disconnect) mode_disconnect ;;
     *) echo "skip $1: not implemented yet" ;;

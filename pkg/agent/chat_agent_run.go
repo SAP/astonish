@@ -870,7 +870,7 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 				// existing tool policy remains authoritative in that case.
 				return nil, nil
 			}
-			if err := (execution.CapabilityAuthorizer{}).Authorize(principal, execution.CapabilityToolExecute); err != nil {
+			if err := (execution.CapabilityAuthorizer{}).AuthorizeAgentToolUse(principal); err != nil {
 				return map[string]any{
 					"status": "authorization_denied",
 					"error":  err.Error(),

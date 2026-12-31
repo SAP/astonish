@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,13 +24,21 @@ import (
 
 const (
 	oauthLoginTimeout = 10 * time.Minute
-	cliOAuthScopes    = "openid offline_access chat"
+	// cliOAuthScopes is what the first-party CLI client asks for from a
+	// server that does not advertise more (older servers grant it only chat).
+	cliOAuthScopes = "openid offline_access chat"
+	// cliOAuthToolScopes adds chat:tools, which the agent of a chat turn needs
+	// to run any tool for an OAuth caller (it grants no MCP access). It is
+	// requested only when the server lists it in astonish_cli_scopes: an
+	// older server answers invalid_scope to it.
+	cliOAuthToolScopes = "openid offline_access chat chat:tools"
 )
 
 type oauthTokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int    `json:"expires_in"`
+	Scope        string `json:"scope"`
 	Error        string `json:"error"`
 	Description  string `json:"error_description"`
 }
@@ -82,12 +91,21 @@ type OAuthLoginOptions struct {
 	Timeout time.Duration
 }
 
+// ErrScopeLookup reports that the server's OAuth metadata could not be read,
+// so the sign-in asks only for chat (tools stay off until the next sign-in).
+var ErrScopeLookup = errors.New("could not read the server's OAuth metadata")
+
 // PendingOAuthLogin is a started first-party Authorization Code + PKCE flow
 // waiting for the browser to redirect to its loopback listener. It never
 // prints, opens a browser or persists anything.
 type PendingOAuthLogin struct {
 	AuthorizeURL string
 	RedirectURI  string
+	// Scope is the scope requested in AuthorizeURL.
+	Scope string
+	// ScopeWarning is set (wrapping ErrScopeLookup) when the server's
+	// metadata could not be read and the sign-in fell back to chat only.
+	ScopeWarning error
 
 	serverURL string
 	verifier  string
@@ -130,9 +148,12 @@ func StartOAuthLogin(serverURL string, opts OAuthLoginOptions) (*PendingOAuthLog
 		timeout = oauthLoginTimeout
 	}
 
+	scope, scopeErr := cliScopesFor(serverURL)
 	p := &PendingOAuthLogin{
-		AuthorizeURL: buildCLIAuthorizeURL(serverURL, redirectURI, state, pkce.challenge),
+		AuthorizeURL: buildCLIAuthorizeURL(serverURL, redirectURI, state, pkce.challenge, scope),
 		RedirectURI:  redirectURI,
+		Scope:        scope,
+		ScopeWarning: scopeErr,
 		serverURL:    serverURL,
 		verifier:     pkce.verifier,
 		state:        state,
@@ -241,6 +262,9 @@ func LoginWithOAuth(serverURL string, onStatus func(status string)) (*LoginResul
 	defer pending.Close()
 
 	authorizeURL := pending.AuthorizeURL
+	if pending.ScopeWarning != nil {
+		fmt.Printf("Note: %v. Signing in for chat only; tools stay off until you run astonish login again.\n", pending.ScopeWarning)
+	}
 	if onStatus != nil {
 		onStatus("opening_browser")
 	}
@@ -259,12 +283,77 @@ func LoginWithOAuth(serverURL string, onStatus func(status string)) (*LoginResul
 	return PersistOAuthLogin(serverURL, tokens)
 }
 
-func buildCLIAuthorizeURL(serverURL, redirectURI, state, challenge string) string {
+// cliScopeLookupAttempts and cliScopeLookupTimeout bound the metadata read.
+var (
+	cliScopeLookupAttempts = 2
+	cliScopeLookupTimeout  = 5 * time.Second
+	cliScopeLookupBackoff  = 500 * time.Millisecond
+)
+
+// cliScopesFor returns the scopes to request from serverURL: with chat:tools
+// when its authorization server metadata lists it for the CLI client, else
+// the chat-only set older servers accept. A server that answered without
+// listing it is an older server (nil error). A metadata read that failed
+// (network error, non-200, unreadable JSON) is retried once and then reported
+// as ErrScopeLookup, so callers can say that tools stay off for this sign-in
+// instead of downgrading silently.
+func cliScopesFor(serverURL string) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < cliScopeLookupAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(cliScopeLookupBackoff)
+		}
+		scopes, err := readCLIScopes(serverURL)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		for _, s := range scopes {
+			if s == oauthserver.ScopeChatTools {
+				return cliOAuthToolScopes, nil
+			}
+		}
+		return cliOAuthScopes, nil
+	}
+	return cliOAuthScopes, fmt.Errorf("%w: %v", ErrScopeLookup, lastErr)
+}
+
+// readCLIScopes reads astonish_cli_scopes from the server metadata; an
+// answer without the field is an older server (nil, nil).
+func readCLIScopes(serverURL string) ([]string, error) {
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(serverURL, "/")+"/.well-known/oauth-authorization-server", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&http.Client{Timeout: cliScopeLookupTimeout}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("metadata answered %d", resp.StatusCode)
+	}
+	var meta map[string]json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
+		return nil, fmt.Errorf("metadata is not JSON: %w", err)
+	}
+	raw, ok := meta[oauthserver.CLIScopesMetadataKey]
+	if !ok {
+		return nil, nil
+	}
+	var scopes []string
+	if err := json.Unmarshal(raw, &scopes); err != nil {
+		return nil, fmt.Errorf("%s is not a list: %w", oauthserver.CLIScopesMetadataKey, err)
+	}
+	return scopes, nil
+}
+
+func buildCLIAuthorizeURL(serverURL, redirectURI, state, challenge, scope string) string {
 	values := url.Values{}
 	values.Set("response_type", "code")
 	values.Set("client_id", oauthserver.CLIClientID)
 	values.Set("redirect_uri", redirectURI)
-	values.Set("scope", cliOAuthScopes)
+	values.Set("scope", scope)
 	values.Set("state", state)
 	values.Set("code_challenge_method", "S256")
 	values.Set("code_challenge", challenge)
@@ -389,6 +478,7 @@ func requestOAuthToken(ctx context.Context, serverURL string, form url.Values) (
 		RefreshExpiresAt: time.Now().Add(30 * 24 * time.Hour),
 		Kind:             TokenKindOAuth,
 		ClientID:         oauthserver.CLIClientID,
+		Scopes:           strings.Fields(payload.Scope),
 	}, nil
 }
 
@@ -476,7 +566,11 @@ func ExchangePlatformSessionForOAuth(serverURL, platformAccessToken string) (*To
 		_ = listener.Close()
 	}()
 
-	req, err := http.NewRequest(http.MethodGet, buildCLIAuthorizeURL(serverURL, redirectURI, state, pkce.challenge), nil)
+	scope, scopeErr := cliScopesFor(serverURL)
+	if scopeErr != nil {
+		log.Printf("astonish login: %v; signing in for chat only (tools stay off until you sign in again)", scopeErr)
+	}
+	req, err := http.NewRequest(http.MethodGet, buildCLIAuthorizeURL(serverURL, redirectURI, state, pkce.challenge, scope), nil)
 	if err != nil {
 		return nil, err
 	}

@@ -69,6 +69,33 @@ func TestMCPRoutesRejectsPrincipalWithoutExecutionScope(t *testing.T) {
 	}
 }
 
+// The first-party CLI/desktop client holds chat and chat:tools; chat:tools
+// lets its chat turns use tools but must never open MCP.
+func TestMCPRoutesRejectsChatToolsScope(t *testing.T) {
+	validator := &mcpValidatorStub{principal: execution.Principal{
+		Kind:           execution.PrincipalKindUser,
+		Authentication: execution.AuthMethodOAuth,
+		Surface:        execution.SurfaceMCP,
+		Subject:        "user-1",
+		ClientID:       "astonish-cli",
+		Issuer:         "https://issuer.example",
+		OrgSlug:        "org",
+		TeamSlug:       "team",
+		Scopes:         []string{string(execution.CapabilityChat), string(execution.CapabilityChatTools)},
+		Authenticated:  true,
+	}}
+	router := mux.NewRouter()
+	RegisterMCPRoutes(router, validator, nil, nil)
+
+	req := httptest.NewRequest(http.MethodPost, MCPPath, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusForbidden, rec.Body.String())
+	}
+}
+
 func TestMCPRoutesPassesValidatedTenantToTenantMiddleware(t *testing.T) {
 	validator := &mcpValidatorStub{principal: execution.Principal{
 		Kind:           execution.PrincipalKindUser,

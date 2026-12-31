@@ -162,6 +162,69 @@ else
   pass "no sessions on the platform; skipped the per-session check"
 fi
 
+# 9. A real chat turn through the gateway (P4c): a new chat, its reply
+# streamed as session -> text -> done, its history, then delete it.
+curl -sN --max-time 240 "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+  -d '{"sessionId":"","message":"Reply with just the word pong.","appName":"astonish"}' \
+  "$BASE/remote/chat" >"$TMP/live-chat" || true
+read -r LID NTEXT LAST ERRMSG REPLY < <(python3 - "$TMP/live-chat" <<'PY'
+import json, sys
+ev, sid, ntext, last, err, reply = None, "", 0, "", "", []
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    line = line.rstrip("\r\n")
+    if line.startswith("event:"):
+        ev = line[6:].strip(); last = ev
+    elif line.startswith("data:"):
+        try:
+            d = json.loads(line[5:].strip())
+        except Exception:
+            d = {}
+        if not isinstance(d, dict):
+            d = {}
+        if ev == "session" and not sid:
+            sid = str(d.get("sessionId") or "")
+        elif ev == "text":
+            ntext += 1; reply.append(str(d.get("text") or ""))
+        elif ev == "error" and not err:
+            err = str(d.get("error") or d.get("message") or d)
+    elif line == "":
+        ev = None
+r = " ".join("".join(reply).split())[:80] or "-"
+print(sid or "-", ntext, last or "-", (err or "-").replace(" ", "_"), r)
+PY
+)
+[[ "$ERRMSG" == - ]] || fail "the platform answered the chat turn with an error: ${ERRMSG//_/ }"
+[[ "$LID" != - ]] || fail "no session event in the chat stream: $(head -c 500 "$TMP/live-chat")"
+[[ "$NTEXT" -ge 1 ]] || fail "no text event in the chat stream: $(head -c 500 "$TMP/live-chat")"
+[[ "$LAST" == done ]] || fail "the chat stream did not end with done (last event: $LAST): $(tail -c 300 "$TMP/live-chat")"
+pass "a real chat turn streamed session ($LID) -> $NTEXT text event(s) -> done; reply: $REPLY"
+api GET "/remote/sessions/$LID?app=astonish" >/dev/null; expect_code 200 "GET the new chat"
+[[ "$(jq '.messages | length' "$TMP/body")" -ge 2 ]] || fail "new chat history: $(head -c 300 "$TMP/body")"
+api GET /remote/sessions >/dev/null; expect_code 200 "list after the chat turn"
+jq -e --arg id "$LID" 'any(.[]; .id == $id)' "$TMP/body" >/dev/null || fail "new chat $LID not listed"
+pass "the new chat is listed and its history holds the turn"
+
+# 10. Tools: the sign-in must hold chat:tools and not tool:execute (MCP), and
+# a turn that has to use a tool must not be refused (the platform's agent
+# denies an OAuth caller's tool calls without chat:tools).
+out="$(api GET /platform)"
+jq -e '(.scopes | index("chat") and index("chat:tools")) and ((.scopes | index("tool:execute")) | not)' <<<"$out" >/dev/null || fail "the sign-in scopes are not chat + chat:tools without tool:execute: $(jq -c '.scopes' <<<"$out")"
+pass "the sign-in was granted $(jq -r '.scopes | join(" ")' <<<"$out")"
+curl -sN --max-time 300 "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+  -d "$(jq -cn --arg id "$LID" '{sessionId:$id, appName:"astonish", message:"Use the write_file tool to write the text desktop-smoke-ok to the file desktop-smoke.txt, then use read_file to read it back and reply with its content."}')" \
+  "$BASE/remote/chat" >"$TMP/live-tool" || true
+! grep -q 'authorization_denied\|lacks required scope' "$TMP/live-tool" || fail "a tool call was refused: $(grep -m1 'authorization_denied\|lacks required scope' "$TMP/live-tool" | head -c 300)"
+NTOOL="$(grep -c '^event: tool_result' "$TMP/live-tool" || true)"
+[[ "$NTOOL" -ge 1 ]] || fail "the turn ran no tool: $(grep '^event:' "$TMP/live-tool" | sort | uniq -c | tr '\n' ' ')"
+[[ "$(grep '^event:' "$TMP/live-tool" | tail -1)" == "event: done" ]] || fail "the tool turn did not end with done: $(tail -c 300 "$TMP/live-tool")"
+grep -q 'desktop-smoke-ok' "$TMP/live-tool" || fail "the reply does not contain the file content: $(tail -c 400 "$TMP/live-tool")"
+pass "a turn that uses tools ran $NTOOL tool call(s) without authorization_denied and read the file back"
+api DELETE "/remote/sessions/$LID" >/dev/null
+[[ "$(code)" == 200 || "$(code)" == 204 ]] || fail "DELETE the new chat: got $(code): $(head -c 300 "$TMP/body")"
+api GET /remote/sessions >/dev/null; expect_code 200 "list after delete"
+jq -e --arg id "$LID" 'all(.[]; .id != $id)' "$TMP/body" >/dev/null || fail "deleted chat $LID still listed"
+pass "the chat was deleted through the gateway"
+
 # Path refusal on the real stack too.
 out="$(curl -s --path-as-is --max-time 10 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" "$BASE/remote/%2e%2e/oauth/token")"
 [[ "$out" == 400 && "$(jq -r .code "$TMP/body")" == bad_path ]] || fail "encoded traversal: $out"
@@ -170,7 +233,7 @@ pass "encoded traversal refused (bad_path)"
 ! grep -q "$JWT" "$(LOG)" && ! grep -q 'eyJ' "$(LOG)" || fail "engine log contains a token"
 pass "engine log holds no tokens"
 
-# 9. Disconnect revokes the sign-in.
+# 11. Disconnect revokes the sign-in.
 out="$(api POST /platform/disconnect)"; expect_code 200 "disconnect"
 [[ "$(jq -r .state <<<"$out")" == disconnected ]] || fail "disconnect: $out"
 CONNECTED=0

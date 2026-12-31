@@ -20,6 +20,10 @@ const (
 	// (/api/apps). It grants no tool use by itself: data sources that run
 	// MCP tools or A2A agents also need tool permission.
 	CapabilityApps Capability = "apps"
+	// CapabilityBots lets OAuth clients create and run the user's Bots,
+	// their computer (browser) and routines (/api/studio/bots,
+	// /api/browser/vnc and Bot chat turns). Bot tools also need chat:tools.
+	CapabilityBots Capability = "bots"
 )
 
 // Authorizer makes a capability decision for a principal at the execution

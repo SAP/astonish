@@ -6,20 +6,22 @@
 # forwarding with the platform bearer only, SSE streamed chunk by chunk,
 # path refusal and the switch to expired after a server-side revoke; the
 # Studio chat routes the app uses (P4c, P5b: reports and files, saves into
-# the downloads folder); and the Apps gateway (P5c: /local/v1/remote-apps to
-# /api/apps with the apps scope). Builds the real binary and runs the engine against a
+# the downloads folder); the Apps gateway (P5c: /local/v1/remote-apps to
+# /api/apps with the apps scope); and the Bots gateway and Computer view
+# (P5d: /local/v1/remote-bots to /api/studio/bots with the bots scope, and a
+# ticketed /local/v1/vnc/<ticket>/ to /api/browser/vnc/<session>/). Builds the real binary and runs the engine against a
 # throwaway config base, so the secrets go to an encrypted file there and
 # never to the user's Keychain.
 #
-#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|chat|chat-extras|refuse|disconnect|all]
+#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|bots|chat|chat-extras|refuse|disconnect|all]
 set -euo pipefail
 
-IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry chat-reports chat-models chat-teams apps refuse disconnect)
+IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry chat-reports chat-models chat-teams apps bots refuse disconnect)
 
 MODE="${1:-all}"
 case "$MODE" in
-  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|chat|chat-extras|refuse|disconnect|all) ;;
-  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|chat|chat-extras|refuse|disconnect|all]"; exit 2 ;;
+  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|bots|chat|chat-extras|refuse|disconnect|all) ;;
+  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|bots|chat|chat-extras|refuse|disconnect|all]"; exit 2 ;;
 esac
 
 for cmd in go jq curl python3; do
@@ -32,11 +34,12 @@ ENGINE_PID=""
 PLATFORM_PID=""
 OLD_PID=""
 NOAPPS_PID=""
+NOBOTS_PID=""
 FIFO="$TMP/stdin.fifo"
 
 cleanup() {
   exec 9>&- 2>/dev/null || true
-  for pid in "$ENGINE_PID" "$PLATFORM_PID" "$OLD_PID" "$NOAPPS_PID"; do
+  for pid in "$ENGINE_PID" "$PLATFORM_PID" "$OLD_PID" "$NOAPPS_PID" "$NOBOTS_PID"; do
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null || true; fi
   done
   sleep 0.3
@@ -49,7 +52,7 @@ fail() { echo "FAIL: $*"; [[ -f "$(LOG)" ]] && tail -30 "$(LOG)"; exit 1; }
 pass() { echo "ok   $*"; }
 
 echo "==> building astonish and the fake platform"
-(cd "$ROOT" && go build -o "$TMP/astonish" . && go build -o "$TMP/fakeplatform" ./tests/desktopsmoke/fakeplatform)
+(cd "$ROOT" && go build -o "$TMP/astonish" . && go build -o "$TMP/fakeplatform" ./tests/desktopsmoke/fakeplatform && go build -o "$TMP/wsprobe" ./tests/desktopsmoke/wsprobe)
 BIN="$TMP/astonish"
 TOKEN="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | xxd -p -c 64)"
 AUTH=(-H "Authorization: Bearer $TOKEN")
@@ -532,7 +535,7 @@ mode_apps() {
   out="$(api GET /platform)"; expect_code 200 "platform"
   jq -e '(.scopes | index("apps")) != null and (.offeredScopes | index("apps")) != null' <<<"$out" >/dev/null ||
     { sign_in "$PLATFORM_URL"; [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in: $(cat "$TMP/flow")"; out="$(api GET /platform)"; }
-  jq -e '(.scopes | index("chat") and index("chat:tools") and index("apps")) and (.offeredScopes == ["chat","chat:tools","apps"])' <<<"$out" >/dev/null || fail "apps scopes: $out"
+  jq -e '(.scopes | index("chat") and index("chat:tools") and index("apps")) and (.offeredScopes == ["chat","chat:tools","apps","bots"])' <<<"$out" >/dev/null || fail "apps scopes: $out"
   no_token "$TMP/body" "GET /platform"
   pass "the sign-in holds chat, chat:tools and apps, and offeredScopes lists apps"
 
@@ -617,6 +620,127 @@ mode_apps() {
   pass "signing in to the main platform again restores Apps"
 }
 
+mode_bots() {
+  echo "==> bots"
+  ensure_connected
+  local out last before bid sid vpath status nobots_url engine_origin hdrs zeros
+  out="$(api GET /platform)"; expect_code 200 "platform"
+  jq -e '(.scopes | index("bots")) != null and (.offeredScopes | index("bots")) != null' <<<"$out" >/dev/null ||
+    { sign_in "$PLATFORM_URL"; [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in: $(cat "$TMP/flow")"; out="$(api GET /platform)"; }
+  jq -e '(.scopes | index("chat") and index("bots")) and (.offeredScopes | index("bots")) != null' <<<"$out" >/dev/null || fail "bots scopes: $out"
+  no_token "$TMP/body" "GET /platform"
+  pass "the sign-in holds bots, and offeredScopes lists bots"
+
+  out="$(api POST /remote-bots/ '{"name":"smoke-bot","message":"watch the news"}')"; expect_code 201 "create bot"
+  bid="$(jq -r .bot.id <<<"$out")"; sid="$(jq -r .session <<<"$out")"
+  [[ -n "$bid" && "$bid" != null && -n "$sid" && "$sid" != null ]] || fail "create answer: $out"
+  last="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  [[ "$(jq -r .last.path <<<"$last")" == /api/studio/bots && "$(jq -r .last.method <<<"$last")" == POST ]] || fail "upstream create: $last"
+  jq -e '.last.headers.Authorization[0] | startswith("Bearer fake-access-")' <<<"$last" >/dev/null || fail "upstream bearer: $last"
+  out="$(api GET /remote-bots/)"; expect_code 200 "list bots"
+  jq -e --arg id "$bid" 'any(.[]; .id == $id and .name == "smoke-bot")' <<<"$out" >/dev/null || fail "bot list: $out"
+  out="$(api GET "/remote-bots/$bid")"; expect_code 200 "get bot"
+  [[ "$(jq -r .sessionId <<<"$out")" == "$sid" ]] || fail "get bot: $out"
+  out="$(api POST "/remote-bots/$bid/pause")"; expect_code 200 "pause"
+  [[ "$(jq -r .status <<<"$out")" == paused ]] || fail "pause: $out"
+  out="$(api POST "/remote-bots/$bid/resume")"; expect_code 200 "resume"
+  [[ "$(jq -r .status <<<"$out")" == active ]] || fail "resume: $out"
+  pass "a Bot is created, listed, read, paused and resumed through /remote-bots (the list is /api/studio/bots)"
+
+  curl -s --max-time 30 -X POST -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -H 'Content-Type: text/plain' --data-binary 'hello bot' "$BASE/remote-bots/$bid/files/upload?name=a.txt" >"$TMP/status" || echo 000 >"$TMP/status"
+  expect_code 200 "upload"
+  [[ "$(jq -r .relPath "$TMP/body")" == uploads/a.txt ]] || fail "upload: $(cat "$TMP/body")"
+  out="$(api GET "/remote-bots/$bid/files?path=uploads")"; expect_code 200 "files"
+  jq -e '.path == "uploads" and any(.entries[]; .name == "a.txt" and .path == "uploads/a.txt" and .dir == false and .size == 9)' <<<"$out" >/dev/null || fail "files: $out"
+  out="$(api GET "/remote-bots/$bid/files/content?path=uploads%2Fa.txt")"; expect_code 200 "file content"
+  [[ "$out" == "hello bot" ]] || fail "file content: $out"
+  pass "a file is uploaded, listed and read back"
+
+  out="$(api GET "/remote-bots/$bid/routines")"; expect_code 200 "routines"
+  [[ "$(jq -c . <<<"$out")" == "[]" ]] || fail "routines: $out"
+  api DELETE "/remote-bots/$bid/routines/r1" >/dev/null; expect_code 200 "delete routine"
+  out="$(api GET "/remote-bots/$bid/team")"; expect_code 200 "team"
+  jq -e '.run == null and .proposals == []' <<<"$out" >/dev/null || fail "team: $out"
+  pass "routines are listed and deleted; the team view loads"
+
+  out="$(api GET "/remote-bots/$bid/browser")"; expect_code 200 "browser"
+  [[ "$(jq -r .proxy_url <<<"$out")" == "/api/browser/vnc/$sid/" ]] || fail "browser: $out"
+  pass "the Bot's browser status gives its proxy_url"
+
+  out="$(api POST /vnc-tickets "$(jq -cn --arg s "$sid" '{sessionId:$s}')")"; expect_code 200 "vnc ticket"
+  vpath="$(jq -r .path <<<"$out")"
+  [[ "$vpath" =~ ^/local/v1/vnc/[0-9a-f]{64}/$ ]] || fail "ticket path: $out"
+  engine_origin="${BASE%/local/v1}"
+  hdrs="$TMP/vnc.headers"
+  status="$(curl -s --max-time 30 -D "$hdrs" -o "$TMP/body" -w '%{http_code}' -H 'Cookie: c=1' "$engine_origin$vpath" || echo 000)"
+  [[ "$status" == 200 ]] || fail "vnc page without the engine token: $status $(cat "$TMP/body")"
+  grep -q 'fake vnc' "$TMP/body" || fail "vnc page body: $(cat "$TMP/body")"
+  ! grep -qi '^x-frame-options:' "$hdrs" || fail "X-Frame-Options relayed: $(cat "$hdrs")"
+  ! grep -qi '^set-cookie:' "$hdrs" || fail "Set-Cookie relayed: $(cat "$hdrs")"
+  grep -qi '^content-security-policy: frame-ancestors .*tauri://localhost' "$hdrs" || fail "engine frame-ancestors missing: $(cat "$hdrs")"
+  last="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  [[ "$(jq -r .last.path <<<"$last")" == "/api/browser/vnc/$sid/" ]] || fail "upstream vnc path: $last"
+  jq -e '(.last.headers.Authorization[0] | startswith("Bearer fake-access-")) and (.last.headers.Cookie == null)' <<<"$last" >/dev/null || fail "upstream vnc headers: $last"
+  pass "a VNC ticket loads the Bot's viewer page without the engine token (no X-Frame-Options or Set-Cookie; the engine's frame-ancestors)"
+
+  "$TMP/wsprobe" -url "ws://${engine_origin#http://}${vpath}websockify" -origin "$engine_origin" -send 'ping-bot' -expect 'ping-bot' -timeout 10s >"$TMP/ws.out" 2>&1 || fail "websocket echo through the ticket: $(cat "$TMP/ws.out")"
+  pass "a WebSocket echo works through the ticket (Origin = the engine's own origin)"
+  zeros="$(printf '%064d' 0)"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$engine_origin/local/v1/vnc/$zeros/" || echo 000)"
+  [[ "$status" == 404 ]] || fail "unknown ticket: $status"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example' "$engine_origin$vpath" || echo 000)"
+  [[ "$status" == 403 ]] || fail "foreign origin on the ticket: $status"
+  pass "an unknown ticket answers 404; a foreign Origin 403"
+
+  before="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  api GET /remote/bots >/dev/null; expect_code 400 "studio bots"
+  [[ "$(jq -r .code "$TMP/body")" == bad_path ]] || fail "/remote/bots: $(cat "$TMP/body")"
+  api GET "/remote/bots/$bid" >/dev/null; expect_code 400 "studio bot"
+  [[ "$(curl -s "$PLATFORM_URL/debug/last-request")" == "$before" ]] || fail "a /remote/bots call reached the platform"
+  pass "/remote/bots is refused locally (bad_path): Bot calls go through /remote-bots only"
+
+  api DELETE "/remote-bots/$bid" >/dev/null; expect_code 200 "delete bot"
+  out="$(api GET /remote-bots/)"
+  jq -e --arg id "$bid" 'all(.[]; .id != $id)' <<<"$out" >/dev/null || fail "list after delete: $out"
+  pass "delete removes the Bot"
+  grep -q 'remote GET /api/studio/bots -> 200' "$(LOG)" || fail "bots gateway calls not logged"
+  ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
+  ! grep -q "${vpath#/local/v1/vnc/}" "$(LOG)" || fail "engine log contains a full VNC ticket"
+  pass "engine log records bots calls without tokens or full tickets"
+
+  # A platform that does not offer bots to the desktop client.
+  export FAKE_PLATFORM_NO_BOTS=1
+  start_fake nobots -email dev@astonish.local
+  unset FAKE_PLATFORM_NO_BOTS
+  NOBOTS_PID=$LAST_PID
+  nobots_url="http://127.0.0.1:$(jq -r .port "$TMP/nobots.out")"
+  pass "fake platform without bots on $nobots_url"
+  sign_in "$nobots_url"
+  [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "no-bots sign-in: $(cat "$TMP/flow")"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$engine_origin$vpath" || echo 000)"
+  [[ "$status" == 404 ]] || fail "ticket after a new sign-in: $status"
+  pass "the new sign-in dropped the previous VNC ticket"
+  out="$(api GET /platform)"; expect_code 200 "platform (no bots)"
+  [[ "$(jq -r .url <<<"$out")" == "$nobots_url" ]] || fail "connected to: $out"
+  jq -e '((.scopes | index("chat")) != null) and ((.scopes | index("bots")) == null) and ((.offeredScopes | index("bots")) == null)' <<<"$out" >/dev/null || fail "no-bots scopes: $out"
+  pass "the sign-in to it lacks bots, and offeredScopes lack bots"
+  out="$(api GET /remote-bots/)"; expect_code 403 "bots without the scope"
+  [[ "$(jq -r .code <<<"$out")" == missing_scope && "$(jq -r .scope <<<"$out")" == bots ]] || fail "missing scope: $out"
+  api POST /vnc-tickets '{"sessionId":"s1"}' >/dev/null; expect_code 403 "vnc ticket without the scope"
+  [[ "$(jq -r .code "$TMP/body")" == missing_scope ]] || fail "vnc ticket refusal: $(cat "$TMP/body")"
+  last="$(curl -s "$nobots_url/debug/last-request")"
+  ! jq -e '.last.path // "" | (startswith("/api/studio/bots") or startswith("/api/browser/vnc"))' <<<"$last" >/dev/null || fail "a bots call reached the platform: $last"
+  api GET /remote/sessions >/dev/null; expect_code 200 "chat on the no-bots platform"
+  pass "the gateway answers 403 missing_scope locally (no /api/studio/bots request) and refuses a ticket; chat still works"
+
+  # Back to the main platform for the other modes.
+  sign_in "$PLATFORM_URL"
+  [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in back: $(cat "$TMP/flow")"
+  kill "$NOBOTS_PID" 2>/dev/null || true; wait "$NOBOTS_PID" 2>/dev/null || true; NOBOTS_PID=""
+  api GET /remote-bots/ >/dev/null; expect_code 200 "bots after signing in back"
+  pass "signing in to the main platform again restores Bots"
+}
+
 mode_refuse() {
   echo "==> refuse"
   ensure_connected
@@ -669,6 +793,7 @@ run_mode() {
     chat-models) mode_chat_models ;;
     chat-teams) mode_chat_teams ;;
     apps) mode_apps ;;
+    bots) mode_bots ;;
     chat) mode_chat_open; mode_chat_manage; mode_chat_expiry ;;
     chat-extras) mode_chat_reports; mode_chat_models; mode_chat_teams; mode_apps ;;
     refuse) mode_refuse ;;

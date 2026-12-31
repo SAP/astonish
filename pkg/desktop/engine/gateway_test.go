@@ -501,7 +501,7 @@ func TestGatewayBodyLimits(t *testing.T) {
 
 	t.Run("over 10 MB is streamed", func(t *testing.T) {
 		e, _, st := connectedGateway(t, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]bool{"ok": true}) })
-		resp := e.do(t, http.MethodPost, pathRemote+"bots/b1/upload", bytes.NewReader(big), auth("Content-Type", "application/octet-stream"))
+		resp := e.do(t, http.MethodPost, pathRemote+"uploads/b1", bytes.NewReader(big), auth("Content-Type", "application/octet-stream"))
 		if body := readAll(t, resp); resp.StatusCode != http.StatusOK {
 			t.Fatalf("got %d %s", resp.StatusCode, body)
 		}
@@ -512,7 +512,7 @@ func TestGatewayBodyLimits(t *testing.T) {
 	t.Run("streamed body is not retried", func(t *testing.T) {
 		e, fp, st := connectedGateway(t, func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]bool{"ok": true}) })
 		invalidateAccess(fp)
-		resp := e.do(t, http.MethodPost, pathRemote+"bots/b1/upload", bytes.NewReader(big), auth())
+		resp := e.do(t, http.MethodPost, pathRemote+"uploads/b1", bytes.NewReader(big), auth())
 		body := readAll(t, resp)
 		if resp.StatusCode != http.StatusUnauthorized || st.count() != 1 || !strings.Contains(body, `"code":"retry"`) {
 			t.Fatalf("got %d %s, platform saw %d requests; want 401 retry and 1", resp.StatusCode, body, st.count())
@@ -521,14 +521,14 @@ func TestGatewayBodyLimits(t *testing.T) {
 			t.Fatalf("state %s after a streamed 401", info.State)
 		}
 		// The refresh already happened: the next request works.
-		resp = e.do(t, http.MethodPost, pathRemote+"bots/b1/upload", bytes.NewReader(big), auth())
+		resp = e.do(t, http.MethodPost, pathRemote+"uploads/b1", bytes.NewReader(big), auth())
 		if _ = readAll(t, resp); resp.StatusCode != http.StatusOK {
 			t.Fatalf("after refresh: %d", resp.StatusCode)
 		}
 	})
 	t.Run("over 110 MB is refused", func(t *testing.T) {
 		e, _, st := connectedGateway(t, sessionsHandler)
-		raw := rawRequest(t, e.base, fmt.Sprintf("POST /local/v1/remote/bots/b1/upload HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", testToken, gatewayBodyLimit+1))
+		raw := rawRequest(t, e.base, fmt.Sprintf("POST /local/v1/remote/uploads/b1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", testToken, gatewayBodyLimit+1))
 		if !strings.HasPrefix(raw, "HTTP/1.1 413") || !strings.Contains(raw, "too_large") {
 			t.Fatalf("got %s", raw)
 		}
@@ -759,5 +759,93 @@ func TestGatewayAppsForwardsTeamHeader(t *testing.T) {
 	}
 	if got.header.Get("Cookie") != "" || got.header.Get("Origin") != "" {
 		t.Fatalf("webview headers forwarded: %v", got.header)
+	}
+}
+
+func TestGatewayBotsMapping(t *testing.T) {
+	e, _, st := connectedAppsGateway(t, "openid offline_access chat chat:tools bots", appsEcho)
+	for _, tc := range []struct{ method, local, want, query string }{
+		{http.MethodGet, pathRemoteBots, "/api/studio/bots", ""},
+		{http.MethodPost, pathRemoteBots, "/api/studio/bots", ""},
+		{http.MethodGet, pathRemoteBots + "b1", "/api/studio/bots/b1", ""},
+		{http.MethodPost, pathRemoteBots + "b1/pause", "/api/studio/bots/b1/pause", ""},
+		{http.MethodGet, pathRemoteBots + "b1/files?path=a%2Fb.txt", "/api/studio/bots/b1/files", "path=a%2Fb.txt"},
+		{http.MethodDelete, pathRemoteBots + "b1/routines/r1", "/api/studio/bots/b1/routines/r1", ""},
+	} {
+		var body io.Reader
+		if tc.method == http.MethodPost {
+			body = strings.NewReader(`{}`)
+		}
+		resp := e.do(t, tc.method, tc.local, body, auth("Content-Type", "application/json", "Cookie", "c=1", "X-Astonish-Team", "research"))
+		out := readAll(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", tc.method, tc.local, resp.StatusCode, out)
+		}
+		got := st.last(t)
+		if got.method != tc.method || got.path != tc.want || got.query != tc.query {
+			t.Fatalf("%s: upstream %s %s ? %s, want %s ? %s", tc.local, got.method, got.path, got.query, tc.want, tc.query)
+		}
+		if !strings.HasPrefix(got.header.Get("Authorization"), "Bearer access-") || got.header.Get("Cookie") != "" || got.header.Get("X-Astonish-Team") != "research" {
+			t.Fatalf("%s: upstream headers %v", tc.local, got.header)
+		}
+	}
+	n := st.count()
+	// The studio family refuses bots: Bot calls cannot skip the bots scope.
+	for _, p := range []string{pathRemote + "bots", pathRemote + "bots/b1", pathRemote + "Bots/b1/files", pathRemoteBots + "../sessions", pathRemoteBots + "%2e%2e/x", pathRemoteBots + "a//b", pathRemoteBots + "b1/"} {
+		resp := e.do(t, http.MethodGet, p, nil, auth())
+		body := readAll(t, resp)
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, `"code":"bad_path"`) {
+			t.Fatalf("%q: got %d %s", p, resp.StatusCode, body)
+		}
+	}
+	if st.count() != n {
+		t.Fatalf("%d refused requests reached the platform", st.count()-n)
+	}
+	// Other studio routes still forward.
+	resp := e.do(t, http.MethodGet, pathRemote+"sessions", nil, auth())
+	if body := readAll(t, resp); resp.StatusCode != http.StatusOK || st.last(t).path != "/api/studio/sessions" {
+		t.Fatalf("studio: %d %s", resp.StatusCode, body)
+	}
+	resp = e.do(t, http.MethodGet, pathRemote+"botsx", nil, auth())
+	if body := readAll(t, resp); resp.StatusCode != http.StatusOK || st.last(t).path != "/api/studio/botsx" {
+		t.Fatalf("studio botsx: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestGatewayBotsMissingScope(t *testing.T) {
+	// Known scopes without bots: answered locally.
+	e, _, st := connectedAppsGateway(t, "openid offline_access chat chat:tools apps", appsEcho)
+	for _, p := range []string{"", "b1", "b1/files"} {
+		resp := e.do(t, http.MethodGet, pathRemoteBots+p, nil, auth())
+		body := readAll(t, resp)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, `"code":"missing_scope"`) || !strings.Contains(body, `"scope":"bots"`) || !strings.Contains(body, "Sign in again to use Bots") {
+			t.Fatalf("%q: got %d %s", p, resp.StatusCode, body)
+		}
+	}
+	if n := st.count(); n != 0 {
+		t.Fatalf("%d requests reached the platform", n)
+	}
+	// Apps keeps its own text.
+	e2, _, _ := connectedAppsGateway(t, "openid offline_access chat", appsEcho)
+	resp := e2.do(t, http.MethodGet, pathRemoteApps, nil, auth())
+	if body := readAll(t, resp); resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "Sign in again to use Apps") {
+		t.Fatalf("apps text: %d %s", resp.StatusCode, body)
+	}
+
+	// Unknown scopes: the platform's insufficient_scope becomes missing_scope.
+	e3, _, st3 := connectedAppsGateway(t, "", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="bots"`)
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "insufficient_scope", "scope": "bots"})
+	})
+	resp = e3.do(t, http.MethodGet, pathRemoteBots, nil, auth())
+	body := readAll(t, resp)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, `"code":"missing_scope"`) || !strings.Contains(body, `"scope":"bots"`) || resp.Header.Get("WWW-Authenticate") != "" {
+		t.Fatalf("upstream refusal: %d %s", resp.StatusCode, body)
+	}
+	if st3.count() != 1 || st3.last(t).path != "/api/studio/bots" {
+		t.Fatalf("upstream requests: %d", st3.count())
+	}
+	if info, out := e3.platform(t); info.State != PlatformConnected {
+		t.Fatalf("platform after 403: %s", out)
 	}
 }

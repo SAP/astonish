@@ -63,23 +63,35 @@ export function lacksToolScope(p: PlatformInfo | null | undefined): boolean {
 /** The OAuth scope that lets the desktop app use Apps. */
 export const APPS_SCOPE = 'apps'
 
-/** Whether this sign-in can use Apps. */
-export const AppsAccess = {
+/** The OAuth scope that lets the desktop app use Bots. */
+export const BOTS_SCOPE = 'bots'
+
+/** Whether this sign-in can use a scoped feature (Apps, Bots). */
+export const ScopeAccess = {
   Available: 'available',
   SignInAgain: 'sign_in_again',
   NotOffered: 'not_offered',
 } as const
-export type AppsAccessId = typeof AppsAccess[keyof typeof AppsAccess]
+export type ScopeAccessId = typeof ScopeAccess[keyof typeof ScopeAccess]
 
 /**
- * Apps access of a sign-in. Unknown scopes (an older engine) count as
- * available; a sign-in without apps needs a new sign-in, unless the platform
- * is known not to offer apps at all.
+ * Access of a sign-in to a feature behind an OAuth scope. Unknown scopes (an
+ * older engine) count as available; a sign-in without the scope needs a new
+ * sign-in, unless the platform is known not to offer the scope at all.
  */
+export function scopeAccess(p: PlatformInfo | null | undefined, scope: string): ScopeAccessId {
+  if (!p?.scopes || p.scopes.length === 0 || p.scopes.includes(scope)) return ScopeAccess.Available
+  if (p.offeredScopes && p.offeredScopes.length > 0 && !p.offeredScopes.includes(scope)) return ScopeAccess.NotOffered
+  return ScopeAccess.SignInAgain
+}
+
+/** Whether this sign-in can use Apps. */
+export const AppsAccess = ScopeAccess
+export type AppsAccessId = ScopeAccessId
+
+/** Apps access of a sign-in (scopeAccess for the apps scope). */
 export function appsAccess(p: PlatformInfo | null | undefined): AppsAccessId {
-  if (!p?.scopes || p.scopes.length === 0 || p.scopes.includes(APPS_SCOPE)) return AppsAccess.Available
-  if (p.offeredScopes && p.offeredScopes.length > 0 && !p.offeredScopes.includes(APPS_SCOPE)) return AppsAccess.NotOffered
-  return AppsAccess.SignInAgain
+  return scopeAccess(p, APPS_SCOPE)
 }
 
 export interface CliLogin {

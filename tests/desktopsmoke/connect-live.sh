@@ -6,7 +6,9 @@
 # Studio API through the engine gateway (P4b) and compares the result with
 # what the platform itself answers: chats and tool turns (P4c), a report turn
 # with its content and PDF, the provider and team aliases and the team header
-# (P5b); then disconnects.
+# (P5b); Apps through /local/v1/remote-apps (P5c); a real Bot created,
+# started, listed, its files read, its browser started and its VNC page
+# loaded through an engine ticket, then deleted (P5d); then disconnects.
 #
 # The engine runs against a throwaway config base, so the secrets go to an
 # encrypted file there and never to the user's Keychain. No token is printed.
@@ -298,6 +300,70 @@ grep -q '42' "$TMP/body" || fail "state read back: $(cat "$TMP/body")"
 apps GET org; [[ "$(code)" == 400 && "$(jq -r .code "$TMP/body")" == bad_path ]] || fail "org route through the engine: $(code) $(head -c 200 "$TMP/body")"
 apps DELETE "$APPN"; expect_code 200 "delete the app"
 pass "an app was saved, listed, read, its state written and read back, and deleted through /remote-apps; org is refused (bad_path)"
+
+# P5d: Bots through /local/v1/remote-bots -> /api/studio/bots with the bots
+# scope, and the Bot computer's viewer through an engine VNC ticket.
+out="$(api GET /platform)"
+jq -e '(.scopes | index("bots")) and (.offeredScopes | index("bots"))' <<<"$out" >/dev/null || fail "the sign-in or the platform offer lacks bots: $(jq -c '{scopes,offeredScopes}' <<<"$out")"
+pass "the sign-in holds bots and the platform offers it"
+bots() { # method path [json]
+  local m="$1" p="$2" b="${3:-}"
+  local args=(-s --max-time 60 -X "$m" -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}")
+  [[ -n "$b" ]] && args+=(-H 'Content-Type: application/json' -d "$b")
+  curl "${args[@]}" "$BASE/remote-bots/$p" >"$TMP/status" || echo 000 >"$TMP/status"
+}
+BOT_ID=""
+bots POST "" '{"name":"p5d-smoke","message":"Say hello."}'; expect_code 201 "create a Bot"
+BOT_ID="$(jq -r '.bot.id // empty' "$TMP/body")"
+BOT_SID="$(jq -r '.session // empty' "$TMP/body")"
+[[ -n "$BOT_ID" && -n "$BOT_SID" ]] || fail "create answer: $(head -c 400 "$TMP/body")"
+# From here on a failure must not leave the Bot (and its computer) behind.
+trap 'if [[ -n "$BOT_ID" ]]; then curl -s --max-time 60 -X DELETE "${AUTH[@]}" "$BASE/remote-bots/$BOT_ID" >/dev/null 2>&1 || true; fi; cleanup' EXIT
+pass "created Bot $BOT_ID (session $BOT_SID)"
+st=starting
+for _ in $(seq 1 90); do
+  bots GET "$BOT_ID"; expect_code 200 "get the Bot"
+  st="$(jq -r '.session.status // "starting"' "$TMP/body")"
+  [[ "$st" != starting ]] && break
+  sleep 2
+done
+case "$st" in
+  running) ;;
+  starting) fail "the Bot's computer did not start within 180 s (session.status still starting): $(jq -c '{session}' "$TMP/body" | head -c 400)" ;;
+  *) fail "the Bot's computer did not start (session.status $st): $(jq -c '{session}' "$TMP/body" | head -c 400)" ;;
+esac
+pass "the Bot's computer is $st"
+bots GET ""; expect_code 200 "list Bots"
+jq -e --arg id "$BOT_ID" 'any(.[]; .id == $id and .name == "p5d-smoke")' "$TMP/body" >/dev/null || fail "new Bot not listed: $(head -c 300 "$TMP/body")"
+bots GET "$BOT_ID/files?path="; expect_code 200 "the Bot's files"
+jq -e . "$TMP/body" >/dev/null || fail "files answer is not JSON: $(head -c 300 "$TMP/body")"
+pass "the Bot is listed and its files read through /remote-bots"
+bots POST "$BOT_ID/browser"
+[[ "$(code)" == 200 || "$(code)" == 201 || "$(code)" == 202 ]] || fail "start the Bot's browser: got $(code): $(head -c 300 "$TMP/body")"
+view=false
+for _ in $(seq 1 60); do
+  bots GET "$BOT_ID/browser"; expect_code 200 "the Bot's browser status"
+  view="$(jq -r '.view_available // false' "$TMP/body")"
+  [[ "$view" == true ]] && break
+  sleep 2
+done
+[[ "$view" == true ]] || fail "the Bot's browser view did not become available within 120 s: $(head -c 400 "$TMP/body")"
+pass "the Bot's browser is up (state $(jq -r .state "$TMP/body"), proxy $(jq -r '.proxy_url // empty' "$TMP/body"))"
+out="$(api POST /vnc-tickets "$(jq -cn --arg s "$BOT_SID" '{sessionId:$s}')")"; expect_code 200 "VNC ticket"
+VPATH="$(jq -r '.path // empty' <<<"$out")"
+[[ "$VPATH" =~ ^/local/v1/vnc/[0-9a-f]{64}/$ ]] || fail "ticket path: $out"
+ENGINE="${BASE%/local/v1}"
+st="$(curl -s --max-time 60 -D "$TMP/vnc.headers" -o "$TMP/vnc.body" -w '%{http_code}' "$ENGINE$VPATH" || echo 000)"
+[[ "$st" == 200 ]] || fail "VNC page through the ticket: $st $(head -c 300 "$TMP/vnc.body")"
+grep -qi '<html' "$TMP/vnc.body" || fail "VNC page is not HTML: $(head -c 300 "$TMP/vnc.body")"
+! grep -qi '^x-frame-options:' "$TMP/vnc.headers" || fail "X-Frame-Options relayed: $(cat "$TMP/vnc.headers")"
+! grep -qi '^set-cookie:' "$TMP/vnc.headers" || fail "Set-Cookie relayed: $(cat "$TMP/vnc.headers")"
+pass "the Bot's VNC page ($(wc -c <"$TMP/vnc.body" | tr -d ' ') bytes of HTML) loads through the engine ticket without the engine token, no X-Frame-Options"
+bots DELETE "$BOT_ID"; expect_code 204 "delete the Bot"
+bots GET ""; expect_code 200 "list after delete"
+jq -e --arg id "$BOT_ID" 'all(.[]; .id != $id)' "$TMP/body" >/dev/null || fail "deleted Bot still listed"
+BOT_ID=""
+pass "the Bot was deleted through /remote-bots"
 
 # Path refusal on the real stack too.
 out="$(curl -s --path-as-is --max-time 10 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" "$BASE/remote/%2e%2e/oauth/token")"

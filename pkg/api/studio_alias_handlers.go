@@ -121,3 +121,55 @@ func StudioProviderModelsHandler(w http.ResponseWriter, r *http.Request) {
 	studioModelsCachePut(key, body)
 	respondJSON(w, http.StatusOK, body)
 }
+
+// StudioChannel is one linked channel as GET /api/studio/channels answers it:
+// only the fields Bot routine notify choices read (BotRoutinesPanel: type,
+// enabled, verified). No external IDs, display names (an email address or
+// @username), tokens or other secrets.
+type StudioChannel struct {
+	ChannelType string `json:"channel_type"`
+	Enabled     bool   `json:"enabled"`
+	Verified    bool   `json:"verified"`
+}
+
+// studioChannels narrows the caller's channel links to StudioChannel.
+func studioChannels(channels []*store.UserChannel) []StudioChannel {
+	out := make([]StudioChannel, 0, len(channels))
+	for _, c := range channels {
+		if c == nil {
+			continue
+		}
+		out = append(out, StudioChannel{ChannelType: c.ChannelType, Enabled: c.Enabled, Verified: c.Verified})
+	}
+	return out
+}
+
+// StudioChannelsHandler handles GET /api/studio/channels: {"channels":
+// [StudioChannel...]}, the caller's linked channels for routine notify
+// choices. It is deliberately narrower than GET /api/user/channels, which
+// also returns each link's external ID and display name. It serves the Bots
+// section only, so an OAuth principal needs the bots scope (403
+// insufficient_scope otherwise); cookie sessions are unaffected.
+func StudioChannelsHandler(w http.ResponseWriter, r *http.Request) {
+	if oauthLacksBots(r) {
+		respondBotsScopeRequired(w)
+		return
+	}
+	user := GetPlatformUser(r)
+	if user == nil {
+		respondError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	pg := getPlatformBackend()
+	if pg == nil {
+		respondError(w, http.StatusNotImplemented, "user channels require platform mode")
+		return
+	}
+	channels, err := pg.UserChannels().ListByUser(r.Context(), user.ID)
+	if err != nil {
+		slog.Warn("studio channels: list", "error", err)
+		respondError(w, http.StatusInternalServerError, "failed to list channels")
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"channels": studioChannels(channels)})
+}

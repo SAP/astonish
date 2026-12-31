@@ -39,6 +39,41 @@ const BotAppName = "astonish_bot"
 // IsBotApp reports whether app is the Bot namespace.
 func IsBotApp(app string) bool { return app == BotAppName }
 
+// isBotChatTurn reports whether a chat turn for app and sessionID runs a
+// Bot: the request names the Bot app, or the stored session belongs to it.
+// For an OAuth principal without the bots scope an inconclusive lookup (no
+// store, a lookup error, no record) counts as a Bot turn: the gate fails
+// closed. Other principals are unaffected.
+func isBotChatTurn(r *http.Request, app, sessionID string) bool {
+	if IsBotApp(app) {
+		return true
+	}
+	if sessionID == "" {
+		return false
+	}
+	inconclusive := oauthLacksBots(r)
+	svc := store.FromRequest(r)
+	if svc == nil {
+		return inconclusive
+	}
+	ss := resolveSessionStore(svc, sessionID, r)
+	if ss == nil {
+		return inconclusive
+	}
+	meta, err := ss.GetSessionMeta(r.Context(), sessionID)
+	if err != nil || meta == nil {
+		return inconclusive
+	}
+	return IsBotApp(meta.AppName)
+}
+
+// respondBotsScopeRequired answers an OAuth request that lacks the bots scope.
+func respondBotsScopeRequired(w http.ResponseWriter) {
+	scope := string(execution.CapabilityBots)
+	w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+scope+`"`)
+	respondJSON(w, http.StatusForbidden, map[string]string{"error": "insufficient_scope", "scope": scope})
+}
+
 // IsAgentWorkspaceApp reports whether app's sessions run in a retained
 // session container (Code Cloud and Bots).
 func IsAgentWorkspaceApp(app string) bool { return IsCodeCloudApp(app) || IsBotApp(app) }
@@ -696,6 +731,7 @@ func registerBotRoutes(router *mux.Router) {
 	router.HandleFunc("/api/studio/bots/{id}/files/{action:content|download}", BotFilesHandler).Methods(http.MethodGet)
 	router.HandleFunc("/api/studio/bots/{id}/files/upload", BotFileUploadHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/browser", BotBrowserStartHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/studio/bots/{id}/browser", BotBrowserStatusHandler).Methods(http.MethodGet)
 	router.HandleFunc("/api/studio/bots/{id}/handoffs", BotHandoffsHandler).Methods(http.MethodGet)
 	router.HandleFunc("/api/studio/bots/{id}/handoffs/done", BotHandoffDoneHandler).Methods(http.MethodPost)
 	registerBotTeamRoutes(router)
@@ -705,8 +741,7 @@ func registerBotRoutes(router *mux.Router) {
 // BotBrowserStartHandler handles POST /api/studio/bots/{id}/browser: the
 // Computer view starts (or reuses) the Bot computer's browser, the same one
 // the Lead's and the specialists' browser tools drive. It shares Code
-// Cloud's implementation; status is the per-session GET
-// /api/sessions/{sessionId}/browser.
+// Cloud's implementation; status is GET /api/studio/bots/{id}/browser.
 func BotBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
 	t, ok := botFromRequest(w, r)
 	if !ok {
@@ -717,6 +752,27 @@ func BotBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	startSessionComputeBrowser(w, r, t.bot.SessionID)
+}
+
+// BotBrowserStatusHandler handles GET /api/studio/bots/{id}/browser: the
+// Computer pane's browser status for the caller's own Bot. It answers what
+// GET /api/sessions/{sessionId}/browser answers for the Bot's session, so
+// Bot clients (the web and the desktop app) never leave /api/studio/bots.
+func BotBrowserStatusHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	if t.bot.SessionID == "" {
+		respondError(w, http.StatusConflict, "the Bot has no computer yet")
+		return
+	}
+	resp, status, err := sessionBrowserStatus(r, t.bot.SessionID)
+	if err != nil {
+		respondError(w, status, err.Error())
+		return
+	}
+	respondJSON(w, status, resp)
 }
 
 // botSessionSet is the Bot's main session and every role session (all works).

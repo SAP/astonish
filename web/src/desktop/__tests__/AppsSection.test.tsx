@@ -19,7 +19,7 @@ const api = vi.hoisted(() => ({ publishAppToTeam: vi.fn(), forkAppToPersonal: vi
 vi.mock('@/api/apps', () => api)
 
 import AppsSection from '../AppsSection'
-import { APPS_SCOPE_MISSING_EVENT } from '../studioRouter'
+import { SCOPE_MISSING_EVENT } from '../studioRouter'
 import type { PlatformInfo } from '../localPlatform'
 
 const withApps: PlatformInfo = { state: 'connected', url: 'https://p.example', scopes: ['chat', 'chat:tools', 'apps'] }
@@ -115,7 +115,10 @@ describe('AppsSection', () => {
 
   it('a missing-scope answer from the gateway asks for a platform re-read', () => {
     const { props } = renderSection()
-    act(() => { window.dispatchEvent(new Event(APPS_SCOPE_MISSING_EVENT)) })
+    act(() => { window.dispatchEvent(new CustomEvent(SCOPE_MISSING_EVENT, { detail: { scope: 'apps' } })) })
+    expect(props.onScopeMissing).toHaveBeenCalledTimes(1)
+    // Another scope (Bots) is not an Apps concern.
+    act(() => { window.dispatchEvent(new CustomEvent(SCOPE_MISSING_EVENT, { detail: { scope: 'bots' } })) })
     expect(props.onScopeMissing).toHaveBeenCalledTimes(1)
   })
 })

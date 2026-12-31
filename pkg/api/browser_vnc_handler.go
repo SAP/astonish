@@ -183,6 +183,29 @@ func authorizeVNCContainer(w http.ResponseWriter, r *http.Request, containerName
 	return sessionID, true
 }
 
+// vncBotSession reports whether sessionID is the main session of a Bot the
+// caller owns. It is a variable so tests can stub the Bot stores.
+var vncBotSession = func(ctx context.Context, sessionID string) bool {
+	return botTeamForSession(ctx, sessionID) != nil
+}
+
+// vncOAuthBotGate limits OAuth principals (the desktop app, the CLI) to the
+// computers of their own Bots: the bots scope never opens a Code Cloud or
+// other non-Bot session browser. Cookie sessions and legacy bearers carry no
+// OAuth principal and are unchanged. It writes a 403 and returns false when
+// the request is refused.
+func vncOAuthBotGate(w http.ResponseWriter, r *http.Request, sessionID string) bool {
+	principal, ok := execution.PrincipalFromContext(r.Context())
+	if !ok || principal.Authentication != execution.AuthMethodOAuth {
+		return true
+	}
+	if !vncBotSession(r.Context(), sessionID) {
+		respondError(w, http.StatusForbidden, "this sign-in may open only Bot computers")
+		return false
+	}
+	return true
+}
+
 // BrowserVNCProxyHandler proxies HTTP and WebSocket requests to the KasmVNC
 // web client running inside a browser container. This provides visual access
 // to the browser for human-in-the-loop tasks like CAPTCHA solving.
@@ -210,6 +233,9 @@ func BrowserVNCProxyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID, ok := authorizeVNCContainer(w, r, containerName)
 	if !ok {
+		return
+	}
+	if !vncOAuthBotGate(w, r, sessionID) {
 		return
 	}
 	setVNCTeamCookie(w, r, containerName)

@@ -227,6 +227,10 @@ type platformManager struct {
 	// Test hooks run by complete right before / after store.
 	beforeStore func()
 	afterStore  func()
+
+	// onSignInChange, when set, runs after every new sign-in (store) and
+	// every disconnect: the server drops its VNC viewer tickets there.
+	onSignInChange func()
 }
 
 func newPlatformManager(secrets PlatformSecrets, configDir string, op opener) *platformManager {
@@ -856,6 +860,9 @@ func (m *platformManager) store(ctx context.Context, f *connectFlow, meta *platf
 		f.stored = true
 	}
 	m.mu.Unlock()
+	if m.onSignInChange != nil {
+		m.onSignInChange()
+	}
 	if prevRefresh != "" && prevRefresh != t.RefreshToken {
 		m.revoke(prevURL, prevRefresh)
 	}
@@ -884,6 +891,9 @@ func (m *platformManager) disconnect() error {
 	m.access, m.accessURL, m.accessExp = "", "", time.Time{}
 	err = m.removeMeta()
 	m.mu.Unlock()
+	if m.onSignInChange != nil {
+		m.onSignInChange()
+	}
 	if err != nil {
 		return err
 	}
@@ -921,15 +931,21 @@ func (s *server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+pathPlatformConnect+"/{id}"+pathPlatformConnectOpen, s.needPlatform(s.handlePlatformConnectOpen))
 	mux.HandleFunc("POST "+pathPlatformDisconnect, s.needPlatform(s.handlePlatformDisconnect))
 	// The gateway (gateway.go). withRemote (server routes) sends every
-	// /local/v1/remote/ and /local/v1/remote-apps/ request to handleRemote
+	// /local/v1/remote/, /local/v1/remote-apps/ and /local/v1/remote-bots/
+	// request to handleRemote
 	// before the mux sees it; these registrations are only a fallback for
 	// muxes built without withRemote (tests serving registerPlatformRoutes
 	// directly).
 	mux.HandleFunc(pathRemote, s.needPlatform(s.handleRemote))
 	mux.HandleFunc(pathRemoteApps, s.needPlatform(s.handleRemote))
+	mux.HandleFunc(pathRemoteBots, s.needPlatform(s.handleRemote))
+	// The Bot computer view (vnc.go): tickets need the engine token; the
+	// ticketed /local/v1/vnc/ route is served by withVNC before the mux.
+	mux.HandleFunc("POST "+pathVNCTickets, s.needPlatform(s.handleVNCTicket))
 }
 
-// withRemote sends every gateway (/local/v1/remote/, /local/v1/remote-apps/) request to the gateway before
+// withRemote sends every gateway (/local/v1/remote/, /local/v1/remote-apps/,
+// /local/v1/remote-bots/) request to the gateway before
 // the mux sees it: the mux would answer a path with ".." or "//" with a
 // redirect to the cleaned path (possibly another engine route) instead of
 // refusing it.

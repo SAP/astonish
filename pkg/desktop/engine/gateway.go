@@ -19,6 +19,9 @@ import (
 //	/local/v1/remote/<path>      -> <platform>/api/studio/<path>
 //	/local/v1/remote-apps/<path> -> <platform>/api/apps/<path> (P5c; needs the
 //	                                sign-in's apps scope, org/promote refused)
+//	/local/v1/remote-bots/<path> -> <platform>/api/studio/bots/<path> (P5d;
+//	                                needs the bots scope; the studio family
+//	                                refuses "bots" so Bot calls cannot skip it)
 //
 // The forwarder is hand-written rather than httputil.ReverseProxy so that
 // exactly the allowlisted headers cross in each direction and every chunk of
@@ -26,6 +29,8 @@ import (
 const (
 	pathRemote           = "/local/v1/remote/"
 	pathRemoteApps       = "/local/v1/remote-apps/"
+	pathRemoteBots       = "/local/v1/remote-bots/"
+	botsPrefix           = "/api/studio/bots/"
 	studioPrefix         = "/api/studio/"
 	appsPrefix           = "/api/apps/"
 	gatewayBufferLimit   = 10 << 20  // bodies up to this size are buffered (retry on 401)
@@ -107,14 +112,19 @@ type gatewayFamily struct {
 	allowEmpty bool
 	// refusedFirst are first path segments that are never forwarded.
 	refusedFirst []string
+	// missingText is the message of the family's missing_scope answer.
+	missingText string
 }
 
-// gatewayFamilies are the gateway path families. Neither local prefix is a
-// prefix of the other ("/local/v1/remote-apps/" does not start with
-// "/local/v1/remote/"), so at most one matches.
+// gatewayFamilies are the gateway path families. No local prefix is a
+// prefix of another ("/local/v1/remote-apps/" and "/local/v1/remote-bots/"
+// do not start with "/local/v1/remote/"), so at most one matches.
 var gatewayFamilies = []gatewayFamily{
-	{local: pathRemoteApps, upstream: appsPrefix, scope: "apps", allowEmpty: true, refusedFirst: []string{"org", "promote"}},
-	{local: pathRemote, upstream: studioPrefix},
+	{local: pathRemoteApps, upstream: appsPrefix, scope: "apps", allowEmpty: true, refusedFirst: []string{"org", "promote"}, missingText: "Sign in again to use Apps"},
+	{local: pathRemoteBots, upstream: botsPrefix, scope: "bots", allowEmpty: true, missingText: "Sign in again to use Bots"},
+	// The studio family refuses "bots": /api/studio/bots needs the bots
+	// scope, so Bot calls go through /local/v1/remote-bots/ only.
+	{local: pathRemote, upstream: studioPrefix, refusedFirst: []string{"bots"}},
 }
 
 // familyOf returns the family whose local prefix starts p.
@@ -214,12 +224,17 @@ func scopeRefused(resp *http.Response, scope string) bool {
 	return false
 }
 
-// writeMissingScope answers 403 missing_scope: the sign-in lacks scope.
-func writeMissingScope(w http.ResponseWriter, scope string) {
+// writeMissingScope answers 403 missing_scope: the sign-in lacks the
+// family's scope.
+func writeMissingScope(w http.ResponseWriter, fam gatewayFamily) {
+	msg := fam.missingText
+	if msg == "" {
+		msg = "Sign in again to use this section"
+	}
 	writeJSON(w, http.StatusForbidden, map[string]string{
-		"error": "Sign in again to use Apps",
+		"error": msg,
 		"code":  string(GatewayMissingScope),
-		"scope": scope,
+		"scope": fam.scope,
 	})
 }
 
@@ -241,7 +256,7 @@ func (s *server) handleRemote(w http.ResponseWriter, r *http.Request) {
 	}
 	m := s.platform
 	if fam.scope != "" && m.scopeKnownMissing(fam.scope) {
-		writeMissingScope(w, fam.scope)
+		writeMissingScope(w, fam)
 		return
 	}
 	ctx := r.Context()
@@ -347,7 +362,7 @@ func (s *server) handleRemote(w http.ResponseWriter, r *http.Request) {
 		// sign-in itself stays valid (not marked expired).
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, gatewayBufferLimit))
 		s.logRemote(r, target, http.StatusForbidden)
-		writeMissingScope(w, fam.scope)
+		writeMissingScope(w, fam)
 		return
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.StatusCode != http.StatusNotModified {
@@ -355,8 +370,10 @@ func (s *server) handleRemote(w http.ResponseWriter, r *http.Request) {
 		writeGatewayError(w, http.StatusBadGateway, GatewayRedirect, "the platform answered with a redirect")
 		return
 	}
-	s.relay(w, resp)
+	// Log before relaying: the status is known, and a client that has read
+	// the whole body must already find the line.
 	s.logRemote(r, target, resp.StatusCode)
+	s.relay(w, resp)
 }
 
 // gatewayTokenError answers a failed accessToken / refreshAfterReject.

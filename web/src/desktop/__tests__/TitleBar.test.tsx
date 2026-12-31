@@ -72,6 +72,8 @@ describe('TitleBar sections', () => {
     expect(screen.getByRole('button', { name: /Chat/ })).toHaveAttribute('title', 'Chat (⌘2)')
     expect(within(nav).getByRole('button', { name: 'Apps' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Apps' })).toHaveAttribute('title', 'Apps (⌘3)')
+    expect(within(nav).getByRole('button', { name: 'Bots' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Bots' })).toHaveAttribute('title', 'Bots (⌘4)')
     // The dot is decorative; the tab's name says it works.
     expect(screen.getByRole('button', { name: 'Chat, working' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /Chat/ }))

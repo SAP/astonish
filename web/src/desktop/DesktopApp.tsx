@@ -39,6 +39,7 @@ import usePlatformTeams from './usePlatformTeams'
 import { AppSection, isAppSection, visibleSections, type AppSectionId } from './appSections'
 import ChatSidebar from './ChatSidebar'
 import AppsSection from './AppsSection'
+import BotsSection from './BotsSection'
 import { loadSection, saveSection } from './desktopPrefs'
 
 // Studio's own chat (the same component as the web), loaded on first use.
@@ -480,7 +481,9 @@ export default function DesktopApp() {
   // Improve with AI (Apps): a new chat that starts from the app's context.
   const [pendingChat, setPendingChat] = useState<{ message: string; systemContext?: string } | null>(null)
   const onPendingChatConsumed = useCallback(() => setPendingChat(null), [])
-  const onAppsScopeMissing = useCallback(() => refreshPlatform(), [refreshPlatform])
+  // A gateway answer for a missing scope (Apps, Bots): re-read the platform
+  // so the section shows its sign-in banner.
+  const onScopeMissing = useCallback(() => refreshPlatform(), [refreshPlatform])
   // StudioChat reports the chat it shows (a new chat gets its id from the
   // first turn's session event; New chat reports null).
   const onChatSessionChange = useCallback((sid: string | null) => {
@@ -518,11 +521,12 @@ export default function DesktopApp() {
     setView(AppView.Home)
     setSection(id)
   }
-  // Opening Apps re-reads the platform: the engine then re-checks what the
-  // platform offers (a platform upgraded after the sign-in starts offering
-  // Apps), so the banner matches the platform as it is now.
-  const appsShown = shownSection === AppSection.Apps && view !== AppView.Settings
-  useEffect(() => { if (appsShown) refreshPlatform() }, [appsShown, refreshPlatform])
+  // Opening Apps or Bots re-reads the platform: the engine then re-checks
+  // what the platform offers (a platform upgraded after the sign-in starts
+  // offering Apps or Bots), so the banner matches the platform as it is now.
+  const scopedShown = view !== AppView.Settings && (shownSection === AppSection.Apps || shownSection === AppSection.Bots)
+    ? shownSection : null
+  useEffect(() => { if (scopedShown) refreshPlatform() }, [scopedShown, refreshPlatform])
   const improveApp = (msg: string, systemContext: string) => {
     setPendingChat({ message: msg, systemContext })
     newChat()
@@ -680,7 +684,19 @@ export default function DesktopApp() {
           onSignIn={signInAgain}
           onImproveApp={improveApp}
           onNotice={showNotice}
-          onScopeMissing={onAppsScopeMissing}
+          onScopeMissing={onScopeMissing}
+        />
+      </div>
+  )
+  const botsSection = sections.some(x => x.id === AppSection.Bots) && (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-section={AppSection.Bots} hidden={inSettings || shownSection !== AppSection.Bots}>
+        <BotsSection
+          theme={theme}
+          platform={platform}
+          host={chatHost}
+          teamKey={teams.current || 'default'}
+          onSignIn={signInAgain}
+          onScopeMissing={onScopeMissing}
         />
       </div>
   )
@@ -732,6 +748,7 @@ export default function DesktopApp() {
       </div>
       {chatSection}
       {appsSection}
+      {botsSection}
       {settingsView}
     </>,
     true,

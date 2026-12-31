@@ -23,6 +23,7 @@ const getBot = vi.fn()
 const resumeBot = vi.fn()
 const uploadBotFile = vi.fn()
 const deleteBotWork = vi.fn()
+const fetchBotBrowserStatus = vi.fn()
 vi.mock('@/api/bots', async (orig) => ({
   ...(await orig<typeof import('@/api/bots')>()),
   getBotTeam: (...a: unknown[]) => getBotTeam(...a),
@@ -30,6 +31,7 @@ vi.mock('@/api/bots', async (orig) => ({
   resumeBot: (...a: unknown[]) => resumeBot(...a),
   uploadBotFile: (...a: unknown[]) => uploadBotFile(...a),
   deleteBotWork: (...a: unknown[]) => deleteBotWork(...a),
+  fetchBotBrowserStatus: (...a: unknown[]) => fetchBotBrowserStatus(...a),
   listBotRoutines: vi.fn().mockResolvedValue([]),
   listBotFiles: vi.fn().mockResolvedValue({ path: '', entries: [] }),
   readBotFile: vi.fn().mockRejectedValue(new Error('not found')),
@@ -46,6 +48,7 @@ describe('BotWorkspace', () => {
     chat.send.mockReset()
     window.sessionStorage.clear()
     getBotTeam.mockReset().mockResolvedValue(makeTeam())
+    fetchBotBrowserStatus.mockReset().mockResolvedValue({ state: 'stopped', view_available: false })
     getBot.mockReset().mockResolvedValue(makeBot())
     resumeBot.mockReset().mockResolvedValue(makeBot())
     uploadBotFile.mockReset()
@@ -210,6 +213,12 @@ describe('BotWorkspace', () => {
     }
     expect(screen.getByRole('tab', { name: /Activity/ })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('tab', { name: /Computer/ })).toHaveAttribute('aria-selected', 'false')
+  })
+
+  it('the Computer pane reads the browser status through the Bot route', async () => {
+    renderWs()
+    await userEvent.click(await screen.findByRole('tab', { name: /Computer/ }))
+    await waitFor(() => expect(fetchBotBrowserStatus).toHaveBeenCalledWith('b1'))
   })
 
   it('Activity: empty state', async () => {

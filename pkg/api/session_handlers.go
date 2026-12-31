@@ -113,7 +113,7 @@ func requireSessionIDOwner(w http.ResponseWriter, r *http.Request, sessionID str
 				respondError(w, http.StatusNotFound, "Session not found")
 				return false
 			}
-			return requireSessionOwner(w, r, meta.UserID)
+			return requireSessionOwner(w, r, meta.UserID) && requireBotAppAllowed(w, r, meta.AppName)
 		}
 		// Scoped storage misses must not fall through to daemon-local data.
 		respondError(w, http.StatusNotFound, "Session not found")
@@ -129,7 +129,7 @@ func requireSessionIDOwner(w http.ResponseWriter, r *http.Request, sessionID str
 			respondError(w, http.StatusNotFound, "Session not found")
 			return false
 		}
-		return requireSessionOwner(w, r, meta.UserID)
+		return requireSessionOwner(w, r, meta.UserID) && requireBotAppAllowed(w, r, meta.AppName)
 	}
 	respondError(w, http.StatusNotFound, "Session not found")
 	return false
@@ -148,6 +148,10 @@ func StudioSessionsHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "invalid app name")
 		return
 	}
+	// Bot sessions are listed to OAuth principals only with the bots scope.
+	if !requireBotAppAllowed(w, r, appName) {
+		return
+	}
 
 	// Platform mode: list from personal session store (private-first).
 	// Sessions are always private — they don't change when switching teams.
@@ -163,6 +167,9 @@ func StudioSessionsHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		sessions := make([]StudioSessionResponse, 0, len(metas))
 		for _, m := range metas {
+			if !botAppAllowed(r, m.AppName) {
+				continue
+			}
 			sessions = append(sessions, storeMetaToResponse(m))
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -197,6 +204,9 @@ func StudioSessionsHandler(w http.ResponseWriter, r *http.Request) {
 
 	sessions := make([]StudioSessionResponse, 0, len(metas))
 	for _, m := range metas {
+		if !botAppAllowed(r, m.AppName) {
+			continue
+		}
 		sessions = append(sessions, StudioSessionResponse{
 			ID:           m.ID,
 			Title:        m.Title,
@@ -229,6 +239,9 @@ func StudioSessionHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "invalid app name")
 		return
 	}
+	if !requireBotAppAllowed(w, r, appName) {
+		return
+	}
 
 	// Platform mode: try personal session store first, fall back to team
 	// (for fleet sub-sessions or pre-migration data).
@@ -253,7 +266,7 @@ func StudioSessionHandler(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusNotFound, "Session not found")
 			return
 		}
-		if !requireSessionOwner(w, r, meta.UserID) {
+		if !requireSessionOwner(w, r, meta.UserID) || !requireBotAppAllowed(w, r, meta.AppName) {
 			return
 		}
 
@@ -337,7 +350,7 @@ func StudioSessionHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "Session not found")
 		return
 	}
-	if !requireSessionOwner(w, r, meta.UserID) {
+	if !requireSessionOwner(w, r, meta.UserID) || !requireBotAppAllowed(w, r, meta.AppName) {
 		return
 	}
 
@@ -457,7 +470,7 @@ func StudioSessionTraceHandler(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusNotFound, "Session not found")
 			return
 		}
-		if !requireSessionOwner(w, r, meta.UserID) {
+		if !requireSessionOwner(w, r, meta.UserID) || !requireBotAppAllowed(w, r, meta.AppName) {
 			return
 		}
 
@@ -513,7 +526,7 @@ func StudioSessionTraceHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "Session not found")
 		return
 	}
-	if !requireSessionOwner(w, r, meta.UserID) {
+	if !requireSessionOwner(w, r, meta.UserID) || !requireBotAppAllowed(w, r, meta.AppName) {
 		return
 	}
 
@@ -987,6 +1000,9 @@ func StudioDeleteSessionHandler(w http.ResponseWriter, r *http.Request) {
 		// Code Cloud sessions own a sandbox, bindings, a process run and
 		// agent sessions: delete them through the Code Cloud path.
 		CodeSessionDeleteHandler(w, r)
+		return
+	}
+	if !requireBotAppAllowed(w, r, appName) {
 		return
 	}
 	if IsBotApp(appName) {

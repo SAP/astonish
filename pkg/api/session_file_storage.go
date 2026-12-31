@@ -215,6 +215,10 @@ func resolveSessionFileStore(r *http.Request, id string) (store.SessionStore, *s
 		if !sessionOwnerAllowed(r, meta.UserID) {
 			return nil, nil, store.ErrSessionFileNotFound
 		}
+		// A Bot session's files need the bots scope from OAuth principals.
+		if !botAppAllowed(r, meta.AppName) {
+			return nil, nil, errBotsScopeRequired
+		}
 		bs, ok := ss.(store.SessionFileBindingStore)
 		if !ok {
 			return ss, nil, nil

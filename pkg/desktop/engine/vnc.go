@@ -1,0 +1,456 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"log"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Bot computer view (Desktop P5d). The Bots section's Computer pane shows the
+// Bot's live browser (KasmVNC) in an <iframe>. An iframe cannot send the
+// engine token or the platform bearer, so the webview asks for a ticket
+// first:
+//
+//	POST /local/v1/vnc-tickets {sessionId}   (engine token) -> {path: "/local/v1/vnc/<ticket>/"}
+//	GET  /local/v1/vnc/<ticket>/<rest>        (ticket only; HTTP and WebSocket)
+//	     -> <platform>/api/browser/vnc/<sessionId>/<rest> with the bearer
+//
+// The 256-bit ticket is the credential of the second route. It is bound to
+// one session and one platform, expires after vncTicketIdle without use and
+// vncTicketMax after it was issued, and every ticket is dropped when the
+// sign-in changes (a new sign-in or a disconnect). Dropping a ticket (sign-in
+// change, expiry, eviction) also closes the viewer connections opened with
+// it, and an open connection never outlives vncTicketMax: each ticket owns a
+// context that every proxied request derives from. Only the first 6
+// characters of a ticket are ever logged.
+const (
+	pathVNCTickets = "/local/v1/vnc-tickets"
+	pathVNC        = "/local/v1/vnc/"
+	vncUpstream    = "/api/browser/vnc/"
+	vncTicketCap   = 64
+	vncTicketLen   = 64 // hex characters (32 random bytes)
+	vncLogPrefix   = 6
+)
+
+// vncTicketIdle and vncTicketMax bound a ticket's life (tests shorten them).
+var (
+	vncTicketIdle = 30 * time.Minute
+	vncTicketMax  = 12 * time.Hour
+)
+
+var (
+	vncSessionRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+	vncTeamRe    = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+	vncTicketRe  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+type vncTicket struct {
+	sessionID   string
+	platformURL string
+	team        string
+	created     time.Time
+	lastUsed    time.Time
+	// active counts the requests (in particular open WebSocket tunnels)
+	// using the ticket now; an active ticket is not idle.
+	active int
+	// ctx is done when the ticket is dropped or reaches vncTicketMax;
+	// every request proxied with the ticket ends then.
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// vncTickets is the in-memory ticket store.
+type vncTickets struct {
+	mu      sync.Mutex
+	tickets map[string]*vncTicket
+}
+
+func newVNCTickets() *vncTickets {
+	return &vncTickets{tickets: map[string]*vncTicket{}}
+}
+
+// issue returns a new ticket for sessionID at platformURL. Past vncTicketCap
+// tickets the least recently used one is evicted (an idle one before one in
+// use), which closes its open viewer connections.
+func (v *vncTickets) issue(sessionID, platformURL, team string) (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	t := hex.EncodeToString(b[:])
+	now := time.Now()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.sweepLocked(now)
+	for len(v.tickets) >= vncTicketCap {
+		var lru string
+		for k, tk := range v.tickets {
+			if lru == "" || vncEvictBefore(tk, v.tickets[lru]) {
+				lru = k
+			}
+		}
+		v.dropLocked(lru)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), now.Add(vncTicketMax))
+	v.tickets[t] = &vncTicket{sessionID: sessionID, platformURL: platformURL, team: team, created: now, lastUsed: now, ctx: ctx, cancel: cancel}
+	return t, nil
+}
+
+// vncEvictBefore orders eviction candidates: idle before in use, then least
+// recently used first.
+func vncEvictBefore(a, b *vncTicket) bool {
+	if (a.active == 0) != (b.active == 0) {
+		return a.active == 0
+	}
+	return a.lastUsed.Before(b.lastUsed)
+}
+
+// acquire returns the ticket's binding for one request and records the use;
+// an unknown or expired ticket returns false (and an expired one is
+// dropped). release must be called when the request (or its tunnel) ends;
+// the ticket counts as used until then.
+func (v *vncTickets) acquire(t string) (tk vncTicket, release func(), ok bool) {
+	now := time.Now()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p := v.tickets[t]
+	if p == nil {
+		return vncTicket{}, nil, false
+	}
+	if vncTicketExpired(p, now) {
+		v.dropLocked(t)
+		return vncTicket{}, nil, false
+	}
+	p.lastUsed = now
+	p.active++
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			v.mu.Lock()
+			p.active--
+			p.lastUsed = time.Now()
+			v.mu.Unlock()
+		})
+	}
+	return *p, release, true
+}
+
+// lookup is acquire for a use that ends at once.
+func (v *vncTickets) lookup(t string) (vncTicket, bool) {
+	tk, release, ok := v.acquire(t)
+	if ok {
+		release()
+	}
+	return tk, ok
+}
+
+// vncTicketExpired: past vncTicketMax, or idle (no request in progress) for
+// longer than vncTicketIdle.
+func vncTicketExpired(tk *vncTicket, now time.Time) bool {
+	if now.Sub(tk.created) > vncTicketMax || (tk.ctx != nil && tk.ctx.Err() != nil) {
+		return true
+	}
+	return tk.active == 0 && now.Sub(tk.lastUsed) > vncTicketIdle
+}
+
+func (v *vncTickets) sweepLocked(now time.Time) {
+	for k, tk := range v.tickets {
+		if vncTicketExpired(tk, now) {
+			v.dropLocked(k)
+		}
+	}
+}
+
+// dropLocked deletes ticket t and closes its viewer connections.
+func (v *vncTickets) dropLocked(t string) {
+	if tk := v.tickets[t]; tk != nil && tk.cancel != nil {
+		tk.cancel()
+	}
+	delete(v.tickets, t)
+}
+
+// clear drops every ticket and closes every open viewer connection (the
+// sign-in changed: a new sign-in or a disconnect).
+func (v *vncTickets) clear() {
+	v.mu.Lock()
+	for k := range v.tickets {
+		v.dropLocked(k)
+	}
+	v.mu.Unlock()
+}
+
+func (v *vncTickets) count() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.tickets)
+}
+
+// shortTicket is the loggable prefix of a ticket.
+func shortTicket(t string) string {
+	if len(t) > vncLogPrefix {
+		return t[:vncLogPrefix]
+	}
+	return t
+}
+
+// isVNCPath reports whether r targets the ticketed viewer route. Both the
+// decoded and the escaped path are checked, so an encoded separator cannot
+// hide the prefix from one of them.
+func isVNCPath(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, pathVNC) || strings.HasPrefix(r.URL.EscapedPath(), pathVNC)
+}
+
+// redactVNCPath replaces a ticket in a /local/v1/vnc/ path by its first 6
+// characters (for the request log).
+func redactVNCPath(p string) string {
+	rest, ok := strings.CutPrefix(p, pathVNC)
+	if !ok {
+		return p
+	}
+	t, tail, _ := strings.Cut(rest, "/")
+	return pathVNC + shortTicket(t) + "…/" + tail
+}
+
+// withVNC sends every /local/v1/vnc/ request to handleVNC before the mux
+// (which would redirect unclean paths to other routes).
+func (s *server) withVNC(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isVNCPath(r) {
+			s.needPlatform(s.handleVNC)(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// handleVNCTicket issues a viewer ticket for a Bot session (engine token).
+// The engine does not check that the session is a Bot's (it has no Bot
+// store): the platform's VNC route is the authority. Its vncOAuthBotGate
+// refuses an OAuth bearer for any session that is not one of the caller's
+// own Bots, so a ticket for another session only ever proxies that refusal.
+func (s *server) handleVNCTicket(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SessionID string `json:"sessionId"`
+	}
+	if !decodeJSONBody(w, r, 4<<10, &body) {
+		return
+	}
+	if !vncSessionRe.MatchString(body.SessionID) {
+		writeError(w, http.StatusBadRequest, "invalid sessionId")
+		return
+	}
+	team := r.Header.Get("X-Astonish-Team")
+	if team != "" && !vncTeamRe.MatchString(team) {
+		writeError(w, http.StatusBadRequest, "invalid team")
+		return
+	}
+	m := s.platform
+	info := m.info()
+	switch info.State {
+	case PlatformConnected:
+	case PlatformExpired:
+		writeGatewayError(w, http.StatusUnauthorized, GatewayExpired, errPlatformExpired.Error())
+		return
+	default:
+		writeGatewayError(w, http.StatusConflict, GatewayNotConnected, errPlatformNotConnected.Error())
+		return
+	}
+	if m.scopeKnownMissing("bots") {
+		writeMissingScope(w, botsFamily())
+		return
+	}
+	t, err := s.vnc.issue(body.SessionID, info.URL, team)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not create a viewer ticket")
+		return
+	}
+	log.Printf("desktop-engine: vnc ticket %s… issued", shortTicket(t))
+	writeJSON(w, http.StatusOK, map[string]string{"path": pathVNC + t + "/"})
+}
+
+// botsFamily returns the remote-bots gateway family (for its missing_scope
+// answer).
+func botsFamily() gatewayFamily {
+	for _, f := range gatewayFamilies {
+		if f.scope == "bots" {
+			return f
+		}
+	}
+	return gatewayFamily{scope: "bots"}
+}
+
+// vncRest validates the path after the ticket: it must stay below the
+// session's viewer prefix on the platform. A trailing slash is allowed
+// (the viewer root and directories); empty, "." and ".." segments, encoded
+// separators and dots, and backslashes are not.
+func vncRest(rest string) bool {
+	if rest == "" {
+		return true
+	}
+	if strings.Contains(rest, `\`) {
+		return false
+	}
+	lower := strings.ToLower(rest)
+	for _, bad := range []string{"%2f", "%5c", "%2e"} {
+		if strings.Contains(lower, bad) {
+			return false
+		}
+	}
+	segs := strings.Split(strings.TrimSuffix(rest, "/"), "/")
+	for _, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// vncQuery keeps the viewer's query without the team and token parameters
+// (the ticket carries the team; no token travels in a URL).
+func vncQuery(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	q, err := url.ParseQuery(raw)
+	if err != nil {
+		return ""
+	}
+	q.Del("team")
+	q.Del("token")
+	return q.Encode()
+}
+
+// frameAncestors is the engine's CSP for the proxied viewer: only the app
+// may frame it.
+func (s *server) frameAncestors() string {
+	parts := []string{"frame-ancestors"}
+	for _, o := range s.origins {
+		parts = append(parts, strings.TrimRight(o, "/"))
+	}
+	if len(parts) == 1 {
+		parts = append(parts, "'none'")
+	}
+	return strings.Join(parts, " ")
+}
+
+// handleVNC proxies a ticketed viewer request (HTTP or WebSocket) to the
+// platform's VNC route for the ticket's session.
+func (s *server) handleVNC(w http.ResponseWriter, r *http.Request) {
+	esc := r.URL.EscapedPath()
+	rest, ok := strings.CutPrefix(esc, pathVNC)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	t, tail, hasSlash := strings.Cut(rest, "/")
+	if !vncTicketRe.MatchString(t) {
+		writeError(w, http.StatusNotFound, "viewer not found")
+		return
+	}
+	tk, release, ok := s.vnc.acquire(t)
+	if !ok {
+		log.Printf("desktop-engine: vnc ticket %s… unknown or expired", shortTicket(t))
+		writeError(w, http.StatusNotFound, "viewer not found")
+		return
+	}
+	defer release()
+	// The proxied request (and an upgraded WebSocket tunnel, which
+	// ReverseProxy closes when the outbound request's context ends) lives
+	// only as long as both the client connection and the ticket.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(tk.ctx, cancel)
+	defer stop()
+	r = r.WithContext(ctx)
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !hasSlash || !vncRest(tail) {
+		writeGatewayError(w, http.StatusBadRequest, GatewayBadPath, "this viewer path is not allowed")
+		return
+	}
+	m := s.platform
+	target := vncUpstream + url.PathEscape(tk.sessionID) + "/" + tail
+	platformURL, token, err := m.accessToken(r.Context())
+	if err != nil {
+		s.gatewayTokenError(w, r, target, err)
+		return
+	}
+	if platformURL != tk.platformURL {
+		// The sign-in moved to another platform since the ticket was issued.
+		writeError(w, http.StatusNotFound, "viewer not found")
+		return
+	}
+	up, err := url.Parse(platformURL)
+	if err != nil {
+		writeGatewayError(w, http.StatusBadGateway, GatewayUnreachable, "could not reach "+hostOf(platformURL))
+		return
+	}
+	query := vncQuery(r.URL.RawQuery)
+	ancestors := s.frameAncestors()
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			out := pr.Out
+			out.URL = &url.URL{Scheme: up.Scheme, Host: up.Host, Path: mustUnescape(target), RawPath: target, RawQuery: query}
+			out.Host = up.Host
+			// Nothing of the iframe's own credentials crosses.
+			out.Header.Del("Cookie")
+			out.Header.Del("Authorization")
+			out.Header.Del("Referer")
+			out.Header.Del("X-Astonish-Team")
+			out.Header.Set("Authorization", "Bearer "+token)
+			if tk.team != "" {
+				out.Header.Set("X-Astonish-Team", tk.team)
+			}
+			// KasmVNC needs an Origin on the WebSocket; the platform's own.
+			out.Header.Set("Origin", platformURL)
+		},
+		Transport: m.gatewayClient.Transport,
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.StatusCode != http.StatusNotModified {
+				return errVNCRedirect
+			}
+			if tokenRejected(resp) {
+				// Refresh for the next request; this one is answered as is.
+				go func() { _, _, _ = m.refreshAfterReject(context.Background(), token) }()
+			}
+			h := resp.Header
+			for _, k := range []string{"Set-Cookie", "X-Frame-Options", "Content-Security-Policy", "Content-Security-Policy-Report-Only", "WWW-Authenticate", "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials"} {
+				h.Del(k)
+			}
+			h.Set("Content-Security-Policy", ancestors)
+			return nil
+		},
+		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {
+			if req.Context().Err() != nil {
+				return
+			}
+			if errors.Is(err, errVNCRedirect) {
+				writeGatewayError(rw, http.StatusBadGateway, GatewayRedirect, "the platform answered with a redirect")
+				return
+			}
+			log.Printf("desktop-engine: vnc %s… %s: platform unreachable", shortTicket(t), target)
+			writeGatewayError(rw, http.StatusBadGateway, GatewayUnreachable, "could not reach "+hostOf(platformURL))
+		},
+	}
+	proxy.ServeHTTP(w, r)
+}
+
+var errVNCRedirect = errors.New("upstream redirect")
+
+func mustUnescape(p string) string {
+	if u, err := url.PathUnescape(p); err == nil {
+		return u
+	}
+	return p
+}

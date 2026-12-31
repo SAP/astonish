@@ -35,12 +35,32 @@ type oauthRoute struct {
 	// sessionOnly paths are refused to OAuth bearers even with the scope:
 	// an entry matches the path exactly, or as a prefix when it ends in "/".
 	sessionOnly []string
+	// legacyFallthrough passes a bearer that is not an Astonish OAuth token
+	// (a legacy platform JWT) on to the next handler unchanged. Without it
+	// such a bearer gets 401 invalid_token, as on /api/studio.
+	legacyFallthrough bool
+	// userOnly refuses service (client_credentials) principals.
+	userOnly bool
 }
 
 // oauthBearerRoutes is the table of routes that accept Astonish OAuth bearers.
+// Entries are matched in order: the Bots family must precede the generic
+// /api/studio/ entry.
 var oauthBearerRoutes = []oauthRoute{
+	{exact: "/api/studio/bots", prefix: "/api/studio/bots/", capability: execution.CapabilityBots, userOnly: true},
+	{prefix: "/api/browser/vnc/", capability: execution.CapabilityBots, userOnly: true, legacyFallthrough: true},
 	{prefix: "/api/studio/", capability: execution.CapabilityChat},
-	{exact: "/api/apps", prefix: "/api/apps/", capability: execution.CapabilityApps, sessionOnly: []string{"/api/apps/org", "/api/apps/org/", "/api/apps/promote"}},
+	{exact: "/api/apps", prefix: "/api/apps/", capability: execution.CapabilityApps, sessionOnly: []string{"/api/apps/org", "/api/apps/org/", "/api/apps/promote"}, userOnly: true, legacyFallthrough: true},
+}
+
+// userSignInMessage is the 403 text for a non-user principal on a userOnly
+// route, for example "Apps needs a user sign-in".
+func userSignInMessage(capability execution.Capability) string {
+	name := string(capability)
+	if name == "" {
+		return "this route needs a user sign-in"
+	}
+	return strings.ToUpper(name[:1]) + name[1:] + " needs a user sign-in"
 }
 
 // oauthRouteFor returns the table entry for path.
@@ -70,6 +90,11 @@ func (route oauthRoute) isSessionOnly(p string) bool {
 // the routes of oauthBearerRoutes. Cookie/platform-session traffic, and every
 // other route, remains on PlatformAuthMiddleware's existing path.
 //
+//   - /api/studio/bots and /api/studio/bots/ require the bots scope and a
+//     user principal. A bearer that is not a valid Astonish OAuth token gets
+//     401 invalid_token, like the rest of /api/studio.
+//   - /api/browser/vnc/ (the Bot computer) requires the bots scope and a
+//     user principal. A legacy platform JWT is passed on unchanged.
 //   - /api/studio/ requires the chat scope. Any bearer there must be a valid
 //     Astonish OAuth token holding chat, or it gets 401 invalid_token.
 //   - /api/apps and /api/apps/ require the apps scope. A valid OAuth token
@@ -120,7 +145,7 @@ func OAuthStudioBearerMiddleware(validator BearerPrincipalValidator, resolveTena
 			return
 		}
 		if err != nil {
-			if recognized {
+			if recognized || !route.legacyFallthrough {
 				// An Astonish OAuth token that is invalid (expired): answer
 				// like /api/studio so clients refresh on invalid_token.
 				// PlatformAuthMiddleware's 401 would lack that error code.
@@ -128,8 +153,9 @@ func OAuthStudioBearerMiddleware(validator BearerPrincipalValidator, resolveTena
 				http.Error(w, "Studio OAuth authentication required", http.StatusUnauthorized)
 				return
 			}
-			// Not an Astonish OAuth token: a legacy platform JWT keeps
-			// working, and PlatformAuthMiddleware still rejects invalid ones.
+			// Not an Astonish OAuth token on a legacyFallthrough route: a
+			// legacy platform JWT keeps working, and PlatformAuthMiddleware
+			// still rejects invalid ones.
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -142,11 +168,11 @@ func OAuthStudioBearerMiddleware(validator BearerPrincipalValidator, resolveTena
 			http.Error(w, "Studio OAuth principal is not authorized", http.StatusForbidden)
 			return
 		}
-		// Apps need a user principal: a service (client_credentials)
-		// principal would otherwise act on team apps and team app-state
-		// SQL with no personal store.
-		if principal.Kind != execution.PrincipalKindUser || principal.Subject == "" {
-			respondError(w, http.StatusForbidden, "Apps needs a user sign-in")
+		// Apps and Bots need a user principal: a service (client_credentials)
+		// principal would otherwise act on team apps, team app-state SQL or
+		// Bots with no personal store or owner.
+		if route.userOnly && (principal.Kind != execution.PrincipalKindUser || principal.Subject == "") {
+			respondError(w, http.StatusForbidden, userSignInMessage(route.capability))
 			return
 		}
 		installOAuthPrincipal(w, r, principal, resolveTenant, teamAccess, next)

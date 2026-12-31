@@ -26,9 +26,9 @@ function renderSidebar(chats: PlatformChat[] = [chat('s1', 'Hello'), chat('s2', 
 
 describe('sections', () => {
   it('lists only built sections; platform ones need a sign-in', () => {
-    expect(APP_SECTIONS.map(s => s.label)).toEqual(['Code', 'Chat', 'Apps'])
+    expect(APP_SECTIONS.map(s => s.label)).toEqual(['Code', 'Chat', 'Apps', 'Bots'])
     expect(visibleSections(false).map(s => s.id)).toEqual([AppSection.Code])
-    expect(visibleSections(true).map(s => s.id)).toEqual([AppSection.Code, AppSection.Chat, AppSection.Apps])
+    expect(visibleSections(true).map(s => s.id)).toEqual([AppSection.Code, AppSection.Chat, AppSection.Apps, AppSection.Bots])
   })
 })
 

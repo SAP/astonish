@@ -1666,7 +1666,15 @@ func TestMemoryHTTPAcceptance_Baseline(t *testing.T) {
 	}
 	cases++
 	// Completed runners are removed by the real handler. A reconnect now must
-	// use restored history rather than inventing an active SSE stream.
+	// use restored history rather than inventing an active SSE stream. The
+	// runner goroutine unregisters after it has delivered "done" to viewers,
+	// so wait for that cleanup instead of racing it.
+	for deadline := time.Now().Add(5 * time.Second); getChatRunnerRegistry().Get(sessionID) != nil; {
+		if time.Now().After(deadline) {
+			t.Fatal("completed runner still registered after 5s")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	stream := env.Request(t, http.MethodGet, "/api/studio/sessions/"+sessionID+"/stream", nil, memoryIdentityAdmin)
 	stream.Body.Close()
 	if stream.StatusCode != http.StatusNotFound {

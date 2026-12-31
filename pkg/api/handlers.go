@@ -1339,6 +1339,7 @@ func RegisterRoutes(router *mux.Router, svc *store.Services, backend store.Platf
 	// the model picker's provider and model lists.
 	router.HandleFunc("/api/studio/providers/effective", StudioProviderNamesHandler).Methods("GET")
 	router.HandleFunc("/api/studio/providers/{providerId}/models-metadata", StudioProviderModelsHandler).Methods("GET")
+	router.HandleFunc("/api/studio/channels", StudioChannelsHandler).Methods("GET")
 
 	// Fleet endpoints
 	router.HandleFunc("/api/fleets", ListFleetsHandler).Methods("GET")

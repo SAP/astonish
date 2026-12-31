@@ -185,7 +185,11 @@ type ReadFileResult struct {
 	Range      string `json:"range,omitempty"`
 	Unchanged  bool   `json:"unchanged,omitempty"`
 	Truncated  bool   `json:"truncated,omitempty"`
+	Note       string `json:"note,omitempty"`
 }
+
+// readFileUnchangedNote explains an "unchanged" reply, which carries no content.
+const readFileUnchangedNote = "Content omitted: this file has not changed since your own earlier read_file of this range, so that content is already in your conversation. If you no longer have it, call read_file again with force=true."
 
 func ReadFile(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error) {
 	if strings.TrimSpace(args.Path) == "" {
@@ -258,6 +262,7 @@ func ReadFile(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error) {
 							Unchanged:  true,
 							TotalLines: entry.TotalLines,
 							Range:      rangeStr,
+							Note:       readFileUnchangedNote,
 						}, nil
 					}
 					slog.Info("file_read_cache", "hit", false, "path", args.Path, "reason", "mtime_changed")

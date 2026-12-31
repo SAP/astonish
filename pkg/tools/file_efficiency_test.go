@@ -955,15 +955,9 @@ func TestFileReadCache_MustReadBeforeEdit(t *testing.T) {
 		OldString: "guard",
 		NewString: "edited",
 	})
-	if err != nil {
-		t.Fatalf("EditFile() error = %v", err)
-	}
-	// Should be rejected (not an error, but success=false)
-	if result.Success {
-		t.Fatal("edit without prior read should be rejected (success=false)")
-	}
-	if !strings.Contains(result.Message, "must read") {
-		t.Errorf("expected 'must read' message, got: %s", result.Message)
+	// Rejected with an error so the model sees the edit did not happen.
+	if err == nil || !strings.Contains(err.Error(), "read_file") {
+		t.Fatalf("edit without prior read: result=%+v err=%v, want a read_file error", result, err)
 	}
 
 	// Now read the file, then edit should work
@@ -1316,3 +1310,47 @@ func TestReadFile_LargeProcessFilePagesWithoutLoss(t *testing.T) {
 		t.Fatalf("paging ended at %d", next)
 	}
 }
+
+// Factory/Bot roles share one container: one role's read must not make a
+// different role get "unchanged", nor count as "seen" for its edit guard.
+func TestFileReadCache_RoleSessionsAreIsolated(t *testing.T) {
+	resetTestCache(t)
+	oldCaller := currentCaller
+	t.Cleanup(func() { currentCaller = oldCaller })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "requirements.md")
+	os.WriteFile(path, []byte("req"), 0644)
+
+	currentCaller = "chat@role-architect"
+	if r, err := ReadFile(nil, ReadFileArgs{Path: path}); err != nil || r.Unchanged || r.Content == "" {
+		t.Fatalf("architect first read = %+v %v", r, err)
+	}
+	if r, _ := ReadFile(nil, ReadFileArgs{Path: path}); !r.Unchanged || !strings.Contains(r.Note, "force=true") {
+		t.Fatalf("architect second read should be unchanged with a note: %+v", r)
+	}
+
+	currentCaller = "chat@role-ux"
+	if r, err := ReadFile(nil, ReadFileArgs{Path: path}); err != nil || r.Unchanged || r.Content == "" {
+		t.Fatalf("ux first read must return content, got %+v %v", r, err)
+	}
+
+	// The dev role has never read it: the architect's read does not count.
+	other := filepath.Join(dir, "other.md")
+	os.WriteFile(other, []byte("other"), 0644)
+	currentCaller = "chat@role-architect"
+	ReadFile(nil, ReadFileArgs{Path: other})
+	currentCaller = "chat@role-dev"
+	ReadFile(nil, ReadFileArgs{Path: path}) // dev has some reads, so the guard is active
+	if _, err := EditFile(nil, EditFileArgs{Path: other, OldString: "other", NewString: "x"}); err == nil {
+		t.Fatal("dev edit of a file only the architect read must be refused")
+	}
+	// A partial read counts as seen.
+	if _, err := ReadFile(nil, ReadFileArgs{Path: other, Limit: intPtr(1)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EditFile(nil, EditFileArgs{Path: other, OldString: "other", NewString: "x"}); err != nil {
+		t.Fatalf("edit after a partial read: %v", err)
+	}
+}
+
+func intPtr(v int) *int { return &v }

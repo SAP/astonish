@@ -1,0 +1,20 @@
+# Models compared by `make model-eval`. Names are used on the command line
+# (MODELS=opus-5.5,qwen-3.8-27b) and as report columns. Provider is the
+# provider instance name the local daemon's Chat resolves; model is that
+# provider's id. Only names live here: credentials stay in the daemon.
+#
+# The preflight (a pinned "Reply with just ok." chat per model) confirms each
+# route before any scenario runs. Chat resolves providers from the daemon's
+# platform provider settings (Studio → Settings → Providers), not from
+# config.yaml, so `thalamus` and `sap_ai_core_sci` must be registered there.
+judge: opus-5.5
+models:
+  - name: opus-5.5
+    provider: sap_ai_core_sci
+    model: anthropic--claude-5.5-opus
+  - name: deepseek-v4.1-flash
+    provider: thalamus
+    model: deepseek-ai/DeepSeek-V4.1-Flash-1214
+  - name: qwen-3.8-27b
+    provider: thalamus
+    model: Qwen/Qwen3.8-27B

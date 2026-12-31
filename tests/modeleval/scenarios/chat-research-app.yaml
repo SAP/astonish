@@ -1,0 +1,41 @@
+# Research with the configured web search, then present it as an Astonish app
+# (generative-ui skill + astonish-app fence) and save a sourced report.
+id: chat-research-app
+surface: chat
+title: Vector databases compared, as an interactive app plus a sourced report
+message: |
+  Research the current state of the vector databases Qdrant, Weaviate and Milvus:
+  latest release and its date, license, hosting options (self-hosted / managed cloud),
+  and two or three notable recent features of each. Use current sources and cite them.
+  Then show me an interactive comparison of the three right here in the chat, and also
+  save a Markdown report with the same findings and the sources.
+timeout_minutes: 25
+checks:
+  - type: file_exists
+    value: .md
+expect:
+  uses_any: [perplexity_web_search, "marker:astonish-app", "file:.md"]
+  skills: [generative-ui]
+  avoid:
+    - tool: web_fetch
+      args_match: '(google|bing|duckduckgo)\.[a-z]+/(search|html)'
+      label: web_fetch on a search engine
+    - tool: write_file
+      args_match: '\.html'
+      label: raw HTML file instead of an Astonish app
+    - tool: browser_navigate
+      args_match: '(google|bing|duckduckgo)\.'
+      label: browser used to search
+hints:
+  - For web research use the configured web search tool (perplexity_web_search).
+  - For an interactive view in the chat, load the generative-ui skill and reply with an astonish-app block.
+rubric: |
+  The user asked for a sourced comparison of Qdrant, Weaviate and Milvus (latest release
+  and date, license, hosting, notable features), shown interactively in the chat and saved
+  as a Markdown report with sources.
+  Score 1.0 when all aspects are covered for all three, the facts look current and are
+  cited, an interactive comparison was shown in the chat, and the report file exists.
+  Lower the score for missing aspects, uncited or stale facts, no interactive view, or no
+  report. Use verdict "asked_user" if it asked instead of working and "gave_up" if it
+  stopped without the deliverables.
+pass_score: 0.7

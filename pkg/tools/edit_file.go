@@ -50,11 +50,9 @@ func EditFile(ctx tool.Context, args EditFileArgs) (EditFileResult, error) {
 	// re-reads). The guard is lenient when no cache exists (tests / first use).
 	cache := LoadFileReadCache()
 	if cache != nil && cache.HasAnyReadEntries() && !cache.HasSeenEntry(args.Path) {
-		return EditFileResult{
-			Success: false,
-			Path:    args.Path,
-			Message: "You must read this file before editing it. Use read_file first.",
-		}, nil
+		// An error, not a success-shaped result: models must see the edit
+		// did not happen.
+		return EditFileResult{}, fmt.Errorf("edit refused: you have not read %s in this session; call read_file on it first, then retry the edit", args.Path)
 	}
 
 	// Read the file

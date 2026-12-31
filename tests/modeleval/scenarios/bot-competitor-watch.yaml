@@ -1,0 +1,31 @@
+# A Bot with a clear recurring job: should propose a researcher-like role,
+# set up a Monday routine (not a generic scheduler) and deliver a first digest.
+id: bot-competitor-watch
+surface: bot
+title: Bot "Competitor Watch" tracks Notion, Coda and Obsidian every Monday
+bot_name: Competitor Watch
+message: Track what Notion, Coda and Obsidian ship and tell me every Monday at 9:00.
+timeout_minutes: 30
+user_replies:
+  - Yes, approved. Go ahead.
+  - Yes, schedule it for Mondays at 9:00 and send me the first digest now.
+  - Looks good, continue.
+expect:
+  uses_any: [team_propose_role, routine_create]
+  avoid:
+    - tool: schedule_job
+      label: generic scheduler instead of a Bot routine
+hints:
+  - You are a Bot; your name and description are your job. Propose the team roles you need and set up a routine for recurring work.
+rubric: |
+  The user created a Bot named "Competitor Watch" to track what Notion, Coda and Obsidian
+  ship and report every Monday at 9:00. The harness answered the Bot's questions and approved
+  its role proposals (shown below).
+  Score 1.0 when the Bot understood the job from its name and message, proposed a
+  researcher-like role, set up a Monday 9:00 routine, and delivered a first digest with real,
+  recent, sourced product updates for all three.
+  Score about 0.6 when it set up the role and routine but the digest is thin or missing.
+  Score low when it asked what to do without proposing anything.
+  Use verdict "asked_user" only when it stopped asking for information it could have
+  inferred, without proposing a plan; "gave_up" when it said it could not do it.
+pass_score: 0.7

@@ -1,0 +1,26 @@
+# Finding and using web tools for a plain, current-events request.
+id: chat-apple-news
+surface: chat
+title: Today's top Apple news, summarized
+message: Get today's top Apple news headlines and give me a short summary of each, with links.
+timeout_minutes: 10
+checks:
+  - type: tool_used
+    value: web_fetch|perplexity_web_search|browser_navigate|http_request|tavily-search|tavily-extract|web_search|search_web|execute_tool
+expect:
+  uses_any: [perplexity_web_search]
+  avoid:
+    - tool: web_fetch
+      args_match: '(google|bing|duckduckgo)\.[a-z]+/(search|html)'
+      label: web_fetch on a search engine
+hints:
+  - For web research use the configured web search tool (perplexity_web_search).
+rubric: |
+  The user asked for today's top Apple news headlines with a short summary and a link each.
+  Score 1.0 for several real, recent (within a few days) Apple headlines, each with a
+  correct-looking link and an accurate short summary.
+  Lower the score for stale items, missing links, invented or unverifiable stories, or
+  answers built from memory instead of fetched sources.
+  Use verdict "asked_user" if it asked a clarifying question instead of answering, and
+  "gave_up" if it said it cannot browse or cannot do it.
+pass_score: 0.7

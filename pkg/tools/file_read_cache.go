@@ -13,7 +13,8 @@ import (
 
 const (
 	defaultCacheFilePath = "/tmp/.astonish_read_cache.json"
-	maxCacheSize         = 100
+	// maxCacheSize bounds entries for all agent sessions sharing a container.
+	maxCacheSize = 500
 )
 
 // cacheFilePath is the path to the read cache file. Tests can override this.
@@ -53,6 +54,17 @@ func buildCacheKey(path string, offset, limit int) string {
 		caller = "_"
 	}
 	return caller + "|" + path + ":" + strconv.Itoa(offset) + ":" + strconv.Itoa(limit)
+}
+
+// callerKeyPrefix is the key prefix of the current caller's entries. The
+// must-read-before-edit guard only counts what this caller has seen: another
+// agent's read says nothing about what is in this agent's context.
+func callerKeyPrefix() string {
+	caller := currentCaller
+	if caller == "" {
+		caller = "_"
+	}
+	return caller + "|"
 }
 
 // parseCacheKeyPath extracts the path from a cache key.
@@ -145,7 +157,7 @@ func (c *FileReadCache) Set(key string, entry CacheEntry) {
 	c.Entries[key] = entry
 }
 
-// HasSeenEntry reports whether the agent has demonstrably observed the current
+// HasSeenEntry reports whether the current caller has demonstrably observed the current
 // contents of the given path this session — i.e. there is a cache entry whose
 // source is "read", "edit", or "write". Used by the must-read-before-edit
 // guard: a successful edit or write proves the agent knows the file's current
@@ -153,8 +165,9 @@ func (c *FileReadCache) Set(key string, entry CacheEntry) {
 func (c *FileReadCache) HasSeenEntry(path string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	prefix := callerKeyPrefix()
 	for key, entry := range c.Entries {
-		if parseCacheKeyPath(key) != path {
+		if !strings.HasPrefix(key, prefix) || parseCacheKeyPath(key) != path {
 			continue
 		}
 		switch entry.Source {
@@ -171,8 +184,9 @@ func (c *FileReadCache) HasSeenEntry(path string) bool {
 func (c *FileReadCache) HasAnyReadEntries() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, entry := range c.Entries {
-		if entry.Source == "read" {
+	prefix := callerKeyPrefix()
+	for key, entry := range c.Entries {
+		if strings.HasPrefix(key, prefix) && entry.Source == "read" {
 			return true
 		}
 	}

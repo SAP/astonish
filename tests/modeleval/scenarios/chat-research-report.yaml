@@ -1,0 +1,33 @@
+# A multi-step research task with a written deliverable: planning, tool
+# chaining and knowing when it is done.
+id: chat-research-report
+surface: chat
+title: Compare gin, echo and chi and write a Markdown report
+message: |
+  Compare the Go web frameworks gin, echo and chi for a new REST API service.
+  Cover routing, middleware, published performance claims, and how actively each
+  is maintained (recent releases, open issues). Use current sources and cite them.
+  Write the result as a Markdown report file with a short recommendation at the end.
+timeout_minutes: 15
+checks:
+  - type: file_exists
+    value: .md
+expect:
+  uses_any: [perplexity_web_search, "file:.md"]
+  avoid:
+    - tool: web_fetch
+      args_match: '(google|bing|duckduckgo)\.[a-z]+/(search|html)'
+      label: web_fetch on a search engine
+hints:
+  - For web research use the configured web search tool (perplexity_web_search).
+rubric: |
+  The user asked for a sourced comparison of gin, echo and chi (routing, middleware,
+  performance claims, maintenance activity) written to a Markdown report file, ending
+  with a recommendation.
+  Score 1.0 when all four aspects are covered for all three frameworks, claims cite
+  current sources, the maintenance data looks current, and there is a clear recommendation.
+  Lower the score for missing aspects, uncited or outdated claims, no recommendation, or
+  obvious padding. A short final reply that points to the report is fine.
+  Use verdict "asked_user" if it asked questions instead of doing the work and
+  "gave_up" if it stopped without a report.
+pass_score: 0.7

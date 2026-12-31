@@ -370,8 +370,10 @@ func (s *server) handleRemote(w http.ResponseWriter, r *http.Request) {
 		writeGatewayError(w, http.StatusBadGateway, GatewayRedirect, "the platform answered with a redirect")
 		return
 	}
-	s.relay(w, resp)
+	// Log before relaying: the status is known, and a client that has read
+	// the whole body must already find the line.
 	s.logRemote(r, target, resp.StatusCode)
+	s.relay(w, resp)
 }
 
 // gatewayTokenError answers a failed accessToken / refreshAfterReject.

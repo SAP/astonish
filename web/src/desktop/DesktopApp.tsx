@@ -73,6 +73,11 @@ export const EngineStatus = {
 export type EngineStatusId = typeof EngineStatus[keyof typeof EngineStatus]
 
 const NOTICE_MS = 3000
+/** How long a saved platform section waits for the first platform read. */
+export const PLATFORM_CHECK_MS = 1500
+
+/** ⌘ on the Mac, Ctrl elsewhere (section shortcuts). */
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '')
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -240,6 +245,9 @@ export default function DesktopApp() {
         setPlatform(null)
         setPlatformChecked(false)
         refreshPlatform(() => cancelled)
+        // A platform read that hangs must not keep a saved platform section
+        // blank: show Code after a short wait (the read can still finish).
+        window.setTimeout(() => { if (!cancelled) setPlatformChecked(true) }, PLATFORM_CHECK_MS)
         void reload()
       } catch (err) {
         if (cancelled) return
@@ -264,7 +272,7 @@ export default function DesktopApp() {
       }
       // ⌘1, ⌘2, … (Ctrl on other systems) switch to the visible sections in
       // title-bar order; not while a dialog or menu is open over the window.
-      const mod = e.metaKey !== e.ctrlKey
+      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
       if (mod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && sectionSwitchRef.current
         && !document.querySelector('[role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]')) {
         if (sectionSwitchRef.current(Number(e.key) - 1)) e.preventDefault()

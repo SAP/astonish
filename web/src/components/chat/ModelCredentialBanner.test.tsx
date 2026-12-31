@@ -56,4 +56,10 @@ describe('ModelCredentialBanner', () => {
     fireEvent.click(getByText('Pick another model.'));
     expect(handlePickAnother).toHaveBeenCalledTimes(1);
   });
+
+  it('shows no "Pick another model" action without onPickAnother', () => {
+    const { getByText, queryByRole } = render(<ModelCredentialBanner pinnedProvider="p" pinnedModel="a" effectiveProvider="p" effectiveModel="b" />);
+    expect(getByText(/Model 'a' unavailable/)).toBeTruthy();
+    expect(queryByRole('button', { name: /Pick another model/ })).toBeNull();
+  });
 });

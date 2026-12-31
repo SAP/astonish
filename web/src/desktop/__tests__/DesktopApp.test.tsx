@@ -140,6 +140,11 @@ beforeEach(() => {
   })
 })
 
+/** The section shortcut modifier of this system (⌘ on the Mac, Ctrl elsewhere). */
+const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '')
+const MOD1 = IS_MAC ? '{Meta>}1{/Meta}' : '{Control>}1{/Control}'
+const MOD2 = IS_MAC ? '{Meta>}2{/Meta}' : '{Control>}2{/Control}'
+
 /** Switches to the Chat section with its title-bar tab. */
 async function openPlatform() {
   const tabs = await screen.findByRole('navigation', { name: 'Sections' })
@@ -298,11 +303,11 @@ describe('DesktopApp', () => {
     const { unmount } = render(<DesktopApp />)
     await screen.findByTitle('/src/anvil')
     await screen.findByRole('navigation', { name: 'Sections' })
-    await userEvent.keyboard('{Meta>}2{/Meta}')
+    await userEvent.keyboard(MOD2)
     expect(await screen.findByRole('complementary', { name: 'Chats' })).toBeInTheDocument()
-    await userEvent.keyboard('{Meta>}1{/Meta}')
+    await userEvent.keyboard(MOD1)
     expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull()
-    await userEvent.keyboard('{Meta>}2{/Meta}')
+    await userEvent.keyboard(MOD2)
     unmount()
     render(<DesktopApp />)
     expect(await screen.findByRole('complementary', { name: 'Chats' })).toBeInTheDocument()
@@ -350,7 +355,7 @@ describe('DesktopApp', () => {
     expect(await screen.findByRole('button', { name: 'Set up later' })).toBeInTheDocument()
     await act(async () => { await Promise.resolve() })
     expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull()
-    await userEvent.keyboard('{Meta>}2{/Meta}')
+    await userEvent.keyboard(MOD2)
     expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull()
   })
 
@@ -358,23 +363,39 @@ describe('DesktopApp', () => {
     platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
     render(<DesktopApp />)
     await screen.findByRole('navigation', { name: 'Sections' })
-    const ev = new KeyboardEvent('keydown', { key: '3', metaKey: true, cancelable: true })
+    const ev = new KeyboardEvent('keydown', { key: '3', metaKey: IS_MAC, ctrlKey: !IS_MAC, cancelable: true })
     act(() => { window.dispatchEvent(ev) })
     expect(ev.defaultPrevented).toBe(false)
     await userEvent.click(within(screen.getByTestId('title-bar')).getByRole('button', { name: /Account:/ }))
     await screen.findByRole('menu')
-    await userEvent.keyboard('{Meta>}2{/Meta}')
+    await userEvent.keyboard(MOD2)
     expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull()
   })
 
-  it('an invalid saved section falls back to Code; Ctrl works off the Mac', async () => {
+  it('an invalid saved section falls back to Code; the shortcut key follows the system', async () => {
     window.localStorage.setItem('astonish-desktop-area', 'bogus')
     platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
     render(<DesktopApp />)
     await screen.findByRole('navigation', { name: 'Sections' })
     expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull()
-    await userEvent.keyboard('{Control>}2{/Control}')
+    const mac = IS_MAC
+    // The other system's modifier does nothing.
+    await userEvent.keyboard(mac ? '{Control>}2{/Control}' : '{Meta>}2{/Meta}')
+    expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull()
+    await userEvent.keyboard(mac ? '{Meta>}2{/Meta}' : '{Control>}2{/Control}')
     expect(await screen.findByRole('complementary', { name: 'Chats' })).toBeInTheDocument()
+  })
+
+  it('a saved Chat section shows Code when the platform read hangs', async () => {
+    window.localStorage.setItem('astonish-desktop-area', 'chat')
+    engine.listRepositories.mockResolvedValue([repo()])
+    platformApi.fetchPlatform.mockReturnValue(new Promise(() => {}))
+    render(<DesktopApp />)
+    const repoRow = await screen.findByTitle('/src/anvil')
+    // Held (not shown) while the first platform read is pending…
+    expect(repoRow.closest('[data-section]')).toHaveAttribute('hidden')
+    // …then Code once the wait is over.
+    await waitFor(() => expect(repoRow.closest('[data-section]')).not.toHaveAttribute('hidden'), { timeout: 3000 })
   })
 
   it('expired: the Chat tab stays, with Sign in again', async () => {

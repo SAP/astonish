@@ -230,15 +230,30 @@ export default function CodeComposer({
     }, err => setPasteNote(err instanceof Error ? err.message : String(err)))
   }
 
-  useLayoutEffect(() => {
+  // Grow with the text. A composer measured while hidden (display: none, e.g.
+  // the desktop app's inactive section at startup) reads scrollHeight 0 and
+  // would be clamped to one row, clipping the placeholder; skip it then and
+  // measure again once it has a size.
+  const fit = useCallback(() => {
     const el = textareaRef.current
-    if (!el) return
+    if (!el || el.clientWidth === 0) return
     el.style.height = 'auto'
     const max = MAX_ROWS * LINE_HEIGHT_PX
     const min = MIN_ROWS * LINE_HEIGHT_PX
     el.style.height = `${Math.min(max, Math.max(min, el.scrollHeight))}px`
     el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
-  }, [value])
+  }, [])
+  useLayoutEffect(() => { fit() }, [value, fit])
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    let width = el.clientWidth
+    const obs = new ResizeObserver(() => {
+      if (el.clientWidth !== width) { width = el.clientWidth; fit() }
+    })
+    obs.observe(el)
+    return () => obs.disconnect()
+  }, [fit])
 
   useEffect(() => {
     if (autoFocus && !disabled) textareaRef.current?.focus()

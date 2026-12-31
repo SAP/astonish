@@ -39,7 +39,6 @@ export function PlatformModelBanner({ model }: { model: PlatformChatModel | null
         pinnedModel={model.pinnedModel}
         effectiveProvider={model.effectiveProvider}
         effectiveModel={model.effectiveModel}
-        onPickAnother={() => {}}
       />
     </div>
   )

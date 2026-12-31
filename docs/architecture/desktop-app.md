@@ -1255,7 +1255,7 @@ email, org / team, server and Sign out (Connect while signed out).
   last section is saved in localStorage (`astonish-desktop-area`, via
   `loadSection` / `saveSection`); a saved platform section falls back to
   Code while signed out, and nothing (rather than Code for a moment) shows
-  until the first platform read answers. Settings is drawn over the
+  until the first platform read answers (at most 1.5 s, then Code). Settings is drawn over the
   sections, which stay mounted and hidden, so it keeps their state too;
   choosing a tab from Settings returns to the main screen. The tabs are not
   shown during the first-run setup. ⌘ (or Ctrl) with a number does nothing

@@ -102,7 +102,10 @@ export default function TitleBar({
                   <Icon className="size-3.5 shrink-0" aria-hidden />
                   {s.label}
                   {busySection === s.id && !active && (
-                    <span className="absolute right-1 top-1 size-1.5 rounded-full bg-primary" aria-label={`${s.label} is working`} />
+                    <>
+                      <span className="absolute right-1 top-1 size-1.5 rounded-full bg-primary" aria-hidden />
+                      <span className="sr-only">, working</span>
+                    </>
                   )}
                 </button>
               )

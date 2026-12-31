@@ -206,20 +206,34 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
   const contentRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(pinned)
   pinnedRef.current = pinned
+  // A transcript inside a hidden view (display: none, e.g. the desktop app's
+  // inactive section) has no layout and loses its scroll offset: remember the
+  // last offset while visible and put it back when the view shows again.
+  const savedTop = useRef(0)
+  const wasHidden = useRef(false)
   useEffect(() => {
     const el = scrollRef.current
     const content = contentRef.current
     if (!el || !content || typeof ResizeObserver === 'undefined') return
     const obs = new ResizeObserver(() => {
+      if (el.clientHeight === 0) { wasHidden.current = true; return }
+      if (wasHidden.current) {
+        wasHidden.current = false
+        if (!pinnedRef.current) { el.scrollTop = savedTop.current; return }
+      }
       if (pinnedRef.current && anchor.current === null) el.scrollTop = el.scrollHeight
     })
     obs.observe(content)
+    obs.observe(el)
     return () => obs.disconnect()
   }, [])
 
   const onScroll = () => {
     const el = scrollRef.current
     if (!el) return
+    // Hidden: no layout, offsets read 0; ignore so neither the pin nor paging changes.
+    if (el.clientHeight === 0) return
+    savedTop.current = el.scrollTop
     setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 48)
     if (hidden > 0 && el.scrollTop < 120 && anchor.current === null) showEarlier()
   }

@@ -1,3 +1,5 @@
+import type { AppSectionId } from './appSections'
+
 // Desktop-only preferences kept in the webview's localStorage.
 
 const AUTO_APPROVE_KEY = 'astonish-desktop-auto-approve-default'
@@ -19,20 +21,22 @@ export function saveAutoApproveDefault(value: boolean): void {
   }
 }
 
-const AREA_KEY = 'astonish-desktop-area'
+// The key keeps its first name ('area'): a value saved by an earlier build
+// ('platform') is not a section id and falls back to Code.
+const SECTION_KEY = 'astonish-desktop-area'
 
-/** The last open area of the window ('code' or 'platform'); null when unset. */
-export function loadArea(): string | null {
+/** The last open window section (see appSections.ts); null when unset. */
+export function loadSection(): string | null {
   try {
-    return window.localStorage.getItem(AREA_KEY)
+    return window.localStorage.getItem(SECTION_KEY)
   } catch {
     return null
   }
 }
 
-export function saveArea(area: string): void {
+export function saveSection(section: AppSectionId): void {
   try {
-    window.localStorage.setItem(AREA_KEY, area)
+    window.localStorage.setItem(SECTION_KEY, section)
   } catch {
     /* storage unavailable */
   }

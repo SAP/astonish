@@ -70,7 +70,8 @@ describe('TitleBar sections', () => {
     expect(nav).toHaveTextContent('Code')
     expect(screen.getByRole('button', { name: 'Code' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('button', { name: /Chat/ })).toHaveAttribute('title', 'Chat (⌘2)')
-    expect(screen.getByLabelText('Chat is working')).toBeInTheDocument()
+    // The dot is decorative; the tab's name says it works.
+    expect(screen.getByRole('button', { name: 'Chat, working' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /Chat/ }))
     expect(onSectionChange).toHaveBeenCalledWith(AppSection.Chat)
   })

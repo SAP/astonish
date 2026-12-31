@@ -1252,10 +1252,18 @@ email, org / team, server and Sign out (Connect while signed out).
   attribute, so each keeps its state: a chat keeps streaming (and its typed
   text) while Code shows, and a Code session keeps running while Chat shows.
   A tab shows a dot while its section works and another one is shown. The
-  last section is saved in localStorage (`astonish-desktop-area`); a saved
-  platform section falls back to Code while signed out. Switching sections
-  from Settings returns to the main screen; the tabs are not shown during
-  the first-run setup.
+  last section is saved in localStorage (`astonish-desktop-area`, via
+  `loadSection` / `saveSection`); a saved platform section falls back to
+  Code while signed out, and nothing (rather than Code for a moment) shows
+  until the first platform read answers. Settings is drawn over the
+  sections, which stay mounted and hidden, so it keeps their state too;
+  choosing a tab from Settings returns to the main screen. The tabs are not
+  shown during the first-run setup. ⌘ (or Ctrl) with a number does nothing
+  while a dialog or menu is open, or past the last tab.
+- `display: none` drops an inner scroller's offset, so `CodeTranscript`
+  remembers its offset while visible and restores it when its section shows
+  again (a pinned transcript goes to the latest message as before).
+- The "Connected to …" notice shows in the visible section's sidebar.
 
 ### Chat layout shared with Studio
 

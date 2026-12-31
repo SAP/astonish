@@ -20,7 +20,6 @@ export interface PlatformChatsSectionProps {
   onOpen: (id: string) => void
   onNew?: () => void
   onDelete?: (id: string) => Promise<void>
-  onConnect?: () => void
   onSignIn?: () => void
   onRetry: () => void
 }
@@ -44,21 +43,13 @@ function asRow(c: PlatformChat, working: boolean): LocalSession {
 /** The sidebar's platform Studio chats. */
 export default function PlatformChatsSection({
   status, chats, error, query, activeChatId, streamingChatId, host,
-  onOpen, onNew, onDelete, onConnect, onSignIn, onRetry,
+  onOpen, onNew, onDelete, onSignIn, onRetry,
 }: PlatformChatsSectionProps) {
   const filtered = useMemo(() => filterSessions(chats, query), [chats, query])
   if (status === PlatformChatsStatus.Hidden) return null
-  if (status === PlatformChatsStatus.Disconnected) {
-    return (
-      <section aria-label="Chats">
-        <Header count={0} />
-        <button type="button" onClick={onConnect}
-          className="mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-          <Cloud className="size-3.5 shrink-0" aria-hidden /> Connect to a platform
-        </button>
-      </section>
-    )
-  }
+  // Disconnected never reaches here: the Chat section is shown only while
+  // signed in (D10), and Connect lives in the title bar.
+  if (status === PlatformChatsStatus.Disconnected) return null
   if (status === PlatformChatsStatus.Expired) {
     return (
       <section aria-label="Chats">

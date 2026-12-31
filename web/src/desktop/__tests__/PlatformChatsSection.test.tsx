@@ -110,12 +110,9 @@ describe('PlatformChatsSection', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('This chat no longer exists.')
   })
 
-  it('disconnected: one row that opens Connect', async () => {
-    const onConnect = vi.fn()
-    renderSection({ status: PlatformChatsStatus.Disconnected, chats: [], onConnect, onNew: vi.fn() })
-    expect(screen.queryByRole('button', { name: 'New chat' })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: /Connect to a platform/ }))
-    expect(onConnect).toHaveBeenCalled()
+  it('renders nothing while disconnected (the section only exists while signed in)', () => {
+    const { container } = renderSection({ status: PlatformChatsStatus.Disconnected, chats: [] })
+    expect(container).toBeEmptyDOMElement()
   })
 
   it('expired: names the host and offers Sign in again, without "+"', async () => {

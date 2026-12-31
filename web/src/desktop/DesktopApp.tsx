@@ -34,7 +34,7 @@ import usePlatformChats, { PlatformChatsStatus } from './usePlatformChats'
 import { AppSection, isAppSection, visibleSections, type AppSectionId } from './appSections'
 import ChatSidebar from './ChatSidebar'
 import type { MemoryScope } from '@/components/chat/ChatToolbar'
-import { loadArea, saveArea } from './desktopPrefs'
+import { loadSection, saveSection } from './desktopPrefs'
 
 // Light/dark and brand before the first render.
 applyAppearance(loadAppearance())
@@ -118,10 +118,10 @@ export default function DesktopApp() {
   // Sections (D10): Code, plus the platform ones while signed in. Each keeps
   // its own selection.
   const [section, setSectionState] = useState<AppSectionId>(() => {
-    const saved = loadArea()
+    const saved = loadSection()
     return isAppSection(saved) ? saved : AppSection.Code
   })
-  const setSection = useCallback((id: AppSectionId) => { setSectionState(id); saveArea(id) }, [])
+  const setSection = useCallback((id: AppSectionId) => { setSectionState(id); saveSection(id) }, [])
   const [streamingChatId, setStreamingChatId] = useState<string | null>(null)
   const titleTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(titleTimer.current), [])
@@ -136,11 +136,15 @@ export default function DesktopApp() {
   }, [])
   // The platform connection is optional. A 501 (no platform support) keeps
   // it unknown; any other failure shows Connect so the user can still sign in.
+  // platformChecked: the first platform read answered (also 501), so the
+  // saved section can be shown without first flashing Code.
+  const [platformChecked, setPlatformChecked] = useState(false)
   const refreshPlatform = useCallback((isCancelled: () => boolean = () => false) => {
     fetchPlatform()
-      .then(p => { if (!isCancelled()) setPlatform(p) })
+      .then(p => { if (!isCancelled()) { setPlatform(p); setPlatformChecked(true) } })
       .catch(err => {
         if (isCancelled()) return
+        setPlatformChecked(true)
         if (err instanceof EngineError && err.status === 501) return
         console.warn('Could not read the platform connection:', err)
         setPlatform(prev => prev ?? { state: PlatformState.Disconnected })
@@ -234,6 +238,7 @@ export default function DesktopApp() {
           })
           .catch(err => { if (!cancelled) setConfigError(message(err)) })
         setPlatform(null)
+        setPlatformChecked(false)
         refreshPlatform(() => cancelled)
         void reload()
       } catch (err) {
@@ -257,8 +262,11 @@ export default function DesktopApp() {
         openSettings()
         return
       }
-      // ⌘1, ⌘2, … switch to the visible sections in title-bar order.
-      if (e.metaKey && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && sectionSwitchRef.current) {
+      // ⌘1, ⌘2, … (Ctrl on other systems) switch to the visible sections in
+      // title-bar order; not while a dialog or menu is open over the window.
+      const mod = e.metaKey !== e.ctrlKey
+      if (mod && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key) && sectionSwitchRef.current
+        && !document.querySelector('[role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]')) {
         if (sectionSwitchRef.current(Number(e.key) - 1)) e.preventDefault()
         return
       }
@@ -453,6 +461,9 @@ export default function DesktopApp() {
   const signedIn = platform?.state === PlatformState.Connected || platform?.state === PlatformState.Expired
   const sections = visibleSections(status === EngineStatus.Ready && platformChats.status !== PlatformChatsStatus.Hidden && signedIn)
   const shownSection: AppSectionId = sections.some(x => x.id === section) ? section : AppSection.Code
+  // Until the platform is known, a saved platform section shows nothing
+  // rather than Code for a moment.
+  const holdSection = section !== AppSection.Code && !platformChecked
   const switchSection = (id: AppSectionId) => {
     if (!sections.some(x => x.id === id)) return
     setView(AppView.Home)
@@ -526,29 +537,31 @@ export default function DesktopApp() {
       true,
     )
   }
-  if (view === AppView.Settings) {
-    return screen(
-      <div className="min-w-0 flex-1">
-        <SettingsView
-          section={settingsSection}
-          onSectionChange={setSettingsSection}
-          onBack={() => setView(AppView.Home)}
-          onConfigChanged={refreshConfig}
-          config={config}
-          repositories={repositories}
-          engineVersion={engineVersion}
-        />
-      </div>,
-      true,
-    )
-  }
+  // Settings shows over the sections instead of replacing them, so an open
+  // chat or Code session keeps streaming and keeps typed text behind it.
+  const inSettings = view === AppView.Settings
+  const settingsView = inSettings && (
+    <div className="min-w-0 flex-1">
+      <SettingsView
+        section={settingsSection}
+        onSectionChange={setSettingsSection}
+        onBack={() => setView(AppView.Home)}
+        onConfigChanged={refreshConfig}
+        config={config}
+        repositories={repositories}
+        engineVersion={engineVersion}
+      />
+    </div>
+  )
   // Every visible section stays mounted; the hidden ones keep their state (a
-  // streaming chat or Code session, typed text) while another one shows.
+  // streaming chat or Code session, typed text) while another one (or
+  // Settings) shows.
   const expired = platform?.state === PlatformState.Expired
   const chatSection = sections.some(x => x.id === AppSection.Chat) && (
-      <div className="flex min-h-0 min-w-0 flex-1" data-section={AppSection.Chat} hidden={shownSection !== AppSection.Chat}>
+      <div className="flex min-h-0 min-w-0 flex-1" data-section={AppSection.Chat} hidden={inSettings || shownSection !== AppSection.Chat}>
         <ChatSidebar
           host={chatHost}
+          notice={notice}
           onOpenSettings={openSettings}
           chats={{
             status: platformChats.status,
@@ -560,7 +573,6 @@ export default function DesktopApp() {
             onOpen: openChat,
             onNew: newChat,
             onDelete: deleteChat,
-            onConnect: openConnect,
             onSignIn: signInAgain,
             onRetry: refreshChats,
           }}
@@ -600,7 +612,7 @@ export default function DesktopApp() {
   )
   return screen(
     <>
-      <div className="flex min-h-0 min-w-0 flex-1" data-section={AppSection.Code} hidden={shownSection !== AppSection.Code}>
+      <div className="flex min-h-0 min-w-0 flex-1" data-section={AppSection.Code} hidden={inSettings || holdSection || shownSection !== AppSection.Code}>
       <RepositoriesSidebar
         repositories={repositories}
         loading={loadingRepos}
@@ -645,6 +657,7 @@ export default function DesktopApp() {
       </main>
       </div>
       {chatSection}
+      {settingsView}
     </>,
     true,
   )

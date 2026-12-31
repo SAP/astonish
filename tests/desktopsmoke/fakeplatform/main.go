@@ -24,13 +24,17 @@
 //   - P5b teams: X-Astonish-Team selects the team (default or research;
 //     another answers 403 "user is not a member of this team"); chats are
 //     per team (t1 "Team chat" is in research); GET /api/studio/teams;
+//   - P5c: the Apps API under /api/apps (apps.go), for tokens holding the
+//     apps scope;
 //   - token answers carry the granted "scope" (the requested scopes it
-//     offers to the CLI client: openid, offline_access, chat, chat:tools);
+//     offers to the CLI client: openid, offline_access, chat, chat:tools,
+//     apps). With FAKE_PLATFORM_NO_APPS=1 it neither advertises nor grants
+//     apps (a platform without Apps for the desktop);
 //   - every Studio answer carries Set-Cookie and X-Secret, which the
 //     gateway must not pass back.
 //
 // Debug routes: GET /debug/revoked lists the revoked tokens, GET
-// /debug/last-request shows the last /api/studio request as received
+// /debug/last-request shows the last /api/studio or /api/apps request as received
 // (method, path, query, headers) and POST /debug/revoke-all forgets every
 // access and refresh token (a server-side sign-out). It prints {"port":N}
 // on stdout once it listens on 127.0.0.1.
@@ -74,15 +78,31 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// offersApps is false with FAKE_PLATFORM_NO_APPS=1: apps is then neither
+// advertised in astonish_cli_scopes nor granted.
+var offersApps = os.Getenv("FAKE_PLATFORM_NO_APPS") != "1"
+
+// cliScopes are the scopes advertised to the CLI client.
+func cliScopes() []string {
+	if offersApps {
+		return []string{"chat", "chat:tools", "apps"}
+	}
+	return []string{"chat", "chat:tools"}
+}
+
 // grantScopes keeps the requested scopes this platform offers, like the
-// real first-party CLI client (chat and chat:tools plus the protocol scopes;
-// tool:execute is refused, as on the real server).
+// real first-party CLI client (chat, chat:tools and apps plus the protocol
+// scopes; tool:execute is refused, as on the real server).
 func grantScopes(requested string) string {
 	var out []string
 	for _, s := range strings.Fields(requested) {
 		switch s {
 		case "openid", "offline_access", "chat", "chat:tools":
 			out = append(out, s)
+		case "apps":
+			if offersApps {
+				out = append(out, s)
+			}
 		}
 	}
 	return strings.Join(out, " ")
@@ -116,7 +136,7 @@ func main() {
 			"issuer": base, "authorization_endpoint": base + "/oauth/authorize",
 			"token_endpoint": base + "/oauth/token", "revocation_endpoint": base + "/oauth/revoke",
 			"code_challenge_methods_supported": []string{"S256"},
-			"astonish_cli_scopes":              []string{"chat", "chat:tools"},
+			"astonish_cli_scopes":              cliScopes(),
 		})
 	})
 	mux.HandleFunc("GET /oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
@@ -231,6 +251,11 @@ func main() {
 	extras := newExtrasState()
 	chats.onNet = extras.recordDenial
 	registerModelRoutes(mux, extras, studio)
+	registerAppRoutes(mux, newAppStore(), studio, func(r *http.Request) bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return hasScope(st.scopes[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")], "apps")
+	})
 	mux.HandleFunc("POST /api/studio/chat", studio(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			SessionID string `json:"sessionId"`

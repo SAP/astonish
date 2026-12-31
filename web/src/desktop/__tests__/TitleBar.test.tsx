@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -70,6 +70,8 @@ describe('TitleBar sections', () => {
     expect(nav).toHaveTextContent('Code')
     expect(screen.getByRole('button', { name: 'Code' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('button', { name: /Chat/ })).toHaveAttribute('title', 'Chat (⌘2)')
+    expect(within(nav).getByRole('button', { name: 'Apps' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apps' })).toHaveAttribute('title', 'Apps (⌘3)')
     // The dot is decorative; the tab's name says it works.
     expect(screen.getByRole('button', { name: 'Chat, working' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /Chat/ }))

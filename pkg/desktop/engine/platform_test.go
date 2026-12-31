@@ -55,6 +55,8 @@ type fakePlatform struct {
 	// scope is the "scope" of token answers ("" omits it, like an older
 	// server).
 	scope string
+	// cliScopes, when set, is advertised as astonish_cli_scopes.
+	cliScopes []string
 }
 
 func newFakePlatform(t *testing.T) *fakePlatform {
@@ -63,13 +65,17 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
 		f.mu.Lock()
-		off := f.noDiscov
+		off, cli := f.noDiscov, f.cliScopes
 		f.mu.Unlock()
 		if off {
 			http.NotFound(w, nil)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"issuer": f.srv.URL, "authorization_endpoint": f.srv.URL + "/oauth/authorize", "token_endpoint": f.srv.URL + "/oauth/token"})
+		doc := map[string]any{"issuer": f.srv.URL, "authorization_endpoint": f.srv.URL + "/oauth/authorize", "token_endpoint": f.srv.URL + "/oauth/token"}
+		if cli != nil {
+			doc["astonish_cli_scopes"] = cli
+		}
+		writeJSON(w, http.StatusOK, doc)
 	})
 	mux.HandleFunc("GET /oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -183,7 +189,8 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 			"server": map[string]any{"version": "9.9.9", "desktopApi": level},
 		})
 	})
-	mux.HandleFunc("/api/studio/", func(w http.ResponseWriter, r *http.Request) {
+	// studio also serves /api/apps (the remote-apps gateway family).
+	studio := func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		h := f.studio
 		f.mu.Unlock()
@@ -192,7 +199,10 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 			return
 		}
 		h(w, r)
-	})
+	}
+	mux.HandleFunc("/api/studio/", studio)
+	mux.HandleFunc("/api/apps", studio)
+	mux.HandleFunc("/api/apps/", studio)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -1362,5 +1372,149 @@ func TestPlatformScopesRecordedAtSignInAndRefresh(t *testing.T) {
 	}
 	if got := m.info().Scopes; !slices.Equal(got, []string{"chat"}) {
 		t.Fatalf("scopes after a refresh without scope = %v, want [chat] kept", got)
+	}
+}
+
+// TestConnectRecordsOfferedScopes: the scopes the platform offers the
+// desktop client at discovery are stored with the sign-in and reported, so
+// the UI can tell "sign in again" from "not offered".
+func TestConnectRecordsOfferedScopes(t *testing.T) {
+	fp := newFakePlatform(t)
+	fp.set(func(f *fakePlatform) {
+		f.cliScopes = []string{"chat", "chat:tools", "apps"}
+		f.scope = "openid offline_access chat chat:tools apps"
+	})
+	sec := newMemSecrets()
+	e := startPlatformEngine(t, sec, "")
+	cs := e.startConnect(t, fp.srv.URL, false)
+	if q := authorizeScope(t, cs.AuthorizeURL); q != "openid offline_access chat chat:tools apps" {
+		t.Fatalf("requested scope %q", q)
+	}
+	followAuthorize(t, cs.AuthorizeURL)
+	if p, out := e.waitFlow(t, cs.FlowID); p.Status != ConnectDone {
+		t.Fatalf("flow: %s", out)
+	}
+	info, out := e.platform(t)
+	if !slices.Equal(info.OfferedScopes, []string{"chat", "chat:tools", "apps"}) || !slices.Contains(info.Scopes, "apps") {
+		t.Fatalf("platform: %s", out)
+	}
+	noToken(t, "platform", out)
+
+	// A platform without astonish_cli_scopes records none.
+	fp2 := newFakePlatform(t)
+	e2 := startPlatformEngine(t, newMemSecrets(), "")
+	cs2 := e2.startConnect(t, fp2.srv.URL, false)
+	followAuthorize(t, cs2.AuthorizeURL)
+	if p, out := e2.waitFlow(t, cs2.FlowID); p.Status != ConnectDone {
+		t.Fatalf("flow: %s", out)
+	}
+	if info, out := e2.platform(t); len(info.OfferedScopes) != 0 || strings.Contains(out, "offeredScopes") {
+		t.Fatalf("older platform: %s", out)
+	}
+}
+
+func authorizeScope(t *testing.T, authorizeURL string) string {
+	t.Helper()
+	u, err := url.Parse(authorizeURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Query().Get("scope")
+}
+
+// TestPlatformInfoOfferedScopesRoundTrip: OfferedScopes survive
+// platform.json, a refresh, and reach PlatformInfo.
+func TestPlatformInfoOfferedScopesRoundTrip(t *testing.T) {
+	meta := &platformMeta{URL: "https://p.example", Scopes: []string{"chat"}, OfferedScopes: []string{"chat", "apps"}}
+	data, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back platformMeta
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	info := infoFromMeta(&back, PlatformConnected)
+	if !slices.Equal(info.OfferedScopes, []string{"chat", "apps"}) || !slices.Equal(info.Scopes, []string{"chat"}) {
+		t.Fatalf("info = %+v", info)
+	}
+	out, _ := json.Marshal(info)
+	if !strings.Contains(string(out), `"offeredScopes":["chat","apps"]`) {
+		t.Fatalf("json = %s", out)
+	}
+
+	fp := newFakePlatform(t)
+	m := newTestManager(t, fp, newMemSecrets())
+	m.mu.Lock()
+	cur, _ := m.loadMeta()
+	cur.OfferedScopes = []string{"chat", "apps"}
+	if err := m.saveMeta(cur); err != nil {
+		m.mu.Unlock()
+		t.Fatal(err)
+	}
+	m.mu.Unlock()
+	fp.set(func(f *fakePlatform) { f.scope = "chat" })
+	if _, _, err := m.refreshAfterReject(context.Background(), "access-seed"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.info().OfferedScopes; !slices.Equal(got, []string{"chat", "apps"}) {
+		t.Fatalf("offered after refresh = %v", got)
+	}
+	if !m.scopeKnownMissing("apps") || m.scopeKnownMissing("chat") {
+		t.Fatal("scopeKnownMissing wrong for scopes [chat]")
+	}
+}
+
+// TestPlatformOfferRefreshedAfterSignIn: a platform that starts offering
+// apps after the sign-in (an upgrade, or a sign-in that reached an older
+// replica during a rollout) is seen without a new sign-in, so the app says
+// "sign in again" instead of "not offered".
+func TestPlatformOfferRefreshedAfterSignIn(t *testing.T) {
+	old := offerRecheck
+	offerRecheck = time.Hour
+	t.Cleanup(func() { offerRecheck = old })
+	fp := newFakePlatform(t)
+	fp.set(func(f *fakePlatform) {
+		f.cliScopes = []string{"chat", "chat:tools"}
+		f.scope = "openid offline_access chat chat:tools"
+	})
+	e := startPlatformEngine(t, newMemSecrets(), "")
+	cs := e.startConnect(t, fp.srv.URL, false)
+	followAuthorize(t, cs.AuthorizeURL)
+	if p, out := e.waitFlow(t, cs.FlowID); p.Status != ConnectDone {
+		t.Fatalf("flow: %s", out)
+	}
+	if info, out := e.platform(t); slices.Contains(info.OfferedScopes, "apps") {
+		t.Fatalf("before the upgrade: %s", out)
+	}
+	fp.set(func(f *fakePlatform) { f.cliScopes = []string{"chat", "chat:tools", "apps"} })
+	// Within offerRecheck the stored offer is kept (no read per request).
+	if info, out := e.platform(t); slices.Contains(info.OfferedScopes, "apps") {
+		t.Fatalf("re-read before offerRecheck: %s", out)
+	}
+	// Give a read started by the calls above time to finish before the
+	// recheck interval changes.
+	time.Sleep(100 * time.Millisecond)
+	offerRecheck = 0
+	// The offer is re-read in the background: GET returns the cached info
+	// at once, and a later GET sees the new offer.
+	var info PlatformInfo
+	var out string
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		info, out = e.platform(t)
+		if slices.Contains(info.OfferedScopes, "apps") || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !slices.Equal(info.OfferedScopes, []string{"chat", "chat:tools", "apps"}) || slices.Contains(info.Scopes, "apps") {
+		t.Fatalf("after the upgrade: %s", out)
+	}
+	// An unreachable platform keeps the stored offer.
+	fp.srv.Close()
+	e.platform(t)
+	time.Sleep(300 * time.Millisecond)
+	if info, out := e.platform(t); !slices.Contains(info.OfferedScopes, "apps") {
+		t.Fatalf("after a failed read: %s", out)
 	}
 }

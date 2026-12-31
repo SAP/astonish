@@ -481,6 +481,8 @@ All CRUD operations (`SaveApp`, `LoadApp`, `DeleteApp`, `ListApps`, `Slugify`) a
 
 The `/api/apps/data`, `/api/apps/action`, and `/api/apps/ai` routes are registered **before** `/api/apps/{name}` to avoid the Gorilla Mux wildcard capturing them. All routes are registered in `pkg/api/handlers.go`.
 
+OAuth clients (the CLI and the desktop app) reach these routes with the `apps` OAuth scope; `/api/apps/org*` and `/api/apps/promote` need a Studio session, and `mcp:` / `a2a:` data sources, and `http:` sources with a stored credential (`@name`), also need tool permission (`chat:tools`) for an OAuth caller. See `docs/architecture/oauth-authorization.md`, "OAuth route table".
+
 #### Save Flow (Chat → App)
 
 When the user clicks the "Save" button on the `AppPreviewCard`:

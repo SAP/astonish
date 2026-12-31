@@ -42,6 +42,8 @@ export interface PlatformInfo {
   serverVersion?: string
   /** Scopes the platform granted to this sign-in; absent when unknown. */
   scopes?: string[]
+  /** Scopes the platform offers to the desktop app; absent when unknown. */
+  offeredScopes?: string[]
 }
 
 /** The OAuth scope that lets the platform's agent run tools in the app's chats. */
@@ -56,6 +58,28 @@ export const TOOL_EXECUTE_SCOPE = 'tool:execute'
  */
 export function lacksToolScope(p: PlatformInfo | null | undefined): boolean {
   return !!p?.scopes && p.scopes.length > 0 && !p.scopes.includes(CHAT_TOOLS_SCOPE) && !p.scopes.includes(TOOL_EXECUTE_SCOPE)
+}
+
+/** The OAuth scope that lets the desktop app use Apps. */
+export const APPS_SCOPE = 'apps'
+
+/** Whether this sign-in can use Apps. */
+export const AppsAccess = {
+  Available: 'available',
+  SignInAgain: 'sign_in_again',
+  NotOffered: 'not_offered',
+} as const
+export type AppsAccessId = typeof AppsAccess[keyof typeof AppsAccess]
+
+/**
+ * Apps access of a sign-in. Unknown scopes (an older engine) count as
+ * available; a sign-in without apps needs a new sign-in, unless the platform
+ * is known not to offer apps at all.
+ */
+export function appsAccess(p: PlatformInfo | null | undefined): AppsAccessId {
+  if (!p?.scopes || p.scopes.length === 0 || p.scopes.includes(APPS_SCOPE)) return AppsAccess.Available
+  if (p.offeredScopes && p.offeredScopes.length > 0 && !p.offeredScopes.includes(APPS_SCOPE)) return AppsAccess.NotOffered
+  return AppsAccess.SignInAgain
 }
 
 export interface CliLogin {

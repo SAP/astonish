@@ -332,6 +332,9 @@ func TestCLIScopesForFollowsServerMetadata(t *testing.T) {
 		wantErr bool
 	}{
 		{"current server", 200, `{"authorization_endpoint":"x","astonish_cli_scopes":["chat","chat:tools"]}`, cliOAuthToolScopes, false},
+		{"apps server", 200, `{"astonish_cli_scopes":["chat","chat:tools","apps"]}`, "openid offline_access chat chat:tools apps", false},
+		{"apps listed first", 200, `{"astonish_cli_scopes":["apps","chat:tools","chat"]}`, "openid offline_access chat chat:tools apps", false},
+		{"apps without tools", 200, `{"astonish_cli_scopes":["chat","apps"]}`, "openid offline_access chat apps", false},
 		{"older server", 200, `{"authorization_endpoint":"x","scopes_supported":["openid","offline_access","tool:execute","chat"]}`, cliOAuthScopes, false},
 		{"chat only", 200, `{"astonish_cli_scopes":["chat"]}`, cliOAuthScopes, false},
 		{"tool:execute is not chat:tools", 200, `{"astonish_cli_scopes":["chat","tool:execute"]}`, cliOAuthScopes, false},

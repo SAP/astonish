@@ -13,15 +13,21 @@ import (
 
 // Platform gateway (Desktop P4b). The webview cannot reach the platform
 // itself (its CSP allows only loopback, and tokens never reach JavaScript),
-// so the engine forwards /local/v1/remote/<path> to
-// <platform>/api/studio/<path> with the stored sign-in's access token.
+// so the engine forwards each gateway family's local prefix to its platform
+// prefix with the stored sign-in's access token:
+//
+//	/local/v1/remote/<path>      -> <platform>/api/studio/<path>
+//	/local/v1/remote-apps/<path> -> <platform>/api/apps/<path> (P5c; needs the
+//	                                sign-in's apps scope, org/promote refused)
 //
 // The forwarder is hand-written rather than httputil.ReverseProxy so that
 // exactly the allowlisted headers cross in each direction and every chunk of
 // a streamed (SSE) answer is flushed as it arrives.
 const (
 	pathRemote           = "/local/v1/remote/"
+	pathRemoteApps       = "/local/v1/remote-apps/"
 	studioPrefix         = "/api/studio/"
+	appsPrefix           = "/api/apps/"
 	gatewayBufferLimit   = 10 << 20  // bodies up to this size are buffered (retry on 401)
 	gatewayBodyLimit     = 110 << 20 // larger bodies are refused
 	gatewayHeaderTimeout = 30 * time.Second
@@ -38,6 +44,10 @@ const (
 	GatewayBadPath      GatewayError = "bad_path"
 	GatewayTooLarge     GatewayError = "too_large"
 	GatewayRedirect     GatewayError = "upstream_redirect"
+	// GatewayMissingScope: the stored sign-in is known to lack the scope the
+	// family needs (an older sign-in, or a platform that does not offer it).
+	// The engine answers locally without calling the platform.
+	GatewayMissingScope GatewayError = "missing_scope"
 	// GatewayRetry: the platform rejected the token of a streamed (large)
 	// request whose body cannot be resent. The token was refreshed; sending
 	// the request again works.
@@ -82,30 +92,81 @@ func writeGatewayError(w http.ResponseWriter, status int, code GatewayError, msg
 	writeJSON(w, status, map[string]string{"error": msg, "code": string(code)})
 }
 
-// gatewayPath maps the request path to the platform path under
-// /api/studio/. It works on the escaped path, so encoded separators and
-// dots are seen, and refuses anything that could leave /api/studio/.
-func gatewayPath(r *http.Request) (string, bool) {
-	esc := r.URL.EscapedPath()
-	if !strings.HasPrefix(esc, pathRemote) {
-		return "", false
+// gatewayFamily is one local prefix the gateway forwards to one platform
+// prefix.
+type gatewayFamily struct {
+	// local is the engine path prefix (with a trailing slash).
+	local string
+	// upstream is the platform path prefix (with a trailing slash).
+	upstream string
+	// scope, when set, is the OAuth scope the sign-in must hold. A sign-in
+	// whose scopes are known and lack it is answered locally (missing_scope).
+	scope string
+	// allowEmpty maps the bare local prefix to the upstream prefix without
+	// its trailing slash (/local/v1/remote-apps/ -> /api/apps, the list).
+	allowEmpty bool
+	// refusedFirst are first path segments that are never forwarded.
+	refusedFirst []string
+}
+
+// gatewayFamilies are the gateway path families. Neither local prefix is a
+// prefix of the other ("/local/v1/remote-apps/" does not start with
+// "/local/v1/remote/"), so at most one matches.
+var gatewayFamilies = []gatewayFamily{
+	{local: pathRemoteApps, upstream: appsPrefix, scope: "apps", allowEmpty: true, refusedFirst: []string{"org", "promote"}},
+	{local: pathRemote, upstream: studioPrefix},
+}
+
+// familyOf returns the family whose local prefix starts p.
+func familyOf(p string) (gatewayFamily, bool) {
+	for _, f := range gatewayFamilies {
+		if strings.HasPrefix(p, f.local) {
+			return f, true
+		}
 	}
-	rest := esc[len(pathRemote):]
-	if rest == "" || strings.Contains(rest, `\`) {
-		return "", false
+	return gatewayFamily{}, false
+}
+
+// gatewayPath maps the request path to the platform path of its family. It
+// works on the escaped path, so encoded separators and dots are seen, and
+// refuses anything that could leave the family's platform prefix.
+func gatewayPath(r *http.Request) (string, gatewayFamily, bool) {
+	esc := r.URL.EscapedPath()
+	fam, ok := familyOf(esc)
+	if !ok {
+		return "", gatewayFamily{}, false
+	}
+	rest := esc[len(fam.local):]
+	if rest == "" {
+		if fam.allowEmpty {
+			return strings.TrimSuffix(fam.upstream, "/"), fam, true
+		}
+		return "", fam, false
+	}
+	if strings.Contains(rest, `\`) {
+		return "", fam, false
 	}
 	lower := strings.ToLower(rest)
 	for _, bad := range []string{"%2f", "%5c", "%2e"} {
 		if strings.Contains(lower, bad) {
-			return "", false
+			return "", fam, false
 		}
 	}
-	for _, seg := range strings.Split(rest, "/") {
+	segs := strings.Split(rest, "/")
+	for _, seg := range segs {
 		if seg == "" || seg == "." || seg == ".." {
-			return "", false
+			return "", fam, false
 		}
 	}
-	return studioPrefix + rest, true
+	for _, refused := range fam.refusedFirst {
+		// Case-insensitive on purpose: stricter than the platform, which
+		// matches exactly; app slugs are lowercase (apps.Slugify), so no
+		// real app is refused by this.
+		if strings.EqualFold(segs[0], refused) {
+			return "", fam, false
+		}
+	}
+	return fam.upstream + rest, fam, true
 }
 
 // isRemotePath reports whether r targets the gateway. The engine routes these
@@ -137,8 +198,35 @@ func tokenRejected(resp *http.Response) bool {
 	return false
 }
 
+// scopeRefused reports whether resp is the platform's 403 insufficient_scope
+// for scope (WWW-Authenticate: Bearer error="insufficient_scope",
+// scope="<scope>", set by OAuthStudioBearerMiddleware).
+func scopeRefused(resp *http.Response, scope string) bool {
+	if resp.StatusCode != http.StatusForbidden {
+		return false
+	}
+	for _, v := range resp.Header.Values("WWW-Authenticate") {
+		lower := strings.ToLower(v)
+		if strings.Contains(lower, "insufficient_scope") && strings.Contains(v, `scope="`+scope+`"`) {
+			return true
+		}
+	}
+	return false
+}
+
+// writeMissingScope answers 403 missing_scope: the sign-in lacks scope.
+func writeMissingScope(w http.ResponseWriter, scope string) {
+	writeJSON(w, http.StatusForbidden, map[string]string{
+		"error": "Sign in again to use Apps",
+		"code":  string(GatewayMissingScope),
+		"scope": scope,
+	})
+}
+
 func isRemotePath(r *http.Request) bool {
-	return strings.HasPrefix(r.URL.Path, pathRemote) || strings.HasPrefix(r.URL.EscapedPath(), pathRemote)
+	_, decoded := familyOf(r.URL.Path)
+	_, escaped := familyOf(r.URL.EscapedPath())
+	return decoded || escaped
 }
 
 func (s *server) handleRemote(w http.ResponseWriter, r *http.Request) {
@@ -146,12 +234,16 @@ func (s *server) handleRemote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	target, ok := gatewayPath(r)
+	target, fam, ok := gatewayPath(r)
 	if !ok {
 		writeGatewayError(w, http.StatusBadRequest, GatewayBadPath, "this platform path is not allowed")
 		return
 	}
 	m := s.platform
+	if fam.scope != "" && m.scopeKnownMissing(fam.scope) {
+		writeMissingScope(w, fam.scope)
+		return
+	}
 	ctx := r.Context()
 
 	if r.ContentLength > gatewayBodyLimit {
@@ -249,6 +341,15 @@ func (s *server) handleRemote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+	if fam.scope != "" && scopeRefused(resp, fam.scope) {
+		// The platform says the token lacks this family's scope: answer
+		// like the local check so the UI asks for a new sign-in. The
+		// sign-in itself stays valid (not marked expired).
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, gatewayBufferLimit))
+		s.logRemote(r, target, http.StatusForbidden)
+		writeMissingScope(w, fam.scope)
+		return
+	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.StatusCode != http.StatusNotModified {
 		s.logRemote(r, target, resp.StatusCode)
 		writeGatewayError(w, http.StatusBadGateway, GatewayRedirect, "the platform answered with a redirect")

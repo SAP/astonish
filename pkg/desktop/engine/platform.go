@@ -126,6 +126,12 @@ type platformMeta struct {
 	// Empty means unknown: a sign-in saved before the engine recorded them
 	// learns its scopes at the next token refresh.
 	Scopes []string `json:"scopes,omitempty"`
+	// OfferedScopes are the scopes the platform offers the desktop client
+	// (astonish_cli_scopes in its OAuth metadata), read at sign-in and
+	// re-read at most every offerRecheck while connected (refreshOffer), so
+	// a platform upgraded after the sign-in is seen. Empty means unknown or
+	// an older platform.
+	OfferedScopes []string `json:"offeredScopes,omitempty"`
 }
 
 // PlatformInfo is the GET /local/v1/platform response.
@@ -141,13 +147,19 @@ type PlatformInfo struct {
 	// Without "chat:tools" (or "tool:execute") the platform's agent refuses
 	// every tool call in the app's chats.
 	Scopes []string `json:"scopes,omitempty"`
+	// OfferedScopes the platform offered the desktop client at sign-in, so
+	// the UI can tell "sign in again" from "this platform does not offer
+	// it" when Scopes lack a scope (for example "apps").
+	OfferedScopes []string `json:"offeredScopes,omitempty"`
 }
 
 type connectFlow struct {
 	id           string
 	url          string
 	authorizeURL string
-	cancel       context.CancelFunc
+	// offered are the scopes the platform offered at discovery.
+	offered []string
+	cancel  context.CancelFunc
 	// stored is set (under platformManager.mu) once the sign-in is saved;
 	// from then on the flow can no longer be cancelled.
 	stored bool
@@ -204,6 +216,13 @@ type platformManager struct {
 
 	// loginTimeout bounds the browser sign-in (tests shorten it).
 	loginTimeout time.Duration
+
+	// offerMu guards offerChecked, the last time refreshOffer read the
+	// platform's offered scopes.
+	offerMu      sync.Mutex
+	offerChecked time.Time
+	// offerRunning is set while a background refreshOffer runs.
+	offerRunning bool
 
 	// Test hooks run by complete right before / after store.
 	beforeStore func()
@@ -341,7 +360,82 @@ func infoFromMeta(meta *platformMeta, st PlatformState) PlatformInfo {
 	return PlatformInfo{
 		State: st, URL: meta.URL, Email: meta.Email, DisplayName: meta.DisplayName,
 		Org: meta.Org, Team: meta.Team, ServerVersion: meta.ServerVersion,
-		Scopes: meta.Scopes,
+		Scopes: meta.Scopes, OfferedScopes: meta.OfferedScopes,
+	}
+}
+
+// scopeKnownMissing reports whether the stored sign-in's scopes are known
+// and lack scope. Unknown scopes (an older sign-in that has not refreshed
+// yet) are not "missing": the platform decides.
+func (m *platformManager) scopeKnownMissing(scope string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	meta, err := m.loadMeta()
+	if err != nil {
+		return false
+	}
+	return meta != nil && len(meta.Scopes) > 0 && !slices.Contains(meta.Scopes, scope)
+}
+
+// offerRecheck is how often refreshOffer re-reads the scopes the platform
+// offers (tests set it to 0); offerTimeout bounds that read.
+var (
+	offerRecheck = time.Minute
+	offerTimeout = 3 * time.Second
+)
+
+// startOfferRefresh re-reads the offer in the background (refreshOffer)
+// when it is due and no read is running, and returns at once: GET
+// /local/v1/platform never waits on the network. The due check runs on the
+// caller's goroutine, so only one read is in flight at a time.
+func (m *platformManager) startOfferRefresh(ctx context.Context) {
+	m.offerMu.Lock()
+	if m.offerRunning || time.Since(m.offerChecked) < offerRecheck {
+		m.offerMu.Unlock()
+		return
+	}
+	m.offerChecked = time.Now()
+	m.offerRunning = true
+	m.offerMu.Unlock()
+	go func() {
+		defer func() {
+			m.offerMu.Lock()
+			m.offerRunning = false
+			m.offerMu.Unlock()
+		}()
+		m.refreshOffer(context.WithoutCancel(ctx))
+	}()
+}
+
+// refreshOffer re-reads the scopes the connected platform offers and saves
+// them when they changed (startOfferRefresh throttles it to every
+// offerRecheck). The offer can change after the sign-in (the platform was
+// upgraded, or the sign-in reached an older replica during a rollout), and
+// the UI tells "sign in again" from "not offered" by it. A failed read keeps
+// the stored offer. No network call runs under mu.
+func (m *platformManager) refreshOffer(ctx context.Context) {
+	m.mu.Lock()
+	meta, err := m.loadMeta()
+	gen := m.gen
+	m.mu.Unlock()
+	if err != nil || meta == nil || meta.Expired {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, offerTimeout)
+	defer cancel()
+	offered, fail := m.discover(ctx, meta.URL)
+	if fail != nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, err := m.loadMeta()
+	if err != nil || cur == nil || cur.URL != meta.URL || m.gen != gen || slices.Equal(cur.OfferedScopes, offered) {
+		return
+	}
+	cur.OfferedScopes = offered
+	if err := m.saveMeta(cur); err != nil {
+		log.Printf("desktop-engine: save platform offer: %v", err)
 	}
 }
 
@@ -532,31 +626,34 @@ func (m *platformManager) accessTokenHeld(ctx context.Context, force bool, rejec
 	return platformURL, fresh.AccessToken, nil
 }
 
-// discover checks that platformURL serves OAuth authorization server metadata.
-func (m *platformManager) discover(ctx context.Context, platformURL string) *connectFailure {
+// discover checks that platformURL serves OAuth authorization server
+// metadata, and returns the scopes it offers the desktop client
+// (astonish_cli_scopes; nil on an older platform).
+func (m *platformManager) discover(ctx context.Context, platformURL string) ([]string, *connectFailure) {
 	ctx, cancel := context.WithTimeout(ctx, platformHTTPTimeout)
 	defer cancel()
 	host := hostOf(platformURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, platformURL+"/.well-known/oauth-authorization-server", nil)
 	if err != nil {
-		return failWith(ConnectInvalidURL, err.Error())
+		return nil, failWith(ConnectInvalidURL, err.Error())
 	}
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return failWith(ConnectUnreachable, "Could not reach "+host+".")
+		return nil, failWith(ConnectUnreachable, "Could not reach "+host+".")
 	}
 	defer resp.Body.Close()
 	notAstonish := failWith(ConnectNotAstonish, host+" is not an Astonish platform.")
 	if resp.StatusCode != http.StatusOK {
-		return notAstonish
+		return nil, notAstonish
 	}
 	var doc struct {
-		AuthorizationEndpoint string `json:"authorization_endpoint"`
+		AuthorizationEndpoint string   `json:"authorization_endpoint"`
+		CLIScopes             []string `json:"astonish_cli_scopes"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxPlatformBody)).Decode(&doc); err != nil || doc.AuthorizationEndpoint == "" {
-		return notAstonish
+		return nil, notAstonish
 	}
-	return nil
+	return doc.CLIScopes, nil
 }
 
 type whoAmIResponse struct {
@@ -695,7 +792,7 @@ func (m *platformManager) complete(ctx context.Context, f *connectFlow, pending 
 		URL: f.url, Email: who.User.Email, DisplayName: who.User.DisplayName,
 		Org: who.Org, Team: who.Team, ServerVersion: who.Server.Version,
 		DesktopAPI: who.Server.DesktopAPI, ConnectedAt: time.Now().UTC(),
-		Scopes: tokens.Scopes,
+		Scopes: tokens.Scopes, OfferedScopes: f.offered,
 	}
 	if m.beforeStore != nil {
 		m.beforeStore()
@@ -824,13 +921,15 @@ func (s *server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+pathPlatformConnect+"/{id}"+pathPlatformConnectOpen, s.needPlatform(s.handlePlatformConnectOpen))
 	mux.HandleFunc("POST "+pathPlatformDisconnect, s.needPlatform(s.handlePlatformDisconnect))
 	// The gateway (gateway.go). withRemote (server routes) sends every
-	// /local/v1/remote/ request to handleRemote before the mux sees it; this
-	// registration is only a fallback for muxes built without withRemote
-	// (tests serving registerPlatformRoutes directly).
+	// /local/v1/remote/ and /local/v1/remote-apps/ request to handleRemote
+	// before the mux sees it; these registrations are only a fallback for
+	// muxes built without withRemote (tests serving registerPlatformRoutes
+	// directly).
 	mux.HandleFunc(pathRemote, s.needPlatform(s.handleRemote))
+	mux.HandleFunc(pathRemoteApps, s.needPlatform(s.handleRemote))
 }
 
-// withRemote sends every /local/v1/remote/ request to the gateway before
+// withRemote sends every gateway (/local/v1/remote/, /local/v1/remote-apps/) request to the gateway before
 // the mux sees it: the mux would answer a path with ".." or "//" with a
 // redirect to the cleaned path (possibly another engine route) instead of
 // refusing it.
@@ -860,7 +959,8 @@ func writeConnectError(w http.ResponseWriter, status int, f *connectFailure) {
 	writeJSON(w, status, map[string]string{"error": f.msg, "code": string(f.code)})
 }
 
-func (s *server) handlePlatform(w http.ResponseWriter, _ *http.Request) {
+func (s *server) handlePlatform(w http.ResponseWriter, r *http.Request) {
+	s.platform.startOfferRefresh(r.Context())
 	writeJSON(w, http.StatusOK, s.platform.info())
 }
 
@@ -883,7 +983,8 @@ func (s *server) handlePlatformConnect(w http.ResponseWriter, r *http.Request) {
 		writeConnectError(w, http.StatusBadRequest, failWith(ConnectInvalidURL, err.Error()))
 		return
 	}
-	if fail := m.discover(r.Context(), platformURL); fail != nil {
+	offered, fail := m.discover(r.Context(), platformURL)
+	if fail != nil {
 		writeConnectError(w, http.StatusBadGateway, fail)
 		return
 	}
@@ -898,7 +999,7 @@ func (s *server) handlePlatformConnect(w http.ResponseWriter, r *http.Request) {
 		log.Printf("desktop-engine: %v; signing in to %s for chat only", pending.ScopeWarning, hostOf(platformURL))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	f := &connectFlow{id: newFlowID(), url: platformURL, authorizeURL: pending.AuthorizeURL, cancel: cancel, status: ConnectPending}
+	f := &connectFlow{id: newFlowID(), url: platformURL, authorizeURL: pending.AuthorizeURL, offered: offered, cancel: cancel, status: ConnectPending}
 
 	// A new connect replaces any pending one.
 	m.flowMu.Lock()

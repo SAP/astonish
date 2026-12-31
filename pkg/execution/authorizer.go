@@ -16,6 +16,10 @@ const (
 	// CapabilityChatTools lets the agent of a chat turn run its own tools
 	// for the caller. Unlike tool:execute it grants no MCP endpoint access.
 	CapabilityChatTools Capability = "chat:tools"
+	// CapabilityApps lets OAuth clients list, run, edit and share Apps
+	// (/api/apps). It grants no tool use by itself: data sources that run
+	// MCP tools or A2A agents also need tool permission.
+	CapabilityApps Capability = "apps"
 )
 
 // Authorizer makes a capability decision for a principal at the execution

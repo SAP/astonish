@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
 
 import { resetEngineInfo } from '../localEngine'
 import {
-  cancelConnect, ConnectError, ConnectErrorCode, connectErrorText, disconnectPlatform, fetchCliLogin, fetchPlatform, hostOf, lacksToolScope,
+  appsAccess, AppsAccess, cancelConnect, ConnectError, ConnectErrorCode, connectErrorText, disconnectPlatform, fetchCliLogin, fetchPlatform, hostOf, lacksToolScope,
   pollConnect, reopenConnect, startConnect,
 } from '../localPlatform'
 
@@ -111,5 +111,24 @@ describe('localPlatform', () => {
     expect(lacksToolScope({ state: 'connected', scopes: ['openid', 'chat'] })).toBe(true)
     expect(lacksToolScope({ state: 'connected', scopes: ['chat', 'tool:execute'] })).toBe(false)
     expect(lacksToolScope({ state: 'connected', scopes: ['chat', 'chat:tools'] })).toBe(false)
+  })
+})
+
+describe('appsAccess', () => {
+  it('unknown or empty scopes count as available (older engines)', () => {
+    expect(appsAccess(null)).toBe(AppsAccess.Available)
+    expect(appsAccess({ state: 'connected' })).toBe(AppsAccess.Available)
+    expect(appsAccess({ state: 'connected', scopes: [] })).toBe(AppsAccess.Available)
+  })
+  it('a sign-in with apps is available', () => {
+    expect(appsAccess({ state: 'connected', scopes: ['chat', 'apps'] })).toBe(AppsAccess.Available)
+  })
+  it('a sign-in without apps on a platform that offers it needs a new sign-in', () => {
+    expect(appsAccess({ state: 'connected', scopes: ['chat'], offeredScopes: ['chat', 'chat:tools', 'apps'] })).toBe(AppsAccess.SignInAgain)
+    expect(appsAccess({ state: 'connected', scopes: ['chat'] })).toBe(AppsAccess.SignInAgain)
+    expect(appsAccess({ state: 'connected', scopes: ['chat'], offeredScopes: [] })).toBe(AppsAccess.SignInAgain)
+  })
+  it('a platform that does not offer apps', () => {
+    expect(appsAccess({ state: 'connected', scopes: ['chat'], offeredScopes: ['chat', 'chat:tools'] })).toBe(AppsAccess.NotOffered)
   })
 })

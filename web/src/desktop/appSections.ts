@@ -1,15 +1,16 @@
-import { Code2, MessageSquare } from 'lucide-react'
+import { AppWindow, Code2, MessageSquare } from 'lucide-react'
 import type { ComponentType } from 'react'
 
 // The window's sections (decision D10 in docs/architecture/desktop-app.md):
 // Code is local and always there; the platform sections are part of the same
 // navigation and appear only while a platform is connected (or its sign-in
 // expired, so the user can sign in again). Sections are listed only once they
-// are built: Flows, Bots, Apps and Slides join here in later phases.
+// are built: Flows, Bots and Slides join here in later phases.
 
 export const AppSection = {
   Code: 'code',
   Chat: 'chat',
+  Apps: 'apps',
 } as const
 export type AppSectionId = typeof AppSection[keyof typeof AppSection]
 
@@ -24,6 +25,7 @@ export interface AppSectionInfo {
 export const APP_SECTIONS: readonly AppSectionInfo[] = [
   { id: AppSection.Code, label: 'Code', icon: Code2, platform: false },
   { id: AppSection.Chat, label: 'Chat', icon: MessageSquare, platform: true },
+  { id: AppSection.Apps, label: 'Apps', icon: AppWindow, platform: true },
 ]
 
 export function isAppSection(v: unknown): v is AppSectionId {

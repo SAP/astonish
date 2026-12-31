@@ -18,11 +18,12 @@ const (
 	// packaged and unpacked builds of the first-party extension.
 	ChromeExtensionRedirectURI = "https://oeiocpkpaiphjhoapdlihnbdpimipelg.chromiumapp.org/oauth2"
 
-	// CLIClientID is the fixed public OAuth client embedded in the first-party
-	// Astonish CLI and the Astonish desktop app. It has no secret; PKCE and a
-	// loopback redirect are mandatory. It may hold chat and chat:tools (the
-	// agent of its chat turns may run tools) but not tool:execute, so its
-	// long-lived tokens never open the MCP endpoint.
+	// CLIClientID is the fixed public OAuth client embedded in the
+	// first-party Astonish CLI and the Astonish desktop app. It has no
+	// secret; PKCE and a loopback redirect are mandatory. It may hold chat,
+	// chat:tools (the agent of its chat turns may run tools) and apps (the
+	// Apps API) but not tool:execute, so its long-lived tokens never open
+	// the MCP endpoint.
 	CLIClientID = "astonish-cli"
 
 	// CLIRedirectPath is the only path the CLI loopback listener may register.
@@ -53,7 +54,7 @@ func cliClient() *store.OAuthClient {
 		Active:       true,
 		RedirectURIs: []string{},
 		GrantTypes:   []string{GrantAuthorizationCode, GrantRefreshToken},
-		Scopes:       []string{ScopeChat, ScopeChatTools},
+		Scopes:       []string{ScopeChat, ScopeChatTools, ScopeApps},
 	}
 }
 

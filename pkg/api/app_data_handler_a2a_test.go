@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/SAP/astonish/pkg/a2a"
 	"github.com/SAP/astonish/pkg/a2aclient"
+	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/store"
 )
 
@@ -301,5 +303,66 @@ func TestFindAgentByNormalizedName(t *testing.T) {
 				t.Errorf("findAgentByNormalizedName(%q).Name = %q, want %q", tt.query, cfg.Name, tt.wantName)
 			}
 		})
+	}
+}
+
+// MCP and A2A data sources run tools for the caller: an OAuth sign-in needs
+// tool permission (chat:tools) beyond apps. Cookie/legacy callers (no OAuth
+// principal) are unchanged.
+// oauthSourceRequest builds an /api/apps/data request carrying an OAuth user
+// principal with the given scopes, or no principal when scopes is nil.
+func oauthSourceRequest(t *testing.T, scopes ...string) *http.Request {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, "/api/apps/data", nil)
+	if scopes == nil {
+		return r
+	}
+	ctx, err := execution.WithPrincipal(r.Context(), execution.Principal{
+		Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodOAuth, Surface: execution.SurfaceStudio,
+		Subject: "user-1", OrgSlug: "org", TeamSlug: "team", Scopes: scopes, Authenticated: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.WithContext(ctx)
+}
+
+func TestAppDataSourceToolPermission(t *testing.T) {
+	request := oauthSourceRequest
+	sources := []string{"mcp:x/y", "a2a:agent"}
+	args := map[string]any{"message": "hello"}
+	for _, source := range sources {
+		_, err := resolveDataSource(request(t, "chat", "apps"), source, args, "")
+		if err == nil || err.Error() != "this sign-in may not run tools" {
+			t.Fatalf("%s without chat:tools: err = %v", source, err)
+		}
+		_, err = resolveDataSource(request(t, "chat", "chat:tools", "apps"), source, args, "")
+		if err != nil && strings.Contains(err.Error(), "may not run tools") {
+			t.Fatalf("%s with chat:tools: err = %v", source, err)
+		}
+		_, err = resolveDataSource(request(t), source, args, "")
+		if err != nil && strings.Contains(err.Error(), "may not run tools") {
+			t.Fatalf("%s without principal: err = %v", source, err)
+		}
+	}
+}
+
+func TestAppDataSourceCredentialPermission(t *testing.T) {
+	const credSource = "http:GET:https://example.com/x@github-token"
+	_, err := resolveDataSource(oauthSourceRequest(t, "chat", "apps"), credSource, nil, "")
+	if !errors.Is(err, errSourceCredentialsNotAllowed) {
+		t.Fatalf("credential source without chat:tools: err = %v", err)
+	}
+	_, err = resolveDataSource(oauthSourceRequest(t, "chat", "chat:tools", "apps"), credSource, nil, "")
+	if errors.Is(err, errSourceCredentialsNotAllowed) {
+		t.Fatalf("credential source with chat:tools: err = %v", err)
+	}
+	_, err = resolveDataSource(oauthSourceRequest(t), credSource, nil, "")
+	if errors.Is(err, errSourceCredentialsNotAllowed) {
+		t.Fatalf("credential source without principal: err = %v", err)
+	}
+	_, err = resolveDataSource(oauthSourceRequest(t, "chat", "apps"), "http:GET:http://127.0.0.1/x", nil, "")
+	if errors.Is(err, errSourceCredentialsNotAllowed) || errors.Is(err, errSourceToolsNotAllowed) {
+		t.Fatalf("plain http source with apps: err = %v", err)
 	}
 }

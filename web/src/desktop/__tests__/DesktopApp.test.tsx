@@ -90,6 +90,20 @@ vi.mock('@/components/StudioChat', async () => {
   return { default: StudioChatStub, StudioChatSurface: { Web: 'web', Desktop: 'desktop' } }
 })
 
+// The Apps section is tested in AppsSection.test.tsx; here a stub records
+// its props and offers its callbacks.
+const appsSection = vi.hoisted(() => ({ props: null as null | Record<string, any> }))
+vi.mock('../AppsSection', async () => {
+  const React = await import('react')
+  function AppsSectionStub(props: Record<string, any>) {
+    appsSection.props = props
+    return React.createElement('div', { 'data-testid': 'apps-section' },
+      React.createElement('button', { type: 'button', onClick: () => props.onImproveApp('I want to improve this app.', 'APP CONTEXT') }, 'Improve stub'),
+      React.createElement('button', { type: 'button', onClick: () => props.onNotice('App "Tetris" published to team') }, 'Notice stub'))
+  }
+  return { default: AppsSectionStub }
+})
+
 vi.mock('../localEngine', async importOriginal => {
   const actual = await importOriginal<typeof import('../localEngine')>()
   return { ...actual, ...engine }
@@ -112,6 +126,7 @@ const session = (over: Partial<LocalSession> = {}): LocalSession => ({
 
 beforeEach(() => {
   studio.props = null
+  appsSection.props = null
   Object.values(engine).forEach(fn => fn.mockReset())
   settingsApi.providerTypes.mockResolvedValue([{ id: 'openai', displayName: 'OpenAI', auth: 'api_key', fields: [], recommended: true }])
   settingsApi.listProviders.mockResolvedValue([])
@@ -148,6 +163,7 @@ beforeEach(() => {
 const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '')
 const MOD1 = IS_MAC ? '{Meta>}1{/Meta}' : '{Control>}1{/Control}'
 const MOD2 = IS_MAC ? '{Meta>}2{/Meta}' : '{Control>}2{/Control}'
+const MOD3 = IS_MAC ? '{Meta>}3{/Meta}' : '{Control>}3{/Control}'
 
 /** Switches to the Chat section with its title-bar tab. */
 async function openPlatform() {
@@ -279,7 +295,7 @@ describe('DesktopApp', () => {
     expect(screen.queryByRole('list', { name: 'Platform chats' })).toBeNull()
     // Code and Chat sit side by side in the title bar.
     const tabs = screen.getByRole('navigation', { name: 'Sections' })
-    expect(within(tabs).getAllByRole('button').map(b => b.textContent)).toEqual(['Code', 'Chat'])
+    expect(within(tabs).getAllByRole('button').map(b => b.textContent)).toEqual(['Code', 'Chat', 'Apps'])
     await openPlatform()
     expect(within(tabs).getByRole('button', { name: /^Chat/ })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('complementary', { name: 'Chats' })).toHaveTextContent('p.example')
@@ -388,6 +404,57 @@ describe('DesktopApp', () => {
     expect(await screen.findByRole('complementary', { name: 'Chats' })).toBeInTheDocument()
   })
 
+  it('⌘3 shows Apps with the web Apps view for the active team', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat', 'apps'] })
+    render(<DesktopApp />)
+    const tabs = await screen.findByRole('navigation', { name: 'Sections' })
+    expect(within(tabs).getByRole('button', { name: /^Apps/ })).toHaveAttribute('title', expect.stringContaining('3'))
+    await userEvent.keyboard(MOD3)
+    await waitFor(() => expect(screen.getByTestId('apps-section').closest('[data-section]')).not.toHaveAttribute('hidden'))
+    expect(within(tabs).getByRole('button', { name: /^Apps/ })).toHaveAttribute('aria-current', 'page')
+    expect(appsSection.props).toMatchObject({ host: 'p.example', teamKey: 'default' })
+    expect(appsSection.props!.platform).toMatchObject({ scopes: ['chat', 'apps'] })
+  })
+
+  it('opening Apps re-reads the platform so a newly offered Apps is seen', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat', 'chat:tools'], offeredScopes: ['chat', 'chat:tools'] })
+    render(<DesktopApp />)
+    const tabs = await screen.findByRole('navigation', { name: 'Sections' })
+    await waitFor(() => expect(appsSection.props).not.toBeNull())
+    const calls = platformApi.fetchPlatform.mock.calls.length
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat', 'chat:tools'], offeredScopes: ['chat', 'chat:tools', 'apps'] })
+    await userEvent.click(within(tabs).getByRole('button', { name: /^Apps/ }))
+    await waitFor(() => expect(platformApi.fetchPlatform.mock.calls.length).toBeGreaterThan(calls))
+    await waitFor(() => expect(appsSection.props!.platform).toMatchObject({ offeredScopes: ['chat', 'chat:tools', 'apps'] }))
+  })
+
+  it('Improve with AI from Apps opens a new chat with the app context', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat', 'apps'] })
+    render(<DesktopApp />)
+    const tabs = await screen.findByRole('navigation', { name: 'Sections' })
+    await userEvent.click(within(tabs).getByRole('button', { name: /^Apps/ }))
+    await waitFor(() => expect(studio.props).not.toBeNull())
+    const before = studio.props!.newChatSignal
+    await userEvent.click(screen.getByRole('button', { name: 'Improve stub' }))
+    expect(within(tabs).getByRole('button', { name: /^Chat/ })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('studio-chat').closest('[data-section]')).not.toHaveAttribute('hidden')
+    expect(screen.getByTestId('apps-section').closest('[data-section]')).toHaveAttribute('hidden')
+    expect(studio.props!.newChatSignal).toBe(before + 1)
+    expect(studio.props!.pendingChatMessage).toEqual({ message: 'I want to improve this app.', systemContext: 'APP CONTEXT' })
+    act(() => { studio.props!.onPendingChatMessageConsumed() })
+    await waitFor(() => expect(studio.props!.pendingChatMessage).toBeNull())
+  })
+
+  it('a notice from Apps shows over the Apps section', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes: ['chat', 'apps'] })
+    render(<DesktopApp />)
+    const tabs = await screen.findByRole('navigation', { name: 'Sections' })
+    await userEvent.click(within(tabs).getByRole('button', { name: /^Apps/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Notice stub' }))
+    const host = screen.getByTestId('apps-section').closest('[data-section]') as HTMLElement
+    expect(within(host).getByRole('status')).toHaveTextContent('App "Tetris" published to team')
+  })
+
   it('disconnected: no platform tabs at all; signing in adds them and shows the notice', async () => {
     engine.listRepositories.mockResolvedValue([repo()])
     window.localStorage.setItem('astonish-desktop-area', 'chat')
@@ -405,6 +472,7 @@ describe('DesktopApp', () => {
     await userEvent.click(screen.getByRole('button', { name: /^Continue|^Connect$|Sign in/ }))
     const tabs = await screen.findByRole('navigation', { name: 'Sections' }, { timeout: 4000 })
     expect(within(tabs).getByRole('button', { name: /^Chat/ })).toBeInTheDocument()
+    expect(within(tabs).getByRole('button', { name: /^Apps/ })).toBeInTheDocument()
     // The saved section was Chat, so it shows now: the confirmation is visible there.
     expect(within(screen.getByRole('complementary', { name: 'Chats' })).getByRole('status')).toHaveTextContent('Connected to p.example as dev@astonish.local')
   })
@@ -438,7 +506,7 @@ describe('DesktopApp', () => {
     platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
     render(<DesktopApp />)
     await screen.findByRole('navigation', { name: 'Sections' })
-    const ev = new KeyboardEvent('keydown', { key: '3', metaKey: IS_MAC, ctrlKey: !IS_MAC, cancelable: true })
+    const ev = new KeyboardEvent('keydown', { key: '4', metaKey: IS_MAC, ctrlKey: !IS_MAC, cancelable: true })
     act(() => { window.dispatchEvent(ev) })
     expect(ev.defaultPrevented).toBe(false)
     await userEvent.click(within(screen.getByTestId('title-bar')).getByRole('button', { name: /Account:/ }))

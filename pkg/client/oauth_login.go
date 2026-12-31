@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,10 +29,11 @@ const (
 	// server that does not advertise more (older servers grant it only chat).
 	cliOAuthScopes = "openid offline_access chat"
 	// cliOAuthToolScopes adds chat:tools, which the agent of a chat turn needs
-	// to run any tool for an OAuth caller (it grants no MCP access). It is
-	// requested only when the server lists it in astonish_cli_scopes: an
-	// older server answers invalid_scope to it.
-	cliOAuthToolScopes = "openid offline_access chat chat:tools"
+	// to run any tool for an OAuth caller (it grants no MCP access). Optional
+	// scopes (chat:tools, apps) are requested only when the server lists them
+	// in astonish_cli_scopes: an older server answers invalid_scope to them.
+	// See buildCLIScopes.
+	cliOAuthToolScopes = cliOAuthScopes + " chat:tools"
 )
 
 type oauthTokenResponse struct {
@@ -290,38 +292,55 @@ var (
 	cliScopeLookupBackoff  = 500 * time.Millisecond
 )
 
-// cliScopesFor returns the scopes to request from serverURL: with chat:tools
-// when its authorization server metadata lists it for the CLI client, else
-// the chat-only set older servers accept. A server that answered without
-// listing it is an older server (nil error). A metadata read that failed
-// (network error, non-200, unreadable JSON) is retried once and then reported
-// as ErrScopeLookup, so callers can say that tools stay off for this sign-in
-// instead of downgrading silently.
+// cliScopesFor returns the scopes to request from serverURL: chat, plus
+// chat:tools and apps when its authorization server metadata lists them for
+// the CLI client (in that order), else the chat-only set older servers
+// accept. A server that answered without listing them is an older server (nil
+// error). A metadata read that failed (network error, non-200, unreadable
+// JSON) is retried once and then reported as ErrScopeLookup, so callers can
+// say that tools stay off for this sign-in instead of downgrading silently.
 func cliScopesFor(serverURL string) (string, error) {
 	var lastErr error
 	for attempt := 0; attempt < cliScopeLookupAttempts; attempt++ {
 		if attempt > 0 {
 			time.Sleep(cliScopeLookupBackoff)
 		}
-		scopes, err := readCLIScopes(serverURL)
+		scopes, err := readCLIScopes(context.Background(), serverURL)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		for _, s := range scopes {
-			if s == oauthserver.ScopeChatTools {
-				return cliOAuthToolScopes, nil
-			}
-		}
-		return cliOAuthScopes, nil
+		return buildCLIScopes(scopes), nil
 	}
 	return cliOAuthScopes, fmt.Errorf("%w: %v", ErrScopeLookup, lastErr)
 }
 
+// buildCLIScopes returns cliOAuthScopes plus each optional scope the server
+// advertises for the CLI client, in a fixed order (chat:tools, then apps).
+func buildCLIScopes(advertised []string) string {
+	scope := cliOAuthScopes
+	for _, optional := range []string{oauthserver.ScopeChatTools, oauthserver.ScopeApps} {
+		if slices.Contains(advertised, optional) {
+			scope += " " + optional
+		}
+	}
+	return scope
+}
+
+// AdvertisedCLIScopes returns the scopes serverURL offers the first-party
+// CLI/desktop client (astonish_cli_scopes in its authorization server
+// metadata). An older server without the field answers (nil, nil).
+func AdvertisedCLIScopes(ctx context.Context, serverURL string) ([]string, error) {
+	return readCLIScopes(ctx, serverURL)
+}
+
 // readCLIScopes reads astonish_cli_scopes from the server metadata; an
 // answer without the field is an older server (nil, nil).
-func readCLIScopes(serverURL string) ([]string, error) {
-	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(serverURL, "/")+"/.well-known/oauth-authorization-server", nil)
+func readCLIScopes(ctx context.Context, serverURL string) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(serverURL, "/")+"/.well-known/oauth-authorization-server", nil)
 	if err != nil {
 		return nil, err
 	}

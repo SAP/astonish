@@ -3,6 +3,7 @@
 // engine adds it. Paths are relative to /api/studio on the platform, e.g.
 // remoteJSON('sessions') reads <platform>/api/studio/sessions.
 import { readSSEStream, type SSEFrame } from '@/api/studioChat'
+import { getActiveTeam } from '@/api/teamContext'
 import { EngineError, engineFetch } from './localEngine'
 
 /** Window event fired when the platform rejected the stored sign-in. */
@@ -51,6 +52,13 @@ function expired(err: unknown): boolean {
  * throws PlatformExpiredError; other errors are rethrown unchanged.
  */
 export async function remoteFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  // The team chosen in the Chat sidebar (the platform checks membership).
+  const team = getActiveTeam()
+  if (team) {
+    const headers = new Headers(init.headers)
+    if (!headers.has('X-Astonish-Team')) headers.set('X-Astonish-Team', team)
+    init = { ...init, headers }
+  }
   try {
     return await engineFetch(remotePath(path), init)
   } catch (err) {

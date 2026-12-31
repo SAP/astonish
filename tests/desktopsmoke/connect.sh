@@ -10,15 +10,15 @@
 # throwaway config base, so the secrets go to an encrypted file there and
 # never to the user's Keychain.
 #
-#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat|chat-extras|refuse|disconnect|all]
+#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|chat|chat-extras|refuse|disconnect|all]
 set -euo pipefail
 
-IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry chat-reports chat-models refuse disconnect)
+IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry chat-reports chat-models chat-teams refuse disconnect)
 
 MODE="${1:-all}"
 case "$MODE" in
-  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat|chat-extras|refuse|disconnect|all) ;;
-  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat|chat-extras|refuse|disconnect|all]"; exit 2 ;;
+  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|chat|chat-extras|refuse|disconnect|all) ;;
+  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|chat|chat-extras|refuse|disconnect|all]"; exit 2 ;;
 esac
 
 for cmd in go jq curl python3; do
@@ -208,7 +208,7 @@ mode_gateway() {
 
   # A list through the engine, with headers the platform must never see.
   out="$(curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' -D "$TMP/hdrs" "${AUTH[@]}" \
-    -H 'Cookie: c=1' -H 'X-Astonish-Team: evil' -H 'Origin: tauri://localhost' -H 'Referer: tauri://localhost/x' \
+    -H 'Cookie: c=1' -H 'Origin: tauri://localhost' -H 'Referer: tauri://localhost/x' \
     "$BASE/remote/sessions?app=x")"
   [[ "$out" == 200 ]] || fail "GET /remote/sessions: $out $(cat "$TMP/body")"
   [[ "$(jq -c '[.[].id]' "$TMP/body")" == '["s1","s2"]' ]] || fail "sessions: $(cat "$TMP/body")"
@@ -217,9 +217,9 @@ mode_gateway() {
   last="$(curl -s "$PLATFORM_URL/debug/last-request")"
   [[ "$(jq -r .last.path <<<"$last")" == /api/studio/sessions && "$(jq -r .last.query <<<"$last")" == app=x ]] || fail "upstream request: $last"
   jq -e '.last.headers.Authorization[0] | startswith("Bearer fake-access-")' <<<"$last" >/dev/null || fail "upstream bearer: $last"
-  jq -e '.last.headers | has("Cookie") or has("X-Astonish-Team") or has("Origin") or has("Referer") | not' <<<"$last" >/dev/null || fail "forwarded a webview header: $last"
+  jq -e '.last.headers | has("Cookie") or has("Origin") or has("Referer") | not' <<<"$last" >/dev/null || fail "forwarded a webview header: $last"
   ! grep -q "$TOKEN" <<<"$last" || fail "the engine token reached the platform"
-  pass "the platform got /api/studio/sessions?app=x with the platform bearer and no engine token, cookie, origin or team"
+  pass "the platform got /api/studio/sessions?app=x with the platform bearer and no engine token, cookie or origin"
   ! grep -qi '^set-cookie\|^x-secret\|^www-authenticate' "$TMP/hdrs" || fail "relayed a platform header: $(cat "$TMP/hdrs")"
   pass "Set-Cookie and X-Secret are not passed back"
 
@@ -486,6 +486,43 @@ mode_chat_models() {
   pass "engine log holds no tokens"
 }
 
+# tapi TEAM METHOD PATH -> like api, with X-Astonish-Team: TEAM
+tapi() {
+  local team="$1" method="$2" path="$3"
+  curl -s --max-time 60 -X "$method" -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -H "X-Astonish-Team: $team" "$BASE$path" >"$TMP/status" || echo 000 >"$TMP/status"
+  cat "$TMP/body"
+}
+
+mode_chat_teams() {
+  echo "==> chat-teams"
+  ensure_connected
+  local out last
+  out="$(api GET /remote/teams)"; expect_code 200 "teams"
+  jq -e '(.teams | map(.slug) | index("research")) != null and .current == "default"' <<<"$out" >/dev/null || fail "teams: $out"
+  pass "GET /remote/teams lists the user's teams (default, research) and the current one"
+
+  out="$(tapi research GET /remote/sessions)"; expect_code 200 "research chats"
+  jq -e 'any(.[]; .id == "t1") and all(.[]; .id != "s1")' <<<"$out" >/dev/null || fail "research chats: $out"
+  last="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  [[ "$(jq -r .last.team <<<"$last")" == research ]] || fail "upstream team: $last"
+  out="$(tapi research GET /remote/teams)"
+  [[ "$(jq -r .current <<<"$out")" == research ]] || fail "current with the header: $out"
+  pass "with X-Astonish-Team: research the gateway lists that team's chats (t1), and the platform saw the header"
+
+  out="$(api GET /remote/sessions)"; expect_code 200 "default chats"
+  jq -e 'any(.[]; .id == "s1") and all(.[]; .id != "t1")' <<<"$out" >/dev/null || fail "default chats: $out"
+  pass "without the header the token's team applies (s1, not t1)"
+
+  out="$(tapi nope GET /remote/sessions)"; expect_code 403 "non-member team"
+  grep -q 'not a member of this team' <<<"$out" || fail "non-member answer: $out"
+  out="$(api GET /platform)"
+  [[ "$(jq -r .state <<<"$out")" == connected ]] || fail "state after a 403: $out"
+  pass "a team the user is not in answers 403 'not a member of this team'; the sign-in stays connected"
+
+  ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
+  pass "engine log holds no tokens"
+}
+
 mode_refuse() {
   echo "==> refuse"
   ensure_connected
@@ -536,8 +573,9 @@ run_mode() {
     chat-expiry) mode_chat_expiry ;;
     chat-reports) mode_chat_reports ;;
     chat-models) mode_chat_models ;;
+    chat-teams) mode_chat_teams ;;
     chat) mode_chat_open; mode_chat_manage; mode_chat_expiry ;;
-    chat-extras) mode_chat_reports; mode_chat_models ;;
+    chat-extras) mode_chat_reports; mode_chat_models; mode_chat_teams ;;
     refuse) mode_refuse ;;
     disconnect) mode_disconnect ;;
     *) echo "skip $1: not implemented yet" ;;

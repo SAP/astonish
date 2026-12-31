@@ -299,6 +299,26 @@ Provider claims such as IAS `xs.groups`, Keycloak roles/groups, or SAML attribut
 
 No protected execution transport accepts an external bearer token directly. Inbound A2A is protected by an Astonish-issued OAuth token carrying exact `a2a`; it does not use a trusted-issuer registry, external JWKS configuration, or `UserChannel(a2a, ...)` identity links.
 
+## Studio team override and aliases
+
+The desktop app's Chat section reaches Studio only through `/api/studio/` with the user's OAuth `chat` token (`OAuthStudioBearerMiddleware`). Two additions make Studio's own chat UI work there without widening what an OAuth token may reach.
+
+**Team override.** A token's team is fixed when it is issued (the user's default team for first-party clients). A user principal may pick another team for one request with `X-Astonish-Team: <team slug>`:
+
+- The middleware asks the org store `IsTeamMember(user, team)` (wired in `pkg/launcher/studio.go`). A member gets that team in the principal, the tenant context and the platform user. A non-member gets `403 {"error":"user is not a member of this team"}` (the text the web client already treats as a rejected team). A failed check answers 500.
+- There is no owner/admin bypass for OAuth tokens, unlike cookie sessions in `PlatformAuthMiddleware`: an admin's token still only reaches teams the admin belongs to.
+- The organization never changes, an empty header or the token's own team skips the check, and service principals ignore the header.
+
+**Read-only aliases** (OAuth `chat`, GET only):
+
+| Route | Answer |
+|---|---|
+| `/api/studio/providers/effective` | `{"providers":{<name>:{"type":<type>}}}`, names and types only, never keys or settings |
+| `/api/studio/providers/{providerId}/models-metadata` | the existing models-metadata handler (the model picker's list) |
+| `/api/studio/teams` | `{"teams":[{"slug","name"}],"current":<slug>}`, only the teams the user is a member of, and the request's team |
+
+The prefix rule is unchanged: OAuth bearers are still accepted on `/api/studio/` only.
+
 ## Security invariants
 
 1. **Fail closed:** parsing is never validation; unknown issuer, key, algorithm, tenant, scope, resource, client, or grant fails.
@@ -307,7 +327,7 @@ No protected execution transport accepts an external bearer token directly. Inbo
 4. **PKCE required:** Authorization Code requires S256.
 5. **Single-use credentials:** authorization codes and rotated refresh handles are atomically consumed.
 6. **No plaintext persistence:** client secrets, authorization codes, refresh handles, and private signing material are hashed or encrypted as appropriate.
-7. **Tenant from trusted identity:** org/team context comes from validated grant state and Astonish membership, never request overrides.
+7. **Tenant from trusted identity:** org/team context comes from validated grant state and Astonish membership. The only request override is the Studio team header (see "Studio team override and aliases"), and it is honoured only after a membership check, never to another organization.
 8. **Scopes at execution boundary:** OAuth-authenticated execution requires the exact typed capability.
 9. **Service/user separation:** service grants cannot impersonate users or access personal memory.
 10. **Delegation is explicit:** `act.sub` identifies an actor acting for a subject and does not erase either identity.

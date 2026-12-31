@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -22,6 +23,9 @@ import (
 func RegisterTeamRoutes(router *mux.Router, pa *PlatformAuth) {
 	// Team CRUD
 	router.HandleFunc("/api/teams", pa.handleListTeams).Methods("GET")
+	// Read-only alias for OAuth chat bearers (accepted on /api/studio only):
+	// the desktop app's team switcher.
+	router.HandleFunc("/api/studio/teams", pa.handleStudioTeams).Methods("GET")
 	router.HandleFunc("/api/teams", pa.handleCreateTeam).Methods("POST")
 	router.HandleFunc("/api/teams/{slug}", pa.handleGetTeam).Methods("GET")
 	router.HandleFunc("/api/teams/{slug}", pa.handleUpdateTeam).Methods("PATCH")
@@ -92,6 +96,48 @@ func (pa *PlatformAuth) handleListTeams(w http.ResponseWriter, r *http.Request) 
 	}
 
 	respondJSON(w, http.StatusOK, map[string]any{"teams": result})
+}
+
+// --- Handler: GET /api/studio/teams ---
+
+// studioTeam is one team in the /api/studio/teams answer.
+type studioTeam struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+// handleStudioTeams lists the teams the user is a member of (the teams the
+// X-Astonish-Team header may select; no admin listing) and the request's
+// current team: {"teams": [{slug, name}], "current": slug}.
+func (pa *PlatformAuth) handleStudioTeams(w http.ResponseWriter, r *http.Request) {
+	user := GetPlatformUser(r)
+	if user == nil {
+		respondError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	orgDataStore, err := pa.pgStore.ForOrg(user.OrgSlug)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to access organization")
+		return
+	}
+	teams, err := orgDataStore.Teams().ListTeamsForUser(r.Context(), user.ID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "failed to list teams")
+		return
+	}
+	respondJSON(w, http.StatusOK, studioTeamsAnswer(r.Context(), user, teams))
+}
+
+func studioTeamsAnswer(ctx context.Context, user *PlatformUser, teams []*store.Team) map[string]any {
+	list := make([]studioTeam, 0, len(teams))
+	for _, t := range teams {
+		list = append(list, studioTeam{Slug: t.Slug, Name: t.Name})
+	}
+	current := user.TeamSlug
+	if tc := store.TenantContextFrom(ctx); tc != nil && tc.TeamSlug != "" {
+		current = tc.TeamSlug
+	}
+	return map[string]any{"teams": list, "current": current}
 }
 
 // --- Handler: POST /api/teams ---

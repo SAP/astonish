@@ -318,6 +318,51 @@ describe('DesktopApp', () => {
     expect(studio.props!.initialSessionId).toBe('c2')
   })
 
+  it('the Team select switches the team: chats reload and a new chat shows', async () => {
+    const { getActiveTeam, setActiveTeam } = await import('@/api/teamContext')
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    chatsApi.listPlatformChats.mockResolvedValue([
+      { id: 'c1', title: 'Release notes', createdAt: '', updatedAt: new Date().toISOString(), messageCount: 0 },
+    ])
+    engine.engineFetch.mockImplementation(async (path: string) => {
+      if (path.startsWith('/local/v1/remote/teams')) {
+        return new Response(JSON.stringify({ teams: [{ slug: 'core', name: 'Core' }, { slug: 'research', name: 'Research' }], current: 'core' }))
+      }
+      return new Response('{}')
+    })
+    render(<DesktopApp />)
+    await openPlatform()
+    const list = await screen.findByRole('list', { name: 'Platform chats' })
+    await userEvent.click(within(list).getByRole('button', { name: 'session Release notes' }))
+    await waitFor(() => expect(studio.props?.initialSessionId).toBe('c1'))
+    const select = await screen.findByRole('combobox', { name: 'Team' })
+    const calls = chatsApi.listPlatformChats.mock.calls.length
+    await userEvent.selectOptions(select, 'research')
+    expect(getActiveTeam()).toBe('research')
+    await waitFor(() => expect(studio.props?.initialSessionId).toBeNull())
+    expect(chatsApi.listPlatformChats.mock.calls.length).toBeGreaterThan(calls)
+    // Back to the sign-in's team clears the choice.
+    await userEvent.selectOptions(select, 'core')
+    expect(getActiveTeam()).toBeNull()
+    setActiveTeam(null)
+  })
+
+  it('a remembered team the user left falls back with a notice', async () => {
+    const { getActiveTeam, setActiveTeam } = await import('@/api/teamContext')
+    setActiveTeam('gone')
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+    engine.engineFetch.mockImplementation(async (path: string) => {
+      if (path.startsWith('/local/v1/remote/teams')) {
+        return new Response(JSON.stringify({ teams: [{ slug: 'core', name: 'Core' }, { slug: 'research', name: 'Research' }], current: 'core' }))
+      }
+      return new Response('{}')
+    })
+    render(<DesktopApp />)
+    await openPlatform()
+    expect(await within(screen.getByRole('complementary', { name: 'Chats' })).findByText('You are no longer a member of gone')).toBeInTheDocument()
+    expect(getActiveTeam()).toBeNull()
+  })
+
   it('a saved download shows where it went', async () => {
     const { DOWNLOAD_SAVED_EVENT } = await import('../studioRouter')
     platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })

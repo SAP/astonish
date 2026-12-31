@@ -21,6 +21,9 @@
 //     lists (/api/studio/providers/...), and the "net" message's network
 //     denial with network-denials and approve / approve-broader / deny
 //     (GET /debug/grants lists what was granted or denied);
+//   - P5b teams: X-Astonish-Team selects the team (default or research;
+//     another answers 403 "user is not a member of this team"); chats are
+//     per team (t1 "Team chat" is in research); GET /api/studio/teams;
 //   - token answers carry the granted "scope" (the requested scopes it
 //     offers to the CLI client: openid, offline_access, chat, chat:tools);
 //   - every Studio answer carries Set-Cookie and X-Secret, which the
@@ -203,7 +206,7 @@ func main() {
 	studio := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			st.mu.Lock()
-			st.last = map[string]any{"method": r.Method, "path": r.URL.Path, "query": r.URL.RawQuery, "headers": r.Header.Clone()}
+			st.last = map[string]any{"method": r.Method, "path": r.URL.Path, "query": r.URL.RawQuery, "headers": r.Header.Clone(), "team": teamOf(r)}
 			ok := st.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 			st.mu.Unlock()
 			w.Header().Set("Set-Cookie", "leak=1")
@@ -211,6 +214,12 @@ func main() {
 			if !ok {
 				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			// Like OAuthStudioBearerMiddleware: a team header names a team
+			// the user must belong to.
+			if !isMemberTeam(teamOf(r)) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "user is not a member of this team"})
 				return
 			}
 			h(w, r)

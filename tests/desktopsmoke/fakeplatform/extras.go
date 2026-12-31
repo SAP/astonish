@@ -1,7 +1,8 @@
 package main
 
 // Fake Studio artifact routes for the desktop chat smoke (P5b): the content,
-// the download and the PDF export of a file a chat's turn wrote.
+// the download and the PDF export of a file a chat's turn wrote; and the
+// teams the user may switch to.
 
 import (
 	"net/http"
@@ -31,6 +32,9 @@ func registerExtrasRoutes(mux *http.ServeMux, cs *chatStore, studio func(http.Ha
 		}
 		return q.Get("path"), body, ok
 	}
+	mux.HandleFunc("GET /api/studio/teams", studio(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"teams": fakeTeams, "current": teamOf(r)})
+	}))
 	mux.HandleFunc("GET /api/studio/artifacts/content", studio(func(w http.ResponseWriter, r *http.Request) {
 		if _, body, ok := lookup(w, r); ok {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")

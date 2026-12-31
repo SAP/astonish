@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/execution"
+	"github.com/SAP/astonish/pkg/store"
 )
 
 type studioOAuthValidatorStub struct {
@@ -42,7 +44,7 @@ func TestOAuthStudioBearerMiddlewareInstallsScopedStudioPrincipal(t *testing.T) 
 			t.Fatalf("tenant IDs = %q, %q", orgID, teamID)
 		}
 		return "acme", "platform", nil
-	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	}, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
 		got, ok := execution.PrincipalFromContext(r.Context())
 		if !ok || got.OrgSlug != "acme" || got.TeamSlug != "platform" {
@@ -68,7 +70,7 @@ func TestOAuthStudioBearerMiddlewareInstallsScopedStudioPrincipal(t *testing.T) 
 }
 
 func TestOAuthStudioBearerMiddlewareRejectsInvalidToken(t *testing.T) {
-	handler := OAuthStudioBearerMiddleware(studioOAuthValidatorStub{err: errors.New("invalid token")}, nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := OAuthStudioBearerMiddleware(studioOAuthValidatorStub{err: errors.New("invalid token")}, nil, nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		t.Fatal("next handler must not be reached")
 	}))
 	req := httptest.NewRequest(http.MethodGet, "/api/studio/sessions", nil)
@@ -81,5 +83,92 @@ func TestOAuthStudioBearerMiddlewareRejectsInvalidToken(t *testing.T) {
 	}
 	if got := result.Header().Get("WWW-Authenticate"); got == "" {
 		t.Fatal("expected WWW-Authenticate header")
+	}
+}
+
+func teamOverridePrincipal() execution.Principal {
+	return execution.Principal{
+		Kind: execution.PrincipalKindUser, Authentication: execution.AuthMethodOAuth, Surface: execution.SurfaceStudio,
+		Subject: "user-1", OrgSlug: "acme", TeamSlug: "core",
+		Scopes: []string{string(execution.CapabilityChat)}, Authenticated: true,
+	}
+}
+
+func serveTeamOverride(t *testing.T, access OAuthTeamAccess, team string, next http.HandlerFunc) *httptest.ResponseRecorder {
+	t.Helper()
+	handler := OAuthStudioBearerMiddleware(studioOAuthValidatorStub{principal: teamOverridePrincipal()}, nil, access, next)
+	req := httptest.NewRequest(http.MethodGet, "/api/studio/sessions", nil)
+	req.Header.Set("Authorization", "Bearer astonish-oauth-token")
+	if team != "" {
+		req.Header.Set("X-Astonish-Team", team)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestOAuthStudioBearerTeamHeaderMember(t *testing.T) {
+	var asked [3]string
+	access := func(_ context.Context, org, user, team string) (bool, error) {
+		asked = [3]string{org, user, team}
+		return true, nil
+	}
+	rec := serveTeamOverride(t, access, "research", func(w http.ResponseWriter, r *http.Request) {
+		p, _ := execution.PrincipalFromContext(r.Context())
+		tc := store.TenantContextFrom(r.Context())
+		u := GetPlatformUser(r)
+		if p.TeamSlug != "research" || tc == nil || tc.TeamSlug != "research" || u == nil || u.TeamSlug != "research" {
+			t.Fatalf("team not overridden: principal %q tenant %+v user %+v", p.TeamSlug, tc, u)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if asked != [3]string{"acme", "user-1", "research"} {
+		t.Fatalf("membership asked for %v", asked)
+	}
+}
+
+func TestOAuthStudioBearerTeamHeaderNonMember(t *testing.T) {
+	access := func(context.Context, string, string, string) (bool, error) { return false, nil }
+	rec := serveTeamOverride(t, access, "other", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("next handler must not be reached")
+	})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "not a member of this team") {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOAuthStudioBearerTeamHeaderNilAccess(t *testing.T) {
+	rec := serveTeamOverride(t, nil, "research", func(w http.ResponseWriter, r *http.Request) {
+		if p, _ := execution.PrincipalFromContext(r.Context()); p.TeamSlug != "core" {
+			t.Fatalf("team = %q, want the token's", p.TeamSlug)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status %d", rec.Code)
+	}
+}
+
+func TestOAuthStudioBearerTeamAccessError(t *testing.T) {
+	access := func(context.Context, string, string, string) (bool, error) { return false, errors.New("db down") }
+	rec := serveTeamOverride(t, access, "research", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("next handler must not be reached")
+	})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d", rec.Code)
+	}
+}
+
+func TestOAuthStudioBearerTeamHeaderSameTeamSkipsCheck(t *testing.T) {
+	access := func(context.Context, string, string, string) (bool, error) {
+		t.Fatal("no membership check for the token's own team")
+		return false, nil
+	}
+	rec := serveTeamOverride(t, access, "core", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status %d", rec.Code)
 	}
 }

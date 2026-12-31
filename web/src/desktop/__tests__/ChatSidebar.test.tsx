@@ -53,3 +53,24 @@ describe('ChatSidebar', () => {
     expect(onOpenSettings).toHaveBeenCalled()
   })
 })
+
+describe('ChatSidebar team switcher', () => {
+  const chats = {
+    status: PlatformChatsStatus.Ready, chats: [], error: null, activeChatId: null, streamingChatId: null,
+    host: 'p.example', onOpen: vi.fn(), onRetry: vi.fn(),
+  }
+
+  it('shows a Team select with two teams and reports the choice', async () => {
+    const onSelect = vi.fn()
+    render(<ChatSidebar host="p.example" chats={chats} teams={{ list: [{ slug: 'core', name: 'Core' }, { slug: 'research', name: 'Research' }], current: 'core', onSelect }} />)
+    const select = screen.getByRole('combobox', { name: 'Team' })
+    expect(select).toHaveValue('core')
+    await userEvent.selectOptions(select, 'research')
+    expect(onSelect).toHaveBeenCalledWith('research')
+  })
+
+  it('hides the Team select with one team', () => {
+    render(<ChatSidebar host="p.example" chats={chats} teams={{ list: [{ slug: 'core', name: 'Core' }], current: 'core', onSelect: vi.fn() }} />)
+    expect(screen.queryByRole('combobox', { name: 'Team' })).toBeNull()
+  })
+})

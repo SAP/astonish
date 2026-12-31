@@ -218,6 +218,7 @@ func NewStudioServer(port int, opts ...StudioOption) (*StudioServer, error) {
 
 	router := mux.NewRouter()
 	var oauthStudioTenantResolver api.MCPTenantResolver
+	var oauthStudioTeamAccess api.OAuthTeamAccess
 
 	// Register auth endpoints first (they are always accessible)
 	if s.platformAuth != nil {
@@ -259,6 +260,13 @@ func NewStudioServer(port int, opts ...StudioOption) (*StudioServer, error) {
 		api.RegisterA2ARoutes(router, s.oauthServer, api.A2ATenantResolver(resolveOAuthTenant), s.tenantMW)
 		api.RegisterMCPRoutes(router, s.oauthServer, api.MCPTenantResolver(resolveOAuthTenant), s.tenantMW)
 		oauthStudioTenantResolver = api.MCPTenantResolver(resolveOAuthTenant)
+		oauthStudioTeamAccess = func(ctx context.Context, orgSlug, userID, teamSlug string) (bool, error) {
+			orgStore, err := s.backend.ForOrg(orgSlug)
+			if err != nil {
+				return false, fmt.Errorf("resolve OAuth organization store: %w", err)
+			}
+			return orgStore.Teams().IsTeamMember(ctx, userID, teamSlug)
+		}
 	}
 
 	// Register API routes (passes tenantMW for platform-mode TenantMiddleware)
@@ -305,7 +313,7 @@ func NewStudioServer(port int, opts ...StudioOption) (*StudioServer, error) {
 		handler = api.PlatformAuthMiddleware(s.platformAuth, handler)
 		// The OAuth adapter is outermost so scoped OAuth requests receive their
 		// canonical principal before PlatformAuthMiddleware sees the bearer token.
-		handler = api.OAuthStudioBearerMiddleware(s.oauthServer, oauthStudioTenantResolver, handler)
+		handler = api.OAuthStudioBearerMiddleware(s.oauthServer, oauthStudioTenantResolver, oauthStudioTeamAccess, handler)
 	}
 
 	// Apply rate limiting for remote (non-loopback) requests.

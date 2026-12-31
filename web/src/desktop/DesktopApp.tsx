@@ -35,6 +35,7 @@ import useDocumentTheme from './useDocumentTheme'
 import { notifyTurnDone } from './LocalSessionView'
 import { UNTITLED_SESSION } from './SidebarSessionRow'
 import usePlatformChats, { PlatformChatsStatus } from './usePlatformChats'
+import usePlatformTeams from './usePlatformTeams'
 import { AppSection, isAppSection, visibleSections, type AppSectionId } from './appSections'
 import ChatSidebar from './ChatSidebar'
 import { loadSection, saveSection } from './desktopPrefs'
@@ -457,6 +458,21 @@ export default function DesktopApp() {
   }, [openChatId, listedTitle])
   const openChatTitle = listedTitle ?? (keptTitle.id === openChatId ? keptTitle.title : '')
   const { remove: removeChat } = platformChats
+  // The team switcher: a new team shows that team's chats, from a new chat.
+  const teams = usePlatformTeams(status === EngineStatus.Ready && platform?.state === PlatformState.Connected)
+  const { select: selectTeam, rejected: rejectedTeam, clearRejected } = teams
+  const switchTeam = useCallback((slug: string) => {
+    selectTeam(slug)
+    setChatSel(null)
+    refreshChats()
+  }, [selectTeam, refreshChats])
+  useEffect(() => {
+    if (!rejectedTeam) return
+    showNotice(`You are no longer a member of ${rejectedTeam}`)
+    clearRejected()
+    setChatSel(null)
+    refreshChats()
+  }, [rejectedTeam, clearRejected, showNotice, refreshChats])
   // "+" / New chat always opens a fresh composer, even from a new chat.
   const [newChatKey, setNewChatKey] = useState(0)
   const newChat = useCallback(() => { setNewChatKey(n => n + 1); setChatSel({ kind: PlatformChatKind.New }) }, [])
@@ -591,6 +607,7 @@ export default function DesktopApp() {
           host={chatHost}
           notice={notice}
           onOpenSettings={openSettings}
+          teams={{ list: teams.teams, current: teams.current, onSelect: switchTeam }}
           chats={{
             status: platformChats.status,
             chats: platformChats.chats,
@@ -609,6 +626,7 @@ export default function DesktopApp() {
           <div className="min-h-0 flex-1">
             <Suspense fallback={null}>
               <StudioChat
+                key={teams.current || 'default'}
                 theme={theme}
                 surface={StudioChatSurface.Desktop}
                 hideSidebar

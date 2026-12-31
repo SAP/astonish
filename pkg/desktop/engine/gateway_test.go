@@ -115,7 +115,7 @@ func readAll(t *testing.T, resp *http.Response) string {
 func TestGatewayForwardsWithBearer(t *testing.T) {
 	e, _, st := connectedGateway(t, sessionsHandler)
 	resp := e.do(t, http.MethodGet, pathRemote+"sessions?app=x&path=a%2Fb", nil, auth(
-		"Cookie", "c=1", "X-Astonish-Team", "evil", "Origin", "tauri://localhost",
+		"Cookie", "c=1", "X-Astonish-Team", "research", "Origin", "tauri://localhost",
 		"Referer", "tauri://localhost/x", "Accept", "application/json", "Accept-Language", "de"))
 	body := readAll(t, resp)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(body, `"s1"`) || !strings.Contains(body, `"s2"`) {
@@ -142,7 +142,7 @@ func TestGatewayForwardsWithBearer(t *testing.T) {
 	if !strings.HasPrefix(bearer, "Bearer access-") || strings.Contains(bearer, testToken) {
 		t.Fatalf("upstream Authorization %q", bearer)
 	}
-	for _, h := range []string{"Cookie", "X-Astonish-Team", "Origin", "Referer"} {
+	for _, h := range []string{"Cookie", "Origin", "Referer"} {
 		if v := got.header.Get(h); v != "" {
 			t.Fatalf("%s forwarded: %q", h, v)
 		}
@@ -156,6 +156,21 @@ func TestGatewayForwardsWithBearer(t *testing.T) {
 	}
 	if got.header.Get("Accept") != "application/json" || got.header.Get("Accept-Language") != "de" {
 		t.Fatalf("allowlisted headers missing: %v", got.header)
+	}
+}
+
+// TestGatewayForwardsTeamHeader: the team switcher's X-Astonish-Team reaches
+// the platform (which checks membership); webview credentials still do not.
+func TestGatewayForwardsTeamHeader(t *testing.T) {
+	e, _, st := connectedGateway(t, sessionsHandler)
+	resp := e.do(t, http.MethodGet, pathRemote+"sessions", nil, auth("X-Astonish-Team", "research", "Cookie", "c=1", "Origin", "tauri://localhost"))
+	_ = readAll(t, resp)
+	got := st.last(t)
+	if v := got.header.Get("X-Astonish-Team"); v != "research" {
+		t.Fatalf("X-Astonish-Team upstream = %q", v)
+	}
+	if got.header.Get("Cookie") != "" || got.header.Get("Origin") != "" {
+		t.Fatalf("webview headers forwarded: %v", got.header)
 	}
 }
 

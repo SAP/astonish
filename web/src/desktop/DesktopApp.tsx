@@ -34,7 +34,6 @@ import usePlatformChats, { PlatformChatsStatus } from './usePlatformChats'
 import { AppSection, isAppSection, visibleSections, type AppSectionId } from './appSections'
 import ChatSidebar from './ChatSidebar'
 import type { MemoryScope } from '@/components/chat/ChatToolbar'
-import PlatformHome from './PlatformHome'
 import { loadArea, saveArea } from './desktopPrefs'
 
 // Light/dark and brand before the first render.
@@ -431,7 +430,9 @@ export default function DesktopApp() {
   }, [openChatId, listedTitle])
   const openChatTitle = listedTitle ?? (keptTitle.id === openChatId ? keptTitle.title : '')
   const { remove: removeChat } = platformChats
-  const newChat = useCallback(() => setChatSel({ kind: PlatformChatKind.New }), [])
+  // "+" / New chat always opens a fresh composer, even from a new chat.
+  const [newChatKey, setNewChatKey] = useState(0)
+  const newChat = useCallback(() => { setNewChatKey(n => n + 1); setChatSel({ kind: PlatformChatKind.New }) }, [])
   // The memory scope a new chat started with carries over to its chat view.
   const [createdScope, setCreatedScope] = useState<{ id: string; scope: MemoryScope } | null>(null)
   const onChatCreated = useCallback((id: string, scope: MemoryScope) => {
@@ -579,8 +580,12 @@ export default function DesktopApp() {
                 onSignIn={signInAgain}
                 initialMemoryScope={createdScope?.id === openChatId ? createdScope.scope : 'team'}
               />
-            ) : chatSel?.kind === PlatformChatKind.New ? (
+            ) : (
+              // No chat open: a new chat, like Studio chat (its home, then
+              // the first message creates the chat).
               <PlatformNewChatView
+                key={newChatKey}
+                userDisplayName={platform?.displayName || platform?.email}
                 host={chatHost}
                 expired={expired}
                 noTools={lacksToolScope(platform)}
@@ -588,8 +593,6 @@ export default function DesktopApp() {
                 onChanged={refreshChats}
                 onSignIn={signInAgain}
               />
-            ) : (
-              <PlatformHome status={platformChats.status} host={chatHost} onNewChat={newChat} onConnect={openConnect} onSignIn={signInAgain} />
             )}
           </div>
         </main>

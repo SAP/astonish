@@ -1,4 +1,5 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AlertCircle, ArrowDown, Check, Cloud, Info, ListChecks, Loader2, PanelRight, RotateCcw, ShieldQuestion } from 'lucide-react'
@@ -44,6 +45,8 @@ export interface CodeTranscriptProps {
   onRetry?: () => void
   /** Shown when the transcript is empty (defaults to the Code Cloud text). */
   emptyText?: string
+  /** Replaces the empty text with a whole view (e.g. Studio chat's home). */
+  emptyContent?: ReactNode
   /**
    * Downloads a workspace file. When set, links in agent messages that point
    * at workspace files (workspace:outputs/a.pdf, /root/workspace/a.zip,
@@ -159,7 +162,7 @@ function ApprovalArgs({ toolName, args }: { toolName: string; args?: Record<stri
 /** Messages rendered at first; earlier ones load in pages of this size. */
 export const TRANSCRIPT_PAGE = 150
 
-function CodeTranscript({ messages, isStreaming, loading, starting = false, container, workingText, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", onDownloadFile, workspace, onOpenFile, onOpenDossier }: CodeTranscriptProps) {
+function CodeTranscript({ messages, isStreaming, loading, starting = false, container, workingText, source = '@base', onApprovePlan, onShowPlan, onApproval, onAnswerQuestion, onRetry, emptyText = "Describe what to build — the agent works inside this session's container.", emptyContent, onDownloadFile, workspace, onOpenFile, onOpenDossier }: CodeTranscriptProps) {
   const files = useMemo<FileLinkOptions | null>(() => (onDownloadFile || onOpenFile || onOpenDossier ? { download: onDownloadFile, workspace, onOpenFile, onOpenDossier } : null), [onDownloadFile, workspace, onOpenFile, onOpenDossier])
   const scrollRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
@@ -394,7 +397,7 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
           ) : messages.length === 0 && starting ? (
             <StartingCard source={source} />
           ) : messages.length === 0 ? (
-            <p className="py-16 text-center text-sm text-muted-foreground">{emptyText}</p>
+            emptyContent ?? <p className="py-16 text-center text-sm text-muted-foreground">{emptyText}</p>
           ) : (
             <>
               {hidden > 0 && (

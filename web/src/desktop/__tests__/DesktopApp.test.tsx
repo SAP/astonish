@@ -325,13 +325,13 @@ describe('DesktopApp', () => {
     expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull()
   })
 
-  it('the Chat home offers New chat when connected', async () => {
-    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local' })
+  it('opening Chat shows a ready new chat (Studio chat\'s home), like the web', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', displayName: 'Dev Admin' })
     render(<DesktopApp />)
     await openPlatform()
-    expect(await screen.findByRole('heading', { name: 'Chat on p.example' })).toBeInTheDocument()
-    await userEvent.click(within(screen.getByRole('main')).getByRole('button', { name: /New chat/ }))
-    expect(await screen.findByRole('heading', { name: 'New chat' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: /Hello, Dev\./ })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'New chat' })).toBeInTheDocument()
+    expect(screen.getByTestId('chat-input')).toBeEnabled()
   })
 
   it('an expired sign-in during an open chat keeps it with a banner; Sign in again opens Connect pre-filled', async () => {

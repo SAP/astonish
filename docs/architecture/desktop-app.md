@@ -1243,9 +1243,11 @@ email, org / team, server and Sign out (Connect while signed out).
   Code only, as before P4c. Signing out hides the tabs and returns to Code.
 - Each section has its own sidebar laid out like the Code one: Code keeps
   the repositories sidebar (repositories and Code sessions only); Chat has
-  `ChatSidebar.tsx` (the host badge, a search box, the Chats list). Chat's
-  main view is the open chat, a new chat, or `PlatformHome` ("Chat on
-  <host>" with New chat, or "Sign in again" when expired).
+  `ChatSidebar.tsx` (the host badge, a search box, the Chats list). Like
+  Studio chat, Chat's main view is a ready new chat when no chat is open:
+  Studio's home (`HomePage`: "Hello, <name>", suggestions that fill the
+  composer) with the toolbar and composer, so the first message creates the
+  chat; "+" starts a fresh one. An expired sign-in shows its banner there.
 - Every visible section stays mounted and the hidden ones get the `hidden`
   attribute, so each keeps its state: a chat keeps streaming (and its typed
   text) while Code shows, and a Code session keeps running while Chat shows.

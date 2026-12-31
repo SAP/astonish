@@ -7,6 +7,7 @@ import ChatComposer from '@/components/chat/ChatComposer'
 import ChatToolbar, { type MemoryScope } from '@/components/chat/ChatToolbar'
 import useChatAttachments, { type PendingAttachment } from '@/components/chat/useChatAttachments'
 import CodeTranscript from '@/code/CodeTranscript'
+import HomePage from '@/components/HomePage'
 import { makePlatformTransport, PLATFORM_CHAT_APP } from './platformChats'
 import { PLATFORM_CHAT_EMPTY_TEXT, PlatformChatHeader, PlatformExpiredBanner, platformExpiredText, PlatformNoToolsBanner, platformChatPlaceholder, ZERO_USAGE } from './PlatformChatView'
 
@@ -33,6 +34,8 @@ export interface PlatformNewChatViewProps {
    *  stopped before its id arrived, or a failed start): refresh it. */
   onChanged?: () => void
   onSignIn?: () => void
+  /** The signed-in user's name (Studio's "Hello, <name>" home). */
+  userDisplayName?: string
   /** Overrides the platform transport (tests). */
   transport?: AgentChatTransport
 }
@@ -47,7 +50,7 @@ export interface PlatformNewChatViewProps {
 /** How long a stopped start keeps listening for its session id. */
 export const STOP_DRAIN_MS = 60_000
 
-export default function PlatformNewChatView({ host, expired = false, noTools = false, onCreated, onChanged, onSignIn, transport: override }: PlatformNewChatViewProps) {
+export default function PlatformNewChatView({ host, expired = false, noTools = false, onCreated, onChanged, onSignIn, userDisplayName, transport: override }: PlatformNewChatViewProps) {
   const [memoryScope, setMemoryScope] = useState<MemoryScope>('team')
   const scopeRef = useRef(memoryScope)
   useEffect(() => { scopeRef.current = memoryScope }, [memoryScope])
@@ -166,6 +169,7 @@ export default function PlatformNewChatView({ host, expired = false, noTools = f
           isStreaming={starting}
           loading={false}
           emptyText={PLATFORM_CHAT_EMPTY_TEXT}
+          emptyContent={<HomePage userDisplayName={userDisplayName} onSuggestionClick={text => setInput(text)} />}
           workingText="Starting…"
         />
         <ChatComposer

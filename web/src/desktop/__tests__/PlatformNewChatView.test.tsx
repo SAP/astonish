@@ -12,7 +12,6 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() =
 import type { AgentChatTransport } from '@/agents/useAgentChat'
 import type { ConnectChatParams } from '@/api/studioChat'
 import PlatformNewChatView, { NOT_STARTED_TEXT } from '../PlatformNewChatView'
-import { PLATFORM_CHAT_EMPTY_TEXT } from '../PlatformChatView'
 
 interface Fake extends AgentChatTransport {
   turns: ConnectChatParams[]
@@ -49,7 +48,8 @@ describe('PlatformNewChatView', () => {
     const t = fakeTransport()
     render(<PlatformNewChatView host="p.example" onCreated={vi.fn()} transport={t} />)
     expect(screen.getByRole('heading', { name: 'New chat' })).toBeInTheDocument()
-    expect(screen.getByText(PLATFORM_CHAT_EMPTY_TEXT)).toBeInTheDocument()
+    // Studio chat's home until the first message.
+    expect(screen.getByRole('heading', { name: /Hello, there\./ })).toBeInTheDocument()
     await send('hello')
     expect(t.turns).toHaveLength(1)
     expect(t.turns[0]).toMatchObject({ sessionId: '', message: 'hello', appName: 'astonish' })
@@ -142,5 +142,12 @@ describe('PlatformNewChatView', () => {
     await send('private')
     act(() => { t.turns[0].onEvent('session', { sessionId: 'c2' }) })
     expect(onCreated).toHaveBeenCalledWith('c2', 'personal')
+  })
+
+  it('shows Studio chat\'s home with the user\'s name; a suggestion fills the composer', async () => {
+    render(<PlatformNewChatView host="p.example" onCreated={vi.fn()} userDisplayName="Dev Admin" transport={fakeTransport()} />)
+    expect(screen.getByRole('heading', { name: /Hello, Dev\./ })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Generate a Report' }))
+    expect(box()).toHaveValue('Generate a Report')
   })
 })

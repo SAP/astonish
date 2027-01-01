@@ -548,7 +548,7 @@ type BotRoutineArgs struct {
 	ID          string `json:"id,omitempty" jsonschema:"routine_update/routine_pause/routine_delete: the routine id (rt-...)."`
 	Name        string `json:"name" jsonschema:"Short name, e.g. Weekly competitor scan."`
 	Cron        string `json:"cron" jsonschema:"When, as a 5-field cron expression (minute hour day-of-month month day-of-week), e.g. 0 9 * * 1 for Mondays at 09:00."`
-	TZ          string `json:"tz,omitempty" jsonschema:"IANA time zone, e.g. Europe/Berlin (default: the server's)."`
+	TZ          string `json:"tz,omitempty" jsonschema:"IANA time zone, e.g. Europe/Berlin: the user's if known, else UTC (empty means the server's)."`
 	Instruction string `json:"instruction" jsonschema:"What you should do each time, as you would write it to yourself."`
 	Paused      *bool  `json:"paused,omitempty" jsonschema:"routine_pause: true pauses, false resumes."`
 	// Results always arrive in this conversation. Notify also sends them to
@@ -569,7 +569,8 @@ func botRoutineTools(t *botTeam) []tool.Tool {
 	add(functiontool.New(functiontool.Config{
 		Name: "routine_create",
 		Description: "Create a routine: an instruction you get on a schedule (you then do it with your team). " +
-			"Its result is posted here, in your conversation with the user. Confirm the schedule with the user (ask_user) before you create it.",
+			"Its result is posted here, in your conversation with the user. When the user already gave the schedule (\"every Monday at 9:00\"), create it right away and tell them; " +
+			"otherwise confirm it with ask_user first. A missing time zone is not a reason to ask: use one the user or MEMORY.md named, else UTC, and say which you used.",
 	}, func(ctx tool.Context, args BotRoutineArgs) (map[string]any, error) {
 		if args.Notify != nil && *args.Notify {
 			if _, err := botRoutineDelivery(true, args.NotifyChannels); err != nil {

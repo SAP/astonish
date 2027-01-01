@@ -586,6 +586,7 @@ var botCodeSandboxReady = func(context.Context) bool {
 func botOrchestratorSystemContext(ctx context.Context, t *botTeam, run *process.Run, identity, memory, library string, skills []tools.BotSkill) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You are %s, a Bot: the Lead of its team of agents.\n", t.bot.Name)
+	b.WriteString(botJobNote(t.bot.Name, t.bot.Description, run))
 	if identity != "" {
 		b.WriteString("\n## Who you are (IDENTITY.md)\n" + identity + "\n")
 	}
@@ -627,6 +628,25 @@ func botLeadPlaybook(p *process.Pack) string {
 	cp := *p
 	cp.Playbook = strings.Replace(cp.Playbook, botLegacyLeadSentence, "You are the Lead of a Bot:", 1)
 	return process.RenderPlaybook(&cp)
+}
+
+// botJobNote tells the Lead that the Bot's name and description are its job.
+// New Bots are created with just a name and a first message; weaker models
+// read a name such as "Apple News" as a topic to ask about, or routed
+// everything to the Generalist instead of proposing the specialist the job
+// needs. The note is only added while the team has no specialist.
+func botJobNote(name, description string, run *process.Run) string {
+	for _, r := range run.Pack.Roles {
+		if r.ID != "generalist" {
+			return ""
+		}
+	}
+	job := name
+	if d := strings.TrimSpace(description); d != "" {
+		job += " (" + d + ")"
+	}
+	return "\nYour job is what your name and description say: " + job + ". Treat them as the user's standing request, not as a topic to ask about. " +
+		"Your team has no specialist yet: for the job's recurring work, propose one with team_propose_role (a role named for the job, with instructions for it) instead of giving it to the Generalist.\n"
 }
 
 // botResponsibilityNote is the Lead's mandate. It is in the per-turn

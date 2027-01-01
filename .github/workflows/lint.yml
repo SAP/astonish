@@ -37,7 +37,7 @@ jobs:
           npm run build
 
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           # Keep in sync with .golangci-version and local installs (see CONTRIBUTING.md).
           # Schema for gosec excludes (e.g. G124) differs across minor versions.

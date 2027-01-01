@@ -953,7 +953,11 @@ func codeOrchestratorMessage(run *process.Run) string {
 			fmt.Fprintf(&b, "\n  question for %s: %s", run.Pack.RoleName(q.Topic), codeClip(q.Text, 600))
 		}
 		for _, f := range rep.Findings {
-			fmt.Fprintf(&b, "\n  finding: %s", codeClip(f.Title, 300))
+			if f.Blocking() {
+				fmt.Fprintf(&b, "\n  finding: %s", codeClip(f.Title, 300))
+			} else {
+				fmt.Fprintf(&b, "\n  minor finding (no fix needed): %s", codeClip(f.Title, 300))
+			}
 		}
 	}
 	if len(run.Inbox) > 0 {

@@ -157,9 +157,11 @@ type connectFlow struct {
 	id           string
 	url          string
 	authorizeURL string
-	// offered are the scopes the platform offered at discovery.
-	offered []string
-	cancel  context.CancelFunc
+	// offered are the scopes the platform offered at discovery, and
+	// offeredAt is when that discovery read them.
+	offered   []string
+	offeredAt time.Time
+	cancel    context.CancelFunc
 	// stored is set (under platformManager.mu) once the sign-in is saved;
 	// from then on the flow can no longer be cancelled.
 	stored bool
@@ -860,10 +862,15 @@ func (m *platformManager) store(ctx context.Context, f *connectFlow, meta *platf
 		f.stored = true
 	}
 	m.mu.Unlock()
-	// The sign-in has just read the platform's offer (f.offered): the next
-	// background re-read is due offerRecheck from now, not at once.
+	// The sign-in read the platform's offer (f.offered) at f.offeredAt: the
+	// next background re-read is due offerRecheck from that read, not at
+	// once, and not offerRecheck from the end of a slow sign-in either.
+	checked := time.Now()
+	if f != nil && !f.offeredAt.IsZero() {
+		checked = f.offeredAt
+	}
 	m.offerMu.Lock()
-	m.offerChecked = time.Now()
+	m.offerChecked = checked
 	m.offerMu.Unlock()
 	if m.onSignInChange != nil {
 		m.onSignInChange()
@@ -1006,11 +1013,12 @@ func (s *server) handlePlatformConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offered, fail := m.discover(r.Context(), platformURL)
+	offeredAt := time.Now()
 	if fail != nil {
 		writeConnectError(w, http.StatusBadGateway, fail)
 		return
 	}
-	pending, err := client.StartOAuthLogin(platformURL, client.OAuthLoginOptions{SuccessHTML: platformSuccessHTML, Timeout: m.loginTimeout})
+	pending, err := client.StartOAuthLogin(platformURL, client.OAuthLoginOptions{SuccessHTML: platformSuccessHTML, Timeout: m.loginTimeout, OptionalScopes: client.DesktopOptionalScopes})
 	if err != nil {
 		writeConnectError(w, http.StatusInternalServerError, failWith(ConnectFailure, err.Error()))
 		return
@@ -1021,7 +1029,7 @@ func (s *server) handlePlatformConnect(w http.ResponseWriter, r *http.Request) {
 		log.Printf("desktop-engine: %v; signing in to %s for chat only", pending.ScopeWarning, hostOf(platformURL))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	f := &connectFlow{id: newFlowID(), url: platformURL, authorizeURL: pending.AuthorizeURL, offered: offered, cancel: cancel, status: ConnectPending}
+	f := &connectFlow{id: newFlowID(), url: platformURL, authorizeURL: pending.AuthorizeURL, offered: offered, offeredAt: offeredAt, cancel: cancel, status: ConnectPending}
 
 	// A new connect replaces any pending one.
 	m.flowMu.Lock()

@@ -179,6 +179,9 @@ type Step struct {
 	OK      bool      `json:"ok"`
 	Error   string    `json:"error,omitempty"`
 	Result  string    `json:"result,omitempty"`
+	// CallID is the tool_call_id; the same call mirrored in several
+	// session traces (main + role) is counted once.
+	CallID string `json:"callId,omitempty"`
 
 	// rawArgs are the effective args (not serialized), used by probes.
 	rawArgs map[string]any

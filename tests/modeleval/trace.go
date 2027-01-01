@@ -100,7 +100,7 @@ func StepsFromTrace(label string, evs []TraceEvent) []Step {
 			full := compactJSON(args)
 			steps = append(steps, Step{
 				At: parseTS(ev.Timestamp), Session: sess, Tool: name, Args: clip(full, clipArgs),
-				OK: true, rawArgs: args, fullArgs: full,
+				OK: true, rawArgs: args, fullArgs: full, CallID: ev.ToolCallID,
 			})
 			idx := len(steps) - 1
 			if ev.ToolCallID != "" {
@@ -148,10 +148,28 @@ func StepsFromTrace(label string, evs []TraceEvent) []Step {
 }
 
 // MergeSteps merges step groups by time (stable: ties keep group order).
+// A tool call that appears in more than one trace (a role session's calls
+// are also in its parent's recursive trace) is kept once, preferring the
+// role session's label.
 func MergeSteps(groups ...[]Step) []Step {
 	var all []Step
+	seen := map[string]int{}
 	for _, g := range groups {
-		all = append(all, g...)
+		for _, st := range g {
+			k := stepIdentity(st)
+			if k == "" {
+				all = append(all, st)
+				continue
+			}
+			if i, dup := seen[k]; dup {
+				if strings.HasPrefix(st.Session, "role:") && !strings.HasPrefix(all[i].Session, "role:") {
+					all[i] = st
+				}
+				continue
+			}
+			seen[k] = len(all)
+			all = append(all, st)
+		}
 	}
 	sort.SliceStable(all, func(i, j int) bool {
 		if all[i].At.IsZero() || all[j].At.IsZero() {
@@ -333,4 +351,19 @@ func Probe(sc Scenario, steps []Step) Behavior {
 		b.Steps = steps
 	}
 	return b
+}
+
+// stepIdentity identifies one real tool execution across traces: its call id
+// when present, else tool, args, result and time.
+func stepIdentity(st Step) string {
+	if st.Tool == "text" {
+		return "text\x00" + st.At.String() + "\x00" + st.Session
+	}
+	if st.CallID != "" {
+		return "id\x00" + st.CallID
+	}
+	if st.At.IsZero() {
+		return ""
+	}
+	return "k\x00" + st.Tool + "\x00" + st.fullArgs + "\x00" + st.Result + "\x00" + st.At.String()
 }

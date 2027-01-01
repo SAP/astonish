@@ -181,13 +181,26 @@ func TestClassifyFindingsServiceVsDiscoverabilityVsModel(t *testing.T) {
 	}
 	// A single-model run cannot call friction a service flaw by itself.
 	solo := RunFile{StrongModel: "opus", Models: []ModelSpec{{Name: "a"}}, Records: run.Records[:1]}
-	if f := ClassifyFindings(solo, "opus"); f[0].Class != ClassModelLimit {
-		t.Fatalf("single model = %+v", f)
+	if f := ClassifyFindings(solo, "opus"); f[0].Class != ClassUnverified {
+		t.Fatalf("single model without hint rerun = %+v", f)
 	}
-	// Weaker model only, no hint rerun: model limit.
+	// Weaker model only, no hint rerun: unverified, not model limit.
 	run.Records = run.Records[:1]
-	if f := ClassifyFindings(run, "opus"); f[0].Class != ClassModelLimit || f[0].HintFixed != nil {
+	if f := ClassifyFindings(run, "opus"); f[0].Class != ClassUnverified || f[0].HintFixed != nil {
+		t.Fatalf("no hint rerun = %+v", f)
+	}
+	// With a failed hint rerun it is a model limit...
+	run.Records = append(run.Records, analyzed("s", "a", VariantHint, OutcomeFail, FrictionCompactionLoss))
+	if f := ClassifyFindings(run, "opus"); f[0].Class != ClassModelLimit {
 		t.Fatalf("model limit = %+v", f)
+	}
+	// ...unless the strong model ran the scenario and its judge failed.
+	run.Records = append(run.Records, RunRecord{Scenario: "s", Model: "opus", Outcome: OutcomePass, Behavior: &Behavior{}, Analysis: &Analysis{Notes: "findings judge error: boom"}})
+	if f := ClassifyFindings(run, "opus"); f[0].Class != ClassUnverified {
+		t.Fatalf("strong judge failed = %+v", f)
+	}
+	if md := RenderMarkdown(run, nil); !strings.Contains(md, "Findings judge failed for:** opus · s") {
+		t.Fatalf("judge failure not reported:\n%s", md)
 	}
 }
 

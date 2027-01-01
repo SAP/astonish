@@ -314,7 +314,8 @@ poll:
 			}
 		}
 	}
-	beh := Probe(sc, MergeSteps(groups...))
+	merged := MergeSteps(groups...)
+	beh := Probe(sc, merged)
 	beh.Compactions = compactions
 	rec.Behavior = &beh
 	rec.Metrics.ToolCalls = beh.TotalSteps
@@ -323,7 +324,8 @@ poll:
 	rec.Metrics.MaxReadsSamePath = beh.MaxReadsSamePath
 	rec.Metrics.ScratchFiles = beh.ScratchFiles
 	rec.Metrics.DiscoveryCalls = 0
-	for _, s := range beh.Steps {
+	// Count from every step, not the truncated list kept in Behavior.Steps.
+	for _, s := range merged {
 		rec.Metrics.ToolCounts[s.Tool]++
 		if discoveryTools[s.Tool] {
 			rec.Metrics.DiscoveryCalls++

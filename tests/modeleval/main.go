@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -356,8 +358,19 @@ func daemonSHA() string {
 		return "unknown"
 	}
 	sha := strings.TrimSpace(string(out))
-	if st, err := exec.Command("git", "status", "--porcelain").Output(); err == nil && len(strings.TrimSpace(string(st))) > 0 {
+	if st, err := exec.Command("git", "status", "--porcelain", "--untracked-files=no").Output(); err == nil && len(strings.TrimSpace(string(st))) > 0 {
+		// A fingerprint of the uncommitted diff, so two dirty runs of
+		// different code can be told apart.
 		sha += "-dirty"
+		if diff, err := exec.Command("git", "diff", "HEAD").Output(); err == nil {
+			sum := sha256.Sum256(diff)
+			sha += "." + hex.EncodeToString(sum[:])[:8]
+		}
+	}
+	if br, err := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
+		if b := strings.TrimSpace(string(br)); b != "" && b != "HEAD" {
+			sha += " (" + b + ")"
+		}
 	}
 	return sha
 }

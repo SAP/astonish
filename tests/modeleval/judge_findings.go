@@ -17,6 +17,9 @@ type FindingsJudge struct {
 // findingsTimeout bounds one findings analysis.
 var findingsTimeout = 4 * time.Minute
 
+// judgeRetryWait is the pause before retrying a failed findings judgement.
+var judgeRetryWait = 20 * time.Second
+
 // Step-list bounds for the findings prompt.
 const (
 	promptStepHead = 80
@@ -199,12 +202,24 @@ func analyzeInto(ctx context.Context, env *Env, sc Scenario, m ModelSpec, rec *R
 	if rec.Outcome == OutcomeError && rec.Reason == "interrupted" {
 		return
 	}
-	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), findingsTimeout)
-	defer cancel()
-	a, err := env.Analyzer.Analyze(actx, sc, m, *rec)
-	if err != nil {
-		rec.Analysis = &Analysis{Notes: "findings judge error: " + err.Error()}
-		return
+	// One retry: judge failures are usually transient (provider or daemon
+	// errors), and a missing judgement makes findings unverifiable.
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), findingsTimeout)
+		var a Analysis
+		a, err = env.Analyzer.Analyze(actx, sc, m, *rec)
+		cancel()
+		if err == nil {
+			rec.Analysis = &a
+			return
+		}
+		if attempt == 0 {
+			select {
+			case <-time.After(judgeRetryWait):
+			case <-context.WithoutCancel(ctx).Done():
+			}
+		}
 	}
-	rec.Analysis = &a
+	rec.Analysis = &Analysis{Notes: "findings judge error: " + err.Error()}
 }

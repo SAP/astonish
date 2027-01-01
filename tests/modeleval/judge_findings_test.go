@@ -108,6 +108,9 @@ func TestAnalyzeRetriesOnProse(t *testing.T) {
 	}
 
 	// analyzeInto stores errors as notes and skips runs without behavior.
+	oldWait := judgeRetryWait
+	judgeRetryWait = 0
+	t.Cleanup(func() { judgeRetryWait = oldWait })
 	env := &Env{Analyzer: failingAnalyzer{}}
 	rec := RunRecord{Behavior: &Behavior{}}
 	analyzeInto(context.Background(), env, Scenario{}, ModelSpec{}, &rec)
@@ -125,4 +128,26 @@ type failingAnalyzer struct{}
 
 func (failingAnalyzer) Analyze(context.Context, Scenario, ModelSpec, RunRecord) (Analysis, error) {
 	return Analysis{}, fmt.Errorf("boom")
+}
+
+type flakyAnalyzer struct{ calls int }
+
+func (f *flakyAnalyzer) Analyze(context.Context, Scenario, ModelSpec, RunRecord) (Analysis, error) {
+	f.calls++
+	if f.calls == 1 {
+		return Analysis{}, fmt.Errorf("operational failure")
+	}
+	return Analysis{PathQuality: 0.7}, nil
+}
+
+func TestAnalyzeIntoRetriesOnce(t *testing.T) {
+	oldWait := judgeRetryWait
+	judgeRetryWait = 0
+	t.Cleanup(func() { judgeRetryWait = oldWait })
+	fa := &flakyAnalyzer{}
+	rec := RunRecord{Behavior: &Behavior{}}
+	analyzeInto(context.Background(), &Env{Analyzer: fa}, Scenario{}, ModelSpec{}, &rec)
+	if fa.calls != 2 || rec.Analysis == nil || rec.Analysis.PathQuality != 0.7 {
+		t.Fatalf("calls=%d analysis=%+v", fa.calls, rec.Analysis)
+	}
 }

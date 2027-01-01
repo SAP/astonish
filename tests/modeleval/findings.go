@@ -17,11 +17,20 @@ const (
 	ClassServiceFlaw FindingClass = "service_flaw"
 	// ClassDiscoverability: only weaker models hit it and a hint fixed it.
 	ClassDiscoverability FindingClass = "discoverability_flaw"
-	// ClassModelLimit: only weaker models hit it and the hint did not help.
+	// ClassModelLimit: only weaker models hit it and their hint rerun did not help.
 	ClassModelLimit FindingClass = "model_limit"
+	// ClassUnverified: only weaker models hit it, but the evidence needed to
+	// tell service from model is missing (no hint rerun, or the strong
+	// model's findings judge failed, so we do not know whether it hit it).
+	ClassUnverified FindingClass = "unverified"
 )
 
-var classRank = map[FindingClass]int{ClassServiceFlaw: 0, ClassDiscoverability: 1, ClassModelLimit: 2}
+var classRank = map[FindingClass]int{ClassServiceFlaw: 0, ClassDiscoverability: 1, ClassUnverified: 2, ClassModelLimit: 3}
+
+// judgeFailed reports a findings analysis that produced no judgement.
+func judgeFailed(a *Analysis) bool {
+	return a == nil || strings.HasPrefix(a.Notes, "findings judge error")
+}
 
 // Evidence points at one friction occurrence.
 type Evidence struct {
@@ -77,6 +86,14 @@ func ClassifyFindings(run RunFile, strongModel string) []ServiceFinding {
 			hints[r.Scenario+"\x00"+r.Model] = r
 		}
 	}
+	// Scenarios where the strong model ran but its findings judge failed: there
+	// we cannot say the strong model did NOT hit a friction.
+	strongUnknown := map[string]bool{}
+	for _, r := range run.Records {
+		if r.Variant != VariantHint && r.Model == strongModel && judgeFailed(r.Analysis) {
+			strongUnknown[r.Scenario] = true
+		}
+	}
 	byCat := map[FrictionCategory]*ServiceFinding{}
 	for _, r := range run.Records {
 		if r.Variant == VariantHint || r.Analysis == nil {
@@ -115,11 +132,27 @@ func ClassifyFindings(run RunFile, strongModel string) []ServiceFinding {
 		for _, v := range sf.HintFixed {
 			anyFixed = anyFixed || v
 		}
+		// Every affected model needs a hint rerun before "the hint did not
+		// help" can be claimed, and the strong model needs a judgement.
+		allRerun := true
+		for _, m := range sf.Models {
+			if _, ok := sf.HintFixed[m]; !ok {
+				allRerun = false
+			}
+		}
+		strongMissing := false
+		for _, sc := range sf.Scenarios {
+			if strongUnknown[sc] {
+				strongMissing = true
+			}
+		}
 		switch {
 		case sf.StrongModelHit || (len(runModels) > 1 && len(sf.Models) >= len(runModels)):
 			sf.Class = ClassServiceFlaw
 		case anyFixed:
 			sf.Class = ClassDiscoverability
+		case !allRerun || strongMissing:
+			sf.Class = ClassUnverified
 		default:
 			sf.Class = ClassModelLimit
 		}
@@ -153,7 +186,16 @@ func mdEscape(s string) string {
 func renderFindings(b *strings.Builder, run RunFile, findings []ServiceFinding) {
 	b.WriteString("\n## Service findings\n\n")
 	if run.StrongModel != "" {
-		fmt.Fprintf(b, "Service flaw = the strong model (`%s`) also hit it, or every model did. Discoverability flaw = only weaker models hit it and a one-line hint fixed it. Model limit = only weaker models hit it and the hint did not help.\n\n", run.StrongModel)
+		fmt.Fprintf(b, "Service flaw = the strong model (`%s`) also hit it, or every model did. Discoverability flaw = only weaker models hit it and a one-line hint fixed it. Model limit = only weaker models hit it and their hint rerun did not help. Unverified = only weaker models hit it but there is no hint rerun, or the strong model's findings judge failed.\n\n", run.StrongModel)
+	}
+	var judgeErrs []string
+	for _, r := range run.Records {
+		if r.Behavior != nil && judgeFailed(r.Analysis) {
+			judgeErrs = append(judgeErrs, fmt.Sprintf("%s · %s · %s", r.Model, r.Scenario, variantLabel(r.Variant)))
+		}
+	}
+	if len(judgeErrs) > 0 {
+		fmt.Fprintf(b, "**Findings judge failed for:** %s. These runs contribute no friction; findings they would affect are marked unverified.\n\n", strings.Join(judgeErrs, "; "))
 	}
 	if len(findings) == 0 {
 		b.WriteString("No friction recorded.\n")
@@ -361,4 +403,11 @@ func WriteFindings(dir string, findings []ServiceFinding) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, "findings.json"), data, 0o600)
+}
+
+func variantLabel(v string) string {
+	if v == "" {
+		return "base"
+	}
+	return v
 }

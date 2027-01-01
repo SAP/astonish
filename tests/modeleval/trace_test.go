@@ -155,3 +155,29 @@ func TestProbeTruncatesLongTraces(t *testing.T) {
 		t.Fatalf("truncation: total=%d kept=%d truncated=%d", b.TotalSteps, len(b.Steps), b.Truncated)
 	}
 }
+
+func TestMergeStepsCountsMirroredRoleCallsOnce(t *testing.T) {
+	// The main session's recursive trace already contains the role's calls.
+	mainEvs := []TraceEvent{
+		call("m1", "process_assign", map[string]any{"role": "dev"}), result("m1", "process_assign", true, map[string]any{}),
+		{Type: "tool_call", Timestamp: "2026-01-01T10:00:00Z", Session: "Developer", ToolName: "shell_command", ToolCallID: "r1", Args: map[string]any{"command": "cat a.js"}},
+		{Type: "tool_result", Timestamp: "2026-01-01T10:00:00Z", Session: "Developer", ToolName: "shell_command", ToolCallID: "r1", Success: okp(true), Result: map[string]any{}},
+	}
+	roleEvs := []TraceEvent{
+		call("r1", "shell_command", map[string]any{"command": "cat a.js"}), result("r1", "shell_command", true, map[string]any{}),
+		call("r2", "shell_command", map[string]any{"command": "cat a.js"}), result("r2", "shell_command", true, map[string]any{}), // a real retry
+	}
+	steps := MergeSteps(StepsFromTrace("main", mainEvs), StepsFromTrace("role:dev", roleEvs))
+	if len(steps) != 3 {
+		t.Fatalf("steps = %d, want 3 (assign, r1 once, r2)", len(steps))
+	}
+	for _, s := range steps {
+		if s.CallID == "r1" && s.Session != "role:dev" {
+			t.Fatalf("mirrored call should keep the role label, got %q", s.Session)
+		}
+	}
+	sc := Scenario{Expect: Expect{Avoid: []AvoidRule{{Tool: "shell_command", ArgsMatch: `cat `, Label: "cat"}}}}
+	if b := Probe(sc, steps); len(b.AntiPatterns) != 2 || b.TotalSteps != 3 {
+		t.Fatalf("anti = %d total = %d, want 2 and 3", len(b.AntiPatterns), b.TotalSteps)
+	}
+}

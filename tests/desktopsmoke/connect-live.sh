@@ -187,7 +187,10 @@ ev, sid, ntext, last, err, reply = None, "", 0, "", "", []
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     line = line.rstrip("\r\n")
     if line.startswith("event:"):
-        ev = line[6:].strip(); last = ev
+        ev = line[6:].strip()
+        # session_title can arrive just after done; done is what ends the turn.
+        if ev != "session_title" or last != "done":
+            last = ev
     elif line.startswith("data:"):
         try:
             d = json.loads(line[5:].strip())
@@ -524,8 +527,8 @@ pass "the Code Cloud session was deleted through /remote-code"
 # Code Cloud project backed by a GitHub repository. A first session pushes a
 # throwaway branch from its terminal; a second session is created on that
 # branch and must be checked out on it with upstream tracking; a branch that
-# does not exist is refused with 404. The branch and both sessions are
-# removed afterwards, also on failure.
+# does not exist is refused with 404. Both sessions are removed afterwards,
+# also on failure; the pushed branch is reported for deletion on GitHub.
 codec GET projects; expect_code 200 "list Code Cloud projects"
 P6C_PID="$(jq -r '[.[]? | select((.cloneUrl // "") != "" and .status == "ready")][0].id // empty' "$TMP/body")"
 [[ -n "$P6C_PID" ]] || fail "connect-live needs a Code Cloud project backed by a GitHub repository on :9494 — import one in the browser (GitHub connected) and rerun"
@@ -545,11 +548,9 @@ p6c_term() {
   [[ "$tp" =~ ^/local/v1/code-terminal/[0-9a-f]{64}$ ]] || { echo "no terminal ticket for $sid" >"$outf"; return 1; }
   "$TMP/wsprobe" -url "ws://$ENGINE_HOSTPORT$tp" -origin tauri://localhost -send "$cmd\\n" -expect "$want" -timeout 120s >"$outf" 2>&1
 }
-# The remote branch is deleted through the first session's terminal before
-# that session is deleted.
 p6c_cleanup() {
-  if [[ "$P6C_PUSHED" == 1 && -n "$P6C_SID1" ]]; then
-    p6c_term "$P6C_SID1" "cd $(printf '%q' "$P6C_WS") && git push -q origin :refs/heads/$P6C_BRANCH; echo p6c-del-do''ne" "p6c-del-done" "$TMP/p6c-del.out" || true
+  if [[ "$P6C_PUSHED" == 1 ]]; then
+    echo "note: $P6C_BRANCH may remain on GitHub; delete it there" >&2
     P6C_PUSHED=0
   fi
   local s
@@ -586,10 +587,14 @@ P6C_WS="$(jq -r '.workspace // empty' "$TMP/body")"
 pass "project session $P6C_SID1 is running on the default branch (workspace $P6C_WS)"
 # The expected text is printed by echo (the quotes split it), so the echo of
 # the typed command cannot match it.
+# The container holds no GitHub credentials (by design), so the branch is
+# created in the terminal and pushed through the platform's own git push.
+p6c_term "$P6C_SID1" "cd $(printf '%q' "$P6C_WS") && git checkout -q -b $P6C_BRANCH && echo p6c-branch-o''k" "p6c-branch-ok" "$TMP/p6c-branch.out" ||
+  fail "creating $P6C_BRANCH in the Code Cloud container failed: $(head -c 1500 "$TMP/p6c-branch.out")"
 P6C_PUSHED=1
-p6c_term "$P6C_SID1" "cd $(printf '%q' "$P6C_WS") && git push origin HEAD:refs/heads/$P6C_BRANCH && echo p6c-push-o''k" "p6c-push-ok" "$TMP/p6c-push.out" ||
-  fail "pushing from the Code Cloud container failed (git push origin HEAD:refs/heads/$P6C_BRANCH in the session terminal): $(head -c 1500 "$TMP/p6c-push.out")"
-pass "pushed $P6C_BRANCH to the project's GitHub repository from the session's terminal"
+codec POST "sessions/$P6C_SID1/git/push" '{}'; expect_code 200 "push $P6C_BRANCH through the platform"
+[[ "$(jq -r '.branch // empty' "$TMP/body")" == "$P6C_BRANCH" ]] || fail "platform push answer: $(head -c 400 "$TMP/body")"
+pass "pushed $P6C_BRANCH to the project's GitHub repository through the platform's git push"
 
 codec POST "projects/$P6C_PID/sessions" "$(jq -cn --arg b "$P6C_BRANCH" '{title:"p6c-branch", branch:$b}')"; expect_code 201 "create a project session on $P6C_BRANCH"
 P6C_SID2="$(jq -r '.id // empty' "$TMP/body")"
@@ -609,10 +614,8 @@ fi
 expect_code 404 "a project session on a branch that does not exist"
 pass "a project session on a missing branch is refused (404 $(jq -r '.error // empty' "$TMP/body"))"
 
-p6c_term "$P6C_SID1" "cd $(printf '%q' "$P6C_WS") && git push origin :refs/heads/$P6C_BRANCH && echo p6c-del-o''k" "p6c-del-ok" "$TMP/p6c-del.out" ||
-  fail "deleting $P6C_BRANCH from the Code Cloud container failed: $(head -c 1500 "$TMP/p6c-del.out")"
 P6C_PUSHED=0
-pass "deleted $P6C_BRANCH from the project's GitHub repository"
+echo "note: $P6C_BRANCH stays on GitHub (the platform has no branch delete and the container has no credentials); delete it on GitHub"
 for s in "$P6C_SID2" "$P6C_SID1"; do
   codec DELETE "sessions/$s"; expect_code 204 "delete project session $s"
 done

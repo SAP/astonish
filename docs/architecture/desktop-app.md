@@ -1998,8 +1998,17 @@ POST /session/v1/handoff-summary {branch}                                     (c
 - It runs under `RunExclusive`, so it never runs during a turn (409 `busy`).
   No model configured is 409 `no_model`; a session without a conversation is
   409 `empty`.
-- The output is trimmed, cut to 8000 characters and passed through the
-  session's redactor.
+- The transcript is rendered like a compaction prompt (role/text lines, 500
+  characters per part). A long one keeps its start (6 KB, where the goal is
+  usually stated) and its end, up to 30 KB in all, and drops the middle, so
+  the most recent work and open problems always reach the model
+  (`capHandoffTranscript`; compaction itself still keeps only the head).
+- The engine accepts the summary request only with a valid `astonish/…`
+  branch, the same check as the push route (400 otherwise), since the branch
+  is written into the prompt.
+- The output is trimmed, cut to 8000 bytes on a rune boundary and passed
+  through the session's redactor. A session without a redactor refuses the
+  summary (500) instead of returning it unredacted.
 - It is never sent automatically. The transcript never leaves the machine;
   only the summary the user chooses to send reaches the platform.
 
@@ -2018,10 +2027,17 @@ user edits and sends it, or clears it. The draft is the summary followed by
 \`<branch>\`." without a summary (`handoffDraft`). The web app never sets a
 draft, so its composer starts empty as before.
 
-**Dialog** (`ContinueInCloudDialog`). It names the project and the branch,
-notes "Uncommitted changes will be committed first" when the session folder
-has changes, and has **"Include a summary of this session"** (on by default),
-**Continue** and **Cancel**.
+**Dialog** (`ContinueInCloudDialog`). It names the project and the branch
+and lists the session folder's uncommitted files that Continue will commit
+and push, with a count and how many are untracked (new), noting that
+gitignored files are not included. If the changes cannot be read it says that
+every change in the folder, new files included, will be pushed. Continue is
+enabled once the changes are read, and a second click while a run is in
+flight does nothing. It has **"Include a summary of this session"** (on by
+default), **Continue** and **Cancel**.
+
+The commit runs the user's git hooks and commit signing as a normal commit
+does; a failing hook or a missing identity shows git's message with Retry.
 
 ```
 Confirm ──Continue──► Pushing ──► Summarizing (skipped without a summary) ──► Starting ──► closed, Cloud session opened

@@ -332,43 +332,15 @@ func CodeSessionStartupRetryHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	plan := codeStartupPlan{}
 	if ps := codeProjectStore(r); ps != nil {
-		if p := codeBoundProject(r, m.ID); p != nil {
-			plan.project, plan.ps = p, ps
-			plan.branch = codeContainerBranchFn(r.Context(), pool, m.ID, p)
+		if b := codeBinding(r, m.ID); b != nil && b.ProjectID != "" {
+			if p, err := ps.GetProject(r.Context(), b.ProjectID); err == nil && p != nil {
+				// The branch the session was created on is stored with its
+				// binding, so a retry after a failed checkout of that
+				// branch tries the same branch again.
+				plan.project, plan.ps, plan.branch = p, ps, b.Branch
+			}
 		}
 	}
 	codeStartSessionAsync(r, pool, m.ID, plan)
 	respondJSON(w, http.StatusAccepted, codeSessionView(r.Context(), r, pool, *m))
-}
-
-// codeContainerBranchFn is the test seam for codeContainerBranch.
-var codeContainerBranchFn = codeContainerBranch
-
-// codeContainerBranch is the non-default branch the session's checkout is
-// on (so a startup retry keeps it), or "" for the default branch, no
-// checkout or a branch without an origin ref.
-func codeContainerBranch(ctx context.Context, pool sandbox.ToolNodePool, id string, p *store.CodeProject) string {
-	if pool == nil || pool.GetBackend() == nil || p == nil {
-		return ""
-	}
-	ctx, cancel := context.WithTimeout(ctx, codeShortStepTimeout)
-	defer cancel()
-	script := "cd " + shellQuote(codeWorkspace(pool)) + " 2>/dev/null || exit 0\n" +
-		`b=$(git symbolic-ref --short -q HEAD) || exit 0
-git show-ref -q --verify "refs/remotes/origin/$b" && printf '%s' "$b"
-exit 0
-`
-	res, err := pool.GetBackend().Exec(ctx, id, sandbox.ExecSpec{Command: []string{"sh", "-c", script}})
-	if err != nil || res == nil || res.ExitCode != 0 {
-		return ""
-	}
-	b := strings.TrimSpace(string(res.Stdout))
-	def := p.DefaultBranch
-	if def == "" {
-		def = "main"
-	}
-	if b == "" || b == def || !codeValidBranch(b) {
-		return ""
-	}
-	return b
 }

@@ -656,7 +656,7 @@ func CodeProjectSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := ps.BindSession(r.Context(), &store.CodeSessionBinding{SessionID: meta.ID, ProjectID: p.ID, EnvVersion: p.CurrentEnv, Role: store.CodeSessionProject, UserID: meta.UserID}); err != nil {
+	if err := ps.BindSession(r.Context(), &store.CodeSessionBinding{SessionID: meta.ID, ProjectID: p.ID, EnvVersion: p.CurrentEnv, Role: store.CodeSessionProject, UserID: meta.UserID, Branch: branch}); err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -688,7 +688,7 @@ func codeProjectSessionBranch(w http.ResponseWriter, r *http.Request, p *store.C
 	ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
 	defer cancel()
 	if _, err := codeHostRemoteHeadFn(ctx, p.CloneURL, branch, token); err != nil {
-		if strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, errCodeBranchNotFound) {
 			respondError(w, http.StatusNotFound, "Branch not found on GitHub")
 			return "", false
 		}

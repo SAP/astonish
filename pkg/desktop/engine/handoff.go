@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -130,12 +131,31 @@ func (s *server) handleHandoffPush(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleHandoffSummary is POST …/sessions/{sid}/handoff-summary {branch}: it
-// resumes the session if needed and relays the child's answer.
+// checks the branch like the push route, resumes the session if needed and
+// relays the child's answer.
 func (s *server) handleHandoffSummary(w http.ResponseWriter, r *http.Request) {
 	repo, ok := s.repository(w, r)
 	if !ok {
 		return
 	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxHandoffBody+1))
+	if err != nil || len(body) > maxHandoffBody {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	var req struct {
+		Branch string `json:"branch"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if !validHandoffBranch(strings.TrimSpace(req.Branch)) {
+		writeError(w, http.StatusBadRequest, "invalid branch: use astonish/<name>")
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
 	s.sessions.waitRestart(r.Context(), r.PathValue("sid"))
 	c := s.ensureChild(w, r, repo, r.PathValue("sid"))
 	if c == nil {

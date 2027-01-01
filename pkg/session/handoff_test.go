@@ -3,8 +3,10 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"google.golang.org/genai"
 )
@@ -49,11 +51,37 @@ func TestSummarizeForHandoffTranscriptCap(t *testing.T) {
 	if _, err := SummarizeForHandoff(context.Background(), llm, contents, HandoffInput{}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, "[... truncated for summarization ...]") {
+	if !strings.Contains(got, "earlier conversation truncated for the handoff") {
 		t.Fatal("transcript not capped")
 	}
-	if len(got) > 30000+len(handoffPromptHeader)+500 {
+	if len(got) > handoffTranscriptMax+len(handoffPromptHeader)+500 {
 		t.Fatalf("prompt too long: %d", len(got))
+	}
+}
+
+// The handoff needs the latest state: a long transcript keeps its first and
+// its last messages and drops the middle.
+func TestSummarizeForHandoffKeepsHeadAndTail(t *testing.T) {
+	var got string
+	llm := func(_ context.Context, prompt string) (string, error) { got = prompt; return "ok", nil }
+	contents := []*genai.Content{genai.NewContentFromText("FIRST-GOAL build the thing", genai.RoleUser)}
+	for i := 0; i < 300; i++ {
+		contents = append(contents, genai.NewContentFromText(fmt.Sprintf("middle %03d %s", i, strings.Repeat("é", 150)), genai.RoleModel))
+	}
+	contents = append(contents, genai.NewContentFromText("LAST-STATE tests still fail in pkg/x", genai.RoleUser))
+	if _, err := SummarizeForHandoff(context.Background(), llm, contents, HandoffInput{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"FIRST-GOAL", "LAST-STATE tests still fail in pkg/x", "earlier conversation truncated"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("prompt missing %q", want)
+		}
+	}
+	if strings.Contains(got, "middle 000 ") && strings.Contains(got, "middle 150 ") {
+		t.Fatal("middle of the transcript was not dropped")
+	}
+	if !utf8.ValidString(got) {
+		t.Fatal("prompt is not valid UTF-8")
 	}
 }
 
@@ -63,7 +91,7 @@ func TestSummarizeForHandoffOutputTruncated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out) != handoffMaxChars {
+	if len(out) != handoffMaxBytes {
 		t.Fatalf("len = %d", len(out))
 	}
 }

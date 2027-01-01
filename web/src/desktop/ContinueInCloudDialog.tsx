@@ -33,7 +33,17 @@ const STEP_TEXT: Partial<Record<HandoffStepId, string>> = {
   [HandoffStep.Starting]: 'Starting the Cloud session…',
 }
 
-export const UNCOMMITTED_TEXT = 'Uncommitted changes will be committed first'
+/** What the confirm step says about the changes Continue will commit and push. */
+export function uncommittedText(files: number, untracked: number, truncated: boolean): string {
+  const n = truncated ? `${files}+` : String(files)
+  const what = `${n} changed file${files === 1 && !truncated ? '' : 's'}`
+  const extra = untracked > 0 ? `, including ${untracked} untracked (new) file${untracked === 1 ? '' : 's'}` : ''
+  return `${what}${extra} will be committed and pushed to GitHub. Files ignored by .gitignore are not included.`
+}
+
+export const CHANGES_UNKNOWN_TEXT = 'Could not read the uncommitted changes. Any changes in this folder, including new files, will be committed and pushed to GitHub.'
+
+interface PendingChanges { files: string[]; untracked: number; truncated: boolean }
 
 /** The composer text of the new Cloud session (never sent automatically). */
 export function handoffDraft(summary: string, branch: string): string {
@@ -62,24 +72,38 @@ export default function ContinueInCloudDialog({ open, repository, session, proje
   const [failedAt, setFailedAt] = useState<FailedAtId>(FailedAt.Push)
   const [error, setError] = useState('')
   const [withSummary, setWithSummary] = useState(true)
-  const [dirty, setDirty] = useState(false)
+  // null: still loading; 'unknown': the lookup failed.
+  const [changes, setChanges] = useState<PendingChanges | 'unknown' | null>(null)
   const branch = useMemo(() => handoffBranchName(session.title, session.id), [session.title, session.id])
   const summary = useRef('')
   const runId = useRef(0)
+  const inFlight = useRef(false)
 
   useEffect(() => {
     if (!open) return
     setStep(HandoffStep.Confirm)
     setError('')
     summary.current = ''
+    setChanges(null)
     let cancelled = false
     localGitSource(repository.id).changes(session.id)
-      .then(c => { if (!cancelled) setDirty(!!c.repo && c.changes.length > 0) })
-      .catch(() => { if (!cancelled) setDirty(false) /* unknown: no note */ })
-    return () => { cancelled = true; runId.current++ }
+      .then(c => {
+        if (cancelled) return
+        const list = c.repo ? c.changes : []
+        setChanges({
+          files: list.map(x => x.path),
+          untracked: list.filter(x => x.index === '?' || x.worktree === '?').length,
+          truncated: !!c.truncated,
+        })
+      })
+      .catch(() => { if (!cancelled) setChanges('unknown') })
+    return () => { cancelled = true; runId.current++; inFlight.current = false }
   }, [open, repository.id, session.id])
 
   const run = useCallback(async (from: FailedAtId, summarize: boolean) => {
+    // A double click must not start a second push.
+    if (inFlight.current) return
+    inFlight.current = true
     const id = ++runId.current
     const live = () => id === runId.current
     let at: FailedAtId = from
@@ -111,6 +135,8 @@ export default function ContinueInCloudDialog({ open, repository, session, proje
       setFailedAt(at)
       setError(err instanceof Error ? err.message : String(err))
       setStep(HandoffStep.Failed)
+    } finally {
+      if (live()) inFlight.current = false
     }
   }, [repository.id, session.id, session.title, project.id, branch, onStarted])
 
@@ -129,7 +155,15 @@ export default function ContinueInCloudDialog({ open, repository, session, proje
           <dt className="text-muted-foreground">Branch</dt>
           <dd className="min-w-0 truncate"><code>{branch}</code></dd>
         </dl>
-        {dirty && <p role="note" className="text-xs text-muted-foreground">{UNCOMMITTED_TEXT}</p>}
+        {changes === 'unknown' && <p role="note" className="text-xs text-muted-foreground">{CHANGES_UNKNOWN_TEXT}</p>}
+        {changes && changes !== 'unknown' && changes.files.length > 0 && (
+          <div role="note" className="space-y-1 text-xs text-muted-foreground">
+            <p>{uncommittedText(changes.files.length, changes.untracked, changes.truncated)}</p>
+            <ul aria-label="Files to commit" className="max-h-28 overflow-auto rounded border border-border px-2 py-1 font-mono">
+              {changes.files.map(f => <li key={f} className="truncate">{f}</li>)}
+            </ul>
+          </div>
+        )}
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={withSummary} onChange={e => setWithSummary(e.target.checked)} />
           Include a summary of this session
@@ -139,7 +173,7 @@ export default function ContinueInCloudDialog({ open, repository, session, proje
     actions = (
       <>
         <Button variant="outline" onClick={close}>Cancel</Button>
-        <Button onClick={() => { void run(FailedAt.Push, withSummary) }}>Continue</Button>
+        <Button disabled={changes === null} onClick={() => { void run(FailedAt.Push, withSummary) }}>Continue</Button>
       </>
     )
   } else if (working) {

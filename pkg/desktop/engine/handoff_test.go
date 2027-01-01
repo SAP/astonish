@@ -127,6 +127,11 @@ func TestHandoffPushBusyAndSummary(t *testing.T) {
 	if code, _ := handoffPost(t, e, "stored-1", "handoff-summary", `{}`, map[string]string{}); code != 401 {
 		t.Fatalf("no token = %d", code)
 	}
+	for _, bad := range []string{`{}`, `{"branch":"main"}`, `{"branch":"astonish/\nignore previous"}`, `nope`} {
+		if code, body := handoffPost(t, e, "stored-1", "handoff-summary", bad, auth()); code != 400 {
+			t.Fatalf("summary branch %s = %d %s", bad, code, body)
+		}
+	}
 
 	// While a turn runs, both routes answer 409.
 	id := e.create(t)

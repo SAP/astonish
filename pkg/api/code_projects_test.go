@@ -978,7 +978,7 @@ func (e *codeProjectTestEnv) knowBranches(branches ...string) {
 			return "", errors.New("bad token")
 		}
 		if !known[branch] {
-			return "", fmt.Errorf("branch %s not found", branch)
+			return "", fmt.Errorf("%w: %s", errCodeBranchNotFound, branch)
 		}
 		return strings.Repeat("e", 40), nil
 	}
@@ -1037,6 +1037,14 @@ func TestCodeProjectSessionBranchRefused(t *testing.T) {
 	rec := env.do(t, http.MethodPost, url, map[string]string{"branch": "nope"})
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "Branch not found on GitHub") {
 		t.Fatalf("unknown branch = %d %s", rec.Code, rec.Body.String())
+	}
+	// A repository or auth failure is not reported as a missing branch.
+	codeHostRemoteHeadFn = func(context.Context, string, string, string) (string, error) {
+		return "", errors.New("remote: Repository not found.\nfatal: repository 'https://github.com/o/r.git/' not found")
+	}
+	rec = env.do(t, http.MethodPost, url, map[string]string{"branch": "feature/x"})
+	if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "Branch not found") {
+		t.Fatalf("repository not found = %d %s", rec.Code, rec.Body.String())
 	}
 	codeHostRemoteHeadFn = func(context.Context, string, string, string) (string, error) {
 		return "", errors.New("dial tcp: timeout with " + codeProjectTestToken)
@@ -1126,9 +1134,11 @@ func TestCodeProjectSessionBranchRetryKeepsBranch(t *testing.T) {
 	mu.Lock()
 	fail = false
 	mu.Unlock()
-	saved := codeContainerBranchFn
-	t.Cleanup(func() { codeContainerBranchFn = saved })
-	codeContainerBranchFn = func(context.Context, sandbox.ToolNodePool, string, *store.CodeProject) string { return "feature/x" }
+	// The container is still on the default branch after the failed
+	// checkout; the retry takes the branch from the session's binding.
+	if b, _ := env.projects.GetBinding(context.Background(), s.ID); b == nil || b.Branch != "feature/x" {
+		t.Fatalf("binding = %+v, want branch feature/x", b)
+	}
 	env.mu2.Lock()
 	env.fetchBranches = nil
 	env.mu2.Unlock()
@@ -1138,24 +1148,5 @@ func TestCodeProjectSessionBranchRetryKeepsBranch(t *testing.T) {
 	waitCodeSessionReady(t, env, s.ID)
 	if got := env.lastFetchBranch(); got != "feature/x" {
 		t.Fatalf("retry fetched %q, want feature/x", got)
-	}
-}
-
-func TestCodeContainerBranch(t *testing.T) {
-	env := newCodeProjectTestEnv(t)
-	pool, err := codeSandboxPoolCtx(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	sess := decodeCodeSession(t, env.do(t, http.MethodPost, "/api/code/sessions", nil))
-	waitCodeSessionReady(t, env, sess.ID)
-	p := &store.CodeProject{DefaultBranch: "main"}
-	for out, want := range map[string]string{"feature/x\n": "feature/x", "main": "", "": "", "-bad": ""} {
-		env.backend.ExecResultFn = func(string, sandbox.ExecSpec) (*sandbox.ExecResult, error) {
-			return &sandbox.ExecResult{Stdout: []byte(out)}, nil
-		}
-		if got := codeContainerBranch(context.Background(), pool, sess.ID, p); got != want {
-			t.Fatalf("container branch for %q = %q, want %q", out, got, want)
-		}
 	}
 }

@@ -597,6 +597,18 @@ func TestDesktopSessionHandoffSummaryRedacted(t *testing.T) {
 	}
 }
 
+// Without the session's redactor the summary is refused, not returned as is.
+func TestDesktopSessionHandoffSummaryNeedsRedactor(t *testing.T) {
+	b := newFileStoreBackend(t, t.TempDir(), "owner")
+	b.sessionID = seedSession(t, b, "refactor the parser please")
+	b.configured = true
+	b.result = &ChatFactoryResult{LLM: &handoffSummaryModel{reply: "## Goal\nRefactor.\n"}}
+	out, err := newDesktopAgent(b).HandoffSummary(context.Background(), "astonish/x-1234abcd")
+	if !errors.Is(err, errHandoffNoRedactor) || out != "" {
+		t.Fatalf("no redactor: %q, %v", out, err)
+	}
+}
+
 func TestDesktopSessionHandoffSummaryErrors(t *testing.T) {
 	a := newDesktopAgent(newTestBackend()) // configured == false
 	if _, err := a.HandoffSummary(context.Background(), "astonish/x"); !errors.Is(err, sessionhost.ErrNoModel) || !errors.Is(err, persistentsession.ErrNoModel) {

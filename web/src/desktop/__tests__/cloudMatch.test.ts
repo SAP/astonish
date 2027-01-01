@@ -31,7 +31,7 @@ describe('parseRepoRemote', () => {
     expect(parseRepoRemote(url)).toEqual(want)
   })
 
-  it.each(['', 'not a url', '/local/path/repo', 'file:///tmp/repo.git', 'https://github.com/acme', 'https://github.com/a/b/c'])('rejects %s', url => {
+  it.each(['', 'not a url', '/local/path/repo', 'file:///tmp/repo.git', 'https://github.com/acme', 'https://github.com/a/b/c', 'https://github.com/acme/rocket%zz'])('rejects %s', url => {
     expect(parseRepoRemote(url)).toBeNull()
   })
 

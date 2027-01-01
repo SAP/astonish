@@ -76,6 +76,20 @@ func (_c *CodeSessionBindingCreate) SetNillableParentSessionID(v *string) *CodeS
 	return _c
 }
 
+// SetBranch sets the "branch" field.
+func (_c *CodeSessionBindingCreate) SetBranch(v string) *CodeSessionBindingCreate {
+	_c.mutation.SetBranch(v)
+	return _c
+}
+
+// SetNillableBranch sets the "branch" field if the given value is not nil.
+func (_c *CodeSessionBindingCreate) SetNillableBranch(v *string) *CodeSessionBindingCreate {
+	if v != nil {
+		_c.SetBranch(*v)
+	}
+	return _c
+}
+
 // SetProcess sets the "process" field.
 func (_c *CodeSessionBindingCreate) SetProcess(v map[string]interface{}) *CodeSessionBindingCreate {
 	_c.mutation.SetProcess(v)
@@ -191,6 +205,10 @@ func (_c *CodeSessionBindingCreate) defaults() {
 		v := codesessionbinding.DefaultParentSessionID
 		_c.mutation.SetParentSessionID(v)
 	}
+	if _, ok := _c.mutation.Branch(); !ok {
+		v := codesessionbinding.DefaultBranch
+		_c.mutation.SetBranch(v)
+	}
 	if _, ok := _c.mutation.ProcessRev(); !ok {
 		v := codesessionbinding.DefaultProcessRev
 		_c.mutation.SetProcessRev(v)
@@ -226,6 +244,9 @@ func (_c *CodeSessionBindingCreate) check() error {
 	}
 	if _, ok := _c.mutation.ParentSessionID(); !ok {
 		return &ValidationError{Name: "parent_session_id", err: errors.New(`team: missing required field "CodeSessionBinding.parent_session_id"`)}
+	}
+	if _, ok := _c.mutation.Branch(); !ok {
+		return &ValidationError{Name: "branch", err: errors.New(`team: missing required field "CodeSessionBinding.branch"`)}
 	}
 	if _, ok := _c.mutation.ProcessRev(); !ok {
 		return &ValidationError{Name: "process_rev", err: errors.New(`team: missing required field "CodeSessionBinding.process_rev"`)}
@@ -298,6 +319,10 @@ func (_c *CodeSessionBindingCreate) createSpec() (*CodeSessionBinding, *sqlgraph
 	if value, ok := _c.mutation.ParentSessionID(); ok {
 		_spec.SetField(codesessionbinding.FieldParentSessionID, field.TypeString, value)
 		_node.ParentSessionID = value
+	}
+	if value, ok := _c.mutation.Branch(); ok {
+		_spec.SetField(codesessionbinding.FieldBranch, field.TypeString, value)
+		_node.Branch = value
 	}
 	if value, ok := _c.mutation.Process(); ok {
 		_spec.SetField(codesessionbinding.FieldProcess, field.TypeJSON, value)

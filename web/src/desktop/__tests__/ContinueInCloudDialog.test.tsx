@@ -26,7 +26,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
 
 import type { CodeProject } from '@/api/code'
 import { takePendingDraft } from '@/code/pendingTurn'
-import ContinueInCloudDialog, { handoffDraft, UNCOMMITTED_TEXT } from '../ContinueInCloudDialog'
+import ContinueInCloudDialog, { CHANGES_UNKNOWN_TEXT, handoffDraft, uncommittedText } from '../ContinueInCloudDialog'
 import { EngineError, HandoffSummaryError, type LocalSession, type Repository } from '../localEngine'
 
 const repository: Repository = { id: 'r1', name: 'rocket', path: '/r', branch: 'main', remote: 'git@github.com:acme/rocket.git', isGit: true, missing: false, addedAt: '' }
@@ -40,6 +40,12 @@ function renderDialog() {
   return props
 }
 const step = () => screen.getByTestId('handoff-step').getAttribute('data-step')
+// Continue is enabled once the pending changes have been read.
+async function clickContinue() {
+  const b = screen.getByRole('button', { name: 'Continue' })
+  await waitFor(() => expect(b).toBeEnabled())
+  await userEvent.click(b)
+}
 
 beforeEach(() => {
   for (const f of Object.values(api)) f.mockReset()
@@ -55,7 +61,7 @@ describe('ContinueInCloudDialog', () => {
     expect(screen.getByText(BRANCH)).toBeInTheDocument()
     expect(screen.getByText(/acme\/rocket/)).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: 'Include a summary of this session' })).toBeChecked()
-    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await clickContinue()
     await waitFor(() => expect(p.onStarted).toHaveBeenCalledWith('cs1'))
     expect(api.handoffPush).toHaveBeenCalledWith('r1', 'abcdef123456', BRANCH)
     expect(api.handoffSummary).toHaveBeenCalledWith('r1', 'abcdef123456', BRANCH)
@@ -65,23 +71,50 @@ describe('ContinueInCloudDialog', () => {
     expect(takePendingDraft('cs1')).toBe(`## Goal\nFix it\n\nContinue from branch \`${BRANCH}\`.`)
   })
 
-  it('shows the uncommitted note only when the folder has changes', async () => {
-    api.changes.mockResolvedValue({ repo: true, changes: [{ path: 'a.txt' }] })
+  it('lists the files that will be committed, calling out untracked ones', async () => {
+    api.changes.mockResolvedValue({ repo: true, changes: [
+      { path: 'a.txt', index: ' ', worktree: 'M' },
+      { path: '.env.local', index: '?', worktree: '?' },
+    ] })
     renderDialog()
-    expect(await screen.findByText(UNCOMMITTED_TEXT)).toBeInTheDocument()
+    expect(await screen.findByText(uncommittedText(2, 1, false))).toBeInTheDocument()
+    expect(uncommittedText(2, 1, false)).toContain('including 1 untracked (new) file')
+    const list = screen.getByRole('list', { name: 'Files to commit' })
+    expect(list).toHaveTextContent('a.txt')
+    expect(list).toHaveTextContent('.env.local')
   })
 
-  it('shows no note when the changes are unknown', async () => {
+  it('shows no file note for a clean folder', async () => {
+    renderDialog()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled())
+    expect(screen.queryByRole('list', { name: 'Files to commit' })).not.toBeInTheDocument()
+    expect(screen.queryByText(CHANGES_UNKNOWN_TEXT)).not.toBeInTheDocument()
+  })
+
+  it('warns that everything will be pushed when the changes are unknown', async () => {
     api.changes.mockRejectedValue(new Error('boom'))
     renderDialog()
-    await waitFor(() => expect(api.changes).toHaveBeenCalled())
-    expect(screen.queryByText(UNCOMMITTED_TEXT)).not.toBeInTheDocument()
+    expect(await screen.findByText(CHANGES_UNKNOWN_TEXT)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+  })
+
+  it('pushes once on a double click', async () => {
+    let release: (v: unknown) => void = () => {}
+    api.handoffPush.mockReturnValue(new Promise(r => { release = r }))
+    const p = renderDialog()
+    const b = screen.getByRole('button', { name: 'Continue' })
+    await waitFor(() => expect(b).toBeEnabled())
+    await userEvent.dblClick(b)
+    release({ branch: BRANCH, head: 'x', committed: false })
+    await waitFor(() => expect(p.onStarted).toHaveBeenCalledWith('cs1'))
+    expect(api.handoffPush).toHaveBeenCalledTimes(1)
+    expect(api.createProjectSession).toHaveBeenCalledTimes(1)
   })
 
   it('skips the summary when the checkbox is off', async () => {
     const p = renderDialog()
     await userEvent.click(screen.getByRole('checkbox'))
-    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await clickContinue()
     await waitFor(() => expect(p.onStarted).toHaveBeenCalledWith('cs1'))
     expect(api.handoffSummary).not.toHaveBeenCalled()
     expect(takePendingDraft('cs1')).toBe(handoffDraft('', BRANCH))
@@ -91,7 +124,7 @@ describe('ContinueInCloudDialog', () => {
   it('shows the git message on a push failure and retries the push', async () => {
     api.handoffPush.mockRejectedValueOnce(new EngineError(409, 'Permission denied (publickey)'))
     const p = renderDialog()
-    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await clickContinue()
     expect(await screen.findByRole('alert')).toHaveTextContent('Permission denied (publickey)')
     expect(screen.getByTestId('handoff-step').getAttribute('data-failed-at')).toBe('push')
     expect(screen.queryByRole('button', { name: 'Continue without summary' })).not.toBeInTheDocument()
@@ -103,7 +136,7 @@ describe('ContinueInCloudDialog', () => {
   it('offers Continue without summary after a summary failure', async () => {
     api.handoffSummary.mockRejectedValue(new HandoffSummaryError('no_model'))
     const p = renderDialog()
-    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await clickContinue()
     expect(await screen.findByRole('alert')).toHaveTextContent('No model is configured for this session')
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(api.handoffSummary).toHaveBeenCalledTimes(2))
@@ -117,7 +150,7 @@ describe('ContinueInCloudDialog', () => {
   it('retries only the start after a start failure', async () => {
     api.createProjectSession.mockRejectedValueOnce(new Error('Branch not found on GitHub'))
     const p = renderDialog()
-    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await clickContinue()
     expect(await screen.findByRole('alert')).toHaveTextContent('Branch not found on GitHub')
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(p.onStarted).toHaveBeenCalledWith('cs1'))
@@ -131,7 +164,7 @@ describe('ContinueInCloudDialog', () => {
     let release: (v: unknown) => void = () => {}
     api.handoffPush.mockReturnValue(new Promise(r => { release = r }))
     const p = renderDialog()
-    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await clickContinue()
     expect(step()).toBe('pushing')
     expect(screen.getByRole('status')).toHaveTextContent('Pushing your work')
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()

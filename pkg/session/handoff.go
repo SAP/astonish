@@ -17,8 +17,9 @@ var ErrNoModel = errors.New("no model configured")
 // content to summarize.
 var ErrNothingToSummarize = errors.New("nothing to summarize")
 
-// handoffMaxChars caps the returned handoff summary.
-const handoffMaxChars = 8000
+// handoffMaxBytes caps the returned handoff summary (UTF-8 bytes, cut on a
+// rune boundary).
+const handoffMaxBytes = 8000
 
 // HandoffInput describes where the work continues.
 type HandoffInput struct {
@@ -52,8 +53,8 @@ Output only the markdown note. The conversation follows.
 
 // SummarizeForHandoff asks llm to write a handoff summary of contents for
 // an agent continuing the work on in.Branch. The transcript is rendered the
-// same way as compaction summaries (role/text lines, capped). The result is
-// trimmed and truncated to handoffMaxChars.
+// same way as compaction summaries (role/text lines); a long one keeps its
+// start and its end. The result is trimmed and cut to handoffMaxBytes.
 func SummarizeForHandoff(ctx context.Context, llm LLMFunc, contents []*genai.Content, in HandoffInput) (string, error) {
 	if llm == nil {
 		return "", ErrNoModel
@@ -70,8 +71,8 @@ func SummarizeForHandoff(ctx context.Context, llm LLMFunc, contents []*genai.Con
 	if out == "" {
 		return "", fmt.Errorf("handoff summary: model returned an empty summary")
 	}
-	if len(out) > handoffMaxChars {
-		out = strings.TrimSpace(truncateUTF8(out, handoffMaxChars))
+	if len(out) > handoffMaxBytes {
+		out = strings.TrimSpace(truncateUTF8(out, handoffMaxBytes))
 	}
 	return out, nil
 }
@@ -81,8 +82,39 @@ func buildHandoffPrompt(contents []*genai.Content, in HandoffInput) string {
 	sb.WriteString(fmt.Sprintf(handoffPromptHeader, orUnknown(in.Repo), orUnknown(in.Branch), orUnknown(in.Title)))
 	var tr strings.Builder
 	writeTranscript(&tr, contents)
-	sb.WriteString(capSummarizationPrompt(tr.String()))
+	sb.WriteString(capHandoffTranscript(tr.String()))
 	return sb.String()
+}
+
+// handoffTranscriptMax caps the transcript part of a handoff prompt (the
+// same budget as compaction summaries).
+const (
+	handoffTranscriptMax  = 30000
+	handoffTranscriptHead = 6000
+	handoffTruncatedMark  = "\n[... earlier conversation truncated for the handoff ...]\n"
+)
+
+// capHandoffTranscript keeps the start of a long transcript (the goal is
+// usually stated there) and its end (what was done last and what is left),
+// dropping the middle. Compaction keeps only the head; a handoff needs the
+// most recent state. Cuts are on line boundaries and never split a rune.
+func capHandoffTranscript(tr string) string {
+	if len(tr) <= handoffTranscriptMax {
+		return tr
+	}
+	head := truncateUTF8(tr, handoffTranscriptHead)
+	if i := strings.LastIndexByte(head, '\n'); i > 0 {
+		head = head[:i+1]
+	}
+	tailBudget := handoffTranscriptMax - len(head) - len(handoffTruncatedMark)
+	tail := tr[len(tr)-tailBudget:]
+	for len(tail) > 0 && (tail[0]&0xC0) == 0x80 {
+		tail = tail[1:]
+	}
+	if i := strings.IndexByte(tail, '\n'); i >= 0 && i < len(tail)-1 {
+		tail = tail[i+1:]
+	}
+	return head + handoffTruncatedMark + tail
 }
 
 func orUnknown(s string) string {

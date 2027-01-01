@@ -552,7 +552,8 @@ const desktopHandoffTimeout = 120 * time.Second
 
 // HandoffSummary asks the session's own model for a handoff summary of the
 // session (the compaction tip's events, as /compact sees them) for an agent
-// continuing on branch. The output passes through the session redactor.
+// continuing on branch. The output passes through the session redactor;
+// without one the summary is refused.
 func (a *desktopAgent) HandoffSummary(ctx context.Context, branch string) (string, error) {
 	b := a.b
 	b.mu.Lock()
@@ -593,11 +594,17 @@ func (a *desktopAgent) HandoffSummary(ctx context.Context, branch string) (strin
 	case err != nil:
 		return "", err
 	}
-	if redactor != nil {
-		out = redactor.Redact(out)
+	// The summary leaves this machine if the user sends it: without the
+	// session's redactor it is refused rather than returned unredacted.
+	if redactor == nil {
+		return "", errHandoffNoRedactor
 	}
-	return out, nil
+	return redactor.Redact(out), nil
 }
+
+// errHandoffNoRedactor is returned when a handoff summary cannot be passed
+// through the session's credential redactor.
+var errHandoffNoRedactor = errors.New("handoff summary: the session has no credential redactor")
 
 // handoffContents collects the contents of the session's lineage tip, the
 // same way compactToChild does.

@@ -338,6 +338,7 @@ var (
 		{Name: "role", Type: field.TypeEnum, Enums: []string{"origin", "project", "agent"}},
 		{Name: "user_id", Type: field.TypeString, Default: ""},
 		{Name: "parent_session_id", Type: field.TypeString, Default: ""},
+		{Name: "branch", Type: field.TypeString, Default: ""},
 		{Name: "process", Type: field.TypeJSON, Nullable: true},
 		{Name: "process_rev", Type: field.TypeInt64, Default: 0},
 		{Name: "process_lease_owner", Type: field.TypeString, Default: ""},

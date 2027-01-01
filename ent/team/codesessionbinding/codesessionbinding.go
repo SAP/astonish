@@ -24,6 +24,8 @@ const (
 	FieldUserID = "user_id"
 	// FieldParentSessionID holds the string denoting the parent_session_id field in the database.
 	FieldParentSessionID = "parent_session_id"
+	// FieldBranch holds the string denoting the branch field in the database.
+	FieldBranch = "branch"
 	// FieldProcess holds the string denoting the process field in the database.
 	FieldProcess = "process"
 	// FieldProcessRev holds the string denoting the process_rev field in the database.
@@ -46,6 +48,7 @@ var Columns = []string{
 	FieldRole,
 	FieldUserID,
 	FieldParentSessionID,
+	FieldBranch,
 	FieldProcess,
 	FieldProcessRev,
 	FieldProcessLeaseOwner,
@@ -70,6 +73,8 @@ var (
 	DefaultUserID string
 	// DefaultParentSessionID holds the default value on creation for the "parent_session_id" field.
 	DefaultParentSessionID string
+	// DefaultBranch holds the default value on creation for the "branch" field.
+	DefaultBranch string
 	// DefaultProcessRev holds the default value on creation for the "process_rev" field.
 	DefaultProcessRev int64
 	// DefaultProcessLeaseOwner holds the default value on creation for the "process_lease_owner" field.
@@ -135,6 +140,11 @@ func ByUserID(opts ...sql.OrderTermOption) OrderOption {
 // ByParentSessionID orders the results by the parent_session_id field.
 func ByParentSessionID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldParentSessionID, opts...).ToFunc()
+}
+
+// ByBranch orders the results by the branch field.
+func ByBranch(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBranch, opts...).ToFunc()
 }
 
 // ByProcessRev orders the results by the process_rev field.

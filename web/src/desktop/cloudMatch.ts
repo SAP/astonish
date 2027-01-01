@@ -40,7 +40,13 @@ export function parseRepoRemote(url: string): RepoCoordinates | null {
     return null
   }
   if (!['ssh:', 'https:', 'http:', 'git+ssh:', 'ssh+git:'].includes(u.protocol)) return null
-  return fromPath(u.hostname, decodeURIComponent(u.pathname))
+  let path: string
+  try {
+    path = decodeURIComponent(u.pathname)
+  } catch {
+    return null // a malformed percent escape: not a repository we can match
+  }
+  return fromPath(u.hostname, path)
 }
 
 function hostOfUrl(url: string | undefined): string {

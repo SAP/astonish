@@ -34,6 +34,11 @@ func (CodeSessionBinding) Fields() []ent.Field {
 		// sessions: the session the user opened.
 		field.String("parent_session_id").
 			Default(""),
+		// branch is the branch the session was created on when it is not
+		// the project's default branch (Continue in Cloud); empty means the
+		// default branch. A startup retry checks it out again.
+		field.String("branch").
+			Default(""),
 		// process holds the session's process run record (current run,
 		// history, feature folder). process_rev is the compare-and-set
 		// revision; the lease stops two API pods driving one run.

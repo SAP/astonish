@@ -366,14 +366,14 @@ func TestCodeSessionBindingRoundTrip(t *testing.T) {
 	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-origin", ProjectID: p.ID, EnvVersion: 0, Role: store.CodeSessionOrigin, UserID: "u1"}); err != nil {
 		t.Fatalf("BindSession origin: %v", err)
 	}
-	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-proj", ProjectID: p.ID, EnvVersion: 1, Role: store.CodeSessionProject, UserID: "u2"}); err != nil {
+	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-proj", ProjectID: p.ID, EnvVersion: 1, Role: store.CodeSessionProject, UserID: "u2", Branch: "astonish/x-1234abcd"}); err != nil {
 		t.Fatalf("BindSession project: %v", err)
 	}
 	b, err := cp.GetBinding(ctx, "s-proj")
 	if err != nil || b == nil {
 		t.Fatalf("GetBinding = %+v, %v", b, err)
 	}
-	if b.ProjectID != p.ID || b.EnvVersion != 1 || b.Role != store.CodeSessionProject || b.UserID != "u2" || b.CreatedAt.IsZero() {
+	if b.ProjectID != p.ID || b.EnvVersion != 1 || b.Role != store.CodeSessionProject || b.UserID != "u2" || b.Branch != "astonish/x-1234abcd" || b.CreatedAt.IsZero() {
 		t.Fatalf("binding mismatch: %+v", b)
 	}
 

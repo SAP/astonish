@@ -114,6 +114,18 @@ Reading a file into the model and publishing a file to the user are two distinct
 
 `load_file` does not accept `offset` or `limit`, because it publishes the complete file rather than a model-readable slice. Direct and progressively discovered execution share the same artifact capture, and restored session projection recognizes the persisted `load_file` call and reconstructs the identical Files-section artifact. An omitted `path` fails with explicit guidance; this prevents an unknown JSON field from silently decoding into an empty filesystem path.
 
+### Results that must not look successful
+
+Models act on whatever a tool result looks like, so a failure must not be shaped like a success (found in the model evaluation, `tests/modeleval`):
+
+- `web_fetch` returns an **error** for an HTTP status of 400 or above. The error has a short reason (the page does not exist, rate-limited, the site refused the request, the server failed), the first 300 characters of the response as text, clearly labelled as not the page's content, and a pointer to `http_request` for the full response and headers. Before, a 404 body (`404: Not Found`) or a bot wall (`Please enable JS and disable any ad blocker`, HTTP 401) came back as content, and a model cited it. The response text is site-controlled, so it is left out when the whole error would then read like a network failure to proxy-denial detection (a default `403 Forbidden` nginx page, a Cloudflare `Connection timed out` page): a site's own error must not prompt the user to grant network access to a host the sandbox already reaches. A 403 with a JSON body carrying the egress proxy's denial phrases (`egress denied`, `policy violation`) is reported with wording detection does recognise; an HTML WAF page with the same words is not. Flows or routines that branched on a `status` of 400 or above now get a tool error instead. An HTML page with fewer than 200 characters of extracted text still succeeds, with a `note` that it may be JavaScript-rendered or blocked. `mode=raw` is exempt because it returns the HTML itself.
+- `edit_file` "old_string not found" says why:
+  - the text exists with different whitespace or line breaks (with the line; only for files up to 4 MiB, because the check copies the file);
+  - the file uses CRLF;
+  - a line of `old_string` that occurs exactly once in the file is at line N, but the text around it differs;
+  - its lines occur only several times, so the location is unclear;
+  - none of its lines is in the file (guessed text, or the file changed).
+
 ### Canonical File Arguments and Direct Schemas
 
 `read_file`, `write_file`, `edit_file`, and `load_file` advertise the same required `path` argument. Their full schemas are directly visible in both Studio/remote chat and Code mode, so these four tools do not need `describe_tools` before use. Other deferred tools retain the describe/execute discovery flow. Direct visibility does not bypass sandbox routing, tenant checks, approvals, or disabled-tool filtering.

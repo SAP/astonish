@@ -46,6 +46,18 @@ func TestWebFetchErrorStatusAndThinPages(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(403)
 			fmt.Fprint(w, `{"error":"egress denied","detail":"policy violation: host not allowed"}`)
+		case "/nginx403":
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(403)
+			fmt.Fprint(w, "<html><head><title>403 Forbidden</title></head><body><center><h1>403 Forbidden</h1></center><hr><center>nginx</center></body></html>")
+		case "/cf522":
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(522)
+			fmt.Fprint(w, "<html><body><h1>Connection timed out</h1><p>Error code 522</p></body></html>")
+		case "/waf":
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(403)
+			fmt.Fprint(w, "<html><body>Request blocked: policy violation (WAF rule 942100)</body></html>")
 		case "/long":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(404)
@@ -97,6 +109,9 @@ func TestWebFetchErrorStatusAndThinPages(t *testing.T) {
 			t.Fatalf("%s: err = %v, want %q", tc.path, err, tc.want)
 		}
 	}
+	if _, err := WebFetch(nil, WebFetchArgs{URL: srv.URL + "/nginx403"}); err == nil || !strings.Contains(err.Error(), "reads like a network error") || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("nginx 403: %v", err)
+	}
 	if _, err := WebFetch(nil, WebFetchArgs{URL: srv.URL + "/long"}); err == nil || strings.Contains(err.Error(), "<h1>") || len(err.Error()) > 700 {
 		t.Fatalf("long HTML error not stripped and bounded: %v", err)
 	}
@@ -104,7 +119,7 @@ func TestWebFetchErrorStatusAndThinPages(t *testing.T) {
 	for _, tc := range []struct {
 		path   string
 		denial bool
-	}{{"/denied", false}, {"/wall", false}, {"/proxy", true}} {
+	}{{"/denied", false}, {"/wall", false}, {"/nginx403", false}, {"/cf522", false}, {"/waf", false}, {"/proxy", true}} {
 		_, err := WebFetch(nil, WebFetchArgs{URL: srv.URL + tc.path})
 		if got := netpolicy.LooksLikeNetworkToolDenial(map[string]any{"error": err.Error()}); got != tc.denial {
 			t.Fatalf("%s: denial detected = %v, want %v (%v)", tc.path, got, tc.denial, err)

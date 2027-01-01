@@ -16,6 +16,8 @@ import (
 	htmltomarkdown "github.com/JohannesKaufmann/html-to-markdown/v2"
 	"golang.org/x/net/html"
 	"google.golang.org/adk/tool"
+
+	"github.com/SAP/astonish/pkg/sandbox/netpolicy"
 )
 
 const (
@@ -62,7 +64,7 @@ const webFetchThinContent = 200
 // worded so that detection does not mistake it for a denial.
 func webFetchStatusError(status int, rawURL, body, contentType string) error {
 	snippet := webFetchErrorSnippet(body, contentType)
-	if status == 403 && webFetchLooksLikeProxyDenial(body) {
+	if status == 403 && webFetchLooksLikeProxyDenial(body, contentType) {
 		return fmt.Errorf("HTTP 403 from %s: egress denied by the sandbox network policy (the proxy refused the connection): %s", rawURL, snippet)
 	}
 	hint := "the request failed; the response below may say why"
@@ -77,11 +79,20 @@ func webFetchStatusError(status int, rawURL, body, contentType string) error {
 		hint = "the server failed; retrying later or another source may work"
 	}
 	msg := fmt.Sprintf("HTTP %d from %s: %s. Do not use this response as the page's content", status, rawURL, hint)
+	tail := ". Use http_request to see the full response and headers."
 	if snippet != "" {
-		msg += fmt.Sprintf(". Response began: %q", snippet)
+		// The snippet is site text. Default error pages say "403
+		// Forbidden" or "Connection timed out", which network-policy
+		// detection would take for a sandbox egress denial and prompt the
+		// user to grant a host the sandbox already reaches; such a
+		// snippet is left out.
+		with := msg + fmt.Sprintf(". Response began: %q", snippet) + tail
+		if !netpolicy.LooksLikeNetworkToolDenial(map[string]any{"error": with}) {
+			return errors.New(with)
+		}
+		tail = ". The response text is omitted because it reads like a network error; use http_request to see the full response and headers."
 	}
-	msg += ". Use http_request to see the full response and headers."
-	return errors.New(msg)
+	return errors.New(msg + tail)
 }
 
 // webFetchErrorSnippetMax bounds the response text kept in an error.
@@ -102,8 +113,13 @@ func webFetchErrorSnippet(body, contentType string) string {
 }
 
 // webFetchLooksLikeProxyDenial reports a 403 body written by the sandbox
-// egress proxy rather than by the site (the same phrases netpolicy matches).
-func webFetchLooksLikeProxyDenial(body string) bool {
+// egress proxy rather than by the site: a JSON body (the proxy answers with
+// application/json) with the same phrases netpolicy matches. A site's HTML
+// WAF page that mentions "policy violation" is not one.
+func webFetchLooksLikeProxyDenial(body, contentType string) bool {
+	if !strings.Contains(contentType, "json") && !strings.HasPrefix(strings.TrimSpace(body), "{") {
+		return false
+	}
 	low := strings.ToLower(body)
 	for _, p := range []string{"egress denied", "egress blocked", "policy violation", "proxy refused connection"} {
 		if strings.Contains(low, p) {

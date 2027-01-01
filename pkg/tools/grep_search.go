@@ -273,10 +273,21 @@ func tryRipgrep(ctx context.Context, args GrepSearchArgs, searchPath string, max
 		rgArgs = append(rgArgs, "--glob", args.Glob)
 	}
 
-	// Add pattern and path
-	rgArgs = append(rgArgs, args.Pattern, searchPath)
+	// Add pattern and path. A directory is searched from inside (".") so
+	// globs with a slash (include_globs ["test/*.js"]) are matched relative
+	// to search_path, as models and the schema examples expect: ripgrep
+	// matches them against the path it prints, which for an absolute search
+	// path is absolute and never matches. Printed paths are made absolute
+	// again below.
+	rgDir := ""
+	target := searchPath
+	if fi, statErr := os.Stat(searchPath); statErr == nil && fi.IsDir() {
+		rgDir, target = searchPath, "."
+	}
+	rgArgs = append(rgArgs, "--", args.Pattern, target)
 
 	cmd := exec.CommandContext(ctx, rgPath, rgArgs...)
+	cmd.Dir = rgDir
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, "", fmt.Errorf("ripgrep pipe setup failed: %w", err)
@@ -291,6 +302,13 @@ func tryRipgrep(ctx context.Context, args GrepSearchArgs, searchPath string, max
 	}
 
 	matches, truncatedReason, readErr := parseRipgrepOutput(stdout, maxResults, headLimit)
+	if rgDir != "" {
+		for i := range matches {
+			if !filepath.IsAbs(matches[i].File) {
+				matches[i].File = filepath.Join(rgDir, matches[i].File)
+			}
+		}
+	}
 	if truncatedReason != "" || readErr != nil {
 		// Never Wait with an unread pipe and a live producer: rg may be
 		// blocked writing. Kill instead of draining an arbitrarily large search.

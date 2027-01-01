@@ -11,20 +11,20 @@ import (
 // regex in literal mode and got zero matches with no explanation.
 func TestLooksLikeRegex(t *testing.T) {
 	for pat, want := range map[string]bool{
-		"QA-1|QA-2|todo":                    true,
+		"QA-1|QA-2|todo":                     true,
 		"closeIfUnreadBody|drainIgnoredBody": true,
-		`^test\(`:                           true,
-		`test\(`:                            true,
-		`task\.tags = patch\.tags`:          true,
-		`foo.*bar`:                          true,
-		`\bid\b`:                            true,
-		"return x$":                         true,
-		"plain text":                        false,
-		"a || b":                            false,
-		"`":                                 false,
-		"price $5":                          false,
-		"fn(a, b)":                          false,
-		"a|b(":                              false, // does not compile as regex
+		`^test\(`:                            true,
+		`test\(`:                             true,
+		`task\.tags = patch\.tags`:           true,
+		`foo.*bar`:                           true,
+		`\bid\b`:                             true,
+		"return x$":                          true,
+		"plain text":                         false,
+		"a || b":                             false,
+		"`":                                  false,
+		"price $5":                           false,
+		"fn(a, b)":                           false,
+		"a|b(":                               false, // does not compile as regex
 	} {
 		if got := looksLikeRegex(pat); got != want {
 			t.Errorf("looksLikeRegex(%q) = %v, want %v", pat, got, want)
@@ -76,5 +76,40 @@ func TestGrepSearchRegexFallback(t *testing.T) {
 	res, _ = GrepSearch(nil, GrepSearchArgs{Pattern: "nope1|nope2", SearchPath: dir, Regex: true})
 	if res.PatternMode != "regex" || res.Note != "" {
 		t.Fatalf("explicit regex = %+v", res)
+	}
+}
+
+// Globs with a slash are relative to search_path (seen in a factory QA run:
+// include_globs ["test/*.js"] returned nothing while the files matched).
+// Returned paths stay absolute.
+func TestGrepSearchGlobRelativeToSearchPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "test"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "test", "a.js"), []byte("// todo here\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "b.js"), []byte("// todo there\n"), 0o644)
+	for _, tc := range []struct {
+		args GrepSearchArgs
+		want int
+	}{
+		{GrepSearchArgs{Pattern: "todo", SearchPath: dir, IncludeGlobs: []string{"test/*.js"}}, 1},
+		{GrepSearchArgs{Pattern: "todo", SearchPath: dir, Glob: "test/*.js"}, 1},
+		{GrepSearchArgs{Pattern: "todo", SearchPath: dir, IncludeGlobs: []string{"*.js"}}, 2},
+		{GrepSearchArgs{Pattern: "todo", SearchPath: filepath.Join(dir, "b.js")}, 1},
+		{GrepSearchArgs{Pattern: "-leading-dash", SearchPath: dir}, 0},
+	} {
+		res, err := GrepSearch(nil, tc.args)
+		if err != nil {
+			t.Fatalf("%+v: %v", tc.args, err)
+		}
+		if res.Total != tc.want {
+			t.Fatalf("%+v: total = %d, want %d (%+v)", tc.args, res.Total, tc.want, res.Matches)
+		}
+		for _, m := range res.Matches {
+			if !filepath.IsAbs(m.File) || strings.Contains(m.File, "/./") {
+				t.Fatalf("path %q is not clean and absolute", m.File)
+			}
+		}
 	}
 }

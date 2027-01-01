@@ -171,8 +171,9 @@ func TestCodeTerminalTicketAndTunnel(t *testing.T) {
 			}
 		}
 	}
-	// An Origin-less client (no webview) works too.
-	dialTerminal(t, e, p, "")
+	// An Origin-less client (no webview) works too (with a new ticket: a
+	// terminal ticket is single-use).
+	dialTerminal(t, e, terminalTicketPath(t, e, "s1"), "")
 
 	out := buf.String()
 	if strings.Contains(out, ticket) || strings.Contains(out, ticket[:12]) {
@@ -328,5 +329,235 @@ func TestSignInChangedRunsCleanups(t *testing.T) {
 	}
 	if _, ok := s.vnc.lookup(ticketTerminal, tk); ok {
 		t.Fatal("ticket survived the sign-in change")
+	}
+}
+
+// terminalDialStatus dials the terminal tunnel path and returns the HTTP
+// status (101 when it connected; the connection is closed then).
+func terminalDialStatus(t *testing.T, e *platformEngine, path string) int {
+	t.Helper()
+	d := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
+	c, resp, err := d.Dial("ws"+strings.TrimPrefix(e.base, "http")+path, nil)
+	if err == nil {
+		_ = c.Close()
+		return http.StatusSwitchingProtocols
+	}
+	if resp == nil {
+		t.Fatalf("dial %s: %v", path, err)
+	}
+	return resp.StatusCode
+}
+
+// A terminal ticket opens one tunnel: a second connection with it gets 404
+// and never reaches the platform, while the first tunnel keeps working.
+// When that tunnel ends the ticket stays refused.
+func TestCodeTerminalTicketSingleUse(t *testing.T) {
+	e, _, rec := connectedCodeTerminal(t, codeScope)
+	p := terminalTicketPath(t, e, "s1")
+	// A request that cannot open a tunnel does not consume the ticket.
+	resp := e.do(t, http.MethodGet, p, nil, nil)
+	if _ = readAll(t, resp); resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET without upgrade: %d", resp.StatusCode)
+	}
+	c := dialTerminal(t, e, p, "tauri://localhost")
+	n := rec.count()
+	for i := 0; i < 2; i++ {
+		if st := terminalDialStatus(t, e, p); st != http.StatusNotFound {
+			t.Fatalf("reused terminal ticket: %d", st)
+		}
+	}
+	if rec.count() != n {
+		t.Fatal("a reused terminal ticket reached the platform")
+	}
+	if err := c.WriteMessage(websocket.BinaryMessage, []byte("pwd\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, msg, err := c.ReadMessage(); err != nil || string(msg) != "echo:pwd\n" {
+		t.Fatalf("first tunnel after a reuse: %q %v", msg, err)
+	}
+	_ = c.Close()
+	if st := terminalDialStatus(t, e, p); st != http.StatusNotFound {
+		t.Fatalf("ticket after its tunnel ended: %d", st)
+	}
+	// A plain request with a used ticket is 404 too (not 405).
+	resp = e.do(t, http.MethodGet, p, nil, nil)
+	if _ = readAll(t, resp); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET with a used ticket: %d", resp.StatusCode)
+	}
+}
+
+// An unused terminal ticket expires after terminalTicketUnused.
+func TestCodeTerminalTicketUnusedExpires(t *testing.T) {
+	e, _, rec := connectedCodeTerminal(t, codeScope)
+	old := terminalTicketUnused
+	t.Cleanup(func() { terminalTicketUnused = old })
+	terminalTicketUnused = 150 * time.Millisecond
+	p := terminalTicketPath(t, e, "s1")
+	time.Sleep(400 * time.Millisecond)
+	n := rec.count()
+	if st := terminalDialStatus(t, e, p); st != http.StatusNotFound {
+		t.Fatalf("unused terminal ticket past its TTL: %d", st)
+	}
+	if rec.count() != n {
+		t.Fatal("an expired terminal ticket reached the platform")
+	}
+	// A fresh ticket used within the TTL keeps its tunnel past the TTL.
+	c := dialTerminal(t, e, terminalTicketPath(t, e, "s1"), "")
+	time.Sleep(400 * time.Millisecond)
+	if err := c.WriteMessage(websocket.BinaryMessage, []byte("late\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, msg, err := c.ReadMessage(); err != nil || string(msg) != "echo:late\n" {
+		t.Fatalf("tunnel past the unused TTL: %q %v", msg, err)
+	}
+}
+
+// Terminal tickets have their own cap: issuing past it evicts the oldest
+// terminal ticket, never a viewer ticket; a consumed ticket with an open
+// tunnel goes only after every unused one, and evicting it closes the
+// tunnel.
+func TestTicketCapsPerKind(t *testing.T) {
+	v := newVNCTickets()
+	var viewers []string
+	for i := 0; i < vncTicketCap; i++ {
+		tk, err := v.issue(ticketVNC, "s0", "https://p.example", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		viewers = append(viewers, tk)
+	}
+	var terms []string
+	for i := 0; i < terminalTicketCap; i++ {
+		tk, err := v.issue(ticketTerminal, "s1", "https://p.example", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		terms = append(terms, tk)
+		time.Sleep(time.Millisecond)
+	}
+	if v.count() != vncTicketCap+terminalTicketCap {
+		t.Fatalf("count %d", v.count())
+	}
+	// The oldest terminal ticket holds an open tunnel (consumed, in use).
+	open, release, ok := v.acquire(ticketTerminal, terms[0])
+	if !ok {
+		t.Fatal("acquire terminal")
+	}
+	if _, _, ok := v.acquire(ticketTerminal, terms[0]); ok {
+		t.Fatal("a terminal ticket was acquired twice")
+	}
+	if _, err := v.issue(ticketTerminal, "s1", "https://p.example", ""); err != nil {
+		t.Fatal(err)
+	}
+	if v.count() != vncTicketCap+terminalTicketCap {
+		t.Fatalf("count after terminal churn %d", v.count())
+	}
+	// The oldest unused terminal ticket went; the open tunnel stayed.
+	if _, ok := v.tickets[terms[1]]; ok {
+		t.Fatal("the oldest unused terminal ticket was not evicted")
+	}
+	if _, ok := v.tickets[terms[0]]; !ok || open.ctx.Err() != nil {
+		t.Fatal("an open terminal tunnel was evicted before unused tickets")
+	}
+	// Churn far past the terminal cap: no viewer ticket is evicted, and the
+	// open tunnel outlives every unused ticket.
+	for i := 0; i < 3*terminalTicketCap; i++ {
+		if _, err := v.issue(ticketTerminal, "s1", "https://p.example", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, vt := range viewers {
+		if _, ok := v.lookup(ticketVNC, vt); !ok {
+			t.Fatal("terminal churn evicted a viewer ticket")
+		}
+	}
+	if v.count() != vncTicketCap+terminalTicketCap {
+		t.Fatalf("count after churn %d", v.count())
+	}
+	if _, ok := v.tickets[terms[0]]; !ok || open.ctx.Err() != nil {
+		t.Fatal("terminal churn closed an open tunnel while unused tickets remained")
+	}
+	// Every terminal ticket holds a tunnel: the next issue evicts the least
+	// recently used tunnel (the oldest) and cancels its context.
+	var releases []func()
+	for k, tk := range v.tickets {
+		if tk.kind == ticketTerminal && !tk.consumed {
+			time.Sleep(time.Millisecond)
+			_, rel, ok := v.acquire(ticketTerminal, k)
+			if !ok {
+				t.Fatal("acquire")
+			}
+			releases = append(releases, rel)
+		}
+	}
+	if _, err := v.issue(ticketTerminal, "s1", "https://p.example", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := v.tickets[terms[0]]; ok || open.ctx.Err() == nil {
+		t.Fatal("the least recently used open tunnel was not evicted and closed")
+	}
+	release() // after eviction: must not drop another entry
+	if v.count() != vncTicketCap+terminalTicketCap {
+		t.Fatalf("count after late release %d", v.count())
+	}
+	for _, rel := range releases {
+		rel()
+	}
+	// Viewer tickets are not single-use.
+	for i := 0; i < 3; i++ {
+		if _, ok := v.lookup(ticketVNC, viewers[0]); !ok {
+			t.Fatalf("viewer ticket use %d refused", i+1)
+		}
+	}
+	// Viewer churn never evicts a terminal ticket either.
+	before := map[string]bool{}
+	for k, tk := range v.tickets {
+		if tk.kind == ticketTerminal {
+			before[k] = true
+		}
+	}
+	for i := 0; i < vncTicketCap; i++ {
+		if _, err := v.issue(ticketVNC, "s0", "https://p.example", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for k := range before {
+		if _, ok := v.tickets[k]; !ok {
+			t.Fatal("viewer churn evicted a terminal ticket")
+		}
+	}
+}
+
+// A consumed terminal ticket is never acquired again, outlives the unused
+// TTL while its tunnel is open, and is dropped when the tunnel ends.
+func TestTerminalTicketDroppedAfterUse(t *testing.T) {
+	old := terminalTicketUnused
+	t.Cleanup(func() { terminalTicketUnused = old })
+	terminalTicketUnused = 100 * time.Millisecond
+	v := newVNCTickets()
+	tk, err := v.issue(ticketTerminal, "s1", "https://p.example", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, release, ok := v.acquire(ticketTerminal, tk)
+	if !ok {
+		t.Fatal("acquire")
+	}
+	time.Sleep(250 * time.Millisecond)
+	if _, _, ok := v.acquire(ticketTerminal, tk); ok || v.usable(ticketTerminal, tk) {
+		t.Fatal("a consumed ticket was acquired again")
+	}
+	v.mu.Lock()
+	v.sweepLocked(time.Now())
+	n := len(v.tickets)
+	v.mu.Unlock()
+	if n != 1 || b.ctx.Err() != nil {
+		t.Fatal("an open tunnel's ticket was dropped")
+	}
+	release()
+	if v.count() != 0 || b.ctx.Err() == nil {
+		t.Fatalf("consumed ticket kept after its tunnel ended: %d", v.count())
 	}
 }

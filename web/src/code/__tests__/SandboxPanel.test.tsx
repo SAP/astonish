@@ -181,15 +181,23 @@ describe('SandboxPanel', () => {
     expect(processBadge(v('waiting_user'))).toEqual({ text: '0/0', tone: 'active' })
   })
 
-  it('the terminal resolves its URL per connect: same-host by default, the installed resolver otherwise', async () => {
+  it('the web terminal connects to the same host with no resolver', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    render(<SandboxPanel {...base} running />)
+    await userEvent.click(screen.getByRole('tab', { name: /Terminal/ }))
+    expect(terminalMounts).toHaveBeenLastCalledWith(codeTerminalWsUrl('s1'))
+    expect(terminalResolvers.length).toBeGreaterThan(0)
+    expect(terminalResolvers.every(r => r === undefined)).toBe(true)
+  })
+
+  it('with a resolver installed the terminal resolves its URL per connect', async () => {
+    const r = vi.fn().mockResolvedValue('ws://127.0.0.1:1/local/v1/code-terminal/t')
+    setCodeTerminalResolver(r)
     fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
     render(<SandboxPanel {...base} running />)
     await userEvent.click(screen.getByRole('tab', { name: /Terminal/ }))
     const resolveUrl = terminalResolvers[terminalResolvers.length - 1]
     expect(resolveUrl).toBeTypeOf('function')
-    await expect(resolveUrl!()).resolves.toBe(codeTerminalWsUrl('s1'))
-    const r = vi.fn().mockResolvedValue('ws://127.0.0.1:1/local/v1/code-terminal/t')
-    setCodeTerminalResolver(r)
     await expect(resolveUrl!()).resolves.toBe('ws://127.0.0.1:1/local/v1/code-terminal/t')
     expect(r).toHaveBeenCalledWith('s1')
   })

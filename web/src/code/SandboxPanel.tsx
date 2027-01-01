@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Activity, Cpu, FolderTree, Loader2, GitBranch, Globe, ListChecks, Play, Server, SquareTerminal, Workflow, type LucideIcon } from 'lucide-react'
 
-import { codeTerminalWsUrl, resolveCodeTerminalWsUrl, type CodeProcessView } from '@/api/code'
+import { codeTerminalWsUrl, hasCodeTerminalResolver, resolveCodeTerminalWsUrl, type CodeProcessView } from '@/api/code'
 import SandboxTerminal from '@/components/SandboxTerminal'
 import { Button } from '@/components/ui/button'
 import type { PlanMessage } from '@/components/chat/chatTypes'
@@ -122,9 +122,12 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
         return <ServicesPane sessionId={sessionId} visible={visible} projectId={projectId} onPinsChanged={onPinsChanged} />
       case SandboxTab.Terminal:
         if (!host.terminal) return <BrowserOnlyNotice what="the terminal" route={route} />
+        // The web has no resolver: the terminal connects synchronously to the
+        // same host, exactly as before. The desktop resolves a fresh engine
+        // ticket on every connect.
         return (
           <div className="h-full p-2">
-            <SandboxTerminal wsUrl={codeTerminalWsUrl(sessionId)} resolveUrl={() => resolveCodeTerminalWsUrl(sessionId)} theme={theme} banner={`Connected to ${container || 'session container'}`} reconnectable />
+            <SandboxTerminal wsUrl={codeTerminalWsUrl(sessionId)} resolveUrl={hasCodeTerminalResolver() ? () => resolveCodeTerminalWsUrl(sessionId) : undefined} theme={theme} banner={`Connected to ${container || 'session container'}`} reconnectable />
           </div>
         )
       case SandboxTab.Files:

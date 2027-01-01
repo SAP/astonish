@@ -20,9 +20,14 @@ import (
 //
 // The ticket lives in the VNC ticket store (vnc.go) with kind
 // ticketTerminal: 256-bit, bound to one session, one platform and the
-// team, idle and maximum lifetimes, dropped (closing the open tunnel) on
-// every sign-in change. A terminal ticket never opens a viewer and a viewer
-// ticket never opens a terminal.
+// team, and single-use: the first WebSocket upgrade consumes it and any
+// later connection with it gets 404. An unused ticket expires after
+// terminalTicketUnused (60 s); the tunnel it opened lives until the maximum
+// lifetime or a sign-in change (which drops every ticket, closing the
+// tunnel). Terminal tickets have their own cap (terminalTicketCap), so they
+// never evict viewer tickets. A terminal ticket never opens a viewer and a
+// viewer ticket never opens a terminal. The webview asks for a new ticket
+// for every (re)connect.
 //
 // The upstream request carries no Origin: the platform's terminal accepts
 // Origin-less clients (a CLI) and refuses foreign ones.
@@ -78,9 +83,20 @@ func (s *server) handleCodeTerminal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "terminal not found")
 		return
 	}
+	// Checked before the ticket is acquired: a request that cannot open a
+	// tunnel does not consume the single-use ticket. An unknown, used or
+	// expired ticket still answers 404.
+	if r.Method != http.MethodGet || !isWebSocketUpgrade(r) {
+		if !s.vnc.usable(ticketTerminal, t) {
+			writeError(w, http.StatusNotFound, "terminal not found")
+			return
+		}
+		writeError(w, http.StatusMethodNotAllowed, "only a WebSocket upgrade is allowed")
+		return
+	}
 	tk, release, ok := s.vnc.acquire(ticketTerminal, t)
 	if !ok {
-		log.Printf("desktop-engine: code terminal ticket %s… unknown or expired", shortTicket(t))
+		log.Printf("desktop-engine: code terminal ticket %s… unknown, used or expired", shortTicket(t))
 		writeError(w, http.StatusNotFound, "terminal not found")
 		return
 	}
@@ -91,10 +107,6 @@ func (s *server) handleCodeTerminal(w http.ResponseWriter, r *http.Request) {
 	stop := context.AfterFunc(tk.ctx, cancel)
 	defer stop()
 	r = r.WithContext(ctx)
-	if r.Method != http.MethodGet || !isWebSocketUpgrade(r) {
-		writeError(w, http.StatusMethodNotAllowed, "only a WebSocket upgrade is allowed")
-		return
-	}
 	m := s.platform
 	target := codePrefix + "sessions/" + url.PathEscape(tk.sessionID) + "/terminal"
 	platformURL, token, err := m.accessToken(r.Context())

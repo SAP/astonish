@@ -92,8 +92,11 @@ export default function PreviewPane({
     if (host.openExternal) host.openExternal(external)
     else window.open(external, '_blank', 'noopener')
   }
-  // Reload always re-exchanges a fresh token: the preview cookie may have
-  // been revoked (pause/resume) or expired while the pane stayed mounted.
+  // Reload re-resolves the preview. On the web that always re-exchanges a
+  // fresh token: the preview cookie may have been revoked (pause/resume) or
+  // expired while the pane stayed mounted. On the desktop it re-resolves
+  // through the engine, which reuses its live listener and re-exchanges on
+  // expiry itself.
   const reload = () => {
     if (current) setExchanged(prev => ({ ...prev, [current.port]: false }))
     setReloadKey(k => k + 1)

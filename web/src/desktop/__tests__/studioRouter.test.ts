@@ -371,13 +371,21 @@ describe('Code Cloud terminal, preview and links', () => {
     expect(expired).toHaveBeenCalledTimes(1)
   })
 
-  it('the preview resolver returns the loopback address and refuses anything else', async () => {
-    engineRequest.mockResolvedValueOnce(json(200, { url: 'http://127.0.0.1:50123/', port: 50123 }))
-    expect(await desktopCodePreview('s1', port)).toEqual({ src: 'http://127.0.0.1:50123/', external: 'http://127.0.0.1:50123/' })
+  it('the preview resolver returns the loopback entry URL and refuses anything else', async () => {
+    const entry = `http://127.0.0.1:50123/__astonish/enter?k=${'ab12'.repeat(16)}`
+    engineRequest.mockResolvedValueOnce(json(200, { url: entry, origin: 'http://127.0.0.1:50123', port: 50123 }))
+    expect(await desktopCodePreview('s1', port)).toEqual({ src: entry, external: entry })
     const [path, init] = engineRequest.mock.calls[0]
     expect(path).toBe('/local/v1/code-previews')
     expect(JSON.parse(init.body)).toEqual({ sessionId: 's1', port: 5173 })
+    // A bare loopback origin (the old shape) is no longer an entry URL.
+    engineRequest.mockResolvedValueOnce(json(200, { url: 'http://127.0.0.1:50123/', port: 50123 }))
+    await expect(desktopCodePreview('s1', port)).rejects.toThrow('unexpected address')
+    engineRequest.mockResolvedValueOnce(json(200, { url: `http://evil.example:50123/__astonish/enter?k=${'ab12'.repeat(16)}` }))
+    await expect(desktopCodePreview('s1', port)).rejects.toThrow('unexpected address')
     engineRequest.mockResolvedValueOnce(json(200, { url: 'https://evil.example/' }))
+    await expect(desktopCodePreview('s1', port)).rejects.toThrow('unexpected address')
+    engineRequest.mockResolvedValueOnce(json(200, { url: `http://127.0.0.1:50123/__astonish/enter?k=${'AB12'.repeat(16)}` }))
     await expect(desktopCodePreview('s1', port)).rejects.toThrow('unexpected address')
     engineRequest.mockResolvedValueOnce(json(403, { code: 'missing_scope', scope: 'code' }))
     await expect(desktopCodePreview('s1', port)).rejects.toThrow(CODE_SIGN_IN_TEXT)
@@ -385,19 +393,54 @@ describe('Code Cloud terminal, preview and links', () => {
     await expect(desktopCodePreview('s1', port)).rejects.toThrow('that app is not running')
   })
 
-  it('openExternalUrl asks the engine and falls back to a window when refused', async () => {
+  it('openExternalUrl asks the engine and opens nothing when the engine refuses', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setDesktopPlatformUrl('https://p.example')
     engineRequest.mockResolvedValueOnce(json(200, { opened: 'open' }))
     await openExternalUrl('https://p.example/#/code')
     expect(engineRequest.mock.calls[0][0]).toBe('/local/v1/open-url')
     expect(JSON.parse(engineRequest.mock.calls[0][1].body)).toEqual({ url: 'https://p.example/#/code' })
     expect(open).not.toHaveBeenCalled()
+    // A refusal is final, even for a URL the client-side rule would allow.
     engineRequest.mockResolvedValueOnce(json(400, { error: 'no' }))
     await openExternalUrl('https://p.example/#/code')
-    expect(open).toHaveBeenCalledWith('https://p.example/#/code', '_blank', 'noopener')
-    engineRequest.mockRejectedValueOnce(new Error('down'))
+    engineRequest.mockResolvedValueOnce(json(403, { error: 'no' }))
+    await openExternalUrl('https://evil.example/')
+    expect(open).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalled()
+    setDesktopPlatformUrl('')
+  })
+
+  it('openExternalUrl falls back to a window on a network failure only for an allowed URL', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setDesktopPlatformUrl('https://p.example/')
+    engineRequest.mockRejectedValue(new Error('down'))
+    await openExternalUrl('https://p.example/#/code')
+    expect(open).toHaveBeenLastCalledWith('https://p.example/#/code', '_blank', 'noopener')
+    await openExternalUrl('http://127.0.0.1:5173/')
+    await openExternalUrl('http://localhost:3000/x')
+    await openExternalUrl('http://[::1]:8080/')
+    expect(open).toHaveBeenCalledTimes(4)
+    for (const foreign of [
+      'https://evil.example/',
+      'http://p.example/', // another scheme
+      'https://p.example:8443/', // another port
+      'https://user:pw@p.example/', // credentials
+      'https://user@127.0.0.1/',
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'not a url',
+    ]) {
+      await openExternalUrl(foreign)
+    }
+    expect(open).toHaveBeenCalledTimes(4)
+    // Signed out: only loopback stays allowed.
+    setDesktopPlatformUrl('')
     await openExternalUrl('https://p.example/')
-    expect(open).toHaveBeenCalledTimes(2)
+    expect(open).toHaveBeenCalledTimes(4)
+    await openExternalUrl('http://127.0.0.1:5173/')
+    expect(open).toHaveBeenCalledTimes(5)
   })
 })

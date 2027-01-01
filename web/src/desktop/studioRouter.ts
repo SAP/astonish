@@ -292,9 +292,11 @@ export async function desktopCodeTerminalUrl(sessionId: string): Promise<string>
 
 /** The engine route that opens Code Cloud previews on loopback listeners. */
 export const CODE_PREVIEWS_PATH = '/local/v1/code-previews'
-const LOCAL_PREVIEW_URL = /^http:\/\/127\.0\.0\.1:\d+\/$/
+// The engine answers a one-time entry URL on its loopback preview listener:
+// the listener swaps the key for its own cookie and redirects to the app.
+const LOCAL_PREVIEW_URL = /^http:\/\/127\.0\.0\.1:\d+\/__astonish\/enter\?k=[0-9a-f]{64}$/
 
-/** The engine's loopback preview address for a Code Cloud session's port. */
+/** The engine's loopback preview entry URL for a Code Cloud session's port. */
 export async function desktopCodePreview(sessionId: string, port: CodePort): Promise<PreviewSource> {
   const res = await engineTeamPost(CODE_PREVIEWS_PATH, { sessionId, port: port.port })
   await checkEngineAnswer(res, CODE_SCOPE, CODE_SIGN_IN_TEXT, 'Preview')
@@ -307,20 +309,48 @@ export async function desktopCodePreview(sessionId: string, port: CodePort): Pro
 /** The engine route that opens a URL in the system browser. */
 export const OPEN_URL_PATH = '/local/v1/open-url'
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
+
 /**
- * Opens a URL in the system browser through the engine, which accepts only
- * the signed-in platform's pages and loopback addresses. If the engine
- * refuses or is unreachable, falls back to a new webview window.
+ * The engine's open-url rule, mirrored for the offline fallback: an http(s)
+ * URL without credentials whose host is loopback or whose origin is exactly
+ * the signed-in platform's (same scheme, host and port).
+ */
+export function isAllowedExternalUrl(url: string): boolean {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return false
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+  if (u.username || u.password) return false
+  if (LOOPBACK_HOSTS.has(u.hostname)) return true
+  if (!platformUrl) return false
+  try {
+    return new URL(platformUrl).origin === u.origin
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Opens a URL in the system browser through the engine, whose allowlist (the
+ * signed-in platform's pages and loopback addresses) is the security
+ * boundary: a refusal opens nothing. Only when the engine is unreachable does
+ * it fall back to a new webview window, and then only for a URL the engine's
+ * rule would accept.
  */
 export async function openExternalUrl(url: string): Promise<void> {
+  let res: Response
   try {
-    const res = await engineRequest(OPEN_URL_PATH, { method: 'POST', body: JSON.stringify({ url }) })
-    if (res.ok) return
-    console.warn(`open-url refused (HTTP ${res.status})`)
+    res = await engineRequest(OPEN_URL_PATH, { method: 'POST', body: JSON.stringify({ url }) })
   } catch (err) {
     console.warn('open-url failed', err)
+    if (isAllowedExternalUrl(url)) window.open(url, '_blank', 'noopener')
+    return
   }
-  window.open(url, '_blank', 'noopener')
+  if (!res.ok) console.warn(`open-url refused (HTTP ${res.status})`)
 }
 
 /** The platform's VNC viewer path of a browser status proxy_url. */

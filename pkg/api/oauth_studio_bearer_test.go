@@ -571,13 +571,34 @@ func TestOAuthBotsBearerServicePrincipalRefused(t *testing.T) {
 		tokens: map[string]execution.Principal{"svc-token": principal},
 		oauth:  map[string]bool{"svc-token": true},
 	}
-	for _, path := range []string{"/api/studio/bots", "/api/browser/vnc/sess-1/"} {
+	// The computer viewer serves Bots and Code Cloud: its refusal names
+	// neither.
+	for path, want := range map[string]string{"/api/studio/bots": "Bots needs a user sign-in", "/api/browser/vnc/sess-1/": "The Computer view needs a user sign-in"} {
 		rec := serveApps(t, v, nil, http.MethodGet, path, "svc-token", "", func(http.ResponseWriter, *http.Request) {
 			t.Fatalf("next handler reached for a service principal on %s", path)
 		})
-		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Bots needs a user sign-in") {
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), want) {
 			t.Fatalf("%s: status=%d body=%s", path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// A service principal holding only code is refused on the computer viewer
+// with the neutral text, not a Bots one.
+func TestOAuthVNCBearerCodeServicePrincipalRefused(t *testing.T) {
+	principal := appsPrincipal("chat", "chat:tools", "code")
+	principal.Kind = execution.PrincipalKindService
+	principal.ClientID = "svc-client"
+	v := studioOAuthValidatorStub{
+		tokens: map[string]execution.Principal{"svc-token": principal},
+		oauth:  map[string]bool{"svc-token": true},
+	}
+	rec := serveApps(t, v, nil, http.MethodGet, "/api/browser/vnc/sess-1/vnc.html", "svc-token", "", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("next handler reached for a service principal")
+	})
+	body := rec.Body.String()
+	if rec.Code != http.StatusForbidden || !strings.Contains(body, "The Computer view needs a user sign-in") || strings.Contains(body, "Bots") || strings.Contains(body, "Code") {
+		t.Fatalf("status=%d body=%s", rec.Code, body)
 	}
 }
 

@@ -3,6 +3,7 @@ import {
   CODE_CLOUD_APP,
   codeTerminalWsUrl,
   fetchCodeBrowserStatus,
+  hasCodeTerminalResolver,
   resolveCodeTerminalWsUrl,
   setCodeTerminalResolver,
   createCodeSession,
@@ -144,6 +145,14 @@ describe('code API', () => {
     expect(r).toHaveBeenCalledWith('s1')
     setCodeTerminalResolver(null)
     await expect(resolveCodeTerminalWsUrl('s1')).resolves.toBe(codeTerminalWsUrl('s1'))
+  })
+
+  it('hasCodeTerminalResolver reports whether a resolver is installed', () => {
+    expect(hasCodeTerminalResolver()).toBe(false)
+    setCodeTerminalResolver(() => Promise.resolve('ws://x/'))
+    expect(hasCodeTerminalResolver()).toBe(true)
+    setCodeTerminalResolver(null)
+    expect(hasCodeTerminalResolver()).toBe(false)
   })
 
   it('resolveCodeTerminalWsUrl rejects on a resolver failure or empty answer (no fallback)', async () => {

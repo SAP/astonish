@@ -180,6 +180,14 @@ export function setCodeTerminalResolver(r: CodeTerminalResolver | null): void {
 }
 
 /**
+ * Whether a terminal resolver is installed (the desktop app). The web has
+ * none and connects synchronously to codeTerminalWsUrl.
+ */
+export function hasCodeTerminalResolver(): boolean {
+  return terminalResolver !== null
+}
+
+/**
  * The terminal WebSocket URL for a session: the installed resolver's answer,
  * or the same-host URL when none is installed. A resolver failure (or empty
  * answer) rejects; there is no same-host fallback where a resolver is set.

@@ -3,7 +3,12 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +16,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httputil"
 	"net/url"
 	"regexp"
@@ -27,8 +33,9 @@ import (
 // WebKit blocks third-party iframe cookies) and must never see it, so the
 // engine serves every preview on its own loopback address:
 //
-//	POST /local/v1/code-previews {sessionId, port} (engine token) -> {url: "http://127.0.0.1:<lp>/", port: <lp>}
-//	http://127.0.0.1:<lp>/...  (no engine token; loopback Host only)
+//	POST /local/v1/code-previews {sessionId, port} (engine token)
+//	     -> {url: "http://127.0.0.1:<lp>/__astonish/enter?k=<key>", origin: "http://127.0.0.1:<lp>", port: <lp>}
+//	http://127.0.0.1:<lp>/...  (no engine token; loopback Host; request gate below)
 //	     -> https://p<hash>-<port>-preview.<domain>/... with the engine's preview cookie
 //
 // The engine reads the preview address from the platform's
@@ -39,6 +46,59 @@ import (
 // only its own loopback Host, closes after previewIdle without activity,
 // on every sign-in change and on engine shutdown; at most previewMax are
 // open (the least recently used is closed).
+//
+// # Request gate
+//
+// Threat: the listener attaches the engine's preview cookie to whatever
+// reaches it, so any web page open in any of the user's browsers could
+// send cross-site requests (form POSTs, <img>, fetch no-cors, top-level
+// navigations, WebSockets) to http://127.0.0.1:<lp>/ and act on the
+// session's app as the user. A Host check alone does not stop that (the
+// browser sends the right Host).
+//
+// A cookie gate (set a local cookie at entry, require it afterwards) cannot
+// work here: the pane's iframe is itself cross-site from the app's document
+// (tauri://localhost) and macOS WebKit blocks third-party cookies, so the
+// iframe would never send it back. Instead the gate relies on Fetch
+// Metadata, which browsers set themselves and a web page cannot forge or
+// suppress. After the Host allowlist, a request passes only if one of:
+//
+//  1. It is a WebSocket upgrade whose Origin is exactly the listener's own
+//     origin (http://127.0.0.1:<lp> or http://localhost:<lp>). Any other or
+//     missing Origin is refused (a page elsewhere sends its own Origin).
+//  2. It is not an upgrade and Sec-Fetch-Site is "same-origin" (the
+//     preview's own documents and their subresources), or "none" (a
+//     navigation the user typed, bookmarked or reloaded; a web page cannot
+//     produce it); an Origin header, when present, must be the listener's.
+//     Note another 127.0.0.1 port is "same-site", not "same-origin", and is
+//     refused.
+//  3. It is GET /__astonish/enter?k=<key> with the listener's 256-bit
+//     random key (constant-time compare). The engine answers it itself
+//     (never proxied) with a tiny no-store page whose hash-pinned inline
+//     script does location.replace('/'): that navigation is initiated by
+//     the now same-origin document, so it carries Sec-Fetch-Site:
+//     same-origin and passes rule 2. The key is only handed to the webview
+//     (POST /local/v1/code-previews, engine token) and is never logged.
+//
+// Everything else (cross-site, same-site, missing Sec-Fetch-Site without
+// the entry) is refused with 403 "Open this preview from Astonish": the
+// gate fails closed. Residual risk: a non-browser local process (e.g. of
+// another OS user on the machine) can forge any header and reach the
+// listener, the same exposure as any local dev server on 127.0.0.1.
+//
+// # Cookies
+//
+// Every preview listener is a distinct origin but shares the browser's
+// 127.0.0.1 cookie jar with every other preview (cookies ignore ports),
+// and WKWebView likely blocks the app's own cookies in the third-party
+// iframe anyway. So each listener keeps a server-side cookie jar
+// (net/http/cookiejar, keyed to the upstream preview origin): upstream
+// Set-Cookie headers are stored in it (and still relayed, Domain
+// stripped, so JS-readable cookies keep working where the browser allows
+// them) and replayed upstream, overriding a same-named cookie the client
+// sent. The jar is dropped with the listener. Residual: cookies the app's
+// JS reads or writes through document.cookie still live in the browser's
+// shared 127.0.0.1 jar.
 const (
 	pathCodePreviews       = "/local/v1/code-previews"
 	previewCookie          = "astonish_preview"
@@ -46,6 +106,12 @@ const (
 	previewBodyPeekLimit   = 64 << 10
 	previewHeaderTimeout   = 30 * time.Second
 	previewReadHeaderLimit = 10 * time.Second
+	// previewEnterPath is the engine-answered entry route of a listener.
+	previewEnterPath = "/__astonish/enter"
+	// previewEnterScript is the entry page's only script (its hash pins it
+	// in the page's CSP).
+	previewEnterScript = "location.replace('/')"
+	previewRefused     = "Open this preview from Astonish"
 )
 
 var (
@@ -57,6 +123,13 @@ var (
 	previewHostRe = regexp.MustCompile(`^p[0-9a-f]{16}-[0-9]{1,5}-preview$`)
 
 	errPreviewRetry = errors.New("preview access re-exchanged")
+
+	previewEnterPage = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Preview</title><script>" +
+		previewEnterScript + "</script></head><body></body></html>"
+	previewEnterHash = func() string {
+		sum := sha256.Sum256([]byte(previewEnterScript))
+		return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	}()
 )
 
 // previewKey identifies one preview listener.
@@ -74,6 +147,11 @@ type previewListener struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	transport *http.Transport
+	// entryKey is the 64-hex key of the entry route (never logged).
+	entryKey string
+	// jar holds the app's cookies for the upstream origin (jarURL).
+	jar    http.CookieJar
+	jarURL *url.URL
 
 	mu sync.Mutex
 	// target is the preview host's origin (scheme://host[:port]).
@@ -154,9 +232,11 @@ func (s *server) handleCodePreview(w http.ResponseWriter, r *http.Request) {
 		writePreviewError(w, err)
 		return
 	}
+	origin := fmt.Sprintf("http://127.0.0.1:%d", pl.localPort)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"url":  fmt.Sprintf("http://127.0.0.1:%d/", pl.localPort),
-		"port": pl.localPort,
+		"url":    origin + previewEnterPath + "?k=" + pl.entryKey,
+		"origin": origin,
+		"port":   pl.localPort,
 	})
 }
 
@@ -236,8 +316,9 @@ func (s *server) previewAddress(ctx context.Context, key previewKey) (*url.URL, 
 		if p.Port != key.port {
 			continue
 		}
-		u, ok := validPreviewURL(p.PreviewURL, platformURL)
-		if !ok {
+		u, reason := checkPreviewURL(p.PreviewURL, platformURL)
+		if u == nil {
+			log.Printf("desktop-engine: code preview address refused (port %d): %s", key.port, reason)
 			return nil, &previewError{status: http.StatusBadGateway, msg: "unexpected preview address"}
 		}
 		return u, nil
@@ -249,34 +330,55 @@ func (s *server) previewAddress(ctx context.Context, key previewKey) (*url.URL, 
 // when the platform is http), a p<16 hex>-<port>-preview first host label,
 // no user info, the exchange path and a t query.
 func validPreviewURL(raw, platformURL string) (*url.URL, bool) {
+	u, _ := checkPreviewURL(raw, platformURL)
+	return u, u != nil
+}
+
+var previewLabelSafeRe = regexp.MustCompile(`^[a-z0-9-]{1,63}$`)
+
+// checkPreviewURL is validPreviewURL with the refusal reason, which names
+// at most the host's first label (never the token or the full URL).
+func checkPreviewURL(raw, platformURL string) (*url.URL, string) {
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Opaque != "" || u.Fragment != "" {
-		return nil, false
+	if err != nil {
+		return nil, "unparsable address"
+	}
+	if u.User != nil {
+		return nil, "user info"
+	}
+	if u.Opaque != "" || u.Fragment != "" {
+		return nil, "opaque or fragment"
 	}
 	pu, err := url.Parse(platformURL)
 	if err != nil {
-		return nil, false
+		return nil, "unparsable platform address"
 	}
 	switch {
 	case u.Scheme == "https":
 	case u.Scheme == "http" && pu.Scheme == "http":
 	default:
-		return nil, false
+		return nil, "scheme not allowed"
 	}
 	host := strings.ToLower(u.Hostname())
 	label, rest, ok := strings.Cut(host, ".")
 	if !ok || rest == "" || !previewHostRe.MatchString(label) {
-		return nil, false
+		if previewLabelSafeRe.MatchString(label) {
+			return nil, "host label " + strconv.Quote(label)
+		}
+		return nil, "host label invalid"
 	}
 	if p := u.Port(); p != "" {
 		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
-			return nil, false
+			return nil, "invalid port"
 		}
 	}
-	if u.Path != previewExchange || u.Query().Get("t") == "" {
-		return nil, false
+	if u.Path != previewExchange {
+		return nil, "not the exchange path"
 	}
-	return u, true
+	if u.Query().Get("t") == "" {
+		return nil, "no token"
+	}
+	return u, ""
 }
 
 // previewTransport builds the listener's transport: the preview host is
@@ -431,6 +533,16 @@ func (pm *previewManager) startLocked(key previewKey, target *url.URL, cookie st
 	if err != nil {
 		return nil, err
 	}
+	var kb [32]byte
+	if _, err := rand.Read(kb[:]); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	pl := &previewListener{
 		key:        key,
@@ -439,6 +551,9 @@ func (pm *previewManager) startLocked(key previewKey, target *url.URL, cookie st
 		ctx:        ctx,
 		cancel:     cancel,
 		transport:  tr,
+		entryKey:   hex.EncodeToString(kb[:]),
+		jar:        jar,
+		jarURL:     &url.URL{Scheme: target.Scheme, Host: target.Host, Path: "/"},
 		target:     target,
 		cookie:     cookie,
 		lastActive: time.Now(),
@@ -577,9 +692,92 @@ func (pm *previewManager) serve(pl *previewListener, w http.ResponseWriter, r *h
 		writeError(w, http.StatusServiceUnavailable, "the preview is closed")
 		return
 	}
+	if r.URL.Path == previewEnterPath {
+		pm.serveEnter(pl, w, r)
+		return
+	}
+	if !pl.allowed(r) {
+		previewRefuse(w)
+		return
+	}
 	end := pl.begin()
 	defer end()
 	pm.proxy(pl, w, r, false)
+}
+
+// ownOrigin reports whether o is exactly the listener's own origin.
+func (pl *previewListener) ownOrigin(o string) bool {
+	p := strconv.Itoa(pl.localPort)
+	return o == "http://127.0.0.1:"+p || o == "http://localhost:"+p
+}
+
+// previewUpgrade reports whether r asks for a protocol upgrade (any
+// Upgrade header or an upgrade token in Connection: fail closed).
+func previewUpgrade(r *http.Request) bool {
+	if r.Header.Get("Upgrade") != "" {
+		return true
+	}
+	for _, v := range r.Header.Values("Connection") {
+		for _, tok := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// allowed is the request gate (see the package comment above): a
+// WebSocket needs the listener's own Origin; any other request needs
+// Sec-Fetch-Site same-origin or none (and, with an Origin, the
+// listener's own).
+func (pl *previewListener) allowed(r *http.Request) bool {
+	origin, hasOrigin := r.Header["Origin"]
+	if previewUpgrade(r) {
+		return hasOrigin && len(origin) == 1 && pl.ownOrigin(origin[0])
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+	default:
+		return false
+	}
+	if hasOrigin && (len(origin) != 1 || !pl.ownOrigin(origin[0])) {
+		return false
+	}
+	return true
+}
+
+func previewRefuse(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = io.WriteString(w, previewRefused+"\n")
+}
+
+// serveEnter answers the entry route itself: with the listener's key, a
+// page that navigates to / (a same-origin navigation); otherwise 403. The
+// key is never logged.
+func (pm *previewManager) serveEnter(pl *previewListener, w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	k := r.URL.Query().Get("k")
+	if k == "" || subtle.ConstantTimeCompare([]byte(k), []byte(pl.entryKey)) != 1 {
+		previewRefuse(w)
+		return
+	}
+	pl.touch()
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src "+previewEnterHash+"; "+pm.s.frameAncestors())
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, previewEnterPage)
 }
 
 // proxy forwards r to the preview host. A 403 of the platform's preview
@@ -599,7 +797,7 @@ func (pm *previewManager) proxy(pl *previewListener, w http.ResponseWriter, r *h
 			out.Host = target.Host
 			out.Header.Del("Authorization")
 			out.Header.Del("X-Astonish-Team")
-			setPreviewCookie(out, cookie)
+			setPreviewCookie(out, cookie, pl.jarCookies(out.URL.EscapedPath()))
 			if o := out.Header.Get("Origin"); o != "" && strings.EqualFold(o, local) {
 				out.Header.Set("Origin", origin)
 			}
@@ -618,6 +816,7 @@ func (pm *previewManager) proxy(pl *previewListener, w http.ResponseWriter, r *h
 					return errPreviewRetry
 				}
 			}
+			pl.storeCookies(resp)
 			rewritePreviewResponse(resp, target, local, ancestors)
 			return nil
 		},
@@ -636,17 +835,86 @@ func (pm *previewManager) proxy(pl *previewListener, w http.ResponseWriter, r *h
 	rp.ServeHTTP(w, r)
 }
 
-// setPreviewCookie drops the client's own astonish_preview* cookies and
-// appends the engine's preview cookie.
-func setPreviewCookie(out *http.Request, cookie string) {
+// jarCookies returns the listener jar's cookies for path on the upstream
+// origin.
+func (pl *previewListener) jarCookies(path string) []*http.Cookie {
+	u := *pl.jarURL
+	if path != "" {
+		u.Path = ""
+		u.RawPath = ""
+		if p, err := url.PathUnescape(path); err == nil {
+			u.Path = p
+		}
+	}
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	return pl.jar.Cookies(&u)
+}
+
+// storeCookies keeps an upstream response's cookies (but the preview's
+// own astonish_preview*) in the listener jar, for the response's request
+// URL on the upstream origin.
+func (pl *previewListener) storeCookies(resp *http.Response) {
+	cs := resp.Cookies()
+	if len(cs) == 0 {
+		return
+	}
+	kept := cs[:0]
+	for _, c := range cs {
+		if strings.HasPrefix(c.Name, previewCookie) {
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if len(kept) == 0 {
+		return
+	}
+	u := *pl.jarURL
+	if resp.Request != nil && resp.Request.URL != nil {
+		u.Path = resp.Request.URL.Path
+	}
+	pl.jar.SetCookies(&u, kept)
+}
+
+// setPreviewCookie builds the upstream Cookie header: the client's
+// cookies but its astonish_preview* ones, each one the jar holds replaced
+// by the jar's value, then the jar's cookies the client did not send, then
+// the engine's preview cookie.
+func setPreviewCookie(out *http.Request, cookie string, jar []*http.Cookie) {
 	cookies := out.Cookies()
 	out.Header.Del("Cookie")
-	kept := make([]string, 0, len(cookies)+1)
+	held := make(map[string]string, len(jar))
+	order := make([]string, 0, len(jar))
+	for _, c := range jar {
+		if strings.HasPrefix(c.Name, previewCookie) {
+			continue
+		}
+		if _, dup := held[c.Name]; !dup {
+			order = append(order, c.Name)
+			held[c.Name] = c.Value
+		}
+	}
+	sent := map[string]bool{}
+	kept := make([]string, 0, len(cookies)+len(order)+1)
 	for _, c := range cookies {
 		if strings.HasPrefix(c.Name, previewCookie) {
 			continue
 		}
+		if v, ok := held[c.Name]; ok {
+			if sent[c.Name] {
+				continue
+			}
+			sent[c.Name] = true
+			kept = append(kept, c.Name+"="+v)
+			continue
+		}
 		kept = append(kept, c.Name+"="+c.Value)
+	}
+	for _, n := range order {
+		if !sent[n] {
+			kept = append(kept, n+"="+held[n])
+		}
 	}
 	kept = append(kept, previewCookie+"="+cookie)
 	out.Header.Set("Cookie", strings.Join(kept, "; "))
@@ -701,9 +969,10 @@ func (pm *previewManager) reexchange(pl *previewListener, used string) error {
 	return nil
 }
 
-// rewritePreviewResponse drops the preview cookies and the framing
-// headers, lets only the app frame the page and rewrites a preview-host
-// Location to the local base.
+// rewritePreviewResponse drops the preview cookies and X-Frame-Options,
+// lets only the app frame an HTML document (the app's frame-ancestors is
+// replaced by the engine's; other responses and a 101 keep their CSP) and
+// rewrites a preview-host Location to the local base.
 func rewritePreviewResponse(resp *http.Response, target *url.URL, local, ancestors string) {
 	h := resp.Header
 	if sc := h.Values("Set-Cookie"); len(sc) > 0 {
@@ -715,19 +984,21 @@ func rewritePreviewResponse(resp *http.Response, target *url.URL, local, ancesto
 		}
 	}
 	h.Del("X-Frame-Options")
-	for _, k := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
-		vals := h.Values(k)
-		if len(vals) == 0 {
-			continue
-		}
-		h.Del(k)
-		for _, v := range vals {
-			if nv := stripFrameAncestors(v); nv != "" {
-				h.Add(k, nv)
+	if resp.StatusCode != http.StatusSwitchingProtocols && previewDocument(h.Get("Content-Type")) {
+		for _, k := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
+			vals := h.Values(k)
+			if len(vals) == 0 {
+				continue
+			}
+			h.Del(k)
+			for _, v := range vals {
+				if nv := stripFrameAncestors(v); nv != "" {
+					h.Add(k, nv)
+				}
 			}
 		}
+		h.Add("Content-Security-Policy", ancestors)
 	}
-	h.Add("Content-Security-Policy", ancestors)
 	if loc := h.Get("Location"); loc != "" {
 		if u, err := url.Parse(loc); err == nil && u.IsAbs() && strings.EqualFold(u.Host, target.Host) &&
 			(u.Scheme == target.Scheme || u.Scheme == "http" || u.Scheme == "https") {
@@ -744,6 +1015,17 @@ func rewritePreviewResponse(resp *http.Response, target *url.URL, local, ancesto
 			h.Set("Location", local+rel)
 		}
 	}
+}
+
+// previewDocument reports whether a Content-Type is an HTML document
+// (text/html or XHTML; a missing type counts, since the browser sniffs it).
+func previewDocument(ct string) bool {
+	mt, _, _ := strings.Cut(ct, ";")
+	switch strings.ToLower(strings.TrimSpace(mt)) {
+	case "", "text/html", "application/xhtml+xml":
+		return true
+	}
+	return false
 }
 
 // previewSetCookie drops an astonish_preview* cookie and removes the

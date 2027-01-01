@@ -46,15 +46,21 @@ const (
 	pathVNCTickets = "/local/v1/vnc-tickets"
 	pathVNC        = "/local/v1/vnc/"
 	vncUpstream    = "/api/browser/vnc/"
-	vncTicketCap   = 64
-	vncTicketLen   = 64 // hex characters (32 random bytes)
-	vncLogPrefix   = 6
+	vncTicketCap   = 64 // viewer tickets
+	// terminalTicketCap bounds the terminal tickets (unused ones and open
+	// tunnels) separately, so terminal churn never evicts a viewer ticket.
+	terminalTicketCap = 16
+	vncTicketLen      = 64 // hex characters (32 random bytes)
+	vncLogPrefix      = 6
 )
 
-// vncTicketIdle and vncTicketMax bound a ticket's life (tests shorten them).
+// vncTicketIdle and vncTicketMax bound a ticket's life; terminalTicketUnused
+// is how long a terminal ticket may wait for its (single) use (tests shorten
+// them).
 var (
-	vncTicketIdle = 30 * time.Minute
-	vncTicketMax  = 12 * time.Hour
+	vncTicketIdle        = 30 * time.Minute
+	vncTicketMax         = 12 * time.Hour
+	terminalTicketUnused = time.Minute
 )
 
 var (
@@ -70,7 +76,9 @@ const (
 	// ticketVNC tickets open /local/v1/vnc/<ticket>/ (a computer view).
 	ticketVNC ticketKind = "vnc"
 	// ticketTerminal tickets open /local/v1/code-terminal/<ticket> (a Code
-	// Cloud terminal).
+	// Cloud terminal). They are single-use: the first acquire consumes the
+	// ticket; an unused one expires after terminalTicketUnused, a consumed
+	// one is dropped when its tunnel ends.
 	ticketTerminal ticketKind = "terminal"
 )
 
@@ -84,6 +92,9 @@ type vncTicket struct {
 	// active counts the requests (in particular open WebSocket tunnels)
 	// using the ticket now; an active ticket is not idle.
 	active int
+	// consumed: a single-use (terminal) ticket was acquired once; it opens
+	// nothing more and lives only as long as that tunnel.
+	consumed bool
 	// ctx is done when the ticket is dropped or reaches vncTicketMax;
 	// every request proxied with the ticket ends then.
 	ctx    context.Context
@@ -100,9 +111,21 @@ func newVNCTickets() *vncTickets {
 	return &vncTickets{tickets: map[string]*vncTicket{}}
 }
 
-// issue returns a new ticket of kind for sessionID at platformURL. Past vncTicketCap
-// tickets the least recently used one is evicted (an idle one before one in
-// use), which closes its open viewer connections.
+// singleUse reports whether tickets of kind open a single connection.
+func (k ticketKind) singleUse() bool { return k == ticketTerminal }
+
+// ticketCap is the number of tickets of kind the store keeps.
+func ticketCap(kind ticketKind) int {
+	if kind == ticketTerminal {
+		return terminalTicketCap
+	}
+	return vncTicketCap
+}
+
+// issue returns a new ticket of kind for sessionID at platformURL. Past
+// ticketCap(kind) tickets of that kind the least recently used one of the
+// same kind is evicted (an idle or unused one before one in use), which
+// closes its open connections; tickets of the other kind are never evicted.
 func (v *vncTickets) issue(kind ticketKind, sessionID, platformURL, team string) (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -113,13 +136,18 @@ func (v *vncTickets) issue(kind ticketKind, sessionID, platformURL, team string)
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.sweepLocked(now)
-	for len(v.tickets) >= vncTicketCap {
+	for v.countKindLocked(kind) >= ticketCap(kind) {
 		var lru string
 		for k, tk := range v.tickets {
+			if tk.kind != kind {
+				continue
+			}
 			if lru == "" || vncEvictBefore(tk, v.tickets[lru]) {
 				lru = k
 			}
 		}
+		// Dropping cancels the ticket's context: an evicted open tunnel is
+		// closed, not leaked.
 		v.dropLocked(lru)
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), now.Add(vncTicketMax))
@@ -138,14 +166,16 @@ func vncEvictBefore(a, b *vncTicket) bool {
 
 // acquire returns the binding of ticket t of kind for one request and
 // records the use; an unknown or expired ticket, or one of another kind,
-// returns false (and an expired one is dropped). release must be called when the request (or its tunnel) ends;
-// the ticket counts as used until then.
+// returns false (and an expired one is dropped). A single-use (terminal)
+// ticket is consumed: a second acquire returns false. release must be
+// called when the request (or its tunnel) ends; the ticket counts as used
+// until then, and a consumed ticket is dropped then.
 func (v *vncTickets) acquire(kind ticketKind, t string) (tk vncTicket, release func(), ok bool) {
 	now := time.Now()
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	p := v.tickets[t]
-	if p == nil || p.kind != kind {
+	if p == nil || p.kind != kind || p.consumed {
 		return vncTicket{}, nil, false
 	}
 	if vncTicketExpired(p, now) {
@@ -154,16 +184,33 @@ func (v *vncTickets) acquire(kind ticketKind, t string) (tk vncTicket, release f
 	}
 	p.lastUsed = now
 	p.active++
+	if kind.singleUse() {
+		p.consumed = true
+	}
 	var once sync.Once
 	release = func() {
 		once.Do(func() {
 			v.mu.Lock()
 			p.active--
 			p.lastUsed = time.Now()
+			// A consumed ticket's only use ended: drop it, if it is still
+			// this entry (eviction or clear may have dropped it already).
+			if p.consumed && p.active == 0 && v.tickets[t] == p {
+				v.dropLocked(t)
+			}
 			v.mu.Unlock()
 		})
 	}
 	return *p, release, true
+}
+
+// usable reports whether acquire(kind, t) would succeed now, without
+// recording a use or consuming a single-use ticket.
+func (v *vncTickets) usable(kind ticketKind, t string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p := v.tickets[t]
+	return p != nil && p.kind == kind && !p.consumed && !vncTicketExpired(p, time.Now())
 }
 
 // lookup is acquire for a use that ends at once.
@@ -176,10 +223,17 @@ func (v *vncTickets) lookup(kind ticketKind, t string) (vncTicket, bool) {
 }
 
 // vncTicketExpired: past vncTicketMax, or idle (no request in progress) for
-// longer than vncTicketIdle.
+// longer than vncTicketIdle. A single-use ticket expires terminalTicketUnused
+// after issue if unused; a consumed one when its tunnel has ended.
 func vncTicketExpired(tk *vncTicket, now time.Time) bool {
 	if now.Sub(tk.created) > vncTicketMax || (tk.ctx != nil && tk.ctx.Err() != nil) {
 		return true
+	}
+	if tk.kind.singleUse() {
+		if !tk.consumed {
+			return now.Sub(tk.created) > terminalTicketUnused
+		}
+		return tk.active == 0
 	}
 	return tk.active == 0 && now.Sub(tk.lastUsed) > vncTicketIdle
 }
@@ -214,6 +268,16 @@ func (v *vncTickets) count() int {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return len(v.tickets)
+}
+
+func (v *vncTickets) countKindLocked(kind ticketKind) int {
+	n := 0
+	for _, tk := range v.tickets {
+		if tk.kind == kind {
+			n++
+		}
+	}
+	return n
 }
 
 // shortTicket is the loggable prefix of a ticket.
@@ -516,6 +580,9 @@ func (s *server) handleVNC(w http.ResponseWriter, r *http.Request) {
 
 var errVNCRedirect = errors.New("upstream redirect")
 
+// mustUnescape returns p path-unescaped, or p itself when it is not a valid
+// escape sequence; it never panics (the "must" is only that it always
+// returns a path).
 func mustUnescape(p string) string {
 	if u, err := url.PathUnescape(p); err == nil {
 		return u

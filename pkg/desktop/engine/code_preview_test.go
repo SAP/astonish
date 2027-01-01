@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -163,35 +166,64 @@ func openPreview(t *testing.T, e *platformEngine, session string, port int, extr
 	return resp.StatusCode, readAll(t, resp)
 }
 
-func previewURL(t *testing.T, e *platformEngine, port int, extra ...string) string {
+// previewAnswer is the POST /local/v1/code-previews answer.
+type previewAnswer struct {
+	URL    string `json:"url"`
+	Origin string `json:"origin"`
+	Port   int    `json:"port"`
+}
+
+// previewEntryRe is what the web side accepts as the entry URL.
+var previewEntryRe = regexp.MustCompile(`^http://127\.0\.0\.1:\d+/__astonish/enter\?k=[0-9a-f]{64}$`)
+
+func openPreviewAnswer(t *testing.T, e *platformEngine, session string, port int, extra ...string) previewAnswer {
 	t.Helper()
-	st, out := openPreview(t, e, "s1", port, extra...)
+	st, out := openPreview(t, e, session, port, extra...)
 	if st != http.StatusOK {
 		t.Fatalf("open preview: %d %s", st, out)
 	}
-	var got struct {
-		URL  string `json:"url"`
-		Port int    `json:"port"`
-	}
+	var got previewAnswer
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.URL != fmt.Sprintf("http://127.0.0.1:%d/", got.Port) || got.Port == 0 {
+	origin := fmt.Sprintf("http://127.0.0.1:%d", got.Port)
+	if got.Port == 0 || got.Origin != origin || !previewEntryRe.MatchString(got.URL) || !strings.HasPrefix(got.URL, origin+"/") {
 		t.Fatalf("preview answer %s", out)
 	}
-	return got.URL
+	return got
+}
+
+// previewURL opens the preview of port on s1 and returns its local root
+// (http://127.0.0.1:<lp>/).
+func previewURL(t *testing.T, e *platformEngine, port int, extra ...string) string {
+	t.Helper()
+	return openPreviewAnswer(t, e, "s1", port, extra...).Origin + "/"
 }
 
 // noRedirect is a client that never follows redirects.
 var noRedirect = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+// previewGet sends a GET as the preview's own document would
+// (Sec-Fetch-Site: same-origin) unless hdr sets Sec-Fetch-Site (an empty
+// value omits it).
 func previewGet(t *testing.T, u string, hdr map[string]string) (*http.Response, string) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, u, nil)
+	return previewDo(t, http.MethodGet, u, hdr)
+}
+
+func previewDo(t *testing.T, method, u string, hdr map[string]string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, u, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, set := hdr["Sec-Fetch-Site"]; !set {
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+	}
 	for k, v := range hdr {
+		if v == "" {
+			continue
+		}
 		if k == "Host" {
 			req.Host = v
 			continue
@@ -487,5 +519,271 @@ func TestValidPreviewURL(t *testing.T) {
 	}
 	if _, keep := previewSetCookie("astonish_preview_embed=1; Path=/"); keep {
 		t.Fatal("preview cookie kept")
+	}
+	// A refusal reason names at most the host label, never the token.
+	for _, bad := range []string{
+		"https://evil.example/__astonish_preview?t=secret-tok",
+		"https://" + testPreviewLabel + ".example.com/other?t=secret-tok",
+		"https://user:pw@" + testPreviewLabel + ".example.com/__astonish_preview?t=secret-tok",
+		"https://%zz/__astonish_preview?t=secret-tok",
+	} {
+		u, reason := checkPreviewURL(bad, "https://astonish.example.com")
+		if u != nil || reason == "" || strings.Contains(reason, "secret-tok") || strings.Contains(reason, "example") || strings.Contains(reason, "pw") {
+			t.Fatalf("%q: %v %q", bad, u, reason)
+		}
+	}
+}
+
+func TestCodePreviewGate(t *testing.T) {
+	var buf syncLog
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	e, _, u := connectedPreview(t, codeScope)
+	ans := openPreviewAnswer(t, e, "s1", 5173)
+	base := ans.Origin + "/"
+	key := strings.TrimPrefix(ans.URL, ans.Origin+previewEnterPath+"?k=")
+	_, lport, _ := net.SplitHostPort(strings.TrimPrefix(ans.Origin, "http://"))
+
+	refused := func(name, method, target string, hdr map[string]string) {
+		t.Helper()
+		n := u.reqCount()
+		resp, body := previewDo(t, method, target, hdr)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "Open this preview from Astonish") {
+			t.Fatalf("%s: %d %q", name, resp.StatusCode, body)
+		}
+		if u.reqCount() != n {
+			t.Fatalf("%s reached the preview host", name)
+		}
+	}
+	allowed := func(name string, hdr map[string]string) {
+		t.Helper()
+		resp, body := previewGet(t, base, hdr)
+		if resp.StatusCode != http.StatusOK || body != "<h1>fake preview</h1>" {
+			t.Fatalf("%s: %d %q", name, resp.StatusCode, body)
+		}
+	}
+	refused("cross-site GET", http.MethodGet, base, map[string]string{"Sec-Fetch-Site": "cross-site"})
+	refused("cross-site POST", http.MethodPost, base+"api", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"})
+	refused("same-site (another loopback port)", http.MethodGet, base, map[string]string{"Sec-Fetch-Site": "same-site", "Origin": "http://127.0.0.1:1"})
+	refused("missing Sec-Fetch-Site", http.MethodGet, base, map[string]string{"Sec-Fetch-Site": ""})
+	refused("unknown Sec-Fetch-Site", http.MethodGet, base, map[string]string{"Sec-Fetch-Site": "bogus"})
+	refused("same-origin with a foreign Origin", http.MethodPost, base+"api", map[string]string{"Origin": "https://evil.example"})
+	refused("same-origin with a null Origin", http.MethodPost, base+"api", map[string]string{"Origin": "null"})
+	allowed("Sec-Fetch-Site none", map[string]string{"Sec-Fetch-Site": "none"})
+	allowed("same-origin", nil)
+	allowed("same-origin with the local Origin", map[string]string{"Origin": ans.Origin})
+	allowed("same-origin with the localhost Origin", map[string]string{"Host": "localhost:" + lport, "Origin": "http://localhost:" + lport})
+
+	// WebSockets: only the listener's own Origin.
+	wsURL := "ws" + strings.TrimPrefix(ans.Origin, "http") + "/hmr"
+	d := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
+	for _, hdr := range []http.Header{
+		{"Origin": {"https://evil.example"}},
+		{"Origin": {"http://127.0.0.1:1"}},
+		{"Origin": {"null"}},
+		{"Sec-Fetch-Site": {"same-origin"}}, // no Origin
+		{},
+	} {
+		n := u.reqCount()
+		c, resp, err := d.Dial(wsURL, hdr)
+		if err == nil {
+			_ = c.Close()
+			t.Fatalf("WebSocket with %v accepted", hdr)
+		}
+		if resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("WebSocket with %v: %v %v", hdr, resp, err)
+		}
+		if u.reqCount() != n {
+			t.Fatalf("a refused WebSocket (%v) reached the preview host", hdr)
+		}
+	}
+	c, _, err := d.Dial(wsURL, http.Header{"Origin": {ans.Origin}})
+	if err != nil {
+		t.Fatalf("WebSocket with the local Origin: %v", err)
+	}
+	_ = c.Close()
+
+	// The entry route: answered by the engine itself.
+	n := u.reqCount()
+	resp, body := previewGet(t, ans.URL, map[string]string{"Sec-Fetch-Site": "cross-site"})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "<script>"+previewEnterScript+"</script>") {
+		t.Fatalf("entry: %d %q", resp.StatusCode, body)
+	}
+	if strings.Contains(body, key) {
+		t.Fatal("the entry page echoes the key")
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("entry Content-Type %q", ct)
+	}
+	if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("entry headers %v", resp.Header)
+	}
+	csp := resp.Header.Get("Content-Security-Policy")
+	if !strings.HasPrefix(csp, "default-src 'none'; script-src "+previewEnterHash+"; frame-ancestors ") ||
+		!strings.Contains(csp, "tauri://localhost") || len(resp.Header.Values("Content-Security-Policy")) != 1 {
+		t.Fatalf("entry CSP %q", csp)
+	}
+	sum := sha256.Sum256([]byte("location.replace('/')"))
+	if want := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"; previewEnterHash != want {
+		t.Fatalf("entry script hash %q, want %q", previewEnterHash, want)
+	}
+	for _, bad := range []string{
+		ans.Origin + previewEnterPath,
+		ans.Origin + previewEnterPath + "?k=",
+		ans.Origin + previewEnterPath + "?k=" + strings.Repeat("0", 64),
+		ans.Origin + previewEnterPath + "?k=" + key[:63],
+		ans.Origin + previewEnterPath + "?k=" + strings.ToUpper(key),
+	} {
+		if resp, _ := previewGet(t, bad, nil); resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("entry %q: %d", strings.TrimPrefix(bad, ans.Origin), resp.StatusCode)
+		}
+	}
+	if resp, _ := previewDo(t, http.MethodPost, ans.URL, nil); resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("entry POST: %d", resp.StatusCode)
+	}
+	if u.reqCount() != n {
+		t.Fatal("the entry route reached the preview host")
+	}
+	u.mu.Lock()
+	for _, r := range u.reqs {
+		if strings.HasPrefix(r.path, "/__astonish/") {
+			u.mu.Unlock()
+			t.Fatalf("upstream saw %q", r.path)
+		}
+	}
+	u.mu.Unlock()
+
+	// A reused listener answers the same key; another session another one.
+	if again := openPreviewAnswer(t, e, "s1", 5173); again.URL != ans.URL {
+		t.Fatalf("reuse: %s then %s", ans.URL, again.URL)
+	}
+	if strings.Contains(buf.String(), key) {
+		t.Fatalf("log contains the entry key:\n%s", buf.String())
+	}
+}
+
+// Each listener keeps its own upstream cookies, whatever the shared
+// browser 127.0.0.1 jar sends.
+func TestCodePreviewCookieIsolation(t *testing.T) {
+	e, fp, _ := connectedVNC(t, codeScope)
+	_, pport, _ := net.SplitHostPort(strings.TrimPrefix(fp.srv.URL, "http://"))
+	labels := map[string]string{"s1": "p1111111111111111-5173-preview", "s2": "p2222222222222222-5173-preview"}
+	var mu sync.Mutex
+	seen := map[string][]string{} // label -> Cookie headers of /whoami
+	fp.set(func(f *fakePlatform) {
+		f.studio = func(w http.ResponseWriter, r *http.Request) {
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/code/sessions/"), "/ports")
+			label, ok := labels[id]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"status": "running", "ports": []map[string]any{{
+				"port": 5173, "url": "", "previewUrl": "http://" + label + ".localhost:" + pport + "/__astonish_preview?t=tok",
+			}}})
+		}
+		f.preview = func(w http.ResponseWriter, r *http.Request) {
+			label, _, _ := strings.Cut(r.Host, ".")
+			if r.URL.Path == "/__astonish_preview" {
+				http.SetCookie(w, &http.Cookie{Name: "astonish_preview", Value: "ck-" + label, Path: "/"})
+				http.Redirect(w, r, "/", http.StatusFound)
+				return
+			}
+			if c, err := r.Cookie("astonish_preview"); err != nil || c.Value != "ck-"+label {
+				previewForbidden(w, "Preview access required")
+				return
+			}
+			switch r.URL.Path {
+			case "/login":
+				http.SetCookie(w, &http.Cookie{Name: "sid", Value: "sid-" + label, Path: "/", HttpOnly: true})
+				w.Header().Add("Set-Cookie", "astonish_preview_embed=leak; Path=/")
+				_, _ = io.WriteString(w, "ok")
+			case "/whoami":
+				mu.Lock()
+				seen[label] = append(seen[label], r.Header.Get("Cookie"))
+				mu.Unlock()
+				_, _ = io.WriteString(w, "ok")
+			default:
+				http.NotFound(w, r)
+			}
+		}
+	})
+	a := openPreviewAnswer(t, e, "s1", 5173)
+	b := openPreviewAnswer(t, e, "s2", 5173)
+	if a.Port == b.Port || a.URL == b.URL {
+		t.Fatalf("two sessions share a listener: %v %v", a, b)
+	}
+	for _, p := range []previewAnswer{a, b} {
+		resp, _ := previewGet(t, p.Origin+"/login", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("login: %d", resp.StatusCode)
+		}
+		// Still relayed (no Domain) for JS-readable cookies.
+		if sc := resp.Header.Values("Set-Cookie"); len(sc) != 1 || !strings.HasPrefix(sc[0], "sid=sid-") {
+			t.Fatalf("login Set-Cookie %q", sc)
+		}
+	}
+	whoami := func(p previewAnswer, cookie string) string {
+		t.Helper()
+		mu.Lock()
+		label := labels["s1"]
+		if p == b {
+			label = labels["s2"]
+		}
+		n := len(seen[label])
+		mu.Unlock()
+		hdr := map[string]string{}
+		if cookie != "" {
+			hdr["Cookie"] = cookie
+		}
+		if resp, _ := previewGet(t, p.Origin+"/whoami", hdr); resp.StatusCode != http.StatusOK {
+			t.Fatalf("whoami: %d", resp.StatusCode)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(seen[label]) != n+1 {
+			t.Fatal("whoami not seen upstream")
+		}
+		return seen[label][n]
+	}
+	// The browser's shared jar sends the other preview's sid: each listener
+	// sends its own.
+	if ck := whoami(a, "sid=sid-"+labels["s2"]+"; theme=dark"); ck != "sid=sid-"+labels["s1"]+"; theme=dark; astonish_preview=ck-"+labels["s1"] {
+		t.Fatalf("s1 upstream Cookie %q", ck)
+	}
+	if ck := whoami(b, "sid=sid-"+labels["s1"]); ck != "sid=sid-"+labels["s2"]+"; astonish_preview=ck-"+labels["s2"] {
+		t.Fatalf("s2 upstream Cookie %q", ck)
+	}
+	// WebKit blocked the cookie: the jar replays it.
+	if ck := whoami(a, ""); ck != "sid=sid-"+labels["s1"]+"; astonish_preview=ck-"+labels["s1"] {
+		t.Fatalf("s1 upstream Cookie without a client cookie %q", ck)
+	}
+	// A client's own preview cookies never go upstream, and the preview's
+	// astonish_preview_embed never reached the jar.
+	if ck := whoami(b, "astonish_preview=forged; astonish_preview_embed=x"); ck != "sid=sid-"+labels["s2"]+"; astonish_preview=ck-"+labels["s2"] {
+		t.Fatalf("s2 upstream Cookie with forged preview cookies %q", ck)
+	}
+}
+
+// The engine's frame-ancestors is set on HTML documents only.
+func TestCodePreviewCSPOnHTMLOnly(t *testing.T) {
+	e, _, _ := connectedPreview(t, codeScope)
+	base := previewURL(t, e, 5173)
+	resp, _ := previewGet(t, base+"asset.js", nil)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Security-Policy") != "" || resp.Header.Get("X-Frame-Options") != "" {
+		t.Fatalf("asset: %d %v", resp.StatusCode, resp.Header)
+	}
+	resp, _ = previewGet(t, base, nil)
+	if !strings.Contains(strings.Join(resp.Header.Values("Content-Security-Policy"), " | "), "frame-ancestors tauri://localhost") {
+		t.Fatalf("page CSP %v", resp.Header.Values("Content-Security-Policy"))
+	}
+	for _, tc := range []struct {
+		ct   string
+		html bool
+	}{{"text/html", true}, {"text/html; charset=utf-8", true}, {"TEXT/HTML", true}, {"application/xhtml+xml", true}, {"", true},
+		{"text/javascript", false}, {"image/png", false}, {"application/json", false}, {"text/css", false}} {
+		if got := previewDocument(tc.ct); got != tc.html {
+			t.Fatalf("previewDocument(%q) = %v", tc.ct, got)
+		}
 	}
 }

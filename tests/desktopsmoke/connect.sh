@@ -752,7 +752,7 @@ mode_bots() {
 mode_code() {
   echo "==> code"
   ensure_connected
-  local out last before sid psid hdrs status nocode_url tpath vpath engine_origin purl pport
+  local out last before sid psid hdrs status nocode_url tpath vpath engine_origin purl pport pentry porigin pkey SO fs
   out="$(api GET /platform)"; expect_code 200 "platform"
   jq -e '(.scopes | index("code")) != null and (.offeredScopes | index("code")) != null' <<<"$out" >/dev/null ||
     { sign_in "$PLATFORM_URL"; [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in: $(cat "$TMP/flow")"; out="$(api GET /platform)"; }
@@ -801,6 +801,12 @@ mode_code() {
   [[ "$(jq -r .last.path <<<"$last")" == "/api/code/sessions/$sid/terminal" ]] || fail "upstream terminal path: $last"
   jq -e '(.last.headers.Authorization[0] | startswith("Bearer fake-access-")) and (.last.headers.Origin == null) and (.last.headers.Cookie == null)' <<<"$last" >/dev/null || fail "upstream terminal headers: $last"
   pass "a Code Cloud terminal echoes through a ticketed engine tunnel (app Origin in, no Origin or Cookie upstream, the bearer added)"
+  # Terminal tickets are single-use: the used one answers 404; the refusal
+  # checks below use fresh tickets.
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$engine_origin$tpath" || echo 000)"
+  [[ "$status" == 404 ]] || fail "used terminal ticket: $status"
+  out="$(api POST /code-terminal-tickets "$(jq -cn --arg s "$sid" '{sessionId:$s}')")"; expect_code 200 "second terminal ticket"
+  tpath="$(jq -r .path <<<"$out")"
   status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$engine_origin$tpath" || echo 000)"
   [[ "$status" == 405 ]] || fail "terminal without an upgrade: $status"
   "$TMP/wsprobe" -url "ws://${engine_origin#http://}${tpath}" -origin https://evil.example -send x -expect x -timeout 5s >"$TMP/ws.out" 2>&1 && fail "terminal accepted a foreign Origin"
@@ -809,7 +815,7 @@ mode_code() {
   [[ "$status" == 404 ]] || fail "unknown terminal ticket: $status"
   status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"sessionId":"x"}' "$BASE/code-terminal-tickets" || echo 000)"
   [[ "$status" == 401 ]] || fail "terminal ticket without the engine token: $status"
-  pass "the terminal tunnel refuses a plain request (405), a foreign Origin (403) and an unknown ticket (404); tickets need the engine token"
+  pass "the terminal tunnel refuses a used ticket (404), a plain request (405), a foreign Origin (403) and an unknown ticket (404); tickets need the engine token"
 
   # P6b: the session's computer through a code-scoped VNC ticket.
   out="$(api GET "/remote-code/sessions/$sid/browser")"; expect_code 200 "code browser status"
@@ -826,31 +832,67 @@ mode_code() {
 
   # P6b: the session's app port served at the root of a loopback preview
   # listener (the engine reads the ports, exchanges the token and keeps the
-  # preview cookie).
+  # preview cookie). The answer's url is the engine-answered entry route;
+  # afterwards only same-origin (or user-initiated) requests pass the gate.
   out="$(api POST /code-previews "$(jq -cn --arg s "$sid" '{sessionId:$s, port:5173}')")"; expect_code 200 "open preview"
-  purl="$(jq -r .url <<<"$out")"; pport="$(jq -r .port <<<"$out")"
-  [[ "$purl" == "http://127.0.0.1:$pport/" ]] || fail "preview answer: $out"
+  pentry="$(jq -r .url <<<"$out")"; porigin="$(jq -r .origin <<<"$out")"; pport="$(jq -r .port <<<"$out")"
+  [[ "$porigin" == "http://127.0.0.1:$pport" && "$pentry" =~ ^http://127\.0\.0\.1:[0-9]+/__astonish/enter\?k=[0-9a-f]{64}$ && "$pentry" == "$porigin/"* ]] || fail "preview answer: $out"
+  pkey="${pentry##*k=}"
+  purl="$porigin/"
+  SO=(-H 'Sec-Fetch-Site: same-origin')
   hdrs="$TMP/preview.headers"
-  status="$(curl -s --max-time 30 -D "$hdrs" -o "$TMP/body" -w '%{http_code}' "$purl" || echo 000)"
+  status="$(curl -s --max-time 30 -D "$hdrs" -o "$TMP/body" -w '%{http_code}' -H 'Sec-Fetch-Site: cross-site' "$pentry" || echo 000)"
+  [[ "$status" == 200 ]] && grep -q "location.replace('/')" "$TMP/body" || fail "preview entry: $status $(cat "$TMP/body")"
+  ! grep -q "$pkey" "$TMP/body" || fail "preview entry echoes its key"
+  grep -qi '^cache-control: *no-store' "$hdrs" && grep -qi '^referrer-policy: *no-referrer' "$hdrs" || fail "preview entry headers: $(cat "$hdrs")"
+  grep -i '^content-security-policy:' "$hdrs" | grep -q "default-src 'none'; script-src 'sha256-.*'; frame-ancestors tauri://localhost" || fail "preview entry CSP: $(cat "$hdrs")"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$porigin/__astonish/enter?k=$(printf '0%.0s' {1..64})" || echo 000)"
+  [[ "$status" == 403 ]] || fail "preview entry with a wrong key: $status"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST "$pentry" || echo 000)"
+  [[ "$status" == 405 ]] || fail "preview entry POST: $status"
+  pass "the preview entry $porigin/__astonish/enter?k=<64 hex> is answered by the engine (no-store page navigating to /, hash-pinned script, only the app may frame it; a wrong key 403, POST 405)"
+  status="$(curl -s --max-time 30 -D "$hdrs" -o "$TMP/body" -w '%{http_code}' "${SO[@]}" "$purl" || echo 000)"
   [[ "$status" == 200 ]] && grep -q '<h1>fake preview</h1>' "$TMP/body" || fail "preview page: $status $(cat "$TMP/body")"
   ! grep -qi '^x-frame-options:' "$hdrs" || fail "X-Frame-Options relayed: $(cat "$hdrs")"
   ! grep -qi '^set-cookie: *astonish_preview' "$hdrs" || fail "preview Set-Cookie relayed: $(cat "$hdrs")"
   grep -qi '^set-cookie: *app_session=1' "$hdrs" || fail "app cookie not relayed: $(cat "$hdrs")"
   ! grep -i '^set-cookie: *app_session' "$hdrs" | grep -qi 'domain=' || fail "app cookie Domain kept: $(cat "$hdrs")"
   grep -i '^content-security-policy:' "$hdrs" | grep -q 'frame-ancestors tauri://localhost' || fail "preview frame-ancestors: $(cat "$hdrs")"
-  status="$(curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' "${purl}asset.js" || echo 000)"
+  status="$(curl -s --max-time 30 -D "$hdrs" -o "$TMP/body" -w '%{http_code}' "${SO[@]}" "${purl}asset.js" || echo 000)"
   [[ "$status" == 200 ]] && grep -q 'fake preview asset' "$TMP/body" || fail "preview asset: $status $(cat "$TMP/body")"
-  pass "a Code Cloud preview is served at the root of $purl (page and absolute asset; no preview cookie or X-Frame-Options reaches the client; only the app may frame it)"
-  "$TMP/wsprobe" -url "ws://127.0.0.1:$pport/hmr" -origin "http://127.0.0.1:$pport" -send 'hmr-ping' -expect 'hmr-ping' -timeout 10s >"$TMP/ws.out" 2>&1 || fail "preview WebSocket: $(cat "$TMP/ws.out")"
-  pass "the preview's WebSocket (/hmr) echoes through the listener (local Origin rewritten to the preview host)"
-  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "$purl" || echo 000)"
+  ! grep -qi '^content-security-policy:' "$hdrs" || fail "engine CSP on a non-HTML asset: $(cat "$hdrs")"
+  status="$(curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' -H 'Sec-Fetch-Site: none' "$purl" || echo 000)"
+  [[ "$status" == 200 ]] || fail "preview user navigation (Sec-Fetch-Site: none): $status"
+  pass "a Code Cloud preview is served at the root of $purl (page and absolute asset; no preview cookie or X-Frame-Options reaches the client; only the app may frame the page, no CSP on the asset)"
+  status="$(curl -s --max-time 10 -o "$TMP/body" -w '%{http_code}' "${SO[@]}" "${purl}whoami" || echo 000)"
+  [[ "$status" == 200 && "$(cat "$TMP/body")" == app_session=1 ]] || fail "preview cookie jar replay: $status $(cat "$TMP/body")"
+  pass "the listener's cookie jar replays the app's cookie upstream when the client sends none"
+  for fs in cross-site same-site; do
+    status="$(curl -s --max-time 10 -o "$TMP/body" -w '%{http_code}' -H "Sec-Fetch-Site: $fs" "$purl" || echo 000)"
+    [[ "$status" == 403 ]] && grep -q 'Open this preview from Astonish' "$TMP/body" || fail "preview $fs request: $status $(cat "$TMP/body")"
+  done
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST -H 'Sec-Fetch-Site: cross-site' -H 'Origin: https://evil.example' "${purl}api" || echo 000)"
+  [[ "$status" == 403 ]] || fail "preview cross-site POST: $status"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$purl" || echo 000)"
+  [[ "$status" == 403 ]] || fail "preview request without Sec-Fetch-Site: $status"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "${SO[@]}" -H 'Origin: https://evil.example' "$purl" || echo 000)"
+  [[ "$status" == 403 ]] || fail "preview same-origin request with a foreign Origin: $status"
+  pass "the preview refuses cross-site and same-site requests, a cross-site POST, a request without Sec-Fetch-Site and a foreign Origin (403)"
+  "$TMP/wsprobe" -url "ws://127.0.0.1:$pport/hmr" -origin "$porigin" -send 'hmr-ping' -expect 'hmr-ping' -timeout 10s >"$TMP/ws.out" 2>&1 || fail "preview WebSocket: $(cat "$TMP/ws.out")"
+  "$TMP/wsprobe" -url "ws://127.0.0.1:$pport/hmr" -origin https://evil.example -send x -expect x -timeout 5s >"$TMP/ws.out" 2>&1 && fail "preview WebSocket accepted a foreign Origin"
+  grep -q 'status 403' "$TMP/ws.out" || fail "preview WebSocket with a foreign Origin: $(cat "$TMP/ws.out")"
+  "$TMP/wsprobe" -url "ws://127.0.0.1:$pport/hmr" -origin '' -send x -expect x -timeout 5s >"$TMP/ws.out" 2>&1 && fail "preview WebSocket accepted a missing Origin"
+  grep -q 'status 403' "$TMP/ws.out" || fail "preview WebSocket without an Origin: $(cat "$TMP/ws.out")"
+  pass "the preview's WebSocket (/hmr) echoes through the listener with its own Origin (rewritten to the preview host); a foreign or missing Origin is refused (403)"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "${SO[@]}" -H 'Host: evil.example' "$purl" || echo 000)"
   [[ "$status" == 403 ]] || fail "preview foreign Host: $status"
   status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "{\"sessionId\":\"$sid\",\"port\":5173}" "$BASE/code-previews" || echo 000)"
   [[ "$status" == 401 ]] || fail "preview without the engine token: $status"
   api POST /code-previews "$(jq -cn --arg s "$sid" '{sessionId:$s, port:3000}')" >/dev/null; expect_code 404 "preview of a port that is not running"
   out="$(api POST /code-previews "$(jq -cn --arg s "$sid" '{sessionId:$s, port:5173}')")"; expect_code 200 "reuse preview"
-  [[ "$(jq -r .url <<<"$out")" == "$purl" ]] || fail "preview not reused: $out"
-  pass "the preview refuses a foreign Host (403), needs the engine token, answers 404 for a port that is not running and reuses its listener"
+  [[ "$(jq -r .url <<<"$out")" == "$pentry" ]] || fail "preview not reused: $out"
+  ! grep -q "$pkey" "$(LOG)" || fail "engine log contains the preview entry key"
+  pass "the preview refuses a foreign Host (403), needs the engine token, answers 404 for a port that is not running and reuses its listener (same entry key, never logged)"
 
   # P6b: open-url opens only the signed-in platform or loopback URLs. The
   # accepting case would start a real browser, so only refusals run here
@@ -888,8 +930,8 @@ mode_code() {
 
   # A disconnect closes the preview listener.
   out="$(api POST /code-previews "$(jq -cn --arg s "$sid" '{sessionId:$s, port:5173}')")"; expect_code 200 "preview before disconnect"
-  purl="$(jq -r .url <<<"$out")"
-  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$purl" || echo 000)"
+  purl="$(jq -r .origin <<<"$out")/"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H 'Sec-Fetch-Site: same-origin' "$purl" || echo 000)"
   [[ "$status" == 200 ]] || fail "preview before disconnect: $status"
   api POST /platform/disconnect >/dev/null; expect_code 200 "disconnect"
   status="$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' "$purl" || true)"
@@ -899,7 +941,7 @@ mode_code() {
   sign_in "$PLATFORM_URL"
   [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in after disconnect: $(cat "$TMP/flow")"
   out="$(api POST /code-previews "$(jq -cn --arg s "$sid" '{sessionId:$s, port:5173}')")"; expect_code 200 "preview after signing in again"
-  purl="$(jq -r .url <<<"$out")"
+  purl="$(jq -r .origin <<<"$out")/"
 
   api DELETE "/remote-code/sessions/$sid" >/dev/null; expect_code 204 "delete code session"
   api DELETE "/remote-code/sessions/$psid" >/dev/null; expect_code 204 "delete project session"

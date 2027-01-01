@@ -26,7 +26,8 @@ package main
 //     Host (servePreview): the exchange sets astonish_preview and
 //     astonish_preview_embed and answers 302 to /; with the cookie, / is
 //     <h1>fake preview</h1> (with X-Frame-Options DENY, a frame-ancestors
-//     CSP and an app cookie), /asset.js is an asset and /hmr a WebSocket
+//     CSP and an app cookie), /asset.js is an asset, /whoami answers
+//     whether app_session came back and /hmr a WebSocket
 //     echo; anything without the cookie is 403 "Preview access required";
 //   - the credential routes (POST /api/code/github/oauth/start, PUT
 //     /api/code/projects/{id}/secrets (declarations) and PUT
@@ -366,6 +367,15 @@ func servePreview(w http.ResponseWriter, r *http.Request) {
 	case "/asset.js":
 		w.Header().Set("Content-Type", "text/javascript")
 		_, _ = io.WriteString(w, "console.log('fake preview asset')")
+	case "/whoami":
+		// Whether the app's own cookie came back (the engine's per-listener
+		// jar replays it when the client sends none).
+		w.Header().Set("Content-Type", "text/plain")
+		if c, err := r.Cookie("app_session"); err == nil {
+			_, _ = io.WriteString(w, "app_session="+c.Value)
+		} else {
+			_, _ = io.WriteString(w, "no app_session")
+		}
 	case "/hmr":
 		conn, err := previewUpgrader.Upgrade(w, r, nil)
 		if err != nil {

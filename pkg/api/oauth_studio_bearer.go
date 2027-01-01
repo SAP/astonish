@@ -98,9 +98,14 @@ var oauthBearerRoutes = []oauthRoute{
 }
 
 // userSignInMessage is the 403 text for a non-user principal on a userOnly
-// route, for example "Apps needs a user sign-in".
-func userSignInMessage(capability execution.Capability) string {
-	name := string(capability)
+// route, for example "Apps needs a user sign-in". A route open to any of
+// several scopes (anyCapability: the computer viewer, used by Bots and Code
+// Cloud) gets a neutral text that names no product.
+func userSignInMessage(route oauthRoute) string {
+	if len(route.anyCapability) > 0 {
+		return "The Computer view needs a user sign-in"
+	}
+	name := string(route.capability)
 	if name == "" {
 		return "this route needs a user sign-in"
 	}
@@ -263,7 +268,7 @@ func OAuthStudioBearerMiddleware(validator BearerPrincipalValidator, resolveTena
 		// principal would otherwise act on team apps, team app-state SQL or
 		// Bots with no personal store or owner.
 		if route.userOnly && (principal.Kind != execution.PrincipalKindUser || principal.Subject == "") {
-			respondError(w, http.StatusForbidden, userSignInMessage(route.capability))
+			respondError(w, http.StatusForbidden, userSignInMessage(route))
 			return
 		}
 		installOAuthPrincipal(w, r, principal, resolveTenant, teamAccess, next)

@@ -84,6 +84,8 @@ func botSessionRouter() *mux.Router {
 	r.HandleFunc("/api/studio/sessions/{id}/network-grants/deny", NetworkGrantDenyHandler).Methods("POST")
 	r.HandleFunc("/api/studio/sessions/{id}/network-denials", NetworkDenialCheckHandler).Methods("GET")
 	r.HandleFunc("/api/studio/artifacts", StudioArtifactDownloadHandler).Methods("GET")
+	r.HandleFunc("/api/studio/artifacts/content", StudioArtifactContentHandler).Methods("GET")
+	r.HandleFunc("/api/studio/artifacts/pdf", StudioArtifactPDFHandler).Methods("GET")
 	return r
 }
 
@@ -112,6 +114,8 @@ func TestBotSessionRoutesNeedBotsScope(t *testing.T) {
 		{http.MethodPost, "/api/studio/sessions/{id}/network-grants/deny"},
 		{http.MethodGet, "/api/studio/sessions/{id}/network-denials"},
 		{http.MethodGet, "/api/studio/artifacts?path=/tmp/x.md&session={id}"},
+		{http.MethodGet, "/api/studio/artifacts/content?path=/tmp/x.md&session={id}"},
+		{http.MethodGet, "/api/studio/artifacts/pdf?path=/tmp/x.md&session={id}"},
 	}
 	router := botSessionRouter()
 	serve := func(method, path string, auth execution.AuthMethod, scopes ...string) *httptest.ResponseRecorder {
@@ -178,9 +182,12 @@ func TestRequireSessionIDOwnerBotsScope(t *testing.T) {
 	}
 }
 
-// isBotChatTurn fails closed for an OAuth token without bots when the
-// session lookup is inconclusive; other callers keep the old answer.
-func TestIsBotChatTurnFailsClosed(t *testing.T) {
+// missingTurnScope fails closed for an OAuth token when the session lookup
+// is inconclusive (no store, unknown session): every scoped app scope is
+// needed, so a chat-only or code-only token is refused with bots and a
+// chat+bots token with code. A known chat session passes; cookie and
+// unauthenticated callers are never refused here.
+func TestMissingTurnScopeFailsClosed(t *testing.T) {
 	noStore := func(auth execution.AuthMethod, scopes ...string) *http.Request {
 		r := httptest.NewRequest(http.MethodPost, "/api/studio/chat", nil)
 		if auth == "" {
@@ -195,22 +202,24 @@ func TestIsBotChatTurnFailsClosed(t *testing.T) {
 		}
 		return r.WithContext(ctx)
 	}
-	if !isBotChatTurn(noStore(execution.AuthMethodOAuth, "chat"), "astonish", "s1") {
-		t.Fatal("chat-only OAuth without a store passed")
-	}
-	if !isBotChatTurn(botRouteRequest(t, http.MethodPost, "/", execution.AuthMethodOAuth, "chat"), "astonish", "missing") {
-		t.Fatal("chat-only OAuth with an unknown session passed")
-	}
-	if isBotChatTurn(botRouteRequest(t, http.MethodPost, "/", execution.AuthMethodOAuth, "chat"), "astonish", "chat-sess") {
-		t.Fatal("a known chat session was treated as a Bot turn")
-	}
-	for name, r := range map[string]*http.Request{
-		"bots":   noStore(execution.AuthMethodOAuth, "chat", "bots"),
-		"cookie": noStore(execution.AuthMethodPlatformJWT),
-		"none":   noStore(""),
+	for name, tc := range map[string]struct {
+		r       *http.Request
+		session string
+		want    execution.Capability
+	}{
+		"chat-only, no store":          {noStore(execution.AuthMethodOAuth, "chat"), "s1", execution.CapabilityBots},
+		"code-only, no store":          {noStore(execution.AuthMethodOAuth, "chat", "code"), "s1", execution.CapabilityBots},
+		"chat+bots, no store":          {noStore(execution.AuthMethodOAuth, "chat", "bots"), "s1", execution.CapabilityCode},
+		"chat-only, unknown session":   {botRouteRequest(t, http.MethodPost, "/", execution.AuthMethodOAuth, "chat"), "missing", execution.CapabilityBots},
+		"chat-only, known chat":        {botRouteRequest(t, http.MethodPost, "/", execution.AuthMethodOAuth, "chat"), "chat-sess", ""},
+		"chat-only, Bot session":       {botRouteRequest(t, http.MethodPost, "/", execution.AuthMethodOAuth, "chat"), "bot-sess", execution.CapabilityBots},
+		"all scopes, no store":         {noStore(execution.AuthMethodOAuth, "chat", "bots", "code"), "s1", ""},
+		"cookie, no store":             {noStore(execution.AuthMethodPlatformJWT), "s1", ""},
+		"unauthenticated, no store":    {noStore(""), "s1", ""},
+		"chat-only, new chat no store": {noStore(execution.AuthMethodOAuth, "chat"), "", ""},
 	} {
-		if isBotChatTurn(r, "astonish", "s1") {
-			t.Fatalf("%s: inconclusive lookup treated as a Bot turn", name)
+		if got := missingTurnScope(tc.r, "astonish", tc.session); got != tc.want {
+			t.Errorf("%s: missingTurnScope = %q, want %q", name, got, tc.want)
 		}
 	}
 }
@@ -240,6 +249,8 @@ func TestCodeSessionRoutesNeedCodeScope(t *testing.T) {
 		{http.MethodPost, "/api/studio/sessions/{id}/network-grants/deny"},
 		{http.MethodGet, "/api/studio/sessions/{id}/network-denials"},
 		{http.MethodGet, "/api/studio/artifacts?path=/tmp/x.md&session={id}"},
+		{http.MethodGet, "/api/studio/artifacts/content?path=/tmp/x.md&session={id}"},
+		{http.MethodGet, "/api/studio/artifacts/pdf?path=/tmp/x.md&session={id}"},
 	}
 	router := botSessionRouter()
 	serve := func(method, path string, auth execution.AuthMethod, scopes ...string) *httptest.ResponseRecorder {

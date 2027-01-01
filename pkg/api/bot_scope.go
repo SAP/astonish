@@ -19,21 +19,38 @@ import (
 // the code scope. appScope is the table of apps whose sessions need a scope
 // beyond chat.
 
+// scopedApps is the one table of apps whose sessions need a scope beyond
+// chat: each entry names the app test and the capability it needs. appScope
+// and scopedAppScopes (the fail-closed set) both derive from it, so a new
+// scoped app is added in one place.
+var scopedApps = []struct {
+	is    func(app string) bool
+	scope execution.Capability
+}{
+	{IsBotApp, execution.CapabilityBots},
+	{IsCodeCloudApp, execution.CapabilityCode},
+}
+
 // appScope returns the scope an OAuth principal needs, beyond chat, to reach
 // a session of app, or "" when chat is enough.
 func appScope(app string) execution.Capability {
-	switch {
-	case IsBotApp(app):
-		return execution.CapabilityBots
-	case IsCodeCloudApp(app):
-		return execution.CapabilityCode
+	for _, entry := range scopedApps {
+		if entry.is(app) {
+			return entry.scope
+		}
 	}
 	return ""
 }
 
-// scopedAppScopes are the scopes of appScope, for checks that fail closed when the
-// session's app is unknown.
-var scopedAppScopes = []execution.Capability{execution.CapabilityBots, execution.CapabilityCode}
+// scopedAppScopes are the scopes of scopedApps, in table order, for checks
+// that fail closed when the session's app is unknown.
+var scopedAppScopes = func() []execution.Capability {
+	scopes := make([]execution.Capability, 0, len(scopedApps))
+	for _, entry := range scopedApps {
+		scopes = append(scopes, entry.scope)
+	}
+	return scopes
+}()
 
 // scopeRequiredError is returned by lookups that found a session whose app
 // needs Scope for an OAuth principal without it. Check it with errors.As.

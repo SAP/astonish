@@ -89,44 +89,6 @@ func missingTurnScope(r *http.Request, app, sessionID string) execution.Capabili
 	return ""
 }
 
-// isBotChatTurn reports whether a chat turn for app and sessionID runs a
-// Bot: the request names the Bot app, or the stored session belongs to it.
-// For an OAuth principal without the bots scope an inconclusive lookup (no
-// store, a lookup error, no record) counts as a Bot turn: the gate fails
-// closed. Other principals are unaffected.
-func isBotChatTurn(r *http.Request, app, sessionID string) bool {
-	if IsBotApp(app) {
-		return true
-	}
-	if !oauthLacksBots(r) {
-		// Only the fail-closed answer depends on the principal.
-		return botSessionKnown(r, sessionID)
-	}
-	for _, scope := range scopedTurnScopes(r, app, sessionID) {
-		if scope == execution.CapabilityBots {
-			return true
-		}
-	}
-	return false
-}
-
-// botSessionKnown reports whether sessionID is a stored Bot session.
-func botSessionKnown(r *http.Request, sessionID string) bool {
-	if sessionID == "" {
-		return false
-	}
-	svc := store.FromRequest(r)
-	if svc == nil {
-		return false
-	}
-	ss := resolveSessionStore(svc, sessionID, r)
-	if ss == nil {
-		return false
-	}
-	meta, err := ss.GetSessionMeta(r.Context(), sessionID)
-	return err == nil && meta != nil && IsBotApp(meta.AppName)
-}
-
 // respondBotsScopeRequired answers an OAuth request that lacks the bots scope.
 func respondBotsScopeRequired(w http.ResponseWriter) {
 	respondScopeRequired(w, execution.CapabilityBots)

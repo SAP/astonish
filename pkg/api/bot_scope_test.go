@@ -52,18 +52,48 @@ func TestStudioChatBotTurnNeedsBotsScope(t *testing.T) {
 	}
 }
 
-// The gate applies only to Bot turns, and only to OAuth principals without
-// bots.
+// The chat-turn gate (missingTurnScope) for Bots: by app name and by
+// session id, only for Bot turns, and a code-only token (chat+code) is
+// refused on a Bot session with scope bots.
 func TestStudioChatBotTurnGateScope(t *testing.T) {
 	chatOnly := botScopeChatRequest(t, "{}", "chat")
-	if isBotChatTurn(chatOnly, "astonish", "chat-sess") {
-		t.Fatal("a non-Bot session was treated as a Bot turn")
+	withBots := botScopeChatRequest(t, "{}", "chat", "bots")
+	withCode := botScopeChatRequest(t, "{}", "chat", "code")
+	for name, tc := range map[string]struct {
+		r            *http.Request
+		app, session string
+		want         execution.Capability
+	}{
+		"non-Bot session":          {chatOnly, "astonish", "chat-sess", ""},
+		"new non-Bot chat":         {chatOnly, "astonish", "", ""},
+		"Bot by session id":        {chatOnly, "astonish", "bot-sess", execution.CapabilityBots},
+		"Bot by app name":          {chatOnly, BotAppName, "", execution.CapabilityBots},
+		"Bot app, other session":   {chatOnly, BotAppName, "chat-sess", execution.CapabilityBots},
+		"Bot with bots by id":      {withBots, "astonish", "bot-sess", ""},
+		"Bot with bots by app":     {withBots, BotAppName, "", ""},
+		"Bot session, code only":   {withCode, "astonish", "bot-sess", execution.CapabilityBots},
+		"Bot app, code only":       {withCode, BotAppName, "", execution.CapabilityBots},
+		"Code session, bots only":  {withBots, "astonish", "cloud-sess", execution.CapabilityCode},
+		"chat session, bots token": {withBots, "astonish", "chat-sess", ""},
+	} {
+		if got := missingTurnScope(tc.r, tc.app, tc.session); got != tc.want {
+			t.Errorf("%s: missingTurnScope = %q, want %q", name, got, tc.want)
+		}
 	}
-	if isBotChatTurn(chatOnly, "astonish", "") {
-		t.Fatal("a new non-Bot chat was treated as a Bot turn")
+}
+
+// One table (scopedApps) drives appScope and the fail-closed set.
+func TestScopedAppsTable(t *testing.T) {
+	if appScope(BotAppName) != execution.CapabilityBots || appScope(CodeCloudAppName) != execution.CapabilityCode || appScope("astonish") != "" {
+		t.Fatal("appScope does not follow scopedApps")
 	}
-	if !isBotChatTurn(chatOnly, "astonish", "bot-sess") || !isBotChatTurn(chatOnly, BotAppName, "") {
-		t.Fatal("a Bot turn was not recognised")
+	if len(scopedAppScopes) != len(scopedApps) {
+		t.Fatalf("scopedAppScopes = %v", scopedAppScopes)
+	}
+	for i, entry := range scopedApps {
+		if scopedAppScopes[i] != entry.scope {
+			t.Fatalf("scopedAppScopes[%d] = %q, want %q", i, scopedAppScopes[i], entry.scope)
+		}
 	}
 }
 

@@ -27,6 +27,9 @@ type Cell struct {
 	MedianUnchanged   float64
 	MedianScratch     float64
 	Outcomes          map[Outcome]int
+	// samples holds the per-repetition values compared against a baseline
+	// (pass as 0/1, score, wall, tokens, tools).
+	samples map[string][]float64
 }
 
 func median(xs []float64) float64 {
@@ -47,6 +50,7 @@ func Aggregate(records []RunRecord) map[string]map[string]Cell {
 	type acc struct {
 		n, pass                                                                    int
 		score, wall, tokens, tools, invalid, comp, reads, disc, unchanged, scratch []float64
+		passes                                                                     []float64
 		outcomes                                                                   map[Outcome]int
 	}
 	tmp := map[string]map[string]*acc{}
@@ -66,6 +70,9 @@ func Aggregate(records []RunRecord) map[string]map[string]Cell {
 		a.outcomes[r.Outcome]++
 		if r.Outcome == OutcomePass {
 			a.pass++
+			a.passes = append(a.passes, 1)
+		} else {
+			a.passes = append(a.passes, 0)
 		}
 		if r.JudgeScore != nil {
 			a.score = append(a.score, *r.JudgeScore)
@@ -93,6 +100,7 @@ func Aggregate(records []RunRecord) map[string]map[string]Cell {
 				MedianToolCalls: median(a.tools), MedianInvalid: median(a.invalid), MedianCompactions: median(a.comp),
 				MedianMaxReads: median(a.reads), MedianDiscovery: median(a.disc), MedianUnchanged: median(a.unchanged),
 				MedianScratch: median(a.scratch), Outcomes: a.outcomes,
+				samples: map[string][]float64{"pass": a.passes, "score": a.score, "wall": a.wall, "tokens": a.tokens, "tools": a.tools},
 			}
 		}
 	}
@@ -230,6 +238,10 @@ func RenderMarkdown(run RunFile, baseline *RunFile) string {
 	b.WriteString("\n| Model | Provider | Model id |\n|---|---|---|\n")
 	for _, m := range run.Models {
 		fmt.Fprintf(&b, "| %s | %s | `%s` |\n", m.Name, m.Provider, m.Model)
+	}
+	renderHealth(&b, run.Health)
+	if baseline != nil {
+		renderChanges(&b, CompareRuns(run, *baseline), *baseline)
 	}
 	renderFindings(&b, run, ClassifyFindings(run, run.StrongModel))
 	renderBehaviorCards(&b, run, models, scenarios)

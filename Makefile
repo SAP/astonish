@@ -49,6 +49,7 @@ help:
 	@echo "  make test-unified-files - Strict shared-files acceptance (Docker + Kubernetes)"
 	@echo "  make test-compute-lifecycle - Strict warm compute acceptance (Docker + Kubernetes)"
 	@echo "  make model-eval     - Compare models on real tasks against the local daemon (:9393, paid calls)"
+	@echo "  make model-eval-health - Health check: 3 models x complex scenarios x REPS=3 vs the accepted baseline (hours, paid calls)"
 	@echo "  make test-unit       - Same as 'make test'"
 	@echo "  make test-integration - Run integration tests (needs ASTONISH_TEST_DSN)"
 	@echo "  make test-e2e        - Run E2E tests (needs live LLM + DB + e2e k8s infra)"
@@ -275,6 +276,16 @@ test-compute-lifecycle:
 .PHONY: model-eval
 model-eval:
 	go run ./tests/modeleval -base $(or $(BASE),http://localhost:9393) -models "$(MODELS)" -scenarios "$(SCENARIOS)" -reps $(or $(REPS),3) -variant $(or $(VARIANT),baseline) $(if $(BASELINE),-baseline $(BASELINE)) $(if $(KEEP),-keep)
+
+# Health check (tests/modeleval/HEALTH-CHECK.md): the agreed models and the
+# complex scenarios, 3 repetitions, compared with the accepted baseline when
+# there is one. Several hours of paid calls. Accept a valid run afterwards with
+#   go run ./tests/modeleval -accept .model-eval/latest
+HEALTH_MODELS ?= opus-5.5,deepseek-v4.1-flash,qwen-3.8-27b
+HEALTH_SCENARIOS ?= factory-task-tracker,chat-research-app,chat-data-pipeline,bot-competitor-watch,bot-apple-news
+.PHONY: model-eval-health
+model-eval-health:
+	go run ./tests/modeleval -base $(or $(BASE),http://localhost:9393) -models "$(HEALTH_MODELS)" -scenarios "$(HEALTH_SCENARIOS)" -reps $(or $(REPS),3) -variant $(or $(VARIANT),health) $(if $(BASELINE),-baseline $(BASELINE),$(if $(wildcard .model-eval/accepted.txt),-baseline accepted))
 
 # PTY/Bot acceptance tests — slow, launch real child processes in pseudo-terminals.
 # Excluded from CI (gated behind the `pty` build tag); run locally.

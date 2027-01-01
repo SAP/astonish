@@ -29,6 +29,8 @@ type options struct {
 	hintThreshold                                         float64
 	strongModel                                           string
 	checkReport, requireModels, requireScenarios          string
+	accept                                                string
+	force, skipBuildCheck                                 bool
 }
 
 func parseFlags(args []string, stderr io.Writer) (options, error) {
@@ -40,7 +42,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.scenarios, "scenarios", "", "required: comma-separated scenario ids, or all")
 	fs.IntVar(&o.reps, "reps", 3, "repetitions per model × scenario")
 	fs.StringVar(&o.variant, "variant", "baseline", "label for the prompt/engine variant under test")
-	fs.StringVar(&o.baseline, "baseline", "", "earlier run directory to compare against")
+	fs.StringVar(&o.baseline, "baseline", "", "earlier run directory to compare against, or \"accepted\" for the accepted baseline")
 	fs.StringVar(&o.out, "out", ".model-eval", "output directory")
 	fs.StringVar(&o.root, "root", "", "harness directory (default: <repo>/tests/modeleval)")
 	fs.BoolVar(&o.keep, "keep", false, "keep sessions and Bots for inspection")
@@ -51,6 +53,9 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.StringVar(&o.checkReport, "check-report", "", "check a run directory (or .model-eval/latest) and exit")
 	fs.StringVar(&o.requireModels, "require-models", "all", "with -check-report: required models (csv or all)")
 	fs.StringVar(&o.requireScenarios, "require-scenarios", "all", "with -check-report: required scenarios (csv or all)")
+	fs.StringVar(&o.accept, "accept", "", "mark a run directory (or latest) as the accepted baseline and exit")
+	fs.BoolVar(&o.force, "force", false, "with -accept: accept an invalid run")
+	fs.BoolVar(&o.skipBuildCheck, "skip-build-check", false, "do not compare the daemon binary and sandbox image builds")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -87,6 +92,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if o.root == "" {
 		o.root = filepath.Join(repoRoot(), "tests", "modeleval")
+	}
+	if o.accept != "" {
+		id, err := AcceptRun(o.out, resolveRunDir(o.accept), o.force)
+		if err != nil {
+			fmt.Fprintln(stderr, "accept:", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "accepted %s as the baseline (%s)\n", id, filepath.Join(o.out, acceptedName+".txt"))
+		return 0
 	}
 	if o.checkReport != "" {
 		reqScenarios := csvOrAll(o.requireScenarios)
@@ -133,6 +147,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var baseline *RunFile
+	if o.baseline == acceptedName {
+		if o.baseline, err = resolveAccepted(o.out); err != nil {
+			fmt.Fprintln(stderr, "baseline:", err)
+			return 2
+		}
+	}
 	if o.baseline != "" {
 		if baseline, err = LoadRunFile(o.baseline); err != nil {
 			fmt.Fprintln(stderr, "baseline:", err)
@@ -179,6 +199,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 		o.strongModel = judgeName
 	}
 
+	// Which code is measured: a sandbox image from other code than the
+	// daemon makes every tool result stale, so it stops the run here.
+	var build *BuildInfo
+	var buildIssues []HealthIssue
+	if !o.skipBuildCheck {
+		bctx, bcancel := context.WithTimeout(ctx, 2*time.Minute)
+		bi, issues := CheckBuild(bctx, osExec{}, repoRoot())
+		bcancel()
+		build, buildIssues = &bi, issues
+		for _, is := range issues {
+			fmt.Fprintf(stderr, "build check %s: %s\n", is.Severity, is.Detail)
+			if is.Severity == HealthInvalid {
+				fmt.Fprintln(stderr, "stopping before any paid call; -skip-build-check runs anyway (the run is then marked invalid)")
+				return 1
+			}
+		}
+	}
+
 	if !o.skipPreflight {
 		if err := preflight(ctx, client, append(append([]ModelSpec(nil), models...), judge.Model), scenarios, stdout); err != nil {
 			fmt.Fprintln(stderr, "preflight:", err)
@@ -216,11 +254,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		runHintPass(ctx, env, scenarios, models, rf.Records, o.hintThreshold, RunnerFor, record("hint "))
 	}
 
+	expected := len(scenarios) * len(models) * o.reps
+	rf.Health = NewRunHealth(build, buildIssues, AssessRun(*rf, expected))
+	if baseline != nil && baseline.Health != nil && !baseline.Health.Valid {
+		rf.Health.Issues = append(rf.Health.Issues, HealthIssue{HealthWarn, "baseline", "the baseline run " + baseline.RunID + " is itself marked invalid"})
+	}
 	if err := finishRun(o.out, dir, rf, baseline); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "report: %s\n", filepath.Join(dir, "report.md"))
+	if rf.Health.Valid {
+		fmt.Fprintf(stdout, "run health: valid (accept it as the baseline with -accept %s)\n", dir)
+	} else {
+		fmt.Fprintln(stdout, "run health: INVALID; see the Run health section of the report")
+	}
 	select {
 	case <-interrupted:
 		return 130

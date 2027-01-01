@@ -457,6 +457,15 @@ No Go files, tests, assertions or helpers are tagged/rewritten. Mixed files reta
   - Per-message timestamps exist only in the live SSE stream.
 - **Examples:** `make model-eval MODELS=qwen-3.8-27b SCENARIOS=chat-apple-news REPS=1`; `make model-eval MODELS=all SCENARIOS=chat-apple-news VARIANT=slim-prompt BASELINE=.model-eval/<run-id>`.
 
+#### Run health and the health check
+
+`make model-eval-health` runs the agreed models on the complex Chat, Bot and Code Cloud scenarios with `REPS=3` and compares them with the accepted baseline when one exists. The manual procedure, including the investigation rules, is `tests/modeleval/HEALTH-CHECK.md`.
+
+- **Build check (before any paid call).** `CheckBuild` reads the Go VCS stamps of `./astonish` (the daemon binary) and of `/usr/local/bin/astonish-host` in `ghcr.io/sap/astonish-sandbox-base:latest`. An image built from other code than the binary stops the run, because tools run inside the image. A binary older than HEAD in non-harness files, or built from a modified tree, is a warning. `-skip-build-check` skips it.
+- **Run health (`results.json` `health`, top of `report.md`).** A run is invalid when the build check failed, when cells are missing (interrupted), or when a third or more of one model's cells end in `error`. `error` is never a model outcome: it is the daemon, a provider or the harness. Findings-judge failures and a baseline that is itself invalid are warnings.
+- **Noise-aware comparison.** With a baseline, "Changes vs baseline" lists pass rate, judge score, wall time, tokens and tool calls per scenario × model. A change counts only when both sides have at least two repetitions, the repetitions do not overlap and the medians differ by at least 10%. Pass rate counts when it moves by more than half. Single runs are "inconclusive", never a change.
+- **Accepted baseline.** `go run ./tests/modeleval -accept <run dir|.model-eval/latest>` writes `.model-eval/accepted.txt`; invalid runs are refused without `-force`. `-baseline accepted` (the health target's default) resolves it.
+
 #### Behavior evaluation
 
 The outcome tables say whether a model succeeded. Behavior evaluation answers a different question: where does Astonish make it hard for a model to use its capabilities? Stronger models silently work around conflicting rules, hard-to-discover capabilities, ambiguous tool results, compaction that loses facts or the read cache's empty "unchanged" answer; weaker models trip over them. The harness uses those failures to find service flaws.

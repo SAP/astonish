@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -139,5 +140,47 @@ func TestHintPassSelectsFailedAndDetoured(t *testing.T) {
 	}
 	if env.HintMode {
 		t.Fatal("the shared env must not be switched to hint mode")
+	}
+}
+
+// An untracked source file changes the fingerprint; gitignored output does not.
+func TestDaemonSHACountsUntrackedFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".model-eval/\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o644)
+	git("add", ".")
+	git("commit", "-q", "-m", "init")
+	t.Chdir(dir)
+
+	clean := daemonSHA()
+	if strings.Contains(clean, "dirty") {
+		t.Fatalf("clean tree = %q", clean)
+	}
+	os.MkdirAll(filepath.Join(dir, ".model-eval"), 0o755)
+	os.WriteFile(filepath.Join(dir, ".model-eval", "results.json"), []byte("{}"), 0o644)
+	if got := daemonSHA(); got != clean {
+		t.Fatalf("ignored harness output changed the fingerprint: %q", got)
+	}
+	os.WriteFile(filepath.Join(dir, "new.go"), []byte("package a\n"), 0o644)
+	one := daemonSHA()
+	if !strings.Contains(one, "-dirty.") {
+		t.Fatalf("untracked source file not noticed: %q", one)
+	}
+	os.WriteFile(filepath.Join(dir, "new.go"), []byte("package a // changed\n"), 0o644)
+	if two := daemonSHA(); two == one {
+		t.Fatalf("untracked file content change kept fingerprint %q", two)
 	}
 }

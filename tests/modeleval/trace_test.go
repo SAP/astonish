@@ -155,3 +155,70 @@ func TestProbeTruncatesLongTraces(t *testing.T) {
 		t.Fatalf("truncation: total=%d kept=%d truncated=%d", b.TotalSteps, len(b.Steps), b.Truncated)
 	}
 }
+
+func TestMergeStepsCountsMirroredRoleCallsOnce(t *testing.T) {
+	// The main session's recursive trace already contains the role's calls.
+	mainEvs := []TraceEvent{
+		call("m1", "process_assign", map[string]any{"role": "dev"}), result("m1", "process_assign", true, map[string]any{}),
+		{Type: "tool_call", Timestamp: "2026-01-01T10:00:00Z", Session: "Developer", ToolName: "shell_command", ToolCallID: "r1", Args: map[string]any{"command": "cat a.js"}},
+		{Type: "tool_result", Timestamp: "2026-01-01T10:00:00Z", Session: "Developer", ToolName: "shell_command", ToolCallID: "r1", Success: okp(true), Result: map[string]any{}},
+	}
+	roleEvs := []TraceEvent{
+		call("r1", "shell_command", map[string]any{"command": "cat a.js"}), result("r1", "shell_command", true, map[string]any{}),
+		call("r2", "shell_command", map[string]any{"command": "cat a.js"}), result("r2", "shell_command", true, map[string]any{}), // a real retry
+	}
+	steps := MergeSteps(StepsFromTrace("main", mainEvs), StepsFromTrace("role:dev", roleEvs))
+	if len(steps) != 3 {
+		t.Fatalf("steps = %d, want 3 (assign, r1 once, r2)", len(steps))
+	}
+	for _, s := range steps {
+		if s.CallID == "r1" && s.Session != "role:dev" {
+			t.Fatalf("mirrored call should keep the role label, got %q", s.Session)
+		}
+	}
+	sc := Scenario{Expect: Expect{Avoid: []AvoidRule{{Tool: "shell_command", ArgsMatch: `cat `, Label: "cat"}}}}
+	if b := Probe(sc, steps); len(b.AntiPatterns) != 2 || b.TotalSteps != 3 {
+		t.Fatalf("anti = %d total = %d, want 2 and 3", len(b.AntiPatterns), b.TotalSteps)
+	}
+}
+
+// Reused call ids (call_0, call_1 from vLLM/Ollama-style servers) must not
+// merge different calls: only a main/<Role> mirror of the same call is.
+func TestMergeStepsReusedCallIDsAcrossRoles(t *testing.T) {
+	devEvs := []TraceEvent{
+		call("call_0", "read_file", map[string]any{"path": "a.js"}), result("call_0", "read_file", true, map[string]any{}),
+	}
+	qaEvs := []TraceEvent{
+		call("call_0", "read_file", map[string]any{"path": "a.js"}), result("call_0", "read_file", true, map[string]any{}), // same id, same args, other role
+		call("call_1", "shell_command", map[string]any{"command": "npm test"}), result("call_1", "shell_command", true, map[string]any{}),
+	}
+	mainEvs := []TraceEvent{
+		// the main trace mirrors dev's call, and has its own unrelated call_1
+		{Type: "tool_call", Timestamp: "2026-01-01T10:00:00Z", Session: "Developer", ToolName: "read_file", ToolCallID: "call_0", Args: map[string]any{"path": "a.js"}},
+		{Type: "tool_result", Timestamp: "2026-01-01T10:00:00Z", Session: "Developer", ToolName: "read_file", ToolCallID: "call_0", Success: okp(true), Result: map[string]any{}},
+		call("call_1", "process_assign", map[string]any{"role": "qa"}), result("call_1", "process_assign", true, map[string]any{}),
+	}
+	steps := MergeSteps(StepsFromTrace("main", mainEvs), StepsFromTrace("role:dev", devEvs), StepsFromTrace("role:qa", qaEvs))
+	if len(steps) != 4 {
+		for _, s := range steps {
+			t.Logf("%s %s %s", s.Session, s.Tool, s.CallID)
+		}
+		t.Fatalf("steps = %d, want 4 (assign, dev read, qa read, qa npm test)", len(steps))
+	}
+	// Two identical calls inside one trace are two executions.
+	same := StepsFromTrace("role:dev", append(devEvs, devEvs...))
+	if got := len(MergeSteps(same)); got != 2 {
+		t.Fatalf("same-trace repeats = %d, want 2", got)
+	}
+}
+
+// A role's astonish-app marker mirrored in the main trace counts once.
+func TestMergeStepsMirroredTextMarkerOnce(t *testing.T) {
+	at := parseTS("2026-01-01T10:00:00Z")
+	mk := func(sess string) Step {
+		return Step{At: at, Session: sess, Tool: "text", Args: markerAstonishApp, OK: true}
+	}
+	if got := len(MergeSteps([]Step{mk("main/Developer")}, []Step{mk("role:dev")})); got != 1 {
+		t.Fatalf("mirrored marker steps = %d, want 1", got)
+	}
+}

@@ -74,8 +74,8 @@ type CodeRoleReportArgs struct {
 	Status    string                `json:"status" jsonschema:"done, blocked or findings."`
 	Summary   string                `json:"summary" jsonschema:"What you did or found, for the Orchestrator. For a question you were asked: the answer."`
 	Questions []process.Question    `json:"questions,omitempty" jsonschema:"When blocked: one question per topic, each with the role id that can answer it."`
-	Findings  []process.Finding     `json:"findings,omitempty" jsonschema:"When reviewing: one finding per problem."`
-	Verdict   string                `json:"verdict,omitempty" jsonschema:"When reviewing: approved or changes_requested."`
+	Findings  []process.Finding     `json:"findings,omitempty" jsonschema:"When reviewing: one finding per problem, each with severity blocking (must be fixed before delivery; the default) or minor (worth noting, no fix round)."`
+	Verdict   string                `json:"verdict,omitempty" jsonschema:"When reviewing: approved (no blocking findings; minor findings may be listed) or changes_requested (at least one blocking finding)."`
 	Docs      []string              `json:"docs,omitempty" jsonschema:"Working documents you wrote (paths relative to the feature or outputs folder): records, ledgers, notes. Kept in the workspace, not sent to the user."`
 	Risk      string                `json:"risk,omitempty" jsonschema:"Optional: low, medium or high — the risk of the change you assessed (e.g. migrations, authentication)."`
 	Artifacts []process.ArtifactRef `json:"artifacts,omitempty" jsonschema:"Only the files the user should receive from this step (at an approval gate: the single review document); name is the path relative to the outputs folder (e.g. gpt-ada/GPT-Ada.review.md)."`
@@ -348,7 +348,7 @@ func codeRoleReportTool(ps store.CodeProjectStore, tr codeTurnRole) tool.Tool {
 func teamRoleReportTool(rs agentteam.RunStore, tr codeTurnRole) tool.Tool {
 	t, err := functiontool.New(functiontool.Config{
 		Name:        "role_report",
-		Description: "End your turn with a report to the Orchestrator: status done, blocked (with questions, each tagged with the role id that can answer) or findings (reviews: findings and a verdict). Call it exactly once, as your last action.",
+		Description: "End your turn with a report to the Orchestrator: status done, blocked (with questions, each tagged with the role id that can answer) or findings (reviews: findings and a verdict). A review is approved when it has no blocking findings (minor findings may be listed with it) and changes_requested when at least one finding is blocking. Call it exactly once, as your last action.",
 	}, func(ctx tool.Context, args CodeRoleReportArgs) (map[string]any, error) {
 		if err := agentteam.SubmitReport(ctx, rs, tr.Main, tr.Handoff, tr.Attempt, args.report()); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}, nil

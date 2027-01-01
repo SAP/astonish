@@ -179,6 +179,9 @@ type Step struct {
 	OK      bool      `json:"ok"`
 	Error   string    `json:"error,omitempty"`
 	Result  string    `json:"result,omitempty"`
+	// CallID is the tool_call_id; the same call mirrored in several
+	// session traces (main + role) is counted once.
+	CallID string `json:"callId,omitempty"`
 
 	// rawArgs are the effective args (not serialized), used by probes.
 	rawArgs map[string]any
@@ -245,6 +248,9 @@ type Analysis struct {
 	LikelyCause  Cause      `json:"likely_cause,omitempty"`
 	ServiceFlaw  string     `json:"service_flaw,omitempty"`
 	Notes        string     `json:"notes,omitempty"`
+	// JudgeError is set when the findings judge produced no judgement; the
+	// other fields are then empty and carry no evidence.
+	JudgeError string `json:"judge_error,omitempty"`
 }
 
 // Analyzer produces the findings Analysis of a finished run.
@@ -293,6 +299,7 @@ type RunFile struct {
 	RunID     string      `json:"runId"`
 	Variant   string      `json:"variant"`
 	DaemonSHA string      `json:"daemonSha"`
+	Branch    string      `json:"branch,omitempty"`
 	Reps      int         `json:"reps"`
 	Models    []ModelSpec `json:"models"`
 	Scenarios []string    `json:"scenarios"`

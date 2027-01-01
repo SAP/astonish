@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestParseAnalysisClampsAndNormalizes(t *testing.T) {
@@ -108,10 +109,13 @@ func TestAnalyzeRetriesOnProse(t *testing.T) {
 	}
 
 	// analyzeInto stores errors as notes and skips runs without behavior.
+	oldWait := judgeRetryWait
+	judgeRetryWait = 0
+	t.Cleanup(func() { judgeRetryWait = oldWait })
 	env := &Env{Analyzer: failingAnalyzer{}}
 	rec := RunRecord{Behavior: &Behavior{}}
 	analyzeInto(context.Background(), env, Scenario{}, ModelSpec{}, &rec)
-	if rec.Analysis == nil || !strings.Contains(rec.Analysis.Notes, "findings judge error") {
+	if rec.Analysis == nil || rec.Analysis.JudgeError == "" || !strings.Contains(rec.Analysis.Notes, "findings judge error") {
 		t.Fatalf("analysis = %+v", rec.Analysis)
 	}
 	none := RunRecord{}
@@ -125,4 +129,47 @@ type failingAnalyzer struct{}
 
 func (failingAnalyzer) Analyze(context.Context, Scenario, ModelSpec, RunRecord) (Analysis, error) {
 	return Analysis{}, fmt.Errorf("boom")
+}
+
+type flakyAnalyzer struct{ calls int }
+
+func (f *flakyAnalyzer) Analyze(context.Context, Scenario, ModelSpec, RunRecord) (Analysis, error) {
+	f.calls++
+	if f.calls == 1 {
+		return Analysis{}, fmt.Errorf("operational failure")
+	}
+	return Analysis{PathQuality: 0.7}, nil
+}
+
+func TestAnalyzeIntoRetriesOnce(t *testing.T) {
+	oldWait := judgeRetryWait
+	judgeRetryWait = 0
+	t.Cleanup(func() { judgeRetryWait = oldWait })
+	fa := &flakyAnalyzer{}
+	rec := RunRecord{Behavior: &Behavior{}}
+	analyzeInto(context.Background(), &Env{Analyzer: fa}, Scenario{}, ModelSpec{}, &rec)
+	if fa.calls != 2 || rec.Analysis == nil || rec.Analysis.PathQuality != 0.7 {
+		t.Fatalf("calls=%d analysis=%+v", fa.calls, rec.Analysis)
+	}
+}
+
+// Ctrl-C during the retry wait skips the retry instead of sleeping it out.
+func TestAnalyzeIntoSkipsRetryWhenCancelled(t *testing.T) {
+	oldWait := judgeRetryWait
+	judgeRetryWait = time.Hour
+	t.Cleanup(func() { judgeRetryWait = oldWait })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fa := &flakyAnalyzer{}
+	rec := RunRecord{Behavior: &Behavior{}}
+	done := make(chan struct{})
+	go func() { analyzeInto(ctx, &Env{Analyzer: fa}, Scenario{}, ModelSpec{}, &rec); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("retry wait ignored cancellation")
+	}
+	if fa.calls != 1 || rec.Analysis == nil || rec.Analysis.JudgeError == "" {
+		t.Fatalf("calls=%d analysis=%+v", fa.calls, rec.Analysis)
+	}
 }

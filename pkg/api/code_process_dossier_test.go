@@ -236,3 +236,20 @@ func TestCodeProcessStartFromConversationNoteWins(t *testing.T) {
 		t.Fatalf("run %+v", run)
 	}
 }
+
+// The Orchestrator sees blocking findings as findings and minor ones as "no
+// fix needed", so it does not schedule fix work for a nit.
+func TestCodeOrchestratorMessageFindingSeverity(t *testing.T) {
+	run := dossierTestRun(t)
+	run.Handoffs[len(run.Handoffs)-1].Report.Findings = []process.Finding{
+		{Title: "crash on empty title"},
+		{Title: "rename helper", Severity: process.SeverityMinor},
+	}
+	m := codeOrchestratorMessage(run)
+	if !strings.Contains(m, "\n  finding: crash on empty title") {
+		t.Fatalf("blocking finding missing: %s", m)
+	}
+	if !strings.Contains(m, "\n  minor finding (no fix needed): rename helper") || strings.Contains(m, "\n  finding: rename helper") {
+		t.Fatalf("minor finding not marked: %s", m)
+	}
+}

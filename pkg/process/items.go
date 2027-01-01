@@ -116,10 +116,43 @@ type Question struct {
 	Text  string `json:"text"`
 }
 
+// FindingSeverity says whether a review finding must be fixed before delivery.
+type FindingSeverity string
+
+const (
+	// SeverityBlocking (the default) must be fixed: it becomes a findings
+	// item for the reviewed work's owner.
+	SeverityBlocking FindingSeverity = "blocking"
+	// SeverityMinor is recorded in the review but does not need a fix round:
+	// an approved review may carry minor findings.
+	SeverityMinor FindingSeverity = "minor"
+)
+
 // Finding is one review finding.
 type Finding struct {
-	Title  string `json:"title"`
-	Detail string `json:"detail,omitempty"`
+	Title    string          `json:"title"`
+	Detail   string          `json:"detail,omitempty"`
+	Severity FindingSeverity `json:"severity,omitempty" jsonschema:"blocking (must be fixed before delivery; the default) or minor (worth noting, no fix round)."`
+}
+
+// Blocking reports whether the finding needs a fix (empty severity = blocking).
+func (f Finding) Blocking() bool { return f.Severity != SeverityMinor }
+
+// blockingFindings counts the findings that need a fix.
+func blockingFindings(fs []Finding) int {
+	n := 0
+	for _, f := range fs {
+		if f.Blocking() {
+			n++
+		}
+	}
+	return n
+}
+
+// changesRequested reports whether a review report asks for changes: an
+// explicit changes_requested, or status findings without an approval.
+func (rep Report) changesRequested() bool {
+	return rep.Verdict == VerdictChangesRequested || (rep.Status == ReportFindings && rep.Verdict != VerdictApproved)
 }
 
 // Report is the structured end of a role turn.
@@ -438,6 +471,7 @@ func (r *Run) SubmitReport(handoffID string, attempt int, rep Report) error {
 		return errors.New("this handoff is no longer running")
 	}
 	rep.NormalizeUnmet()
+	rep.NormalizeSeverities()
 	if err := r.ValidateReport(h, rep); err != nil {
 		return err
 	}
@@ -525,6 +559,19 @@ func (rep *Report) NormalizeUnmet() {
 	rep.Unmet = out
 }
 
+// NormalizeSeverities lower-cases and trims finding severities, so a model's
+// "Minor" or " BLOCKING" is accepted as the enum value it means.
+func (rep *Report) NormalizeSeverities() {
+	if len(rep.Findings) == 0 {
+		return
+	}
+	fs := append([]Finding(nil), rep.Findings...)
+	for i := range fs {
+		fs[i].Severity = FindingSeverity(strings.ToLower(strings.TrimSpace(string(fs[i].Severity))))
+	}
+	rep.Findings = fs
+}
+
 // ValidateReport checks a report against the pack before it is applied.
 func (r *Run) ValidateReport(h *Handoff, rep Report) error {
 	switch rep.Status {
@@ -580,25 +627,37 @@ func (r *Run) ValidateReport(h *Handoff, rep Report) error {
 			}
 		}
 	}
-	findings := rep.Status == ReportFindings || rep.Verdict == VerdictChangesRequested
+	for i, f := range rep.Findings {
+		if strings.TrimSpace(f.Title) == "" {
+			return fmt.Errorf("findings[%d].title is empty", i)
+		}
+		switch f.Severity {
+		case "", SeverityBlocking, SeverityMinor:
+		default:
+			return fmt.Errorf("findings[%d].severity must be blocking or minor (got %q)", i, f.Severity)
+		}
+	}
+	findings := rep.Status == ReportFindings || rep.Verdict == VerdictChangesRequested || len(rep.Findings) > 0
 	if findings && !review {
 		return errors.New("only a review can report findings")
-	}
-	if rep.Status == ReportFindings && rep.Verdict == VerdictApproved {
-		return errors.New("a review with findings cannot be approved")
 	}
 	if review && rep.Status == ReportDone && rep.Verdict == "" {
 		return errors.New("a review needs a verdict: approved or changes_requested")
 	}
-	if findings && len(rep.Findings) == 0 {
-		return errors.New("changes were requested without findings")
+	// Approval and findings are separate: an approved review may list minor
+	// findings (recorded, no fix round), never a blocking one.
+	if rep.Verdict == VerdictApproved && blockingFindings(rep.Findings) > 0 {
+		return errors.New("an approved review cannot have blocking findings: use verdict changes_requested, or mark findings that do not need a fix before delivery as severity minor")
 	}
-	if findings && r.Pack.FindingsKind == "" {
-		return errors.New("this process has no kind for review findings")
-	}
-	for i, f := range rep.Findings {
-		if strings.TrimSpace(f.Title) == "" {
-			return fmt.Errorf("findings[%d].title is empty", i)
+	if rep.changesRequested() {
+		if len(rep.Findings) == 0 {
+			return errors.New("changes were requested without findings")
+		}
+		if blockingFindings(rep.Findings) == 0 {
+			return errors.New("changes were requested but every finding is minor: approve the review and keep the minor findings in it")
+		}
+		if r.Pack.FindingsKind == "" {
+			return errors.New("this process has no kind for review findings")
 		}
 	}
 	return nil
@@ -692,7 +751,7 @@ func (r *Run) ApplyReport(handoffID string, rep Report, now time.Time) ([]Item, 
 		switch {
 		case rep.Status == ReportBlocked:
 			it.Status, it.UpdatedAt = ItemBlocked, now
-		case k != nil && k.Review && (rep.Status == ReportFindings || rep.Verdict == VerdictChangesRequested):
+		case k != nil && k.Review && rep.changesRequested():
 			it.Verdict = VerdictChangesRequested
 			r.finishItem(it, now)
 			target := it
@@ -713,7 +772,12 @@ func (r *Run) ApplyReport(handoffID string, rep Report, now time.Time) ([]Item, 
 					findingOwner = h.Role
 				}
 			}
+			// Only blocking findings need a fix round; minor ones stay in the
+			// review's report.
 			for _, f := range rep.Findings {
+				if !f.Blocking() {
+					continue
+				}
 				if err := add(r.Pack.FindingsKind, f.Title, f.Detail, findingOwner, target.ID); err != nil {
 					return nil, err
 				}

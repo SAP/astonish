@@ -11,8 +11,8 @@ message: |
   tags), with filtering by tag and by status, JSON-file persistence, a minimal web UI,
   and tests.
 
-  Use Node.js 24 with only built-in modules (node:http, node:fs, node:test); no npm
-  dependencies. Keep this module contract exactly, other code depends on it:
+  Use Node.js (the version installed in the workspace) with only built-in modules
+  (node:http, node:fs, node:test); no npm dependencies. Keep this module contract exactly, other code depends on it:
 
   - `src/store.js` exports `createStore(filePath)`, returning an object with
     `create({title, due, tags})`, `list({tag, status})`, `get(id)`, `update(id, patch)`,

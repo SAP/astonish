@@ -520,11 +520,12 @@ The built-in `software-dev` pack (`pkg/process/builtin/software-dev.yaml`) is to
 
 A role ends each turn with `role_report{status, summary, questions?, findings?, verdict?, docs?}` (the only process tool a role turn gets; `topic` must be a pack role id). The report is validated when submitted and applied when the turn ends:
 
-Reports come from a model, so they are checked: document names must be bare file names in the feature folder; a review needs a verdict, and `findings` cannot be `approved`; topics must be pack roles.
+Reports come from a model, so they are checked: document names must be bare file names in the feature folder; a review needs a verdict; topics must be pack roles. Each finding has a `severity`: `blocking` (the default; must be fixed before delivery) or `minor` (worth noting, no fix round). The verdict follows from them: `approved` may carry minor findings but never a blocking one, and `changes_requested` needs at least one blocking finding. Approval and findings are separate so QA never has to drop a real observation to get an approval recorded, and never has to request a fix round for a nit.
 
 - `done` — the items are done (a clarification's summary becomes its answer); documents are recorded (the kind's `produces` by default).
 - `blocked` — the items are blocked and each question becomes a `blocked_kind` item owned by its topic role, with the handoff's first item as parent (its other items go back to open). When every clarification is done the parent reopens, and the next handoff to its owner carries the answers.
-- a review with `changes_requested` (or status `findings`) — the review is done and each finding becomes a `findings_kind` item for that kind's owner, with the reviewed item as parent; the root work item's loop count goes up.
+- a review with `changes_requested` (or status `findings` without `approved`) — the review is done and each **blocking** finding becomes a `findings_kind` item for that kind's owner, with the reviewed item as parent; the root work item's loop count goes up. Minor findings stay in the report (the Orchestrator's Reports message lists them as "minor finding (no fix needed)").
+- an `approved` review (with or without minor findings) — the review is done; no items are created and no loop is counted.
 - a turn that ends without a report (or with an invalid one, one that cannot be applied, or that fails or crashes) fails the handoff: its items are blocked and the Orchestrator is told. A report that cannot be applied leaves the board unchanged.
 
 ### Role sessions

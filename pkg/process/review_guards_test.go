@@ -49,8 +49,74 @@ func TestReviewVerdictConsistency(t *testing.T) {
 	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportDone, Summary: "ok"}); err == nil || !strings.Contains(err.Error(), "needs a verdict") {
 		t.Fatalf("review without verdict: %v", err)
 	}
-	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportFindings, Summary: "x", Verdict: VerdictApproved, Findings: []Finding{{Title: "f"}}}); err == nil {
-		t.Fatal("findings + approved accepted")
+	// A blocking finding (the default severity) cannot be approved.
+	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportFindings, Summary: "x", Verdict: VerdictApproved, Findings: []Finding{{Title: "f"}}}); err == nil || !strings.Contains(err.Error(), "blocking") {
+		t.Fatalf("blocking finding + approved: %v", err)
+	}
+	// Changes requested with only minor findings is contradictory.
+	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportFindings, Summary: "x", Verdict: VerdictChangesRequested, Findings: []Finding{{Title: "nit", Severity: SeverityMinor}}}); err == nil || !strings.Contains(err.Error(), "minor") {
+		t.Fatalf("changes_requested with only minor findings: %v", err)
+	}
+	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportDone, Summary: "x", Verdict: VerdictApproved, Findings: []Finding{{Title: "f", Severity: "nit"}}}); err == nil || !strings.Contains(err.Error(), "severity") {
+		t.Fatalf("unknown severity: %v", err)
+	}
+}
+
+// QA can approve and keep non-blocking notes instead of dropping them; only
+// blocking findings create fix work.
+func TestReviewApprovedWithMinorFindings(t *testing.T) {
+	for _, status := range []ReportStatus{ReportDone, ReportFindings} {
+		r := newSoftwareRun(t, nil)
+		code, _ := runToApproved(t, r)
+		rev := mk(t, r, "REV", "", code)
+		created := work(t, r, "qa", []string{rev}, Report{Status: status, Summary: "ok, two nits", Verdict: VerdictApproved,
+			Findings: []Finding{{Title: "naming", Severity: SeverityMinor}, {Title: "doc typo", Severity: SeverityMinor}}})
+		if len(created) != 0 {
+			t.Fatalf("status %s: minor findings created items: %+v", status, created)
+		}
+		if it := r.Item(rev); it.Verdict != VerdictApproved || !it.Status.Closed() {
+			t.Fatalf("status %s: review = %+v", status, it)
+		}
+		if root := r.Item(code); root.Loops != 0 {
+			t.Fatalf("status %s: an approval must not count a review loop: %d", status, root.Loops)
+		}
+	}
+	// Mixed: only the blocking finding becomes a BUG item.
+	r := newSoftwareRun(t, nil)
+	code, _ := runToApproved(t, r)
+	rev := mk(t, r, "REV", "", code)
+	created := work(t, r, "qa", []string{rev}, Report{Status: ReportFindings, Summary: "one bug", Verdict: VerdictChangesRequested,
+		Findings: []Finding{{Title: "crash on empty title"}, {Title: "naming", Severity: SeverityMinor}}})
+	if len(created) != 1 || created[0].Title != "crash on empty title" || created[0].Kind != "BUG" {
+		t.Fatalf("created = %+v", created)
+	}
+}
+
+// Severity is matched case-insensitively; a non-review report cannot carry
+// findings; status findings without a verdict and only minor findings asks
+// for changes with nothing to fix, so it is rejected.
+func TestReviewFindingEdgeCases(t *testing.T) {
+	r := newSoftwareRun(t, nil)
+	code, _ := runToApproved(t, r)
+	rev := mk(t, r, "REV", "", code)
+	h, _ := r.Assign("qa", []string{rev}, "x", t0)
+	_ = r.StartHandoff(h.ID, t0)
+	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportFindings, Summary: "x", Findings: []Finding{{Title: "nit", Severity: SeverityMinor}}}); err == nil || !strings.Contains(err.Error(), "every finding is minor") {
+		t.Fatalf("status findings, no verdict, only minor: %v", err)
+	}
+	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportDone, Summary: "x", Verdict: VerdictApproved, Findings: []Finding{{Title: "nit", Severity: " Minor "}}}); err != nil {
+		t.Fatalf("mixed-case severity: %v", err)
+	}
+	if p := r.Handoff(h.ID).Pending; p == nil || p.Findings[0].Severity != SeverityMinor {
+		t.Fatalf("severity not normalized: %+v", p)
+	}
+
+	r = newSoftwareRun(t, nil)
+	req := mk(t, r, "REQ", "", "")
+	h, _ = r.Assign("po", []string{req}, "x", t0)
+	_ = r.StartHandoff(h.ID, t0)
+	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportDone, Summary: "done", Findings: []Finding{{Title: "stray"}}}); err == nil || !strings.Contains(err.Error(), "only a review can report findings") {
+		t.Fatalf("non-review report with findings: %v", err)
 	}
 }
 

@@ -26,7 +26,7 @@
   {"op": "assign", "role": "dev", "items": ["BUG-1"], "text": "Fix the QA finding.", "report": {"status": "done", "summary": "Empty codes are rejected now."}},
   {"op": "wait"},
   {"op": "create", "label": "rev2", "kind": "REV", "title": "Review the fix", "parent": "BUG-1"},
-  {"op": "assign", "role": "qa", "items": ["rev2"], "text": "Review the fix.", "report": {"status": "done", "summary": "Fixed; no further findings.", "verdict": "approved"}},
+  {"op": "assign", "role": "qa", "items": ["rev2"], "text": "Review the fix.", "report": {"status": "done", "summary": "Fixed; one note for later.", "verdict": "approved", "findings": [{"title": "The coupon error message could name the rule", "severity": "minor"}]}},
   {"op": "wait"},
   {"op": "deliver", "text": "Coupon field with validation."},
   {"op": "wait"},

@@ -64,6 +64,24 @@ type GrepSearchResult struct {
 	TruncatedReason string      `json:"truncated_reason,omitempty"`
 	PatternMode     string      `json:"pattern_mode"`
 	DurationMs      int64       `json:"duration_ms"`
+	// Note explains a regex fallback (see looksLikeRegex).
+	Note string `json:"note,omitempty"`
+}
+
+// regexIntent matches the constructs that show a pattern was written as a
+// regex: alternation (a|b), escaped metacharacters (\( \. \[ \| \$ ...),
+// character classes (\d \w \s \b), wildcards (.* .+), and anchors.
+var regexIntent = regexp.MustCompile(`[^|\\]\|[^|]|\\[()\[\]{}.|*+?^$dDwWsSb]|\.[*+]|^\^|[^\\]\$$`)
+
+// looksLikeRegex reports whether a pattern sent in literal mode was probably
+// meant as a regex. Models often write regex without regex=true; a literal
+// search for "a|b" or "test\(" then finds nothing and says nothing.
+func looksLikeRegex(pattern string) bool {
+	if !regexIntent.MatchString(pattern) {
+		return false
+	}
+	_, err := regexp.Compile(pattern)
+	return err == nil
 }
 
 // ripgrepMatch represents a match from ripgrep's JSON output
@@ -150,6 +168,28 @@ func GrepSearch(ctx tool.Context, args GrepSearchArgs) (GrepSearchResult, error)
 		return GrepSearchResult{}, err
 	}
 
+	// A literal search that found nothing for a pattern written as a regex
+	// is retried once as a regex. Genuine literal searches lose nothing: the
+	// retry only runs when the literal search found no matches.
+	note := ""
+	if !args.Regex && len(matches) == 0 && looksLikeRegex(args.Pattern) {
+		rargs := args
+		rargs.Regex = true
+		rmatches, rtrunc, rerr := tryRipgrep(runCtx, rargs, absPath, maxResults, headLimit)
+		switch {
+		case rerr != nil && errors.Is(rerr, errGrepTimeout):
+			return GrepSearchResult{}, grepTimeoutError(absPath)
+		case rerr != nil:
+			// The regex retry is best-effort; report the literal result.
+		case len(rmatches) > 0:
+			matches, truncatedReason = rmatches, rtrunc
+			patternMode = "regex (fallback)"
+			note = "No literal matches for this pattern, so it was searched as a regex (| \\( \\. etc. are literal unless regex=true); these are the regex matches. Set regex=true for regex searches."
+		default:
+			note = "No matches as literal text or as a regex: the text is not in these files (or the search_path/globs exclude it)."
+		}
+	}
+
 	capped := truncatedReason != ""
 
 	elapsed := time.Since(start).Milliseconds()
@@ -162,6 +202,7 @@ func GrepSearch(ctx tool.Context, args GrepSearchArgs) (GrepSearchResult, error)
 		TruncatedReason: truncatedReason,
 		PatternMode:     patternMode,
 		DurationMs:      elapsed,
+		Note:            note,
 	}, nil
 }
 

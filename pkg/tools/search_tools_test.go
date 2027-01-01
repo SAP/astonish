@@ -327,8 +327,10 @@ func TestGrepSearch_Regex(t *testing.T) {
 		}
 	})
 
-	t.Run("LiteralDoesNotInterpretRegexMeta", func(t *testing.T) {
-		// Searching for literal "func\s+" should find nothing (no actual backslash-s in files)
+	t.Run("LiteralRegexMetaFallsBackLabeled", func(t *testing.T) {
+		// Literal mode never interprets "func\s+" itself (no file contains a
+		// backslash-s). Because the pattern is regex-shaped and the literal
+		// search found nothing, it is retried as a regex and labeled so.
 		result, err := GrepSearch(nil, GrepSearchArgs{
 			Pattern:    `func\s+`,
 			SearchPath: tmpDir,
@@ -337,11 +339,8 @@ func TestGrepSearch_Regex(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GrepSearch literal failed: %v", err)
 		}
-		if result.Total != 0 {
-			t.Errorf("Literal search for 'func\\s+' should find nothing, got %d", result.Total)
-		}
-		if result.PatternMode != "literal" {
-			t.Errorf("Expected pattern_mode 'literal', got %q", result.PatternMode)
+		if result.Total == 0 || result.PatternMode != "regex (fallback)" || result.Note == "" {
+			t.Errorf("want labeled regex fallback matches, got total=%d mode=%q note=%q", result.Total, result.PatternMode, result.Note)
 		}
 	})
 

@@ -334,3 +334,31 @@ func TestWriteFile_BlocksStoreKey(t *testing.T) {
 		t.Errorf("error should mention 'access denied', got: %v", err)
 	}
 }
+
+func TestShellResultNote(t *testing.T) {
+	minus1, zero := -1, 0
+	cases := []struct {
+		name, cmd string
+		res       ShellCommandResult
+		want      string
+	}{
+		{"plain", "npm test && echo ok", ShellCommandResult{ExitCode: &zero}, ""},
+		{"redirect", "node a.js 2>&1 | tail", ShellCommandResult{ExitCode: &zero}, ""},
+		{"signal", "pkill -f node", ShellCommandResult{ExitCode: &minus1}, "terminated by a signal"},
+		{"ampersand end", "node server.js &", ShellCommandResult{ExitCode: &zero}, "background=true"},
+		{"ampersand mid", "node server.js & sleep 1; curl localhost:3000", ShellCommandResult{ExitCode: &zero}, "background=true"},
+		{"ampersand timed out", "node server.js &", ShellCommandResult{TimedOut: true}, ""},
+		{"bash only", "npm test | tee x; echo ${PIPESTATUS[0]}", ShellCommandResult{Stdout: "sh: 1: Bad substitution", ExitCode: &zero}, "bash -c"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := shellResultNote(tc.cmd, tc.res)
+			if tc.want == "" && got != "" {
+				t.Fatalf("note = %q, want none", got)
+			}
+			if tc.want != "" && !strings.Contains(got, tc.want) {
+				t.Fatalf("note = %q, want it to contain %q", got, tc.want)
+			}
+		})
+	}
+}

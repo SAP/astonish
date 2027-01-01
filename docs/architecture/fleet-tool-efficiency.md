@@ -285,6 +285,10 @@ This prevents hallucinated edits where the LLM guesses file content without read
 
 Cache keys are `caller|path:offset:limit`. In sandboxed sessions the host `NodeTool` sends `_caller = <agent name>@<logical session id>` (`sandbox.NodeToolCaller`). Several agent sessions share one container and one cache file: Code Cloud roles, Bot roles and sub-agents, many of them with the agent name `chat`. A read by one session therefore never produces `unchanged` for another session, and never counts as "seen" for another session's edit guard. Before this scoping, a factory role's first `read_file` of a file another role had read came back `unchanged` with no content, and every model fell back to `force=true` or `cat`. Invalidation on edit/write stays path-wide across callers.
 
+#### Concurrent saves
+
+Each sandbox tool call is a separate `astonish node` process, and parallel tool calls run at the same time. Every process loads the cache file, changes its copy and saves it. `FileReadCache` therefore records its own changes (entries set, paths invalidated, mark-all-unverified), and `Save` takes an exclusive `flock` on `<cache>.lock`, reloads the file and applies only those changes before the atomic rename. Without this, two parallel `write_file` calls dropped each other's `write` entry, and the next `edit_file` of the lost path was refused as unread.
+
 #### The `force` Parameter
 
 To handle post-compaction scenarios where the LLM has lost the prior read from its conversation history:

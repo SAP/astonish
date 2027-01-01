@@ -64,10 +64,22 @@ type CacheEntry struct {
 }
 
 // FileReadCache is the disk-persisted mtime-based read cache.
+//
+// Every sandbox tool call is a separate `astonish node` process, and parallel
+// tool calls run at the same time. Each process loads the file, changes its
+// copy and saves, so Save must not write that whole copy back: a parallel
+// call's entries would be lost (a write_file entry dropped this way makes the
+// next edit_file refuse with "you have not read"). The cache therefore records
+// its own changes, and Save applies only those to the file's current content
+// under an exclusive file lock.
 type FileReadCache struct {
 	mu      sync.Mutex
 	Version int                   `json:"version"`
 	Entries map[string]CacheEntry `json:"entries"`
+
+	setKeys       map[string]bool // keys this copy set since load
+	invalidated   []string        // paths this copy invalidated, in order
+	allUnverified bool            // MarkAllUnverified was called
 }
 
 // buildCacheKey creates a cache key from caller, path, offset, and limit.
@@ -135,6 +147,10 @@ func (c *FileReadCache) Save() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	unlock := lockCacheFile(cacheFilePath + ".lock")
+	defer unlock()
+	c.mergeDiskLocked()
+
 	// LRU eviction if over limit
 	if len(c.Entries) > maxCacheSize {
 		c.evictLocked()
@@ -170,6 +186,34 @@ func (c *FileReadCache) EditGuardActive() bool {
 	return c.HasAnyReadEntries()
 }
 
+// mergeDiskLocked rebases this copy's changes onto the file's current
+// entries, so entries other processes saved since this copy was loaded are
+// kept. Must be called with c.mu and the file lock held.
+func (c *FileReadCache) mergeDiskLocked() {
+	disk := LoadFileReadCache()
+	merged := disk.Entries
+	for _, path := range c.invalidated {
+		for key := range merged {
+			if parseCacheKeyPath(key) == path {
+				delete(merged, key)
+			}
+		}
+	}
+	if c.allUnverified {
+		for key, entry := range merged {
+			entry.Verified = false
+			merged[key] = entry
+		}
+	}
+	for key := range c.setKeys {
+		if entry, ok := c.Entries[key]; ok {
+			merged[key] = entry
+		}
+	}
+	c.Entries = merged
+	c.setKeys, c.invalidated, c.allUnverified = nil, nil, false
+}
+
 // Get retrieves a cache entry by key.
 func (c *FileReadCache) Get(key string) (CacheEntry, bool) {
 	c.mu.Lock()
@@ -185,6 +229,10 @@ func (c *FileReadCache) Set(key string, entry CacheEntry) {
 	// Update access time for LRU
 	entry.AccessTime = timeNowUnixNano()
 	c.Entries[key] = entry
+	if c.setKeys == nil {
+		c.setKeys = make(map[string]bool)
+	}
+	c.setKeys[key] = true
 }
 
 // HasSeenEntry reports whether the current caller has demonstrably observed the current
@@ -230,8 +278,10 @@ func (c *FileReadCache) InvalidatePath(path string) {
 	for key := range c.Entries {
 		if parseCacheKeyPath(key) == path {
 			delete(c.Entries, key)
+			delete(c.setKeys, key)
 		}
 	}
+	c.invalidated = append(c.invalidated, path)
 }
 
 // MarkAllUnverified marks all entries as unverified (used after shell_command).
@@ -243,6 +293,9 @@ func (c *FileReadCache) MarkAllUnverified() {
 		entry.Verified = false
 		c.Entries[key] = entry
 	}
+	// Entries this copy set earlier are now unverified in c.Entries too, so
+	// Save writes them back unverified.
+	c.allUnverified = true
 }
 
 // evictLocked removes entries until we're at maxCacheSize. All sessions in a

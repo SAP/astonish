@@ -37,6 +37,14 @@ func (s *GenericStrategy) BuildSummarizationPrompt(contents []*genai.Content) st
 	sb.WriteString("Then 'PROGRESS:' with what's been done for that task.\n")
 	sb.WriteString("Then 'COMPLETED:' listing earlier finished work.\n\n")
 
+	writeTranscript(&sb, contents)
+	return capSummarizationPrompt(sb.String())
+}
+
+// writeTranscript renders contents as "[role]: text" lines (500 chars per
+// text part), collapsing repeated tool calls. Shared by the compaction and
+// handoff summarizers so both see the same transcript shape.
+func writeTranscript(sb *strings.Builder, contents []*genai.Content) {
 	var lastToolName string
 	var toolRepeatCount int
 
@@ -90,7 +98,10 @@ func (s *GenericStrategy) BuildSummarizationPrompt(contents []*genai.Content) st
 	}
 	flushToolRepeat()
 
-	prompt := sb.String()
+}
+
+// capSummarizationPrompt caps a summarization prompt at 30000 bytes.
+func capSummarizationPrompt(prompt string) string {
 	if len(prompt) > 30000 {
 		prompt = prompt[:30000] + "\n\n[... truncated for summarization ...]"
 	}

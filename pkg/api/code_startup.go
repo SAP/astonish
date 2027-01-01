@@ -169,6 +169,20 @@ type codeStartupPlan struct {
 	project   *store.CodeProject
 	setupStep store.CodeSetupStepID
 	ps        store.CodeProjectStore
+	// branch is the branch to check out; empty means the default branch.
+	branch string
+}
+
+// checkoutBranch is the branch the startup checks out: the plan's branch,
+// else the project's default branch, else main.
+func (pl codeStartupPlan) checkoutBranch() string {
+	if pl.branch != "" {
+		return pl.branch
+	}
+	if pl.project != nil && pl.project.DefaultBranch != "" {
+		return pl.project.DefaultBranch
+	}
+	return "main"
 }
 
 func codeStartupSteps(plan codeStartupPlan, docker bool) []CodeStartupStep {
@@ -178,12 +192,8 @@ func codeStartupSteps(plan codeStartupPlan, docker bool) []CodeStartupStep {
 	}
 	steps := []CodeStartupStep{{ID: CodeStartupContainer, Label: label, Status: CodeStartupPending}}
 	if plan.project != nil {
-		branch := plan.project.DefaultBranch
-		if branch == "" {
-			branch = "main"
-		}
 		steps = append(steps,
-			CodeStartupStep{ID: CodeStartupCode, Label: "Getting the latest " + branch, Status: CodeStartupPending},
+			CodeStartupStep{ID: CodeStartupCode, Label: "Getting the latest " + plan.checkoutBranch(), Status: CodeStartupPending},
 			CodeStartupStep{ID: CodeStartupSecrets, Label: "Applying project secrets", Status: CodeStartupPending},
 		)
 	}
@@ -231,9 +241,11 @@ func codeRunStartup(r *http.Request, pool sandbox.ToolNodePool, id string, plan 
 			if p.CurrentEnv <= 0 {
 				sctx, scancel := context.WithTimeout(ctx, codeShortStepTimeout)
 				defer scancel()
-				return codeSeedCheckoutFn(sctx, pool.GetBackend(), codeWorkspace(pool), p, id, token)
+				return codeSeedCheckoutFn(sctx, pool.GetBackend(), codeWorkspace(pool), p, id, token, plan.checkoutBranch())
 			}
-			codeAlignCheckout(r, pool, p, id)
+			if err := codeAlignCheckout(r, pool, p, id, plan.checkoutBranch()); err != nil {
+				return err
+			}
 			t := codeSyncTarget{backend: pool.GetBackend(), ws: codeWorkspace(pool), sessionID: id, project: p}
 			if err := t.link(ctx); err != nil {
 				slog.Info("code project session: link origin", "session", id, "error", err)
@@ -322,8 +334,41 @@ func CodeSessionStartupRetryHandler(w http.ResponseWriter, r *http.Request) {
 	if ps := codeProjectStore(r); ps != nil {
 		if p := codeBoundProject(r, m.ID); p != nil {
 			plan.project, plan.ps = p, ps
+			plan.branch = codeContainerBranchFn(r.Context(), pool, m.ID, p)
 		}
 	}
 	codeStartSessionAsync(r, pool, m.ID, plan)
 	respondJSON(w, http.StatusAccepted, codeSessionView(r.Context(), r, pool, *m))
+}
+
+// codeContainerBranchFn is the test seam for codeContainerBranch.
+var codeContainerBranchFn = codeContainerBranch
+
+// codeContainerBranch is the non-default branch the session's checkout is
+// on (so a startup retry keeps it), or "" for the default branch, no
+// checkout or a branch without an origin ref.
+func codeContainerBranch(ctx context.Context, pool sandbox.ToolNodePool, id string, p *store.CodeProject) string {
+	if pool == nil || pool.GetBackend() == nil || p == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, codeShortStepTimeout)
+	defer cancel()
+	script := "cd " + shellQuote(codeWorkspace(pool)) + " 2>/dev/null || exit 0\n" +
+		`b=$(git symbolic-ref --short -q HEAD) || exit 0
+git show-ref -q --verify "refs/remotes/origin/$b" && printf '%s' "$b"
+exit 0
+`
+	res, err := pool.GetBackend().Exec(ctx, id, sandbox.ExecSpec{Command: []string{"sh", "-c", script}})
+	if err != nil || res == nil || res.ExitCode != 0 {
+		return ""
+	}
+	b := strings.TrimSpace(string(res.Stdout))
+	def := p.DefaultBranch
+	if def == "" {
+		def = "main"
+	}
+	if b == "" || b == def || !codeValidBranch(b) {
+		return ""
+	}
+	return b
 }

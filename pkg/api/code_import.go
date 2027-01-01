@@ -230,11 +230,11 @@ func CodeProjectImportHandler(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusCreated, codeProjectView(r.Context(), ps, p, p.CreatedBy))
 }
 
-// codeSeedCheckout checks out p's default branch in a session that has no
-// repository yet, from a daemon-fetched bundle (the token never enters the
-// container), and links it to origin. A session that already has a
-// checkout is left untouched.
-func codeSeedCheckout(ctx context.Context, backend sandbox.Backend, ws string, p *store.CodeProject, sessionID, token string) error {
+// codeSeedCheckout checks out branch (p's default branch when empty) in a
+// session that has no repository yet, from a daemon-fetched bundle (the
+// token never enters the container), tracks origin and links it. A session
+// that already has a checkout is left untouched.
+func codeSeedCheckout(ctx context.Context, backend sandbox.Backend, ws string, p *store.CodeProject, sessionID, token, branch string) error {
 	if p.CloneURL == "" {
 		return errors.New("project has no repository URL")
 	}
@@ -254,7 +254,9 @@ func codeSeedCheckout(ctx context.Context, backend sandbox.Backend, ws string, p
 	if token == "" {
 		return errors.New("Connect GitHub to check out the repository")
 	}
-	branch := p.DefaultBranch
+	if branch == "" {
+		branch = p.DefaultBranch
+	}
 	if branch == "" {
 		branch = "main"
 	}
@@ -271,11 +273,9 @@ func codeSeedCheckout(ctx context.Context, backend sandbox.Backend, ws string, p
 	if err := backend.PushFile(ctx, sessionID, codeSeedBundlePath, f, 0o600); err != nil {
 		return fmt.Errorf("copy the checkout into the session: %w", err)
 	}
-	b := shellQuote(branch)
 	script := "set -e\nmkdir -p " + shellQuote(ws) + "\ncd " + shellQuote(ws) + "\n" +
 		"git init -q\n" +
-		"git fetch -q " + codeSeedBundlePath + " \"+refs/heads/\"" + b + "\":refs/remotes/origin/\"" + b + "\n" +
-		"git checkout -q -B " + b + " \"refs/remotes/origin/\"" + b + "\n" +
+		codeCheckoutScript(codeSeedBundlePath, branch, p.CloneURL, false) + "\n" +
 		"rm -f " + codeSeedBundlePath + "\n"
 	out, code, err := run(script)
 	if err != nil {

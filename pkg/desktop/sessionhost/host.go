@@ -152,6 +152,22 @@ type ModelSetter interface {
 	SetModel(ctx context.Context, provider, model string) (Info, error)
 }
 
+// HandoffSummarizer is optionally implemented by an Agent that can write a
+// handoff summary of its session for an agent continuing on branch. The
+// handoff-summary route answers 501 without it.
+type HandoffSummarizer interface {
+	// HandoffSummary returns a redacted markdown summary. It wraps
+	// ErrNoModel when no model is configured and ErrNothingToSummarize when
+	// the session has no conversation yet.
+	HandoffSummary(ctx context.Context, branch string) (string, error)
+}
+
+// ErrNoModel is wrapped by HandoffSummary when no model is configured.
+var ErrNoModel = errors.New("no_model")
+
+// ErrNothingToSummarize is wrapped by HandoffSummary for an empty session.
+var ErrNothingToSummarize = errors.New("empty")
+
 // ErrModelUnavailable is wrapped by SetModel when the session cannot switch.
 var ErrModelUnavailable = errors.New("unavailable")
 

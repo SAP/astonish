@@ -781,6 +781,19 @@ mode_code() {
   jq -e --arg a "$sid" --arg b "$psid" 'any(.[]; .id == $a) and any(.[]; .id == $b and .projectId == "p1")' <<<"$out" >/dev/null || fail "list after create: $out"
   pass "Code Cloud sessions and projects are listed, created and read through /remote-code (to /api/code)"
 
+  # P6c: a project session on an existing branch; an unknown branch is refused.
+  out="$(api POST /remote-code/projects/p1/sessions '{"title":"p6c","branch":"feature/x"}')"; expect_code 201 "create branch session"
+  bsid="$(jq -r .id <<<"$out")"
+  [[ "$(jq -r .projectId <<<"$out")" == p1 ]] || fail "branch session: $out"
+  last="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  [[ "$(jq -r .last.path <<<"$last")" == /api/code/projects/p1/sessions ]] || fail "upstream branch session: $last"
+  out="$(api GET "/remote-code/sessions/$bsid/git")"; expect_code 200 "branch session git status"
+  jq -e '.linked == true and .branch == "feature/x"' <<<"$out" >/dev/null || fail "branch session git status: $out"
+  api POST /remote-code/projects/p1/sessions '{"branch":"nope"}' >/dev/null; expect_code 404 "unknown branch"
+  grep -q 'Branch not found on GitHub' "$TMP/body" || fail "unknown branch body: $(cat "$TMP/body")"
+  api DELETE "/remote-code/sessions/$bsid" >/dev/null; expect_code 204 "delete branch session"
+  pass "a project session starts on an existing branch (git status reads it); an unknown branch answers 404"
+
   out="$(api GET "/remote-code/sessions/$sid/files?path=")"; expect_code 200 "files"
   jq -e '.path == "" and any(.entries[]; .name == "README.md" and .path == "README.md" and .dir == false)' <<<"$out" >/dev/null || fail "files: $out"
   out="$(api GET "/remote-code/sessions/$sid/files/content?path=README.md")"; expect_code 200 "file content"

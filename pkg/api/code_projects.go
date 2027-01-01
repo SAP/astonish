@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -624,13 +625,22 @@ func CodeProjectSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Title string `json:"title"`
+		Title  string `json:"title"`
+		Branch string `json:"branch"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		// An absent or empty body is fine; a malformed one is refused.
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			respondError(w, http.StatusBadRequest, "Invalid request body")
+			return
+		}
 	}
 	if strings.TrimSpace(req.Title) == "" {
 		req.Title = p.Name
+	}
+	branch, ok := codeProjectSessionBranch(w, r, p, req.Branch)
+	if !ok {
+		return
 	}
 	pool, err := codeSandboxPool(r)
 	if err != nil {
@@ -650,8 +660,58 @@ func CodeProjectSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	codeStartSessionAsync(r, pool, meta.ID, codeStartupPlan{project: p})
+	codeStartSessionAsync(r, pool, meta.ID, codeStartupPlan{project: p, branch: branch})
 	respondJSON(w, http.StatusCreated, codeSessionView(r.Context(), r, pool, meta))
+}
+
+// codeProjectSessionBranch validates the optional branch of a new project
+// session and checks it exists on GitHub. It returns "" for the default
+// branch. On failure it has answered the request and returns false.
+func codeProjectSessionBranch(w http.ResponseWriter, r *http.Request, p *store.CodeProject, raw string) (string, bool) {
+	branch := strings.TrimSpace(raw)
+	if branch == "" || branch == p.DefaultBranch {
+		return "", true
+	}
+	if !codeValidBranch(branch) {
+		respondError(w, http.StatusBadRequest, "Invalid branch name")
+		return "", false
+	}
+	if p.CloneURL == "" {
+		respondError(w, http.StatusConflict, "This project has no repository yet")
+		return "", false
+	}
+	token, err := codeProjectToken(r, p)
+	if err != nil || token == "" {
+		respondError(w, codeGitHubNotConnectedStatus, errCodeGitHubHostNotConnected(codeProjectGitHost(p)).Error())
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
+	defer cancel()
+	if _, err := codeHostRemoteHeadFn(ctx, p.CloneURL, branch, token); err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			respondError(w, http.StatusNotFound, "Branch not found on GitHub")
+			return "", false
+		}
+		slog.Info("code project session: check branch", "project", p.ID, "error", codeScrub(err.Error(), token))
+		respondError(w, http.StatusBadGateway, "Could not reach GitHub")
+		return "", false
+	}
+	return branch, true
+}
+
+// codeCheckoutScript fetches branch from bundle into refs/remotes/origin,
+// checks it out (forced when force) and sets its upstream to origin. The
+// origin remote is added with cloneURL when missing so tracking resolves.
+func codeCheckoutScript(bundle, branch, cloneURL string, force bool) string {
+	b := shellQuote(branch)
+	flags := "-q -B "
+	if force {
+		flags = "-q -f -B "
+	}
+	return "(git remote get-url origin >/dev/null 2>&1 || git remote add origin " + shellQuote(cloneURL) + ")" +
+		" && git fetch -q " + bundle + " \"+refs/heads/\"" + b + "\":refs/remotes/origin/\"" + b +
+		" && git checkout " + flags + b + " \"refs/remotes/origin/\"" + b +
+		" && git branch -q --set-upstream-to=origin/" + b + " " + b
 }
 
 // codeSeedCheckoutFn is a test seam for codeSeedCheckout.
@@ -677,42 +737,60 @@ func codeNormalizeLegacyProject(ctx context.Context, ps store.CodeProjectStore, 
 }
 
 // codeAlignCheckout puts a new session's checkout (from an environment
-// snapshot) on the default branch tip via a daemon-fetched bundle: tracked
-// files are replaced, untracked and ignored files (node_modules, builds)
-// are kept. Only new sessions call it; resume never does. Best effort.
-func codeAlignCheckout(r *http.Request, pool sandbox.ToolNodePool, p *store.CodeProject, sessionID string) {
+// snapshot) on the tip of branch via a daemon-fetched bundle: tracked files
+// are replaced, untracked and ignored files (node_modules, builds) are
+// kept, and the branch tracks origin. Only new sessions call it; resume
+// never does. It is best effort for the default branch; for another branch
+// (explicitly requested) a failure is returned so the startup fails.
+func codeAlignCheckout(r *http.Request, pool sandbox.ToolNodePool, p *store.CodeProject, sessionID, branch string) error {
 	if p.CloneURL == "" {
-		return
+		return nil
+	}
+	def := p.DefaultBranch
+	if def == "" {
+		def = "main"
+	}
+	if branch == "" {
+		branch = def
+	}
+	fail := func(msg string, err error) error {
+		slog.Info("code project session: "+msg, "session", sessionID, "branch", branch, "error", err)
+		if branch == def {
+			return nil
+		}
+		if err == nil {
+			return fmt.Errorf("%s %s", msg, branch)
+		}
+		return fmt.Errorf("%s %s: %w", msg, branch, err)
 	}
 	token, _ := codeProjectToken(r, p)
 	ctx, cancel := context.WithTimeout(r.Context(), codeShortStepTimeout)
 	defer cancel()
-	bundle, _, err := codeHostFetchBundleFn(ctx, p.CloneURL, p.DefaultBranch, token)
+	bundle, _, err := codeHostFetchBundleFn(ctx, p.CloneURL, branch, token)
 	if err != nil {
-		slog.Info("code project session: align checkout skipped", "session", sessionID, "error", codeScrub(err.Error(), token))
-		return
+		return fail("fetch", errors.New(codeScrub(err.Error(), token)))
 	}
 	defer os.Remove(bundle)
 	f, err := os.Open(bundle)
 	if err != nil {
-		return
+		return fail("open the checkout of", err)
 	}
 	defer f.Close()
 	backend := pool.GetBackend()
 	const remote = "/tmp/astonish-ff.bundle"
 	if err := backend.PushFile(ctx, sessionID, remote, f, 0o600); err != nil {
-		slog.Info("code project session: push bundle", "session", sessionID, "error", err)
-		return
+		return fail("copy the checkout of", err)
 	}
 	ws := codeWorkspace(pool)
-	branch := p.DefaultBranch
-	if branch == "" {
-		branch = "main"
+	script := "cd " + shellQuote(ws) + " && " + codeCheckoutScript(remote, branch, p.CloneURL, true) + "; rc=$?; rm -f " + remote + "; exit $rc"
+	res, err := backend.Exec(ctx, sessionID, sandbox.ExecSpec{Command: []string{"sh", "-lc", script}})
+	if err != nil {
+		return fail("check out", err)
 	}
-	script := "cd " + shellQuote(ws) + " && git fetch -q " + remote + " \"+refs/heads/\"" + shellQuote(branch) + "\":refs/remotes/origin/\"" + shellQuote(branch) + " && git checkout -q -f -B " + shellQuote(branch) + " \"refs/remotes/origin/\"" + shellQuote(branch) + "; rc=$?; rm -f " + remote + "; exit $rc"
-	if res, err := backend.Exec(ctx, sessionID, sandbox.ExecSpec{Command: []string{"sh", "-lc", script}}); err != nil || (res != nil && res.ExitCode != 0) {
-		slog.Info("code project session: align checkout failed", "session", sessionID, "error", err)
+	if res != nil && res.ExitCode != 0 {
+		return fail("check out", fmt.Errorf("exit %d: %s", res.ExitCode, strings.TrimSpace(string(res.Stderr))))
 	}
+	return nil
 }
 
 // CodeProjectDeleteHandler handles DELETE /api/code/projects/{id}. It stops

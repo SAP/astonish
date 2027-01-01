@@ -36,6 +36,29 @@ export function hasPendingTurn(sessionId: string): boolean {
 }
 
 /**
+ * Composer prefill for a new session (e.g. the desktop's "Continue in Cloud"
+ * handoff summary). The session view takes it exactly once and places it in
+ * the composer; it is NEVER sent automatically — the user edits and sends it,
+ * or clears it. The web app never sets a draft.
+ */
+const pendingDrafts = new Map<string, string>()
+
+export function setPendingDraft(sessionId: string, text: string): void {
+  pendingDrafts.set(sessionId, text)
+}
+
+/** Returns the pending draft for the session (if any) and clears it. */
+export function takePendingDraft(sessionId: string): string | undefined {
+  const text = pendingDrafts.get(sessionId)
+  pendingDrafts.delete(sessionId)
+  return text
+}
+
+export function hasPendingDraft(sessionId: string): boolean {
+  return pendingDrafts.has(sessionId)
+}
+
+/**
  * Hand-off of a Factory run: the home creates the session, stores the
  * request here, and the session view starts the run once the session is
  * running.

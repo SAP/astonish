@@ -105,7 +105,7 @@ func TestCodeStartupFailureShowsStepAndRetry(t *testing.T) {
 	orig := codeSeedCheckoutFn
 	t.Cleanup(func() { codeSeedCheckoutFn = orig })
 	fail := true
-	codeSeedCheckoutFn = func(ctx context.Context, b sandbox.Backend, ws string, p *store.CodeProject, id, token string) error {
+	codeSeedCheckoutFn = func(ctx context.Context, b sandbox.Backend, ws string, p *store.CodeProject, id, token, branch string) error {
 		if fail {
 			return errors.New("clone failed for " + token)
 		}

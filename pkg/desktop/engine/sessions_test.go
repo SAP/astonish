@@ -118,6 +118,15 @@ func (a *fakeAgent) SetPermission(_ context.Context, scope sessionhost.Permissio
 	return a.Permissions(context.Background())
 }
 
+// HandoffSummary makes the fake child a sessionhost.HandoffSummarizer:
+// branch "astonish/none" has no model, anything else is summarized.
+func (a *fakeAgent) HandoffSummary(_ context.Context, branch string) (string, error) {
+	if branch == "astonish/none" {
+		return "", fmt.Errorf("%w: unconfigured", sessionhost.ErrNoModel)
+	}
+	return "## Goal\nsummary of " + a.id + " for " + branch, nil
+}
+
 // SetTitle makes the fake child a sessionhost.TitleSetter.
 func (a *fakeAgent) SetTitle(_ context.Context, title string) error {
 	if title == "bad" {

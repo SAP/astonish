@@ -814,6 +814,8 @@ func (s *server) registerSessionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT "+pathRepoSession+"/model", s.handleSetSessionModel)
 	mux.HandleFunc("GET "+pathRepoSession+"/permissions", s.handleSessionPermissions)
 	mux.HandleFunc("POST "+pathRepoSession+"/permissions", s.handleSessionPermissions)
+	mux.HandleFunc("POST "+pathRepoSession+"/handoff/push", s.handleHandoffPush)
+	mux.HandleFunc("POST "+pathRepoSession+"/handoff-summary", s.handleHandoffSummary)
 	mux.HandleFunc("PATCH "+pathRepoSession, s.handleRenameSession)
 	mux.HandleFunc("DELETE "+pathRepoSession, s.handleDeleteSession)
 	mux.HandleFunc("GET "+pathSessionsActive, s.handleSessionsActive)

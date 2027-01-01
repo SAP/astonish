@@ -492,6 +492,12 @@ func mainThreadToolAllowlist(codeMode bool) map[string]bool {
 		// The prompts tell agents to look at images with view_image, so it
 		// must be callable directly, not only through execute_tool.
 		"view_image": true,
+		// The prompt makes skill_lookup mandatory in the first round
+		// ("Skill-first rule", generative-ui before any app). Deferred, every
+		// model spent its first call on search_tools("skill_lookup") and
+		// loaded generative-ui only after the research. It is a fixed
+		// catalog tool, so the declarations stay stable for the session.
+		"skill_lookup": true,
 	}
 	if !codeMode {
 		return allow

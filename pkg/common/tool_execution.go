@@ -3,6 +3,7 @@ package common
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -20,16 +21,17 @@ func NormalizeExecuteToolArgs(raw any) (string, map[string]any, error) {
 	}
 	name, args, err := decodeExecutionEnvelope(envelope)
 	if err != nil {
-		return "", nil, err
+		return "", nil, executeEnvelopeErrorFor(envelope)
 	}
 	if name == "" || name == ExecuteToolName {
 		name, args, err = decodeExecutionEnvelope(args)
 		if err != nil {
-			return "", nil, err
+			// Not a nested wrapper: report the outer call's problem.
+			return "", nil, executeEnvelopeErrorFor(envelope)
 		}
 	}
 	if name == "" || name == ExecuteToolName {
-		return "", nil, executeEnvelopeError()
+		return "", nil, executeEnvelopeErrorFor(envelope)
 	}
 	if name == DescribeToolsName || name == SearchToolsName {
 		return "", nil, fmt.Errorf("call %s directly, not through execute_tool; execute_tool requires a tool name and arguments", name)
@@ -38,7 +40,46 @@ func NormalizeExecuteToolArgs(raw any) (string, map[string]any, error) {
 }
 
 func executeEnvelopeError() error {
-	return fmt.Errorf("execute_tool requires a nonempty string name and an explicit arguments object; only one execution wrapper is supported")
+	return executeEnvelopeErrorFor(nil)
+}
+
+// executeEnvelopeErrorFor names what is wrong with an execute_tool call.
+// Models sent {"arguments": {...}} without "name", or put the tool's own
+// parameters at the top level, and repeated the mistake when the error did
+// not say which field was wrong.
+func executeEnvelopeErrorFor(raw map[string]any) error {
+	const shape = `call execute_tool as {"name": "<tool from describe_tools>", "arguments": {<that tool's parameters>}}`
+	if raw == nil {
+		return fmt.Errorf("execute_tool requires a nonempty string name and an explicit arguments object; %s; only one execution wrapper is supported", shape)
+	}
+	var problems []string
+	switch v := raw["name"].(type) {
+	case nil:
+		problems = append(problems, `"name" is missing (the tool to run, e.g. "shell_command")`)
+	case string:
+		if strings.TrimSpace(v) == "" {
+			problems = append(problems, `"name" is empty`)
+		}
+	default:
+		problems = append(problems, `"name" must be a string`)
+	}
+	if _, ok := raw["arguments"]; !ok {
+		problems = append(problems, `"arguments" is missing (an object with the tool's parameters)`)
+	}
+	var stray []string
+	for k := range raw {
+		if k != "name" && k != "arguments" {
+			stray = append(stray, k)
+		}
+	}
+	if len(stray) > 0 {
+		sort.Strings(stray)
+		problems = append(problems, fmt.Sprintf("the fields %s belong inside \"arguments\"", strings.Join(stray, ", ")))
+	}
+	if len(problems) == 0 {
+		problems = append(problems, `"arguments" must be a JSON object`)
+	}
+	return fmt.Errorf("execute_tool requires a nonempty string name and an explicit arguments object: %s; %s; only one execution wrapper is supported", strings.Join(problems, "; "), shape)
 }
 
 func decodeExecutionEnvelope(raw map[string]any) (string, map[string]any, error) {

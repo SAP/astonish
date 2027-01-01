@@ -118,8 +118,8 @@ func TestSubAgentCredentialStoreWiring(t *testing.T) {
 
 func TestMainThreadToolAllowlistByMode(t *testing.T) {
 	platformAllow := mainThreadToolAllowlist(false)
-	if len(platformAllow) != 6 || !platformAllow["delegate_tasks"] || !platformAllow["view_image"] {
-		t.Fatalf("platform/chat main-thread allowlist = %#v, want delegate_tasks, four basic file tools and view_image", platformAllow)
+	if len(platformAllow) != 7 || !platformAllow["delegate_tasks"] || !platformAllow["view_image"] || !platformAllow["skill_lookup"] {
+		t.Fatalf("platform/chat main-thread allowlist = %#v, want delegate_tasks, four basic file tools, view_image and skill_lookup", platformAllow)
 	}
 
 	allow := mainThreadToolAllowlist(true)

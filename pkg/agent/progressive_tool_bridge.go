@@ -304,3 +304,39 @@ func (c *ChatAgent) effectiveToolCall(ctx agent.ReadonlyContext, called tool.Too
 	}
 	return resolved, executeArgs.Arguments
 }
+
+// deferredToolCalledDirectly answers a call to a tool that is not declared to
+// the model. ADK's default reply lists only the declared tools, so a model
+// that called a catalog tool by name (shell_command, or a guess like "shell")
+// concluded the tool did not exist. When the name is in the catalog, the
+// reply says how to run it through execute_tool; otherwise it points to
+// search_tools. Other tool errors pass through unchanged.
+func (c *ChatAgent) deferredToolCalledDirectly(_ agent.ToolContext, t tool.Tool, _ map[string]any, err error) (map[string]any, error) {
+	if err == nil || t == nil || !isToolNotFoundError(err) || !c.hasProgressiveBridge() {
+		return nil, nil
+	}
+	name := t.Name()
+	if c.ToolIndex != nil {
+		if entry := c.ToolIndex.GetToolEntry(resolveIndexedToolName(c.ToolIndex, name)); entry != nil && !entry.IsMainTool {
+			return map[string]any{"error": fmt.Sprintf("%q is not called directly: it is a catalog tool. Run it through execute_tool: call describe_tools with names [%q] for its parameters, then execute_tool with {\"name\": %q, \"arguments\": {...}}.", name, entry.Name, entry.Name)}, nil
+		}
+	}
+	return map[string]any{"error": fmt.Sprintf("there is no tool named %q. Use search_tools to find the tool for the job (for example \"run shell command\" or \"web search\"), then describe_tools and execute_tool.", name)}, nil
+}
+
+// isToolNotFoundError matches ADK's error for a call to an undeclared tool.
+func isToolNotFoundError(err error) bool {
+	msg := err.Error()
+	return strings.HasPrefix(msg, "tool '") && strings.Contains(msg, "' not found.")
+}
+
+// hasProgressiveBridge reports whether execute_tool is declared, so catalog
+// tools can be reached through it.
+func (c *ChatAgent) hasProgressiveBridge() bool {
+	for _, t := range c.Tools {
+		if t != nil && t.Name() == executeToolName {
+			return true
+		}
+	}
+	return false
+}

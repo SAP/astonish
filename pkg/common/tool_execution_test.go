@@ -161,3 +161,29 @@ func TestToolResultSucceeded(t *testing.T) {
 		})
 	}
 }
+
+// The error names what is wrong, with the shapes models sent in the
+// evaluation: arguments without a name, and a tool parameter (timeout) next
+// to arguments instead of inside it.
+func TestNormalizeExecuteToolArgsErrorNamesTheProblem(t *testing.T) {
+	for _, tc := range []struct {
+		raw  map[string]any
+		want []string
+	}{
+		{map[string]any{"arguments": map[string]any{"command": "ls"}}, []string{`"name" is missing`, `{"name": "<tool from describe_tools>"`}},
+		{map[string]any{"arguments": map[string]any{"command": "ls"}, "timeout": "300"}, []string{`"name" is missing`, "the fields timeout belong inside"}},
+		{map[string]any{"name": "shell_command", "command": "ls"}, []string{`"arguments" is missing`, "the fields command belong inside"}},
+		{map[string]any{"name": "", "arguments": map[string]any{}}, []string{`"name" is empty`}},
+		{map[string]any{"name": 3, "arguments": map[string]any{}}, []string{`"name" must be a string`}},
+	} {
+		_, _, err := NormalizeExecuteToolArgs(tc.raw)
+		if err == nil {
+			t.Fatalf("%v: no error", tc.raw)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%v: error %q lacks %q", tc.raw, err, w)
+			}
+		}
+	}
+}

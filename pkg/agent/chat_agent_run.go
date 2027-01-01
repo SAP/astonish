@@ -1141,6 +1141,7 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 			AfterToolCallbacks: []llmagent.AfterToolCallback{
 				afterToolCallback,
 			},
+			OnToolErrorCallbacks: []llmagent.OnToolErrorCallback{c.deferredToolCalledDirectly},
 		})
 		if err != nil {
 			err = fmt.Errorf("failed to create chat llmagent: %w", err)

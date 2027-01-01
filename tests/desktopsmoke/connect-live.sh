@@ -370,8 +370,8 @@ pass "the Bot was deleted through /remote-bots"
 
 # P6a: Code Cloud through /local/v1/remote-code -> /api/code with the code
 # scope: a real cloud session (a sandbox container) created, started, its
-# files and git read, one chat turn through /remote/chat, a credential route
-# refused, then deleted.
+# files and git read, one chat turn through /remote/chat, the GitHub sign-in
+# and secret declaration routes refused, then deleted.
 out="$(api GET /platform)"
 jq -e '(.scopes | index("code")) and (.offeredScopes | index("code"))' <<<"$out" >/dev/null || fail "the sign-in or the platform offer lacks code: $(jq -c '{scopes,offeredScopes}' <<<"$out")"
 pass "the sign-in holds code and the platform offers it"
@@ -420,6 +420,14 @@ pass "a Code Cloud chat turn streamed $NTEXT text event(s) -> done through /remo
 codec POST github/oauth/start '{}'
 [[ "$(code)" == 403 ]] || fail "GitHub sign-in through the engine: got $(code), want 403: $(head -c 300 "$TMP/body")"
 pass "GitHub sign-in is refused to the desktop sign-in (403 $(jq -r '.error // empty' "$TMP/body"))"
+# Secret declarations are browser-only too: the platform's OAuth middleware
+# refuses the PUT for any project id before routing, so an id that does not
+# exist proves it without touching a real project.
+codec PUT "projects/p6a-smoke-no-such-project/secrets" '{"requirements":[{"name":"X","type":"api_key","required":true}]}'
+[[ "$(code)" == 403 && "$(jq -r '.error // empty' "$TMP/body")" == "this route needs a Studio session" ]] || fail "secret declarations through the engine: got $(code), want 403 Studio session: $(head -c 300 "$TMP/body")"
+codec GET "projects/p6a-smoke-no-such-project/secrets"
+[[ "$(code)" != 403 ]] || fail "reading secret statuses was refused: $(head -c 300 "$TMP/body")"
+pass "secret declarations are refused to the desktop sign-in (403 this route needs a Studio session); reading statuses is not ($(code))"
 codec DELETE "sessions/$CODE_SID"; expect_code 204 "delete the Code Cloud session"
 codec GET sessions; expect_code 200 "list after delete"
 jq -e --arg id "$CODE_SID" 'all(.[]; .id != $id)' "$TMP/body" >/dev/null || fail "deleted session still listed"

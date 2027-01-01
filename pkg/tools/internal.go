@@ -1162,7 +1162,7 @@ func getInternalTools(loadHostConfig bool) ([]tool.Tool, error) {
 
 	webFetchTool, err := functiontool.New(functiontool.Config{
 		Name:        "web_fetch",
-		Description: "Fetch a URL and extract content as markdown, text, or HTML. Preferred tool for fetching specific URLs — try this first. Fast, free, no API key. If it returns empty content (JS-heavy pages), retry with browser tools or the configured MCP extract tool.",
+		Description: "Fetch a URL and extract content as markdown, text, or HTML. Preferred tool for fetching specific URLs — try this first. Fast, free, no API key. An HTTP error status (404, 401, 5xx...) is returned as an error. If the result has a note about little or no text (JS-heavy or blocked pages), retry with browser tools or the configured MCP extract tool.",
 	}, WebFetch)
 	if err != nil {
 		return nil, err

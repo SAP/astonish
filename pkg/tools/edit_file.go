@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/SAP/astonish/pkg/codeintel"
 	"google.golang.org/adk/tool"
@@ -421,7 +422,7 @@ func writeTruncatedHunkLines(sb *strings.Builder, marker rune, lines []string, m
 func editFileExact(content, oldString, newString string, replaceAll bool) (string, int, error) {
 	count := strings.Count(content, oldString)
 	if count == 0 {
-		return "", 0, fmt.Errorf("old_string not found in file")
+		return "", 0, fmt.Errorf("old_string not found in file: %s", editNotFoundHint(content, oldString))
 	}
 
 	if count > 1 && !replaceAll {
@@ -468,4 +469,74 @@ func editFileRegex(content, pattern, replacement string, replaceAll bool) (strin
 	replaced := re.ReplaceAllString(matched, replacement)
 	result := content[:firstMatch[0]] + replaced + content[firstMatch[1]:]
 	return result, 1, nil
+}
+
+// collapseSpace maps every run of whitespace to one space.
+func collapseSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// editNotFoundHint says why an exact old_string is not in content, so the
+// next attempt copies the right text instead of guessing again (models
+// looped on "old_string not found" for guessed headings and reflowed
+// lines).
+func editNotFoundHint(content, oldString string) string {
+	if strings.Contains(content, "\r\n") && !strings.Contains(oldString, "\r") &&
+		strings.Contains(strings.ReplaceAll(content, "\r\n", "\n"), oldString) {
+		return "the file uses CRLF (\\r\\n) line endings and old_string uses \\n; include the \\r or edit line by line"
+	}
+	lineOf := func(idx int) int { return strings.Count(content[:idx], "\n") + 1 }
+	if i := indexIgnoringSpace(content, oldString); i >= 0 {
+		return fmt.Sprintf("the text exists with different whitespace or line breaks (near line %d); read_file that range and copy old_string exactly", lineOf(i))
+	}
+	for _, l := range strings.Split(oldString, "\n") {
+		l = strings.TrimSpace(l)
+		if len(l) < 4 {
+			continue
+		}
+		if i := strings.Index(content, l); i >= 0 {
+			return fmt.Sprintf("its line %q is at line %d, but the text around it differs; read_file around line %d and copy old_string exactly", clipHint(l), lineOf(i), lineOf(i))
+		}
+		break // only the first substantial line is a reliable anchor
+	}
+	return "not even its first line is in the file (the text may be guessed, or the file changed); read_file the file again before editing"
+}
+
+// indexIgnoringSpace returns the byte offset in content where needle
+// starts when runs of whitespace are treated as equal, or -1.
+func indexIgnoringSpace(content, needle string) int {
+	want := collapseSpace(needle)
+	if want == "" {
+		return -1
+	}
+	// Collapse content while remembering each kept byte's original offset.
+	var b strings.Builder
+	offs := make([]int, 0, len(content))
+	inSpace := true // drop leading whitespace
+	for i, r := range content {
+		if unicode.IsSpace(r) {
+			if !inSpace {
+				b.WriteByte(' ')
+				offs = append(offs, i)
+				inSpace = true
+			}
+			continue
+		}
+		inSpace = false
+		n := b.Len()
+		b.WriteRune(r)
+		for ; n < b.Len(); n++ {
+			offs = append(offs, i)
+		}
+	}
+	at := strings.Index(b.String(), want)
+	if at < 0 {
+		return -1
+	}
+	return offs[at]
+}
+
+func clipHint(s string) string {
+	if len(s) > 60 {
+		return s[:60] + "…"
+	}
+	return s
 }

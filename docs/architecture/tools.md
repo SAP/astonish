@@ -114,6 +114,13 @@ Reading a file into the model and publishing a file to the user are two distinct
 
 `load_file` does not accept `offset` or `limit`, because it publishes the complete file rather than a model-readable slice. Direct and progressively discovered execution share the same artifact capture, and restored session projection recognizes the persisted `load_file` call and reconstructs the identical Files-section artifact. An omitted `path` fails with explicit guidance; this prevents an unknown JSON field from silently decoding into an empty filesystem path.
 
+### Results that must not look successful
+
+Models act on whatever a tool result looks like, so a failure must not be shaped like a success (found in the model evaluation, `tests/modeleval`):
+
+- `web_fetch` returns an **error** for an HTTP status of 400 or above, with a short reason: the page does not exist, the site refused the request (login, bot protection, rate limit) or the server failed. Before, a 404 body (`404: Not Found`) or a bot wall (`Please enable JS and disable any ad blocker`, HTTP 401) came back as content, and a model cited it. The message avoids the words that proxy-denial detection matches, so a site's own 403 is not treated as a sandbox egress denial. An HTML page with fewer than 200 characters of extracted text (JavaScript-rendered or blocked) still succeeds, but with a `note` saying not to treat it as the page's content. `mode=raw` is exempt because it returns the HTML itself.
+- `edit_file` "old_string not found" says why: the text exists with different whitespace or line breaks (with the line), the file uses CRLF, the first line of `old_string` is at line N but the text around it differs, or not even its first line is in the file (guessed text, or the file changed).
+
 ### Canonical File Arguments and Direct Schemas
 
 `read_file`, `write_file`, `edit_file`, and `load_file` advertise the same required `path` argument. Their full schemas are directly visible in both Studio/remote chat and Code mode, so these four tools do not need `describe_tools` before use. Other deferred tools retain the describe/execute discovery flow. Direct visibility does not bypass sandbox routing, tenant checks, approvals, or disabled-tool filtering.

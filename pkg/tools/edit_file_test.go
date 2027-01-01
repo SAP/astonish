@@ -3,6 +3,7 @@ package tools
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -356,5 +357,32 @@ func TestEditFile_MultilineExact(t *testing.T) {
 	expected := "func new() {\n\treturn 42\n}\n\nfunc keep() {\n\treturn 2\n}\n"
 	if got != expected {
 		t.Errorf("file content = %q, want %q", got, expected)
+	}
+}
+
+// old_string not found says why, so the next attempt copies the right text
+// (models looped on guessed headings and reflowed lines).
+func TestEditFile_NotFoundHints(t *testing.T) {
+	resetTestCache(t)
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, content, old, want string
+	}{
+		{"whitespace", "## Files\n\n| a | b |\n|  src/x.js  | entry |\n", "| src/x.js | entry |", "different whitespace or line breaks (near line 4)"},
+		{"reflowed", "The store keeps tasks\nin a JSON file.\n", "The store keeps tasks in a JSON file.", "different whitespace or line breaks (near line 1)"},
+		{"crlf", "one\r\ntwo\r\nthree\r\n", "one\ntwo", "CRLF"},
+		{"anchor line", "## Design\nThe server uses node:http.\nIt has no data.\n", "The server uses node:http.\nIt keeps data.", `is at line 2`},
+		{"guessed", "## Design\nreal text\n", "## File layout\nsomething", "not even its first line is in the file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeTestFile(t, dir, tc.name+".md", tc.content)
+			_, err := EditFile(nil, EditFileArgs{Path: path, OldString: tc.old, NewString: "x"})
+			if err == nil || !strings.Contains(err.Error(), "old_string not found in file") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
+			}
+			if readTestFile(t, path) != tc.content {
+				t.Fatal("file changed on a failed edit")
+			}
+		})
 	}
 }

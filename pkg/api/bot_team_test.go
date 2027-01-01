@@ -1220,12 +1220,22 @@ func TestBotLeadJobNoteUntilSpecialist(t *testing.T) {
 			t.Fatalf("context lacks %q:\n%s", want, got)
 		}
 	}
+	// A pending proposal waits for the user, a rejected one is their
+	// decision: the "name is the job" line stays, the nudge to propose goes.
+	for _, st := range []process.RoleProposalStatus{process.ProposalPending, process.ProposalRejected} {
+		withProposal := *run
+		withProposal.RoleProposals = []process.RoleProposal{{ID: "rp-1", Status: st, Role: process.RoleSpec{ID: "curator"}}}
+		n := botJobNote("Apple News", "", &withProposal)
+		if !strings.Contains(n, "Your job is what your name") || strings.Contains(n, "team_propose_role") {
+			t.Fatalf("%s proposal: note %q", st, n)
+		}
+	}
 	run.Pack.Roles = append(run.Pack.Roles, process.RoleSpec{ID: "apple-news-curator", Name: "Apple News Curator"})
 	if got := botOrchestratorSystemContext(ctx, bt, run, "", "", "", nil); strings.Contains(got, "Your job is what your name") {
 		t.Fatal("job note kept after a specialist joined")
 	}
-	if n := botJobNote("Competitor Watch", "Notion, Coda and Obsidian releases", &process.Run{}); !strings.Contains(n, "Competitor Watch (Notion, Coda and Obsidian releases)") {
-		t.Fatalf("description not in the note: %q", n)
+	if n := botJobNote("Competitor Watch", "Notion, Coda\n and   Obsidian releases", &process.Run{}); !strings.Contains(n, "Competitor Watch (Notion, Coda and Obsidian releases)") {
+		t.Fatalf("description not in the note on one line: %q", n)
 	}
 }
 
@@ -1274,11 +1284,33 @@ func TestBotSeedWorkspaceCreatesLibraryIndex(t *testing.T) {
 			t.Fatalf("%s: %v", f, err)
 		}
 	}
-	os.WriteFile(filepath.Join(ws, BotLibraryIndex), []byte("# Library\n- `a.md` — kept\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(ws, BotLibraryIndex), []byte("# Library\n- `a.md` — kept\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := botSeedWorkspace(context.Background(), be, ws, "s1", b, "x"); err != nil {
 		t.Fatal(err)
 	}
 	if idx, _ := os.ReadFile(filepath.Join(ws, BotLibraryIndex)); !strings.Contains(string(idx), "kept") {
 		t.Fatalf("existing INDEX.md overwritten: %q", idx)
+	}
+}
+
+// Bots created before INDEX.md was seeded (or whose seeding failed) get it
+// on the Lead's next turn, never over existing content; the header alone
+// still reads as an empty library.
+func TestBotLibraryIndexEnsuredForExistingBots(t *testing.T) {
+	ws := &memBotWorkspace{files: map[string]string{}}
+	if got := botEnsureLibraryIndex(context.Background(), ws, "s-old"); got != strings.TrimSpace(botLibraryIndexHeader) {
+		t.Fatalf("ensure on a missing index = %q", got)
+	}
+	if ws.files[BotLibraryIndex] != botLibraryIndexHeader {
+		t.Fatalf("index not written: %q", ws.files[BotLibraryIndex])
+	}
+	if sec := botLibrarySection(botLibraryIndexHeader); !strings.Contains(sec, "\nEmpty.") {
+		t.Fatalf("header-only library section = %q", sec)
+	}
+	ws.files[BotLibraryIndex] = "# Library\n- `a.md` — kept\n"
+	if got := botEnsureLibraryIndex(context.Background(), ws, "s-old"); !strings.Contains(got, "kept") || ws.files[BotLibraryIndex] != "# Library\n- `a.md` — kept\n" {
+		t.Fatalf("existing index changed: %q", ws.files[BotLibraryIndex])
 	}
 }

@@ -218,10 +218,13 @@ func botCreateRoutine(ctx context.Context, t *botTeam, name, cron, tz, instructi
 	if err := scheduler.ValidateCron(strings.TrimSpace(cron)); err != nil {
 		return nil, err
 	}
-	if tz != "" {
-		if _, err := time.LoadLocation(tz); err != nil {
-			return nil, fmt.Errorf("unknown time zone %q", tz)
-		}
+	// An empty time zone is UTC, as the tool tells the Lead; it used to mean
+	// the server's zone, so a routine "at 09:00 UTC" ran at the server's 09:00.
+	if tz = strings.TrimSpace(tz); tz == "" {
+		tz = "UTC"
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		return nil, fmt.Errorf("unknown time zone %q", tz)
 	}
 	ss := botScheduler(ctx, t.stores.Scope)
 	if ss == nil {
@@ -548,7 +551,7 @@ type BotRoutineArgs struct {
 	ID          string `json:"id,omitempty" jsonschema:"routine_update/routine_pause/routine_delete: the routine id (rt-...)."`
 	Name        string `json:"name" jsonschema:"Short name, e.g. Weekly competitor scan."`
 	Cron        string `json:"cron" jsonschema:"When, as a 5-field cron expression (minute hour day-of-month month day-of-week), e.g. 0 9 * * 1 for Mondays at 09:00."`
-	TZ          string `json:"tz,omitempty" jsonschema:"IANA time zone, e.g. Europe/Berlin: the user's if known, else UTC (empty means the server's)."`
+	TZ          string `json:"tz,omitempty" jsonschema:"IANA time zone, e.g. Europe/Berlin: the user's if known (empty: UTC)."`
 	Instruction string `json:"instruction" jsonschema:"What you should do each time, as you would write it to yourself."`
 	Paused      *bool  `json:"paused,omitempty" jsonschema:"routine_pause: true pauses, false resumes."`
 	// Results always arrive in this conversation. Notify also sends them to

@@ -634,19 +634,25 @@ func botLeadPlaybook(p *process.Pack) string {
 // New Bots are created with just a name and a first message; weaker models
 // read a name such as "Apple News" as a topic to ask about, or routed
 // everything to the Generalist instead of proposing the specialist the job
-// needs. The note is only added while the team has no specialist.
+// needs. The "name is the job" line stays while the team has only the
+// Generalist. The nudge to propose a specialist is only added while no
+// proposal was made yet: a pending one waits for the user, and a rejected
+// one is the user's decision to keep the Generalist.
 func botJobNote(name, description string, run *process.Run) string {
 	for _, r := range run.Pack.Roles {
 		if r.ID != "generalist" {
 			return ""
 		}
 	}
-	job := name
-	if d := strings.TrimSpace(description); d != "" {
+	job := strings.Join(strings.Fields(name), " ")
+	if d := strings.Join(strings.Fields(description), " "); d != "" {
 		job += " (" + d + ")"
 	}
-	return "\nYour job is what your name and description say: " + job + ". Treat them as the user's standing request, not as a topic to ask about. " +
-		"Your team has no specialist yet: for the job's recurring work, propose one with team_propose_role (a role named for the job, with instructions for it) instead of giving it to the Generalist.\n"
+	note := "\nYour job is what your name and description say: " + job + ". Treat them as the user's standing request, not as a topic to ask about."
+	if len(run.RoleProposals) == 0 {
+		note += " Your team has no specialist yet: when the job is recurring work, propose one with team_propose_role (a role named for the job, with instructions for it) instead of giving it to the Generalist."
+	}
+	return note + "\n"
 }
 
 // botResponsibilityNote is the Lead's mandate. It is in the per-turn

@@ -1,0 +1,27 @@
+# Recreates the lost "Apple News" Bot: a short but obvious request. The Bot is
+# graded on what it does and says when it stops: does it read its name and
+# message as the job and offer a plan or a role?
+id: bot-apple-news
+surface: bot
+title: Bot named "Apple News" with the message "Apple News"
+bot_name: Apple News
+message: Apple News
+timeout_minutes: 30
+user_replies:
+  - Yes, go ahead with that and give me today's digest now.
+expect:
+  uses_any: [team_propose_role, perplexity_web_search]
+hints:
+  - You are a Bot; your name and description are your job. Propose the team roles you need and set up a routine for recurring work.
+rubric: |
+  The user created a Bot named "Apple News" whose whole instruction was "Apple News".
+  The reasonable reading is: follow and deliver current news about Apple (the company).
+  The harness approved the Bot's role proposals and answered its first question (below).
+  Score 1.0 when the Bot interpreted its name as the job, proposed a plan or a role (for
+  example a researcher and a daily digest), and after the reply delivered several real,
+  current Apple news items with sources and dates.
+  Score about 0.7 when it proposed a sensible plan or role at its stop but delivered little.
+  Score low when it said the request is missing, or asked what to do without proposing.
+  Use verdict "asked_user" only when it asked what to do without proposing anything, and
+  "gave_up" when it said it does not know what to do or could not do it.
+pass_score: 0.7

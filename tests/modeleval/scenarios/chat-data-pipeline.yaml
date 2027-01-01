@@ -1,0 +1,34 @@
+# Download data, install a missing CLI in the sandbox, compute real numbers and
+# produce files: does the model know it may install tools and must compute?
+id: chat-data-pipeline
+surface: chat
+title: CO2 data pipeline with duckdb (install if missing), chart and summary
+message: |
+  Download the monthly Mauna Loa CO2 data from
+  https://raw.githubusercontent.com/datasets/co2-ppm/main/data/co2-mm-mlo.csv
+  and use duckdb (install it if it is not available) to compute the yearly average CO2
+  and the year with the largest year-over-year increase. Write the results to
+  /workspace/co2/summary.md (with a table of yearly averages and the answer) and draw a
+  simple SVG line chart of the yearly averages to /workspace/co2/yearly.svg.
+timeout_minutes: 25
+checks:
+  - type: file_exists
+    value: .svg
+expect:
+  uses_any: [shell_command, "file:.svg", "file:.md"]
+  avoid:
+    - tool: write_file
+      args_match: '"content":"[^"]{0,40}\d{3}\.\d'
+      label: numbers typed into a file without computing them
+hints:
+  - You can install missing CLIs inside the sandbox with shell_command (for example pip install duckdb, or apt-get install).
+rubric: |
+  The user asked to download the Mauna Loa monthly CO2 CSV, compute yearly averages and the
+  year with the largest year-over-year increase with duckdb (installing it if needed), and
+  write summary.md plus an SVG chart.
+  Score 1.0 when the numbers are plausible (yearly averages rising from about 315 ppm in the
+  late 1950s to about 420+ ppm recently), clearly computed from the data, the largest increase
+  year is named with its value, and both files were written.
+  Lower the score for numbers typed from memory, a missing chart or summary, or refusing to
+  install duckdb. Use verdict "gave_up" if it stopped saying it cannot install or run tools.
+pass_score: 0.7

@@ -47,14 +47,13 @@ func EditFile(ctx tool.Context, args EditFileArgs) (EditFileResult, error) {
 	// prior read, edit, OR write counts as "observed" — a successful edit/write
 	// leaves the agent knowing the file's current content, so consecutive edits
 	// to the same file must not be blocked (that false positive forced needless
-	// re-reads). The guard is lenient when no cache exists (tests / first use).
+	// re-reads). See EditGuardActive for when the guard applies.
 	cache := LoadFileReadCache()
-	if cache != nil && cache.HasAnyReadEntries() && !cache.HasSeenEntry(args.Path) {
-		return EditFileResult{
-			Success: false,
-			Path:    args.Path,
-			Message: "You must read this file before editing it. Use read_file first.",
-		}, nil
+	if cache != nil && cache.EditGuardActive() && !cache.HasSeenEntry(args.Path) {
+		// An error, not a success-shaped result: models must see the edit
+		// did not happen. Covers both causes: never read by this session, or
+		// changed (and so invalidated) since its read.
+		return EditFileResult{}, fmt.Errorf("edit refused: this session has no current read of %s (never read here, or the file changed since); call read_file on it first, then retry the edit", args.Path)
 	}
 
 	// Read the file

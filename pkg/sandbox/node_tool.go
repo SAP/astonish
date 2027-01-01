@@ -197,7 +197,20 @@ func (nt *NodeTool) RunWithTransport(ctx tool.Context, args any, decorate func(T
 	if decorate != nil {
 		client = decorate(client)
 	}
-	return RunNodeTool(ctx, nt.Tool, client, sessionID, ctx.AgentName(), argsMap, observe)
+	return RunNodeTool(ctx, nt.Tool, client, sessionID, NodeToolCaller(ctx.AgentName(), sessionID), argsMap, observe)
+}
+
+// NodeToolCaller is the caller identity sent to the node for per-agent tool
+// state (the read_file cache and its read-before-edit guard). Several agent
+// sessions share one container (Code Cloud and Bot roles, sub-agents), and
+// many of them use the same agent name ("chat"), so the logical session id is
+// part of the identity: one session's read must never make another session
+// get an "unchanged" reply without content.
+func NodeToolCaller(agentName, sessionID string) string {
+	if sessionID == "" {
+		return agentName
+	}
+	return agentName + "@" + sessionID
 }
 
 // ContextCallingToolClient optionally supports cancellation during transport.

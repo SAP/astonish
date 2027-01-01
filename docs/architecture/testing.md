@@ -421,6 +421,56 @@ No Go files, tests, assertions or helpers are tagged/rewritten. Mixed files reta
 
 `tests/codecloudsmoke/run.sh <stages>` starts a throwaway daemon from this checkout (isolated state, test routes, fake GitHub, kill -9 restart watcher) and runs the Code Cloud harness. `tests/botteamsmoke/run.sh <stages>` reuses that runner with the Bot harness: `team`, `restart`, `routine`, `idle`, `ui` (headless Chrome Bots workspace), `handoff` (two Bots, a reply closing the tracked item) and `code-bridge` (a Bot's `code_request` produces a delivered Factory run whose PR link reaches the Bot). Turns are scripted; `ASTONISH_BOT_TEAM_LLM=1` adds the real-model checks. The controlled Go roots `TestBotHandoffRepliesClosesItem` and `TestCodeRequestCreatesFactoryRun` cover the bridge without a daemon.
 
+### Model comparison harness (`make model-eval`)
+
+- **Purpose:** run the same tasks on several models (first set: Opus 5.5 via `sap_ai_core_sci`, DeepSeek V4.1 Flash and Qwen 3.8 27B via `thalamus`) and measure how each behaves. Then change a prompt or engine detail, rerun and compare.
+- **Program:** `tests/modeleval` (package main), run by `make model-eval`. It targets only the already-running local daemon (default `http://localhost:9393`, Docker sandbox + SQLite) and refuses non-loopback base URLs. It never targets the k8s `:9494` stack.
+- **Cost and tiers:** it makes real, paid model calls. The live paths never run in `go test ./...`. The package's unit tests use only httptest fakes, so it needs no `tests/testtiers` manifest entry.
+- **Layout:**
+  - `tests/modeleval/models.yaml`: short name → provider/model, plus `judge`.
+  - `tests/modeleval/scenarios/*.yaml`: surface (`chat` | `code` | `bot` | `factory`), message, safety time cap, deterministic checks, judge rubric, and for behavior evaluation `expect`, `hints`, `user_replies` and `pack_id`.
+  - `tests/modeleval/fixtures/`: the code fixture and the hidden tests (Connect Four, task tracker).
+  - Scenarios: `bot-apple-news`, `bot-competitor-watch`, `chat-apple-news`, `chat-research-report`, `chat-research-app`, `chat-data-pipeline`, `code-connect-four`, `factory-task-tracker`.
+- **Model selection:**
+  - Chat and code runs pin provider/model on `POST /api/studio/chat`.
+  - Bots and Code Cloud factory runs cannot pin a model (factory role and Orchestrator turns follow the personal default). These runs are therefore serialized and temporarily set the personal default via `PATCH /api/user-settings/default-model`. The saved value is restored on success, failure, timeout and SIGINT/SIGTERM/SIGHUP. Before changing it, the harness writes the original to `.model-eval/.default-model-restore.json`; if a run is killed without cleanup (SIGKILL, crash), the next harness start restores it from that file before doing anything else.
+  - While a Bot or factory scenario runs, the same user's other chats also use that model.
+- **Grading:**
+  - Deterministic checks run first.
+  - The code scenario seeds the fixture into the session `/workspace` via the session files upload route and downloads the result afterwards. The hidden `node --test` tests run in `docker run --rm --network none node:24-alpine@sha256:…` (digest-pinned) with `--cap-drop ALL`, `no-new-privileges`, pids and memory limits and the host uid/gid, so model-written code never runs on the host and leaves no root-owned files. `hidden/` in the downloaded workspace is cleared before the harness tests are copied in, so model-written files there are never graded.
+  - Open-ended results are scored by the judge model (Opus 5.5) against a fixed rubric, returning a JSON verdict.
+  - Outcomes: `pass`, `fail`, `gave_up`, `asked_user`, `timeout`, `error`.
+- **Metrics:** wall time, model calls, tokens, compactions, tool calls per tool, invalid/unknown tool calls, tool-discovery calls, repeated reads of one path, read-cache "unchanged" hits and scratch files left behind. They come from the live SSE stream (`usage`, `compaction`, `tool_call`, `tool_result`) and the session detail.
+- **Output:**
+  - `.model-eval/<run-id>/results.json`.
+  - `.model-eval/<run-id>/report.md`: models as columns, scenarios as rows, medians over repetitions, session ids.
+  - `.model-eval/latest` points at the newest run. `.model-eval/` is gitignored.
+- **Options:**
+  - `MODELS=` and `SCENARIOS=` are required (csv, or `all`): every cell makes paid model calls, so there is no default matrix. `REPS=` defaults to 3. The run line prints the cell count.
+  - `VARIANT=`: label for the change being tested.
+  - `BASELINE=<dir>`: adds a before/after delta per model.
+  - `KEEP=1`: keeps sessions and Bots for inspection.
+  - `go run ./tests/modeleval -check-report .model-eval/latest` checks that every model × scenario cell has a result.
+- **Known gaps:**
+  - The API does not expose Bot role-session compactions, so they are reported as n/a.
+  - The session detail clips tool results to 2000 characters.
+  - Per-message timestamps exist only in the live SSE stream.
+- **Examples:** `make model-eval MODELS=qwen-3.8-27b SCENARIOS=chat-apple-news REPS=1`; `make model-eval MODELS=all SCENARIOS=chat-apple-news VARIANT=slim-prompt BASELINE=.model-eval/<run-id>`.
+
+#### Behavior evaluation
+
+The outcome tables say whether a model succeeded. Behavior evaluation answers a different question: where does Astonish make it hard for a model to use its capabilities? Stronger models silently work around conflicting rules, hard-to-discover capabilities, ambiguous tool results, compaction that loses facts or the read cache's empty "unchanged" answer; weaker models trip over them. The harness uses those failures to find service flaws.
+
+- **Intended path.** Each scenario declares `expect.uses_any` (tool names, `marker:astonish-app` for an Astonish app fence, `file:<suffix>` for a written file), `expect.avoid` (anti-patterns: a tool plus a Go regexp over its compact JSON args, for example `web_fetch` on a search-engine URL or `write_file` of an `.html` file), `expect.skills`, one-line `hints` and scripted `user_replies`.
+- **Behavior trace.** After each run the harness reads `GET /api/studio/sessions/{id}/trace?recursive=true&verbose=true` for every session of the run (chat session; Bot main and role sessions; factory main and role sessions) and turns it into an ordered step list (time, effective tool with `execute_tool` unwrapped, short args, ok/error, short result). Deterministic probes compute: steps until the first intended capability, intended capabilities used, anti-pattern hits, errors and invalid calls, recoveries after an error (fixed by retrying the same tool / switched tool / gave up), read-cache "unchanged" hits and misreads right after them (`cat` of the same file, or `force=true` after a detour), most reads of one path, scratch files and tool-discovery calls before the intended tool. The stored list keeps the first 150 and last 250 steps.
+- **Findings judge.** A second judge call (Opus) receives the intended path, the probe results, handoff timings and the step list, and returns JSON: `path_quality` (0–1), `used_intended`, `friction[]` with a typed category (`discoverability`, `conflicting_instruction`, `tool_result_ambiguity`, `compaction_loss`, `read_cache`, `stop_criteria`, `capability_knowledge`, `environment`, `other`), `workarounds`, `likely_cause` (`model` | `service` | `mixed`) and a one-line `service_flaw`. The outcome judge is unchanged.
+- **Bots are graded on their stop.** Waiting for the user is no longer an outcome by itself. The harness approves pending role proposals (`POST /api/studio/bots/{id}/team/proposals/{pid}/approve`), answers each pause with the next scripted reply (`POST /api/studio/chat` with `appName: astonish_bot`), and records what the Lead said at every pause. The judge sees the stops, the approved roles and the routines, and decides whether the Bot understood its job from its name and message and proposed a plan, or asked without proposing (`asked_user`).
+- **Code Cloud factory runner.** `surface: factory` creates a standalone code session (`POST /api/code/sessions`), starts a real run (`POST .../process` with `packId`), approves every pending gate, answers the Orchestrator with the scripted replies (at most 6 inputs, then `asked_user`), streams the main and role sessions while they run to count compactions and usage, records each handoff's duration, and grades the downloaded workspace with hidden tests in `docker run --network none node:24-alpine`.
+- **Hint reruns.** After the matrix, every cell that failed, hit an anti-pattern or scored `path_quality` below `-hint-threshold` (0.6) is rerun once with the scenario's hints (chat: `systemContext`; Bot and factory: appended to the request). These records carry `variant: hint` and are excluded from the outcome aggregates.
+- **Classification.** Per friction category: a **service flaw** when the strong model (`-strong-model`, default the judge model) also hit it or every model did; a **discoverability flaw** when only weaker models hit it and the hint fixed it; a **model limit** when only weaker models hit it and the hint did not help.
+- **Report.** `report.md` starts with `## Service findings`, ranked service flaws first, then by models affected; each finding lists models, the hint effect per model, scenarios, evidence (model, scenario, session id, step) and the judge's service-flaw lines. `## Behavior by scenario` then shows one card per scenario with the models side by side. The outcome and metric tables follow. `findings.json` holds the same findings for tooling, and `-check-report` requires it when the run has analyses.
+- **Known gaps:** compactions are only observable for chat/code turns (from their own SSE) and for factory sessions streamed while they run; Bot compactions stay n/a. The probes are heuristics; the findings judge is the place for judgement.
+
 ### Linux test runner on macOS
 
 Several fast roots in `pkg/sandbox/docker`, `pkg/sandbox/k8s` and `pkg/store/entstore` require the Linux shared file service (openat2 confinement, mount namespaces) or re-exec Linux fixture stages; on macOS they fail closed (`Linux shared-service fixture required`, `BLOCKED`) instead of skipping. CI Build runs on Linux. On Darwin, `make test-pr` therefore delegates to `make test-pr-linux` (`scripts/test-pr-linux.sh`), which builds/reuses `astonish-test-runner:local` from `docker/test-runner/Dockerfile` (golang:1.27-bookworm plus checksum-pinned Helm and Node.js 24/npm, python3, ripgrep), copies the git tracked + untracked non-ignored tree and `web/dist` (with `COPYFILE_DISABLE=1`, excluding `tests/e2eboot/TestLive*`) into a fresh `--privileged` container with named Go module/build and npm cache volumes, and runs the unchanged `test-pr-native` commands there. The vendored, gitignored Helm chart dependency archives (`deploy/helm/**/charts/*.tgz`) are copied too; inside the container the copy becomes a one-commit git repository (git-aware roots need a real `HEAD`, as in a CI checkout) and `npm ci` runs before the Go selection because the slides PPTX worker resolves `web/node_modules`. Linux hosts run `test-pr-native` directly. No test is skipped or weakened; `ASTONISH_TEST_RUNNER_REBUILD=1` forces an image rebuild.

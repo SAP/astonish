@@ -13,17 +13,43 @@ import (
 
 const (
 	defaultCacheFilePath = "/tmp/.astonish_read_cache.json"
-	maxCacheSize         = 100
+	// maxCacheSize bounds entries for all agent sessions sharing a container.
+	maxCacheSize = 500
 )
 
 // cacheFilePath is the path to the read cache file. Tests can override this.
 var cacheFilePath = defaultCacheFilePath
 
-// currentCaller identifies which agent is making the current tool call.
-// Set by ExecuteTool before dispatch. Safe because astonish node processes
-// tool calls sequentially (one at a time). Used to scope cache dedup so
-// one agent's read doesn't produce "unchanged" for a different agent.
+// currentCaller identifies which agent session is making the current tool
+// call ("<agent>@<session id>" from sandbox.NodeToolCaller, "" for local
+// in-process calls). Set by ExecuteTool before dispatch. A package global is
+// safe because each `astonish node` process serves one request at a time.
+// Used to scope cache dedup and the edit guard so one session's read never
+// produces "unchanged" for, or counts as seen by, another session.
 var currentCaller string
+
+// cacheCaller is the caller part of a cache key. "|" separates caller from
+// path in keys, so it is replaced; an empty caller is "_".
+func cacheCaller() string {
+	if currentCaller == "" {
+		return "_"
+	}
+	return strings.ReplaceAll(currentCaller, "|", "_")
+}
+
+// sessionScopedCaller reports whether the current caller names a session
+// (sandboxed agent calls always do).
+func sessionScopedCaller() bool {
+	return strings.Contains(currentCaller, "@")
+}
+
+// callerOfKey returns the caller part of a cache key.
+func callerOfKey(key string) string {
+	if i := strings.IndexByte(key, '|'); i >= 0 {
+		return key[:i]
+	}
+	return ""
+}
 
 // CacheEntry represents a single entry in the file read cache.
 type CacheEntry struct {
@@ -48,11 +74,14 @@ type FileReadCache struct {
 // Format: "caller|path:offset:limit" — the pipe separates caller from the
 // path-based key. If caller is empty, defaults to "_".
 func buildCacheKey(path string, offset, limit int) string {
-	caller := currentCaller
-	if caller == "" {
-		caller = "_"
-	}
-	return caller + "|" + path + ":" + strconv.Itoa(offset) + ":" + strconv.Itoa(limit)
+	return cacheCaller() + "|" + path + ":" + strconv.Itoa(offset) + ":" + strconv.Itoa(limit)
+}
+
+// callerKeyPrefix is the key prefix of the current caller's entries. The
+// must-read-before-edit guard only counts what this caller has seen: another
+// agent's read says nothing about what is in this agent's context.
+func callerKeyPrefix() string {
+	return cacheCaller() + "|"
 }
 
 // parseCacheKeyPath extracts the path from a cache key.
@@ -128,6 +157,19 @@ func (c *FileReadCache) Save() {
 	}
 }
 
+// EditGuardActive reports whether edit_file must require a prior read, edit
+// or write of the target by this caller. It is always active for a
+// session-scoped caller, including one with no reads yet: a session whose
+// first action is an edit has not seen the file, which is the case the guard
+// exists for. For unscoped callers (local in-process tools, tests) it stays
+// lenient until the caller has read something, as before.
+func (c *FileReadCache) EditGuardActive() bool {
+	if sessionScopedCaller() {
+		return true
+	}
+	return c.HasAnyReadEntries()
+}
+
 // Get retrieves a cache entry by key.
 func (c *FileReadCache) Get(key string) (CacheEntry, bool) {
 	c.mu.Lock()
@@ -145,7 +187,7 @@ func (c *FileReadCache) Set(key string, entry CacheEntry) {
 	c.Entries[key] = entry
 }
 
-// HasSeenEntry reports whether the agent has demonstrably observed the current
+// HasSeenEntry reports whether the current caller has demonstrably observed the current
 // contents of the given path this session — i.e. there is a cache entry whose
 // source is "read", "edit", or "write". Used by the must-read-before-edit
 // guard: a successful edit or write proves the agent knows the file's current
@@ -153,8 +195,9 @@ func (c *FileReadCache) Set(key string, entry CacheEntry) {
 func (c *FileReadCache) HasSeenEntry(path string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	prefix := callerKeyPrefix()
 	for key, entry := range c.Entries {
-		if parseCacheKeyPath(key) != path {
+		if !strings.HasPrefix(key, prefix) || parseCacheKeyPath(key) != path {
 			continue
 		}
 		switch entry.Source {
@@ -171,8 +214,9 @@ func (c *FileReadCache) HasSeenEntry(path string) bool {
 func (c *FileReadCache) HasAnyReadEntries() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, entry := range c.Entries {
-		if entry.Source == "read" {
+	prefix := callerKeyPrefix()
+	for key, entry := range c.Entries {
+		if strings.HasPrefix(key, prefix) && entry.Source == "read" {
 			return true
 		}
 	}
@@ -201,23 +245,39 @@ func (c *FileReadCache) MarkAllUnverified() {
 	}
 }
 
-// evictLocked removes oldest entries until we're at maxCacheSize.
+// evictLocked removes entries until we're at maxCacheSize. All sessions in a
+// container share the cache and nothing removes a finished session's entries,
+// so callers are evicted by their most recent access first: finished sessions
+// go wholesale before an active session loses anything, and an active
+// session only loses its own oldest entries when it alone exceeds the cap.
 // Must be called with c.mu held.
 func (c *FileReadCache) evictLocked() {
 	if len(c.Entries) <= maxCacheSize {
 		return
 	}
-
+	lastUse := map[string]int64{}
+	for k, v := range c.Entries {
+		if caller := callerOfKey(k); v.AccessTime > lastUse[caller] {
+			lastUse[caller] = v.AccessTime
+		}
+	}
 	type kv struct {
 		key        string
+		callerUse  int64
 		accessTime int64
 	}
 	pairs := make([]kv, 0, len(c.Entries))
 	for k, v := range c.Entries {
-		pairs = append(pairs, kv{k, v.AccessTime})
+		pairs = append(pairs, kv{k, lastUse[callerOfKey(k)], v.AccessTime})
 	}
 	sort.Slice(pairs, func(i, j int) bool {
-		return pairs[i].accessTime < pairs[j].accessTime
+		if pairs[i].callerUse != pairs[j].callerUse {
+			return pairs[i].callerUse < pairs[j].callerUse
+		}
+		if pairs[i].accessTime != pairs[j].accessTime {
+			return pairs[i].accessTime < pairs[j].accessTime
+		}
+		return pairs[i].key < pairs[j].key
 	})
 
 	toRemove := len(c.Entries) - maxCacheSize

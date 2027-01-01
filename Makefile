@@ -48,6 +48,7 @@ help:
 	@echo "  make test-controlled - Run manifest-listed controlled integration journeys"
 	@echo "  make test-unified-files - Strict shared-files acceptance (Docker + Kubernetes)"
 	@echo "  make test-compute-lifecycle - Strict warm compute acceptance (Docker + Kubernetes)"
+	@echo "  make model-eval     - Compare models on real tasks against the local daemon (:9393, paid calls)"
 	@echo "  make test-unit       - Same as 'make test'"
 	@echo "  make test-integration - Run integration tests (needs ASTONISH_TEST_DSN)"
 	@echo "  make test-e2e        - Run E2E tests (needs live LLM + DB + e2e k8s infra)"
@@ -266,6 +267,14 @@ test-unified-files:
 
 test-compute-lifecycle:
 	python3 -B tests/e2eboot/bots_acceptance_driver.py --stage compute-lifecycle --backend $(UNIFIED_FILES_BACKEND) --report /tmp/astonish-compute-$(UNIFIED_FILES_BACKEND).json
+
+# Model comparison harness (docs/architecture/testing.md). Runs the same tasks
+# on several models against the already-running local daemon; real, paid model
+# calls, so MODELS and SCENARIOS are required (csv, or all).
+# Example: make model-eval MODELS=qwen-3.8-27b SCENARIOS=chat-apple-news REPS=1
+.PHONY: model-eval
+model-eval:
+	go run ./tests/modeleval -base $(or $(BASE),http://localhost:9393) -models "$(MODELS)" -scenarios "$(SCENARIOS)" -reps $(or $(REPS),3) -variant $(or $(VARIANT),baseline) $(if $(BASELINE),-baseline $(BASELINE)) $(if $(KEEP),-keep)
 
 # PTY/Bot acceptance tests — slow, launch real child processes in pseudo-terminals.
 # Excluded from CI (gated behind the `pty` build tag); run locally.

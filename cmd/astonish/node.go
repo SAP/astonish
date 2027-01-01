@@ -131,7 +131,10 @@ func handleNodeCommand(args []string) error {
 		// reload it per call so a newly provided value applies at once.
 		loadProjectSecretEnv()
 
-		// Extract caller identity (injected by host-side NodeTool for cache scoping)
+		// Extract caller identity (injected by host-side NodeTool for cache
+		// scoping). tools.ExecuteTool stores it in a package global, which is
+		// safe only because this loop dispatches one request at a time; keep
+		// dispatch sequential.
 		caller := ""
 		if c, ok := req.Args["_caller"].(string); ok {
 			caller = c

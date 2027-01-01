@@ -69,7 +69,7 @@ func TestNodeToolRun_AliasedHTTPVaultUsesCanonicalOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if backend.owner != "parent" || policyOwner != "parent" || !client.called || client.args["_caller"] != "agent-1" {
+	if backend.owner != "parent" || policyOwner != "parent" || !client.called || client.args["_caller"] != "agent-1@child" {
 		t.Fatalf("vault=%q policy=%q client=%+v", backend.owner, policyOwner, client)
 	}
 }
@@ -187,7 +187,7 @@ func TestNodeToolRun_ClonesArgumentsBeforeCallerInjection(t *testing.T) {
 			if err != nil || result["ok"] != true {
 				t.Fatalf("Run = %v, %v", result, err)
 			}
-			if !client.ready || !client.called || client.args["path"] != "/sandbox/report.md" || client.args["_caller"] != "agent-1" {
+			if !client.ready || !client.called || client.args["path"] != "/sandbox/report.md" || client.args["_caller"] != "agent-1@session-args" {
 				t.Errorf("incorrect dispatch: %+v", client)
 			}
 			after, _ := json.Marshal(tc.args)
@@ -715,5 +715,16 @@ func TestGetClientFromContext_LazyClientTakesPriority(t *testing.T) {
 	}
 	if spy.method != "" {
 		t.Fatalf("pool should not have been called, but got %s", spy.method)
+	}
+}
+
+func TestNodeToolCallerScopesBySession(t *testing.T) {
+	// Code Cloud and Bot roles share one container and the agent name "chat":
+	// their cache identities must still differ.
+	if a, b := NodeToolCaller("chat", "role-po"), NodeToolCaller("chat", "role-dev"); a == b {
+		t.Fatalf("roles share a caller identity: %q", a)
+	}
+	if got := NodeToolCaller("chat", ""); got != "chat" {
+		t.Fatalf("no session = %q", got)
 	}
 }

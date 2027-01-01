@@ -185,7 +185,11 @@ type ReadFileResult struct {
 	Range      string `json:"range,omitempty"`
 	Unchanged  bool   `json:"unchanged,omitempty"`
 	Truncated  bool   `json:"truncated,omitempty"`
+	Note       string `json:"note,omitempty"`
 }
+
+// readFileUnchangedNote explains an "unchanged" reply, which carries no content.
+const readFileUnchangedNote = "Unchanged since your earlier read_file of this range; content omitted. If you no longer have it, use force=true."
 
 func ReadFile(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error) {
 	if strings.TrimSpace(args.Path) == "" {
@@ -258,6 +262,7 @@ func ReadFile(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error) {
 							Unchanged:  true,
 							TotalLines: entry.TotalLines,
 							Range:      rangeStr,
+							Note:       readFileUnchangedNote,
 						}, nil
 					}
 					slog.Info("file_read_cache", "hit", false, "path", args.Path, "reason", "mtime_changed")
@@ -1170,8 +1175,8 @@ func ExecuteTool(ctx context.Context, name string, args map[string]interface{}, 
 	if err != nil {
 		return nil, err
 	}
-	// Set the current caller for cache scoping. Safe because astonish node
-	// dispatches sequentially (one tool call at a time).
+	// Set the current caller for cache scoping. Safe because each astonish
+	// node process serves one request at a time (see currentCaller).
 	currentCaller = caller
 
 	// Helper to marshal map to struct

@@ -453,7 +453,7 @@ func TestDiscoveryAdvertisesCLIScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := doc[CLIScopesMetadataKey].([]any)
-	if len(got) != 4 || got[0] != ScopeChat || got[1] != ScopeChatTools || got[2] != ScopeApps || got[3] != ScopeBots {
+	if len(got) != 5 || got[0] != ScopeChat || got[1] != ScopeChatTools || got[2] != ScopeApps || got[3] != ScopeBots || got[4] != ScopeCode {
 		t.Fatalf("%s = %#v", CLIScopesMetadataKey, doc[CLIScopesMetadataKey])
 	}
 }
@@ -524,6 +524,32 @@ func TestCLIAuthorizationGrantsBots(t *testing.T) {
 	}
 	for _, authorization := range backend.codes {
 		if !contains(authorization.Scopes, ScopeBots) || !contains(authorization.Scopes, ScopeApps) || !contains(authorization.Scopes, ScopeChat) || !contains(authorization.Scopes, ScopeChatTools) || contains(authorization.Scopes, ScopeToolExecute) {
+			t.Fatalf("CLI authorization scopes = %v", authorization.Scopes)
+		}
+	}
+}
+
+// The CLI/desktop client may request code, and gets it with its other scopes.
+func TestCLIAuthorizationGrantsCode(t *testing.T) {
+	backend := &memoryStore{clients: map[string]*store.OAuthClient{}, codes: map[string]store.OAuthAuthorization{}}
+	server, err := New(Config{Issuer: "https://issuer.example", Resource: "https://api.example"}, backend, func(context.Context, *http.Request) (Subject, error) {
+		return Subject{ID: "user", OrgID: "org", TeamID: "team"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect := "http://127.0.0.1:54321" + CLIRedirectPath
+	request := httptest.NewRequest(http.MethodGet, "/oauth/authorize?response_type=code&client_id="+CLIClientID+"&redirect_uri="+url.QueryEscape(redirect)+"&code_challenge_method=S256&code_challenge=test&scope=openid+offline_access+chat+chat%3Atools+apps+bots+code", nil)
+	result := httptest.NewRecorder()
+	server.Handler().ServeHTTP(result, request)
+	if result.Code != http.StatusFound {
+		t.Fatalf("authorize status = %d, body=%s", result.Code, result.Body.String())
+	}
+	if len(backend.codes) == 0 {
+		t.Fatal("no authorization recorded")
+	}
+	for _, authorization := range backend.codes {
+		if !contains(authorization.Scopes, ScopeCode) || !contains(authorization.Scopes, ScopeBots) || !contains(authorization.Scopes, ScopeApps) || !contains(authorization.Scopes, ScopeChat) || !contains(authorization.Scopes, ScopeChatTools) || contains(authorization.Scopes, ScopeToolExecute) {
 			t.Fatalf("CLI authorization scopes = %v", authorization.Scopes)
 		}
 	}

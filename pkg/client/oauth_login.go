@@ -30,7 +30,7 @@ const (
 	cliOAuthScopes = "openid offline_access chat"
 	// cliOAuthToolScopes adds chat:tools, which the agent of a chat turn needs
 	// to run any tool for an OAuth caller (it grants no MCP access). Optional
-	// scopes (chat:tools, apps, bots) are requested only when the server lists them
+	// scopes (chat:tools, apps, bots, code) are requested only when the server lists them
 	// in astonish_cli_scopes: an older server answers invalid_scope to them.
 	// See buildCLIScopes.
 	cliOAuthToolScopes = cliOAuthScopes + " chat:tools"
@@ -316,10 +316,11 @@ func cliScopesFor(serverURL string) (string, error) {
 }
 
 // buildCLIScopes returns cliOAuthScopes plus each optional scope the server
-// advertises for the CLI client, in a fixed order (chat:tools, apps, bots).
+// advertises for the CLI client, in a fixed order (chat:tools, apps, bots,
+// code).
 func buildCLIScopes(advertised []string) string {
 	scope := cliOAuthScopes
-	for _, optional := range []string{oauthserver.ScopeChatTools, oauthserver.ScopeApps, oauthserver.ScopeBots} {
+	for _, optional := range []string{oauthserver.ScopeChatTools, oauthserver.ScopeApps, oauthserver.ScopeBots, oauthserver.ScopeCode} {
 		if slices.Contains(advertised, optional) {
 			scope += " " + optional
 		}

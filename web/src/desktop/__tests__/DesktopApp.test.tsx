@@ -116,6 +116,30 @@ vi.mock('../BotsSection', async () => {
   return { default: BotsSectionStub }
 })
 
+// Code Cloud's data hook and main area are tested in src/code/__tests__; here
+// stubs record what the Code tab's Cloud half passes them.
+const codeCloud = vi.hoisted(() => ({
+  options: null as null | Record<string, any>,
+  data: null as null | Record<string, any>,
+  mainProps: null as null | Record<string, any>,
+}))
+vi.mock('@/code/useCodeCloud', () => ({
+  default: (options: Record<string, any>) => {
+    codeCloud.options = options
+    return codeCloud.data
+  },
+}))
+vi.mock('@/code/CodeCloudMain', async () => {
+  const React = await import('react')
+  function CodeCloudMainStub(props: Record<string, any>) {
+    codeCloud.mainProps = props
+    return React.createElement('div', { 'data-testid': 'code-cloud-stub', 'data-session': props.sessionId, 'data-project': props.projectId },
+      React.createElement('button', { type: 'button', onClick: () => props.onNavigate('/code/p/p1') }, 'Go to project stub'),
+      React.createElement('button', { type: 'button', onClick: () => props.onNavigate('/chat/x') }, 'Go elsewhere stub'))
+  }
+  return { default: CodeCloudMainStub }
+})
+
 vi.mock('../localEngine', async importOriginal => {
   const actual = await importOriginal<typeof import('../localEngine')>()
   return { ...actual, ...engine }
@@ -136,8 +160,18 @@ const session = (over: Partial<LocalSession> = {}): LocalSession => ({
   id: 's1', title: 'Fix the build', updatedAt: new Date().toISOString(), messageCount: 2, working: false, readOnly: false, ...over,
 })
 
+const cloudData = (over: Record<string, any> = {}) => ({
+  sessions: [], projects: [], projectsLoading: false, loading: false, listError: null, startError: null, starting: false,
+  dismissStartError: vi.fn(), start: vi.fn(), newProjectSession: vi.fn(), refresh: vi.fn(), refreshAll: vi.fn(),
+  refreshProjects: vi.fn(), retryList: vi.fn(), activeSession: undefined, missing: false, ...over,
+})
+
 beforeEach(() => {
   studio.props = null
+  codeCloud.options = null
+  codeCloud.mainProps = null
+  codeCloud.data = cloudData()
+  window.sessionStorage.clear()
   appsSection.props = null
   Object.values(engine).forEach(fn => fn.mockReset())
   settingsApi.providerTypes.mockResolvedValue([{ id: 'openai', displayName: 'OpenAI', auth: 'api_key', fields: [], recommended: true }])
@@ -192,7 +226,8 @@ describe('DesktopApp', () => {
     expect(screen.getByText('Starting local engine…')).toBeInTheDocument()
     resolveHealth({ status: 'ok' })
     expect(await screen.findByRole('heading', { name: 'Add a folder to start' })).toBeInTheDocument()
-    expect(screen.getByText('Repositories')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Local group' })).toHaveTextContent('Local')
+    expect(screen.getByRole('navigation', { name: 'Repositories' })).toBeInTheDocument()
   })
 
   it('shows the failure state with logs and retries via restart_engine', async () => {
@@ -1109,5 +1144,107 @@ describe('DesktopApp', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Repository actions for anvil' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: /Reveal in Finder/ }))
     expect(wb.openRepository).toHaveBeenCalledWith('r1', 'finder')
+  })
+})
+
+describe('DesktopApp Code Cloud', () => {
+  const connected = (scopes: string[], offeredScopes?: string[]) => ({
+    state: 'connected', url: 'https://p.example', email: 'dev@astonish.local', scopes, ...(offeredScopes ? { offeredScopes } : {}),
+  })
+  const cloudSession = { id: 'cs1', title: 'Cloud work', status: 'running', updatedAt: new Date().toISOString(), projectId: 'p1' }
+  const cloudProject = { id: 'p1', name: 'rocket', status: 'ready', currentEnv: 1, cloneUrl: '' }
+
+  it('signed out: the Cloud group offers sign-in and fetches nothing', async () => {
+    render(<DesktopApp />)
+    const cloud = await screen.findByRole('region', { name: 'Cloud' })
+    expect(screen.getByText('Signed out')).toBeInTheDocument()
+    await userEvent.click(within(cloud).getByRole('button', { name: 'Sign in to use Code Cloud' }))
+    expect(await screen.findByRole('heading', { name: 'Connect to an Astonish platform' })).toBeInTheDocument()
+    expect(codeCloud.options).toMatchObject({ enabled: false })
+  })
+
+  it('a Cloud session opens CodeCloudMain; a Local repository returns to DesktopHome', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    platformApi.fetchPlatform.mockResolvedValue(connected(['chat', 'code']))
+    codeCloud.data = cloudData({ sessions: [cloudSession], projects: [cloudProject] })
+    render(<DesktopApp />)
+    const cloud = await screen.findByRole('region', { name: 'Cloud' })
+    await waitFor(() => expect(codeCloud.options).toMatchObject({ enabled: true, reloadKey: 'default' }))
+    expect(screen.getByText('Connected')).toBeInTheDocument()
+    await userEvent.click(within(cloud).getByRole('button', { name: /^session Cloud work/ }))
+    const main = await screen.findByTestId('code-cloud-main')
+    expect(main).not.toHaveAttribute('hidden')
+    expect(main).toHaveAttribute('data-app', 'astonish_cloud')
+    expect(screen.getByTestId('code-cloud-stub')).toHaveAttribute('data-session', 'cs1')
+    expect(codeCloud.options).toMatchObject({ sessionId: 'cs1' })
+    expect(within(cloud).getByRole('button', { name: /^session Cloud work/ })).toHaveAttribute('aria-current', 'page')
+    await userEvent.click(screen.getByRole('button', { name: /^anvil/ }))
+    expect(await screen.findByRole('heading', { name: 'anvil' })).toBeVisible()
+    expect(screen.getByTestId('code-cloud-main')).toHaveAttribute('hidden')
+    expect(within(cloud).getByRole('button', { name: /^session Cloud work/ })).not.toHaveAttribute('aria-current')
+  })
+
+  it('links inside Code Cloud stay in the Cloud area; other routes are ignored', async () => {
+    platformApi.fetchPlatform.mockResolvedValue(connected(['chat', 'code']))
+    codeCloud.data = cloudData({ sessions: [cloudSession], projects: [cloudProject] })
+    render(<DesktopApp />)
+    const cloud = await screen.findByRole('region', { name: 'Cloud' })
+    await userEvent.click(within(cloud).getByRole('button', { name: /^session Cloud work/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Go to project stub' }))
+    await waitFor(() => expect(screen.getByTestId('code-cloud-stub')).toHaveAttribute('data-project', 'p1'))
+    expect(within(cloud).getByRole('button', { name: /^project rocket/ })).toHaveAttribute('aria-current', 'page')
+    await userEvent.click(screen.getByRole('button', { name: 'Go elsewhere stub' }))
+    expect(screen.getByTestId('code-cloud-stub')).toHaveAttribute('data-project', 'p1')
+  })
+
+  it('a sign-in without code shows Sign in again; a missing-scope answer re-reads the platform', async () => {
+    const { dispatchScopeMissing } = await import('../studioRouter')
+    platformApi.fetchPlatform.mockResolvedValue(connected(['chat', 'apps'], ['chat', 'apps', 'code']))
+    render(<DesktopApp />)
+    const cloud = await screen.findByRole('region', { name: 'Cloud' })
+    expect(await within(cloud).findByText('Sign in again to use Code Cloud')).toBeInTheDocument()
+    expect(codeCloud.options).toMatchObject({ enabled: false })
+    await userEvent.click(within(cloud).getByRole('button', { name: 'Sign in again' }))
+    expect(await screen.findByRole('heading', { name: 'Connect to an Astonish platform' })).toBeInTheDocument()
+    const calls = platformApi.fetchPlatform.mock.calls.length
+    act(() => { dispatchScopeMissing('code') })
+    await waitFor(() => expect(platformApi.fetchPlatform.mock.calls.length).toBeGreaterThan(calls))
+  })
+
+  it('a platform that does not offer code says so', async () => {
+    platformApi.fetchPlatform.mockResolvedValue(connected(['chat', 'apps'], ['chat', 'apps']))
+    render(<DesktopApp />)
+    const cloud = await screen.findByRole('region', { name: 'Cloud' })
+    expect(await within(cloud).findByText('p.example does not offer Code Cloud to the desktop app yet')).toBeInTheDocument()
+  })
+
+  it('an expired sign-in asks to sign in again to the host', async () => {
+    platformApi.fetchPlatform.mockResolvedValue({ state: 'expired', url: 'https://p.example', email: 'dev@astonish.local' })
+    render(<DesktopApp />)
+    const cloud = await screen.findByRole('region', { name: 'Cloud' })
+    expect(within(cloud).getByRole('button', { name: 'Sign in again to p.example' })).toBeInTheDocument()
+    expect(screen.getAllByText('Sign in again').length).toBeGreaterThan(0)
+  })
+
+  it('returning to the Code tab re-reads the platform once', async () => {
+    platformApi.fetchPlatform.mockResolvedValue(connected(['chat', 'code']))
+    render(<DesktopApp />)
+    await openPlatform()
+    await waitFor(() => expect(studio.props).not.toBeNull())
+    const calls = platformApi.fetchPlatform.mock.calls.length
+    const tabs = screen.getByRole('navigation', { name: 'Sections' })
+    await userEvent.click(within(tabs).getByRole('button', { name: /^Code/ }))
+    await waitFor(() => expect(platformApi.fetchPlatform.mock.calls.length).toBe(calls + 1))
+  })
+
+  it('the Local group collapses and the choice is remembered', async () => {
+    engine.listRepositories.mockResolvedValue([repo()])
+    const { unmount } = render(<DesktopApp />)
+    await screen.findByRole('button', { name: /^anvil/ })
+    await userEvent.click(screen.getByRole('button', { name: 'Local group' }))
+    expect(screen.queryByRole('button', { name: /^anvil/ })).toBeNull()
+    unmount()
+    render(<DesktopApp />)
+    expect(await screen.findByRole('button', { name: 'Local group' })).toHaveAttribute('aria-expanded', 'false')
   })
 })

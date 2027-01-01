@@ -191,7 +191,8 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 			"server": map[string]any{"version": "9.9.9", "desktopApi": level},
 		})
 	})
-	// studio also serves /api/apps (the remote-apps gateway family).
+	// studio also serves /api/apps (the remote-apps gateway family) and
+	// /api/code (remote-code).
 	studio := func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		h := f.studio
@@ -205,6 +206,7 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 	mux.HandleFunc("/api/studio/", studio)
 	mux.HandleFunc("/api/apps", studio)
 	mux.HandleFunc("/api/apps/", studio)
+	mux.HandleFunc("/api/code/", studio)
 	mux.HandleFunc("/api/browser/vnc/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		h := f.vnc
@@ -1393,13 +1395,13 @@ func TestPlatformScopesRecordedAtSignInAndRefresh(t *testing.T) {
 func TestConnectRecordsOfferedScopes(t *testing.T) {
 	fp := newFakePlatform(t)
 	fp.set(func(f *fakePlatform) {
-		f.cliScopes = []string{"chat", "chat:tools", "apps", "bots"}
-		f.scope = "openid offline_access chat chat:tools apps bots"
+		f.cliScopes = []string{"chat", "chat:tools", "apps", "bots", "code"}
+		f.scope = "openid offline_access chat chat:tools apps bots code"
 	})
 	sec := newMemSecrets()
 	e := startPlatformEngine(t, sec, "")
 	cs := e.startConnect(t, fp.srv.URL, false)
-	if q := authorizeScope(t, cs.AuthorizeURL); q != "openid offline_access chat chat:tools apps bots" {
+	if q := authorizeScope(t, cs.AuthorizeURL); q != "openid offline_access chat chat:tools apps bots code" {
 		t.Fatalf("requested scope %q", q)
 	}
 	followAuthorize(t, cs.AuthorizeURL)
@@ -1407,7 +1409,7 @@ func TestConnectRecordsOfferedScopes(t *testing.T) {
 		t.Fatalf("flow: %s", out)
 	}
 	info, out := e.platform(t)
-	if !slices.Equal(info.OfferedScopes, []string{"chat", "chat:tools", "apps", "bots"}) || !slices.Contains(info.Scopes, "apps") || !slices.Contains(info.Scopes, "bots") {
+	if !slices.Equal(info.OfferedScopes, []string{"chat", "chat:tools", "apps", "bots", "code"}) || !slices.Contains(info.Scopes, "apps") || !slices.Contains(info.Scopes, "bots") || !slices.Contains(info.Scopes, "code") {
 		t.Fatalf("platform: %s", out)
 	}
 	noToken(t, "platform", out)

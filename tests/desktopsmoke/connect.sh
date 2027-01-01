@@ -9,19 +9,21 @@
 # the downloads folder); the Apps gateway (P5c: /local/v1/remote-apps to
 # /api/apps with the apps scope); and the Bots gateway and Computer view
 # (P5d: /local/v1/remote-bots to /api/studio/bots with the bots scope, and a
-# ticketed /local/v1/vnc/<ticket>/ to /api/browser/vnc/<session>/). Builds the real binary and runs the engine against a
+# ticketed /local/v1/vnc/<ticket>/ to /api/browser/vnc/<session>/); and the
+# Code Cloud gateway (P6a: /local/v1/remote-code to /api/code with the code
+# scope). Builds the real binary and runs the engine against a
 # throwaway config base, so the secrets go to an encrypted file there and
 # never to the user's Keychain.
 #
-#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|bots|chat|chat-extras|refuse|disconnect|all]
+#   bash tests/desktopsmoke/connect.sh [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|bots|code|chat|chat-extras|refuse|disconnect|all]
 set -euo pipefail
 
-IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry chat-reports chat-models chat-teams apps bots refuse disconnect)
+IMPLEMENTED=(connect persist gateway chat-open chat-manage chat-expiry chat-reports chat-models chat-teams apps bots code refuse disconnect)
 
 MODE="${1:-all}"
 case "$MODE" in
-  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|bots|chat|chat-extras|refuse|disconnect|all) ;;
-  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|bots|chat|chat-extras|refuse|disconnect|all]"; exit 2 ;;
+  connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|bots|code|chat|chat-extras|refuse|disconnect|all) ;;
+  *) echo "usage: $0 [connect|persist|gateway|chat-open|chat-manage|chat-expiry|chat-reports|chat-models|chat-teams|apps|bots|code|chat|chat-extras|refuse|disconnect|all]"; exit 2 ;;
 esac
 
 for cmd in go jq curl python3; do
@@ -35,11 +37,12 @@ PLATFORM_PID=""
 OLD_PID=""
 NOAPPS_PID=""
 NOBOTS_PID=""
+NOCODE_PID=""
 FIFO="$TMP/stdin.fifo"
 
 cleanup() {
   exec 9>&- 2>/dev/null || true
-  for pid in "$ENGINE_PID" "$PLATFORM_PID" "$OLD_PID" "$NOAPPS_PID" "$NOBOTS_PID"; do
+  for pid in "$ENGINE_PID" "$PLATFORM_PID" "$OLD_PID" "$NOAPPS_PID" "$NOBOTS_PID" "$NOCODE_PID"; do
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null || true; fi
   done
   sleep 0.3
@@ -535,7 +538,7 @@ mode_apps() {
   out="$(api GET /platform)"; expect_code 200 "platform"
   jq -e '(.scopes | index("apps")) != null and (.offeredScopes | index("apps")) != null' <<<"$out" >/dev/null ||
     { sign_in "$PLATFORM_URL"; [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in: $(cat "$TMP/flow")"; out="$(api GET /platform)"; }
-  jq -e '(.scopes | index("chat") and index("chat:tools") and index("apps")) and (.offeredScopes == ["chat","chat:tools","apps","bots"])' <<<"$out" >/dev/null || fail "apps scopes: $out"
+  jq -e '(.scopes | index("chat") and index("chat:tools") and index("apps")) and (.offeredScopes == ["chat","chat:tools","apps","bots","code"])' <<<"$out" >/dev/null || fail "apps scopes: $out"
   no_token "$TMP/body" "GET /platform"
   pass "the sign-in holds chat, chat:tools and apps, and offeredScopes lists apps"
 
@@ -741,6 +744,105 @@ mode_bots() {
   pass "signing in to the main platform again restores Bots"
 }
 
+mode_code() {
+  echo "==> code"
+  ensure_connected
+  local out last before sid psid hdrs status nocode_url
+  out="$(api GET /platform)"; expect_code 200 "platform"
+  jq -e '(.scopes | index("code")) != null and (.offeredScopes | index("code")) != null' <<<"$out" >/dev/null ||
+    { sign_in "$PLATFORM_URL"; [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in: $(cat "$TMP/flow")"; out="$(api GET /platform)"; }
+  jq -e '(.scopes | index("chat") and index("code")) and (.offeredScopes | index("code")) != null' <<<"$out" >/dev/null || fail "code scopes: $out"
+  no_token "$TMP/body" "GET /platform"
+  pass "the sign-in holds code, and offeredScopes lists code"
+
+  out="$(api GET /remote-code/sessions)"; expect_code 200 "list code sessions"
+  jq -e 'type == "array"' <<<"$out" >/dev/null || fail "session list: $out"
+  last="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  [[ "$(jq -r .last.path <<<"$last")" == /api/code/sessions && "$(jq -r .last.method <<<"$last")" == GET ]] || fail "upstream list: $last"
+  jq -e '(.last.headers.Authorization[0] | startswith("Bearer fake-access-")) and (.last.headers.Cookie == null)' <<<"$last" >/dev/null || fail "upstream headers: $last"
+  out="$(api GET /remote-code/projects)"; expect_code 200 "list projects"
+  jq -e 'any(.[]; .id == "p1" and .name == "astonish" and .status == "ready" and .currentEnv == 1 and (.cloneUrl | type) == "string")' <<<"$out" >/dev/null || fail "projects: $out"
+  out="$(api POST /remote-code/sessions '{"title":"smoke-code"}')"; expect_code 201 "create code session"
+  sid="$(jq -r .id <<<"$out")"
+  [[ -n "$sid" && "$sid" != null && "$(jq -r .status <<<"$out")" == running ]] || fail "create answer: $out"
+  out="$(api GET "/remote-code/sessions/$sid")"; expect_code 200 "get code session"
+  [[ "$(jq -r .title <<<"$out")" == smoke-code ]] || fail "get session: $out"
+  out="$(api POST /remote-code/projects/p1/sessions '{}')"; expect_code 201 "create project session"
+  psid="$(jq -r .id <<<"$out")"
+  [[ "$(jq -r .projectId <<<"$out")" == p1 ]] || fail "project session: $out"
+  last="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  [[ "$(jq -r .last.path <<<"$last")" == /api/code/projects/p1/sessions ]] || fail "upstream project session: $last"
+  out="$(api GET /remote-code/sessions)"; expect_code 200 "list after create"
+  jq -e --arg a "$sid" --arg b "$psid" 'any(.[]; .id == $a) and any(.[]; .id == $b and .projectId == "p1")' <<<"$out" >/dev/null || fail "list after create: $out"
+  pass "Code Cloud sessions and projects are listed, created and read through /remote-code (to /api/code)"
+
+  out="$(api GET "/remote-code/sessions/$sid/files?path=")"; expect_code 200 "files"
+  jq -e '.path == "" and any(.entries[]; .name == "README.md" and .path == "README.md" and .dir == false)' <<<"$out" >/dev/null || fail "files: $out"
+  out="$(api GET "/remote-code/sessions/$sid/files/content?path=README.md")"; expect_code 200 "file content"
+  [[ "$out" == hello ]] || fail "file content: $out"
+  out="$(api GET "/remote-code/sessions/$sid/git")"; expect_code 200 "git status"
+  jq -e '.linked == false and (.message | type) == "string"' <<<"$out" >/dev/null || fail "git status: $out"
+  out="$(api GET "/remote-code/sessions/$sid/git/changes")"; expect_code 200 "git changes"
+  jq -e '.changes == []' <<<"$out" >/dev/null || fail "git changes: $out"
+  pass "files are listed and read; git status and changes load"
+
+  hdrs="$TMP/code.headers"
+  status="$(curl -s --max-time 30 -X POST -D "$hdrs" -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -H 'Content-Type: application/json' -d '{}' "$BASE/remote-code/github/oauth/start" || echo 000)"
+  [[ "$status" == 403 ]] || fail "oauth start: $status $(cat "$TMP/body")"
+  [[ "$(jq -r .error "$TMP/body")" == "this route needs a Studio session" && "$(jq -r '.code // ""' "$TMP/body")" != missing_scope ]] || fail "oauth start body: $(cat "$TMP/body")"
+  ! grep -qi '^set-cookie:' "$hdrs" || fail "Set-Cookie relayed: $(cat "$hdrs")"
+  ! grep -qi '^www-authenticate:' "$hdrs" || fail "WWW-Authenticate relayed: $(cat "$hdrs")"
+  api PUT /remote-code/projects/p1/secrets/X/value '{"value":"s3cret"}' >/dev/null; expect_code 403 "secret value write"
+  [[ "$(jq -r .error "$TMP/body")" == "this route needs a Studio session" ]] || fail "secret value body: $(cat "$TMP/body")"
+  out="$(api GET /platform)"
+  [[ "$(jq -r .state <<<"$out")" == connected ]] || fail "platform after credential refusal: $out"
+  pass "credential routes are refused by the platform and relayed unchanged (403, no Set-Cookie or WWW-Authenticate; still connected)"
+
+  before="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  api GET /remote-code/ >/dev/null; expect_code 400 "bare remote-code"
+  [[ "$(jq -r .code "$TMP/body")" == bad_path ]] || fail "/remote-code/: $(cat "$TMP/body")"
+  api GET "/remote-code/sessions%2F$sid" >/dev/null; expect_code 400 "encoded separator"
+  [[ "$(curl -s "$PLATFORM_URL/debug/last-request")" == "$before" ]] || fail "a refused /remote-code call reached the platform"
+  pass "the bare /remote-code/ prefix and encoded separators are refused locally (bad_path)"
+
+  api DELETE "/remote-code/sessions/$sid" >/dev/null; expect_code 204 "delete code session"
+  api DELETE "/remote-code/sessions/$psid" >/dev/null; expect_code 204 "delete project session"
+  out="$(api GET /remote-code/sessions)"
+  jq -e --arg a "$sid" 'all(.[]; .id != $a)' <<<"$out" >/dev/null || fail "list after delete: $out"
+  pass "delete answers 204 and removes the session"
+  grep -q 'remote GET /api/code/sessions -> 200' "$(LOG)" || fail "code gateway calls not logged"
+  ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
+  pass "engine log records code calls without tokens"
+
+  # A platform that does not offer code to the desktop client.
+  export FAKE_PLATFORM_NO_CODE=1
+  start_fake nocode -email dev@astonish.local
+  unset FAKE_PLATFORM_NO_CODE
+  NOCODE_PID=$LAST_PID
+  nocode_url="http://127.0.0.1:$(jq -r .port "$TMP/nocode.out")"
+  pass "fake platform without code on $nocode_url"
+  sign_in "$nocode_url"
+  [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "no-code sign-in: $(cat "$TMP/flow")"
+  out="$(api GET /platform)"; expect_code 200 "platform (no code)"
+  [[ "$(jq -r .url <<<"$out")" == "$nocode_url" ]] || fail "connected to: $out"
+  jq -e '((.scopes | index("chat")) != null) and ((.scopes | index("code")) == null) and ((.offeredScopes | index("code")) == null)' <<<"$out" >/dev/null || fail "no-code scopes: $out"
+  pass "the sign-in to it lacks code, and offeredScopes lack code"
+  out="$(api GET /remote-code/sessions)"; expect_code 403 "code without the scope"
+  [[ "$(jq -r .code <<<"$out")" == missing_scope && "$(jq -r .scope <<<"$out")" == code ]] || fail "missing scope: $out"
+  api GET /remote-code/projects >/dev/null; expect_code 403 "projects without the scope"
+  last="$(curl -s "$nocode_url/debug/last-request")"
+  ! jq -e '.last.path // "" | startswith("/api/code")' <<<"$last" >/dev/null || fail "a code call reached the platform: $last"
+  api GET /remote/sessions >/dev/null; expect_code 200 "chat on the no-code platform"
+  pass "the gateway answers 403 missing_scope locally (no /api/code request); chat still works"
+
+  # Back to the main platform for the other modes.
+  sign_in "$PLATFORM_URL"
+  [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in back: $(cat "$TMP/flow")"
+  kill "$NOCODE_PID" 2>/dev/null || true; wait "$NOCODE_PID" 2>/dev/null || true; NOCODE_PID=""
+  api GET /remote-code/sessions >/dev/null; expect_code 200 "code after signing in back"
+  pass "signing in to the main platform again restores Code Cloud"
+}
+
 mode_refuse() {
   echo "==> refuse"
   ensure_connected
@@ -794,6 +896,7 @@ run_mode() {
     chat-teams) mode_chat_teams ;;
     apps) mode_apps ;;
     bots) mode_bots ;;
+    code) mode_code ;;
     chat) mode_chat_open; mode_chat_manage; mode_chat_expiry ;;
     chat-extras) mode_chat_reports; mode_chat_models; mode_chat_teams; mode_apps ;;
     refuse) mode_refuse ;;

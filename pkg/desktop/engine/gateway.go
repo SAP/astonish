@@ -22,6 +22,10 @@ import (
 //	/local/v1/remote-bots/<path> -> <platform>/api/studio/bots/<path> (P5d;
 //	                                needs the bots scope; the studio family
 //	                                refuses "bots" so Bot calls cannot skip it)
+//	/local/v1/remote-code/<path> -> <platform>/api/code/<path> (P6a; needs
+//	                                the code scope; the platform refuses its
+//	                                credential routes to OAuth bearers, and
+//	                                that 403 is relayed unchanged)
 //
 // The forwarder is hand-written rather than httputil.ReverseProxy so that
 // exactly the allowlisted headers cross in each direction and every chunk of
@@ -30,9 +34,11 @@ const (
 	pathRemote           = "/local/v1/remote/"
 	pathRemoteApps       = "/local/v1/remote-apps/"
 	pathRemoteBots       = "/local/v1/remote-bots/"
+	pathRemoteCode       = "/local/v1/remote-code/"
 	botsPrefix           = "/api/studio/bots/"
 	studioPrefix         = "/api/studio/"
 	appsPrefix           = "/api/apps/"
+	codePrefix           = "/api/code/"
 	gatewayBufferLimit   = 10 << 20  // bodies up to this size are buffered (retry on 401)
 	gatewayBodyLimit     = 110 << 20 // larger bodies are refused
 	gatewayHeaderTimeout = 30 * time.Second
@@ -117,11 +123,15 @@ type gatewayFamily struct {
 }
 
 // gatewayFamilies are the gateway path families. No local prefix is a
-// prefix of another ("/local/v1/remote-apps/" and "/local/v1/remote-bots/"
-// do not start with "/local/v1/remote/"), so at most one matches.
+// prefix of another ("/local/v1/remote-apps/", "/local/v1/remote-bots/" and
+// "/local/v1/remote-code/" do not start with "/local/v1/remote/"), so at
+// most one matches.
 var gatewayFamilies = []gatewayFamily{
 	{local: pathRemoteApps, upstream: appsPrefix, scope: "apps", allowEmpty: true, refusedFirst: []string{"org", "promote"}, missingText: "Sign in again to use Apps"},
 	{local: pathRemoteBots, upstream: botsPrefix, scope: "bots", allowEmpty: true, missingText: "Sign in again to use Bots"},
+	// No allowEmpty: /api/code has no root route, so the bare prefix is
+	// bad_path.
+	{local: pathRemoteCode, upstream: codePrefix, scope: "code", missingText: "Sign in again to use Code Cloud"},
 	// The studio family refuses "bots": /api/studio/bots needs the bots
 	// scope, so Bot calls go through /local/v1/remote-bots/ only.
 	{local: pathRemote, upstream: studioPrefix, refusedFirst: []string{"bots"}},

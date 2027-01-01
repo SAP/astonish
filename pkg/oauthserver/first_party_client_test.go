@@ -50,10 +50,10 @@ func TestFirstPartyPublicClients(t *testing.T) {
 	// The CLI and the desktop app run agent turns whose tools need
 	// chat:tools, the desktop Apps section needs apps and its Bots section
 	// needs bots; they must not hold tool:execute (MCP access).
-	if got := cliClient().Scopes; len(got) != 4 || got[0] != ScopeChat || got[1] != ScopeChatTools || got[2] != ScopeApps || got[3] != ScopeBots {
-		t.Fatalf("CLI granted scopes = %#v, want [%q %q %q %q]", got, ScopeChat, ScopeChatTools, ScopeApps, ScopeBots)
+	if got := cliClient().Scopes; len(got) != 5 || got[0] != ScopeChat || got[1] != ScopeChatTools || got[2] != ScopeApps || got[3] != ScopeBots || got[4] != ScopeCode {
+		t.Fatalf("CLI granted scopes = %#v, want [%q %q %q %q %q]", got, ScopeChat, ScopeChatTools, ScopeApps, ScopeBots, ScopeCode)
 	}
-	// The Chrome extension is unchanged: no apps or bots permission.
+	// The Chrome extension is unchanged: no apps, bots or code permission.
 	if got := chromeExtensionClient().Scopes; len(got) != 2 || got[0] != ScopeChat || got[1] != ScopeToolExecute {
 		t.Fatalf("extension granted scopes = %#v", got)
 	}

@@ -4,6 +4,7 @@ import { Loader2, Plus, Trash2, X } from 'lucide-react'
 import { CODE_SECRET_FIELDS, type CodeSecretRequirement, type CodeSecretType } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useCodeHost } from './codeHost'
 import { SECRET_TYPE_LABELS } from './secretTypes'
 
 const SELECT_CLASS = 'h-9 rounded-md border border-input bg-transparent px-2 text-sm text-foreground shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50'
@@ -26,6 +27,7 @@ export default function ProjectSecretEditor({ initial, onSave, onCancel }: Proje
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fields = CODE_SECRET_FIELDS[type]
+  const { credentials } = useCodeHost()
 
   const changeType = (t: CodeSecretType) => {
     setType(t)
@@ -94,6 +96,11 @@ export default function ProjectSecretEditor({ initial, onSave, onCancel }: Proje
         <Button size="sm" variant="ghost" onClick={() => setFiles(rows => [...rows, { path: '', field: fields[0], mode: '0600' }])}><Plus aria-hidden /> Add file</Button>
       </div>
 
+      {!credentials && (
+        <p className="text-[11px] text-muted-foreground" data-testid="project-secret-editor-browser-only">
+          This saves the declaration only. Enter secret values in the browser.
+        </p>
+      )}
       {error && <p role="alert" className="text-xs text-destructive" data-testid="project-secret-editor-error">{error}</p>}
       <div className="flex items-center gap-2">
         <Button size="sm" onClick={() => { void save() }} disabled={saving || name.trim() === ''}>

@@ -11,6 +11,9 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
+import { buildPath } from '@/hooks/useHashRouter'
+import BrowserOnlyNotice from './BrowserOnlyNotice'
+import { useCodeHost } from './codeHost'
 import ProjectSecretEditor from './ProjectSecretEditor'
 import { SECRET_TYPE_LABELS } from './secretTypes'
 
@@ -125,6 +128,7 @@ export default function ProjectSecrets({ projectId, onChange, api = DEFAULT_API 
   const [message, setMessage] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
+  const { credentials } = useCodeHost()
 
   const apply = useCallback((secrets: CodeProjectSecrets) => {
     setLoad({ kind: 'ready', secrets })
@@ -215,7 +219,7 @@ export default function ProjectSecrets({ projectId, onChange, api = DEFAULT_API 
                 <Badge variant="outline" className="text-muted-foreground">{r.required ? 'Required' : 'Optional'}</Badge>
                 <Badge variant="outline" className={cn(STATUS[r.status].className)} data-testid={`project-secret-status-${r.name}`}>{STATUS[r.status].label}</Badge>
                 <span className="ml-auto inline-flex items-center gap-1">
-                  {providing !== r.name && (
+                  {credentials && providing !== r.name && (
                     <Button size="sm" variant={r.status === 'missing' ? 'default' : 'ghost'} onClick={() => { setProviding(r.name); setMessage(null) }}>
                       {r.status === 'missing' ? 'Provide' : r.status === 'team' ? 'Use my own' : 'Replace'}
                     </Button>
@@ -228,7 +232,7 @@ export default function ProjectSecrets({ projectId, onChange, api = DEFAULT_API 
               </div>
               {r.description && <p className="mt-1 text-muted-foreground">{r.description}</p>}
               <p className="mt-1 flex flex-wrap gap-x-3 font-mono text-[11px] text-muted-foreground">{targets(r).map(t => <span key={t}>{t}</span>)}</p>
-              {providing === r.name && (
+              {credentials && providing === r.name && (
                 <ProvideForm secret={r} onSubmit={fields => provide(r.name, fields)} onCancel={() => setProviding(null)} />
               )}
             </li>
@@ -236,6 +240,9 @@ export default function ProjectSecrets({ projectId, onChange, api = DEFAULT_API 
         </ul>
       )}
 
+      {!credentials && load.kind === 'ready' && reqs.length > 0 && (
+        <BrowserOnlyNotice inline action="Manage in browser" what="secret values" message="Enter secret values in the browser." route={buildPath('code', { projectId })} />
+      )}
       {editing === 'new' && <ProjectSecretEditor onSave={req => saveDecl(req)} onCancel={() => setEditing(null)} />}
       {message && <p className="text-xs text-muted-foreground" role="status" data-testid="project-secrets-message">{message}</p>}
       {actionError && <p role="alert" className="text-xs text-destructive">{actionError}</p>}

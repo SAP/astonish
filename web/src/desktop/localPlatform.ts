@@ -66,7 +66,10 @@ export const APPS_SCOPE = 'apps'
 /** The OAuth scope that lets the desktop app use Bots. */
 export const BOTS_SCOPE = 'bots'
 
-/** Whether this sign-in can use a scoped feature (Apps, Bots). */
+/** The OAuth scope that lets the desktop app use Code Cloud. */
+export const CODE_SCOPE = 'code'
+
+/** Whether this sign-in can use a scoped feature (Apps, Bots, Code Cloud). */
 export const ScopeAccess = {
   Available: 'available',
   SignInAgain: 'sign_in_again',

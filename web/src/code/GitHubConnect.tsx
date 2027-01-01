@@ -10,6 +10,9 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import { buildPath } from '@/hooks/useHashRouter'
+import BrowserOnlyNotice from './BrowserOnlyNotice'
+import { useCodeHost } from './codeHost'
 
 export interface GitHubConnectProps {
   /** Called once the host is connected (also on mount when it already is). */
@@ -51,6 +54,7 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
   const alive = useRef(true)
   const signInAbort = useRef<AbortController | null>(null)
   const onConnectedRef = useRef(onConnected)
+  const { credentials } = useCodeHost()
   useEffect(() => { onConnectedRef.current = onConnected }, [onConnected])
 
   useEffect(() => {
@@ -188,10 +192,23 @@ export default function GitHubConnect({ onConnected, onDisconnected, host, newHo
         <FolderGit2 className="size-4 text-muted-foreground" aria-hidden />
         <span className="text-foreground">Connected as @{phase.login}</span>
         {target.label && <span className="text-xs text-muted-foreground">on {target.label}</span>}
-        <button type="button" onClick={() => { void disconnect() }} className="ml-auto text-xs text-muted-foreground hover:text-foreground hover:underline">
+        {credentials && <button type="button" onClick={() => { void disconnect() }} className="ml-auto text-xs text-muted-foreground hover:text-foreground hover:underline">
           Disconnect
-        </button>
+        </button>}
       </div>
+    )
+  }
+
+  if (!credentials) {
+    // Sign-in, tokens and disconnect stay in the browser; the status above still shows.
+    return (
+      <BrowserOnlyNotice
+        inline
+        action="Manage in browser"
+        what="GitHub connections"
+        message={`${label} is not connected. Manage GitHub connections in the browser.`}
+        route={buildPath('code', { subView: 'import' })}
+      />
     )
   }
 

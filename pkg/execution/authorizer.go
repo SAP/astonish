@@ -24,6 +24,11 @@ const (
 	// their computer (browser) and routines (/api/studio/bots,
 	// /api/browser/vnc and Bot chat turns). Bot tools also need chat:tools.
 	CapabilityBots Capability = "bots"
+	// CapabilityCode lets OAuth clients use the user's Code Cloud projects
+	// and sessions (/api/code and Code Cloud sessions on the generic Studio
+	// session routes and chat turns). GitHub credentials and secret values
+	// stay browser-only.
+	CapabilityCode Capability = "code"
 )
 
 // Authorizer makes a capability decision for a principal at the execution

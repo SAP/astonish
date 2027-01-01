@@ -20,6 +20,7 @@ vi.mock('@/components/SandboxTerminal', () => ({
 }))
 
 import SandboxPanel from '../SandboxPanel'
+import { resetCodeHost, setCodeHost } from '../codeHost'
 import { processBadge } from '../processBadge'
 import type { CodeProcessView } from '@/api/code'
 
@@ -29,6 +30,7 @@ describe('SandboxPanel', () => {
   beforeEach(() => {
     fetchCodePorts.mockReset()
     terminalMounts.mockReset()
+    resetCodeHost()
   })
 
   it('shows the empty preview state', async () => {
@@ -168,5 +170,32 @@ describe('SandboxPanel', () => {
     expect(processBadge(v('failed'))?.text).toBe('!')
     expect(processBadge(v('cancelled'))).toBeNull()
     expect(processBadge(v('waiting_user'))).toEqual({ text: '0/0', tone: 'active' })
+  })
+
+  describe('with a host that cannot run browser-only panes', () => {
+    beforeEach(() => {
+      setCodeHost({ terminal: false, preview: false, computer: false, credentials: false, browserUrl: r => `https://web.example/#${r}` })
+    })
+
+    it('shows Open in browser for Preview, Terminal and Computer and opens no terminal socket', async () => {
+      fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+      const { fetchCodeBrowserStatus } = await import('@/api/code')
+      vi.mocked(fetchCodeBrowserStatus).mockClear()
+      render(<SandboxPanel {...base} running />)
+      expect(screen.getByText('Open in the browser to use the preview for now.')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: /Open in browser/ })).toHaveAttribute('href', 'https://web.example/#/code/s/s1')
+      await userEvent.click(screen.getByRole('tab', { name: /Terminal/ }))
+      expect(screen.getByText('Open in the browser to use the terminal for now.')).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('tab', { name: /Computer/ }))
+      expect(screen.getByText('Open in the browser to use the computer view for now.')).toBeInTheDocument()
+      expect(terminalMounts).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('terminal')).toBeNull()
+      expect(fetchCodePorts).not.toHaveBeenCalled()
+      expect(fetchCodeBrowserStatus).not.toHaveBeenCalled()
+      // The tabs stay, and other panes still work.
+      expect(screen.getAllByRole('tab')).toHaveLength(8)
+      await userEvent.click(screen.getByRole('tab', { name: /Files/ }))
+      await waitFor(() => expect(screen.getByText('No files yet')).toBeInTheDocument())
+    })
   })
 })

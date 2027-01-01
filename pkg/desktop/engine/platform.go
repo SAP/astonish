@@ -931,21 +931,22 @@ func (s *server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+pathPlatformConnect+"/{id}"+pathPlatformConnectOpen, s.needPlatform(s.handlePlatformConnectOpen))
 	mux.HandleFunc("POST "+pathPlatformDisconnect, s.needPlatform(s.handlePlatformDisconnect))
 	// The gateway (gateway.go). withRemote (server routes) sends every
-	// /local/v1/remote/, /local/v1/remote-apps/ and /local/v1/remote-bots/
-	// request to handleRemote
+	// /local/v1/remote/, /local/v1/remote-apps/, /local/v1/remote-bots/ and
+	// /local/v1/remote-code/ request to handleRemote
 	// before the mux sees it; these registrations are only a fallback for
 	// muxes built without withRemote (tests serving registerPlatformRoutes
 	// directly).
 	mux.HandleFunc(pathRemote, s.needPlatform(s.handleRemote))
 	mux.HandleFunc(pathRemoteApps, s.needPlatform(s.handleRemote))
 	mux.HandleFunc(pathRemoteBots, s.needPlatform(s.handleRemote))
+	mux.HandleFunc(pathRemoteCode, s.needPlatform(s.handleRemote))
 	// The Bot computer view (vnc.go): tickets need the engine token; the
 	// ticketed /local/v1/vnc/ route is served by withVNC before the mux.
 	mux.HandleFunc("POST "+pathVNCTickets, s.needPlatform(s.handleVNCTicket))
 }
 
 // withRemote sends every gateway (/local/v1/remote/, /local/v1/remote-apps/,
-// /local/v1/remote-bots/) request to the gateway before
+// /local/v1/remote-bots/, /local/v1/remote-code/) request to the gateway before
 // the mux sees it: the mux would answer a path with ".." or "//" with a
 // redirect to the cleaned path (possibly another engine route) instead of
 // refusing it.

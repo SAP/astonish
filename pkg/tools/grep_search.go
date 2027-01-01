@@ -211,6 +211,7 @@ func GrepSearch(ctx tool.Context, args GrepSearchArgs) (GrepSearchResult, error)
 			note = "No literal matches. A retry as a regex did not finish in time; narrow search_path or globs, or set regex=true."
 		case rerr != nil:
 			// The regex retry is best-effort; report the literal result.
+			note = "No literal matches. A retry as a regex failed, so only the literal search ran; set regex=true to search as a regex."
 		case len(rmatches) > 0:
 			matches, truncatedReason = rmatches, rtrunc
 			patternMode = "regex (fallback)"
@@ -295,12 +296,18 @@ func tryRipgrep(ctx context.Context, args GrepSearchArgs, searchPath string, max
 		}
 	}
 
-	// Include globs (from both IncludeGlobs and Glob field)
+	// A directory is searched from inside (".") so
+	// globs with a slash (include_globs ["test/*.js"]) are matched relative
+	// to search_path, as models and the schema examples expect: ripgrep
+	// matches them against the path it prints, which for an absolute search
+	// path is absolute and never matches. Printed paths are made absolute
+	// again below.
 	rgDir := ""
 	target := searchPath
 	if fi, statErr := os.Stat(searchPath); statErr == nil && fi.IsDir() {
 		rgDir, target = searchPath, "."
 	}
+	// Include globs (from both IncludeGlobs and Glob field).
 	for _, glob := range args.IncludeGlobs {
 		rgArgs = append(rgArgs, "--glob", relGlob(glob, rgDir))
 	}
@@ -308,12 +315,7 @@ func tryRipgrep(ctx context.Context, args GrepSearchArgs, searchPath string, max
 		rgArgs = append(rgArgs, "--glob", relGlob(args.Glob, rgDir))
 	}
 
-	// Add pattern and path. A directory is searched from inside (".") so
-	// globs with a slash (include_globs ["test/*.js"]) are matched relative
-	// to search_path, as models and the schema examples expect: ripgrep
-	// matches them against the path it prints, which for an absolute search
-	// path is absolute and never matches. Printed paths are made absolute
-	// again below.
+	// Add pattern and path.
 	rgArgs = append(rgArgs, "--", args.Pattern, target)
 
 	cmd := exec.CommandContext(ctx, rgPath, rgArgs...)

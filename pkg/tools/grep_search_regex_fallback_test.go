@@ -27,6 +27,14 @@ func TestLooksLikeRegex(t *testing.T) {
 		"price $5":                           false,
 		"fn(a, b)":                           false,
 		"a|b(":                               false, // does not compile as regex
+		"x | y":                              false, // spaced: shell pipe, union, prose
+		"string | number":                    false,
+		"| Name | Type |":                    false, // markdown table row
+		"QA-1 | QA-2":                        false, // spaced alternation: accepted miss, see docs
+		"a|":                                 false, // empty alternative matches every line
+		"|a":                                 false,
+		"a|b|":                               false,
+		"x||y":                               false,
 	} {
 		if got := looksLikeRegex(pat); got != want {
 			t.Errorf("looksLikeRegex(%q) = %v, want %v", pat, got, want)
@@ -144,7 +152,7 @@ func TestGrepSearchRegexRetryIsBestEffort(t *testing.T) {
 
 	fail(errors.New("rg exploded"), nil)
 	res, err = GrepSearch(nil, GrepSearchArgs{Pattern: "foo|bar", SearchPath: dir})
-	if err != nil || res.Total != 0 || res.PatternMode != "literal" {
+	if err != nil || res.Total != 0 || res.PatternMode != "literal" || !strings.Contains(res.Note, "retry as a regex failed") {
 		t.Fatalf("retry failure = %+v, %v", res, err)
 	}
 

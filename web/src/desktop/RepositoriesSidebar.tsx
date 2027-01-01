@@ -9,14 +9,23 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
+import { ICON_BUTTON, ROW_ACTIVE, ROW_IDLE } from '@/code/codeSidebarStatus'
 import type { LocalSession, Repository } from './localEngine'
 import SidebarSessionRow, { filterSessions } from './SidebarSessionRow'
 import { revealLabel } from './localWorkbench'
+import SidebarGroupHeader from './SidebarGroupHeader'
+import type { SidebarConnectionId } from './cloudSelection'
 
 export { filterSessions }
 
 /** Where the repository menu opens a folder. */
 export type RepositoryOpenTarget = 'editor' | 'finder'
+
+const CONNECTION_LABEL: Record<SidebarConnectionId, string> = {
+  connected: 'Connected',
+  signed_out: 'Signed out',
+  sign_in_again: 'Sign in again',
+}
 
 export interface RepositoriesSidebarProps {
   repositories: Repository[]
@@ -46,31 +55,31 @@ export interface RepositoriesSidebarProps {
   onOpenRepository?: (id: string, target: RepositoryOpenTarget) => void
   /** Opens Settings (optionally at a section). */
   onOpenSettings?: (section?: string) => void
-}
-
-// Row styles shared with the Code Cloud sidebar (web/src/code/CodeSidebar.tsx).
-const ROW_ACTIVE = 'border-[color:var(--border-soft)] bg-[color:var(--item-active)] text-foreground'
-const ROW_IDLE = 'border-transparent text-foreground/90 hover:bg-[color:var(--item-hover)]'
-const ICON_BUTTON = 'inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-[color:var(--item-hover)] hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40'
-
-function SectionHeader({ label, count, action }: { label: string; count: number; action?: ReactNode }) {
-  return (
-    <div className="flex items-center justify-between gap-1 px-2 pt-4 pb-1.5">
-      <span className="flex-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</span>
-      {count > 0 && <span className="text-[11px] tabular-nums text-muted-foreground">{count}</span>}
-      {action}
-    </div>
-  )
+  /** The platform connection for the header badge; "This Mac" when unset. */
+  connection?: SidebarConnectionId
+  /** The Cloud group, shown after the Local group. */
+  cloud?: ReactNode
+  /** Whether the Local group is collapsed. */
+  localCollapsed?: boolean
+  onToggleLocal?: () => void
+  /** Controlled search (shared with the Cloud group); internal when unset. */
+  query?: string
+  onQueryChange?: (query: string) => void
+  /** The Cloud group lists something (the search shows). */
+  hasCloudItems?: boolean
 }
 
 export default function RepositoriesSidebar({
   repositories, loading, sessions = {}, sessionsLoaded, selectedId, activeSessionId = null, creatingRepoId = null,
   notice, error, streamingSessionId = null,
   onSelect, onOpenSession, onNewSession, onRenameSession, onDeleteSession, onAdd, onRemove, onOpenRepository,
-  onOpenSettings,
+  onOpenSettings, connection, cloud, localCollapsed = false, onToggleLocal, query: controlledQuery, onQueryChange,
+  hasCloudItems = false,
 }: RepositoriesSidebarProps) {
   const [confirmId, setConfirmId] = useState<string | null>(null)
-  const [query, setQuery] = useState('')
+  const [ownQuery, setOwnQuery] = useState('')
+  const query = controlledQuery ?? ownQuery
+  const setQuery = (q: string) => { if (onQueryChange) onQueryChange(q); else setOwnQuery(q) }
   const searching = query.trim() !== ''
   const hasSessions = repositories.some(r => (sessions[r.id] ?? []).length > 0)
   const filtered = useMemo(() => {
@@ -90,22 +99,15 @@ export default function RepositoriesSidebar({
           <Monitor className="size-4" aria-hidden />
         </span>
         <span className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight text-foreground">Astonish</span>
-        <Badge variant="outline" className="border-[color:var(--border-soft)] text-[10px] font-medium text-muted-foreground">This Mac</Badge>
+        <Badge variant="outline" className="border-[color:var(--border-soft)] text-[10px] font-medium text-muted-foreground">
+          {connection ? CONNECTION_LABEL[connection] : 'This Mac'}
+        </Badge>
       </div>
 
       <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label="Repositories">
-        <SectionHeader
-          label="Repositories"
-          count={repositories.length}
-          action={(
-            <button type="button" aria-label="Add folder" title="Add folder" onClick={onAdd} className={ICON_BUTTON}>
-              <Plus className="size-3.5" aria-hidden />
-            </button>
-          )}
-        />
-        {(hasSessions || searching) && (
-          <div className="relative px-1 pb-1.5">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-[calc(50%+3px)] text-muted-foreground" aria-hidden />
+        {(hasSessions || hasCloudItems || searching) && (
+          <div className="relative px-1 pt-3">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-[calc(50%-6px)] text-muted-foreground" aria-hidden />
             <input
               type="search"
               aria-label="Search sessions"
@@ -117,12 +119,24 @@ export default function RepositoriesSidebar({
             />
           </div>
         )}
-        {searching && visibleRepos.length === 0 && (
+        <SidebarGroupHeader
+          label="Local"
+          icon={<Monitor className="size-3.5" />}
+          collapsed={localCollapsed}
+          onToggle={onToggleLocal}
+          count={repositories.length}
+          action={(
+            <button type="button" aria-label="Add folder" title="Add folder" onClick={onAdd} className={ICON_BUTTON}>
+              <Plus className="size-3.5" aria-hidden />
+            </button>
+          )}
+        />
+        {searching && !localCollapsed && visibleRepos.length === 0 && (
           <p role="status" className="mx-1 px-2 py-1.5 text-xs text-muted-foreground">No sessions match “{query.trim()}”</p>
         )}
         {notice && <p role="status" className="px-2 pb-1.5 text-xs text-muted-foreground">{notice}</p>}
         {error && <p role="alert" className="px-2 pb-1.5 text-xs text-destructive">{error}</p>}
-        {loading && repositories.length === 0 && (
+        {!localCollapsed && loading && repositories.length === 0 && (
           <div className="space-y-1.5 px-1" aria-label="Loading repositories">
             {[0, 1].map(i => (
               <div key={i} className="flex items-center gap-2.5 px-1.5 py-2">
@@ -132,12 +146,12 @@ export default function RepositoriesSidebar({
             ))}
           </div>
         )}
-        {!loading && repositories.length === 0 && (
+        {!localCollapsed && !loading && repositories.length === 0 && (
           <p className="mx-1 px-2 py-1.5 text-xs leading-relaxed text-muted-foreground">
             No folders yet — add one to start a session.
           </p>
         )}
-        <ul className="space-y-0.5">
+        {!localCollapsed && <ul className="space-y-0.5">
           {visibleRepos.map(repo => {
             const all = sessions[repo.id] ?? []
             const nested = filtered[repo.id] ?? []
@@ -242,7 +256,8 @@ export default function RepositoriesSidebar({
               </li>
             )
           })}
-        </ul>
+        </ul>}
+        {cloud}
       </nav>
 
       <div className="border-t border-border px-3 py-3 text-xs">

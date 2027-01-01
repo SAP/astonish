@@ -10,7 +10,7 @@ vi.mock('../localEngine', () => ({
 }))
 
 import {
-  APPS_SIGN_IN_TEXT, desktopBrowserViewerUrl, desktopStudioFetch, desktopStudioPath, DOWNLOAD_SAVED_EVENT, installDesktopStudio, NOT_AVAILABLE,
+  APPS_SIGN_IN_TEXT, CODE_SIGN_IN_TEXT, desktopBrowserUrl, desktopBrowserViewerUrl, setDesktopPlatformUrl, desktopStudioFetch, desktopStudioPath, DOWNLOAD_SAVED_EVENT, installDesktopStudio, NOT_AVAILABLE,
   saveToDownloads, SCOPE_MISSING_EVENT, scopeOfEvent,
 } from '../studioRouter'
 import { resolveBrowserViewerUrl, setBrowserViewerResolver, viewerUrlFor } from '@/code/browserView'
@@ -19,6 +19,7 @@ import { resolveAppSandboxUrl, setAppSandboxResolver } from '@/components/chat/a
 import { setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
 import { setSaveFileHandler } from '@/utils/saveFile'
 import { PLATFORM_EXPIRED_EVENT } from '../remotePlatform'
+import { getCodeHost, resetCodeHost } from '@/code/codeHost'
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -195,6 +196,56 @@ describe('studioRouter', () => {
   })
 })
 
+describe('Code Cloud routes', () => {
+  afterEach(() => engineRequest.mockReset())
+
+  it('maps /api/code to the code gateway, keeping the query', () => {
+    expect(desktopStudioPath('/api/code/sessions')).toBe('/local/v1/remote-code/sessions')
+    expect(desktopStudioPath('/api/code/sessions/s1/files/content?path=a%2Fb.md')).toBe('/local/v1/remote-code/sessions/s1/files/content?path=a%2Fb.md')
+    expect(desktopStudioPath('/api/code/projects/p1/secrets')).toBe('/local/v1/remote-code/projects/p1/secrets')
+    expect(desktopStudioPath('/api/code')).toBe('/local/v1/remote-code/')
+    expect(desktopStudioPath('/api/codex')).toBeNull()
+    // The session browser route stays unmapped (Computer needs P6b tickets).
+    expect(desktopStudioPath('/api/sessions/s1/browser')).toBeNull()
+  })
+
+  it('a missing code scope stays a 403 and fires the event with scope code', async () => {
+    engineRequest.mockResolvedValue(json(403, { code: 'missing_scope', scope: 'code', error: CODE_SIGN_IN_TEXT }))
+    const seen = vi.fn((e: Event) => scopeOfEvent(e))
+    window.addEventListener(SCOPE_MISSING_EVENT, seen)
+    const res = await desktopStudioFetch('/api/code/sessions')
+    window.removeEventListener(SCOPE_MISSING_EVENT, seen)
+    expect(res.status).toBe(403)
+    expect(engineRequest.mock.calls[0][0]).toBe('/local/v1/remote-code/sessions')
+    expect(seen.mock.results[0].value).toBe('code')
+    expect(CODE_SIGN_IN_TEXT).toBe('Sign in again to use Code Cloud')
+  })
+
+  it('browser links point at the signed-in platform', () => {
+    setDesktopPlatformUrl('')
+    expect(desktopBrowserUrl('/code/s/abc')).toBeUndefined()
+    setDesktopPlatformUrl('https://p.example/')
+    expect(desktopBrowserUrl('/code/s/abc')).toBe('https://p.example/#/code/s/abc')
+    expect(desktopBrowserUrl('code')).toBe('https://p.example/#/code')
+    setDesktopPlatformUrl(null)
+    expect(desktopBrowserUrl('/code')).toBeUndefined()
+    setDesktopPlatformUrl('http://127.0.0.1:9393')
+    expect(desktopBrowserUrl('/code')).toBe('http://127.0.0.1:9393/#/code')
+  })
+
+  it.each([
+    'javascript:alert(1)',
+    'JavaScript:alert(1)//',
+    'data:text/html,<script>alert(1)</script>',
+    'file:///etc/passwd',
+    'not a url',
+  ])('browser links are dropped for a non-http(s) platform URL: %s', url => {
+    setDesktopPlatformUrl('https://p.example')
+    setDesktopPlatformUrl(url)
+    expect(desktopBrowserUrl('/code/s/abc')).toBeUndefined()
+  })
+})
+
 describe('installDesktopStudio', () => {
   afterEach(() => {
     engineBase.url = 'http://127.0.0.1:4321'
@@ -204,7 +255,18 @@ describe('installDesktopStudio', () => {
     setSaveFileHandler(null)
     setBrowserViewerResolver(null)
     setActiveTeam(null)
+    setDesktopPlatformUrl('')
+    resetCodeHost()
     engineRequest.mockReset()
+  })
+
+  it('restricts the Code Cloud host: browser-only panes and credentials link to the platform', () => {
+    installDesktopStudio()
+    const h = getCodeHost()
+    expect([h.terminal, h.preview, h.computer, h.credentials]).toEqual([false, false, false, false])
+    expect(h.browserUrl('/code/s/abc')).toBeUndefined()
+    setDesktopPlatformUrl('https://p.example')
+    expect(h.browserUrl('/code/s/abc')).toBe('https://p.example/#/code/s/abc')
   })
 
   it('points app previews at the current engine sandbox document, following a restart', async () => {

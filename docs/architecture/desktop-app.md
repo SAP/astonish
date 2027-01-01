@@ -1600,6 +1600,97 @@ through an engine ticket and deletes the Bot.
 Not verified: the click-through in the real Tauri window and the live VNC
 WebSocket inside WKWebView.
 
+## Code Cloud in the Code tab (Phase 6a)
+
+Signed in, the Code tab's sidebar has two groups: **Local** (the repositories
+and their sessions, unchanged; the former "Repositories" header) and
+**Cloud** (the platform's Code Cloud). It is the web's Code Cloud, next to the
+local repositories: both the web's `CodeApp` and the desktop use one data hook
+(`useCodeCloud`: session and project lists, polling while sessions start or
+run, optimistic new sessions, starting a session, the direct lookup of a
+deep-linked session) and one main-area switch (`CodeCloudMain`: project,
+session, import, Process Studio, home). The web's `CodeApp` is now
+`CodeSidebar` + `CodeCloudMain` and unchanged for users; the desktop's Cloud
+group (`web/src/desktop/CloudGroup.tsx`) renders the same rows
+(`codeSidebarParts.tsx`, `codeSidebarStatus.ts`).
+
+**Sidebar.** The Cloud header has a **+** menu (New session, Import
+repository, Process Studio). Projects list their sessions nested, each with
+a spinner while it runs and its age, and a per-project **+** (enabled once the
+repository exists). Sessions without a project sit under "Other sessions".
+Loading, empty and error states match the web. One search filters both groups
+(project names and session titles in the Cloud group), and both groups
+collapse (`SidebarGroupHeader`; the choice is kept in `localStorage`). The
+header badge shows the connection (Connected, Signed out, Sign in again;
+"This Mac" before the platform state is known). Switching team reloads the
+Cloud group (`reloadKey`).
+
+**Main area.** Clicking a Cloud item shows the web's page in the main area
+(`useCloudSelection`: the Local/Cloud choice and the Cloud selection last for
+the window in `sessionStorage`). Links inside those pages (`#/code/...`) stay in
+the Cloud area (`cloudSelectionFromPath`); clicking a Local repository or
+session switches back. The Cloud selection is typed (`CloudView`: Home,
+Project, Session, Import, Processes; `cloudSelection.ts`).
+
+**States.** Signed out: one row, "Sign in to use Code Cloud". Expired: "Sign in
+again to \<host\>". Signed in without `code` (an older sign-in): "Sign in again
+to use Code Cloud". A platform that does not offer `code`: "\<host\> does not
+offer Code Cloud to the desktop app yet". No list is requested in those states.
+
+**Permission.** Code Cloud has its own OAuth scope, `code`
+(`docs/architecture/oauth-authorization.md`, "OAuth route table";
+`docs/architecture/code-cloud.md`, "OAuth clients (desktop/CLI)"). Its
+catalog description says what it grants: "Lets the client use your Code Cloud projects and sessions, including a shell in their containers where the project's secrets are available. GitHub connections and secrets are managed in the browser only." The engine requests
+`chat chat:tools apps bots code` (`client.DesktopOptionalScopes`) when the
+platform lists them in `astonish_cli_scopes`; `astonish login` requests the
+same set without `code` (`client.CLIOptionalScopes`), since the CLI does not
+use Code Cloud. The platform also refuses Code Cloud sessions
+(`astonish_cloud`) on the generic Studio session routes and Code Cloud chat
+turns to OAuth tokens without `code`. **Breaking change:** a sign-in made
+before the platform offered `code` must sign in again for Code Cloud.
+
+**Gateway.** A fourth family, `/local/v1/remote-code/*` → `/api/code/*`
+(`gatewayFamilies`), with the same rules as the other families (no bare
+root: `/api/code` has no root route). Without `code` the engine answers 403
+`{"code":"missing_scope","scope":"code","error":"Sign in again to use Code
+Cloud"}` itself, and maps the platform's `insufficient_scope` (`scope="code"`)
+to the same answer without marking the sign-in expired. The platform's 403
+on the credential routes (`this route needs a Studio session`) is relayed
+unchanged. `studioRouter` maps the web's `/api/code/*` there
+(`REMOTE_FAMILIES`); Code Cloud chat turns and history already go through
+`/local/v1/remote/chat` and `/local/v1/remote/sessions/*` with
+`appName: "astonish_cloud"`.
+
+**Panes that need the browser.** Terminal (a WebSocket built from
+`window.location`), Preview (a preview host and cookie) and Computer (VNC)
+need ticketed engine paths (P6b). The host seam `web/src/code/codeHost.ts`
+(`setCodeHost`, installed by `installDesktopStudio`) turns them off on the
+desktop: the panes show "Open in browser" (`BrowserOnlyNotice`), linking to the
+same page on the signed-in platform (`desktopBrowserUrl`). GitHub sign-in,
+token connect and disconnect, secret values and the secret declarations (Add,
+Edit, Remove; the statuses stay visible read-only) show "Manage in browser";
+the platform refuses those routes to OAuth bearers anyway. `desktopBrowserUrl`
+links only to an `http:` or `https:` platform URL; any other scheme renders no
+link. A deep-linked session whose lookup fails with anything but 404 shows
+"Couldn't load the session: <error>" with Retry instead of "Session not
+found". The web keeps every
+pane (`WEB_CODE_HOST`).
+
+**Smoke.** `connect.sh code` covers the engine against the fake platform
+(`tests/desktopsmoke/fakeplatform/code.go`): the sign-in holds `code`;
+sessions, projects, files and git through `/remote-code`; the credential
+routes refused, including `PUT projects/{id}/secrets` (declarations); `missing_scope` locally when the platform does not offer
+`code`. `connect-live.sh` creates a real Code Cloud session on k8s-local, waits
+until it runs, lists its files and git status, runs one chat turn through
+`/remote/chat`, checks that GitHub sign-in and secret declarations are refused
+and deletes the session.
+
+**Known gaps (not verified).** The click-through in the real Tauri window.
+The "Open in browser" / "Manage in browser" links are plain `target="_blank"`
+anchors: whether the Tauri window opens them in the system browser (instead of
+doing nothing or navigating the webview) has not been checked; check it in
+the Tauri window before relying on it.
+
 ## Spike findings (Phase 0)
 
 Observed:
@@ -1661,7 +1752,13 @@ Not verified in Phase 0:
 6. One Code window for Code Local and Code Cloud (D5, D8): run location
    chosen per session ("This Mac" / "Cloud"), repositories matched by git
    remote (D9), the same transcript and workbench UI, behaving according to
-   where the work runs. Needs the server to accept OAuth bearers on
-   `/api/code` (planned separately).
+   where the work runs. In sub-phases:
+   - P6a: the Cloud group next to the Local repositories, the web's Code
+     Cloud pages in the main area, a dedicated `code` OAuth scope (the server
+     accepts OAuth bearers on `/api/code`; GitHub connections and secrets,
+     declarations included, stay browser-only; the CLI does not request it) and the `/local/v1/remote-code/*`
+     gateway family — done, see "Code Cloud in the Code tab (Phase 6a)".
+   - P6b (next): ticketed Terminal, Preview and Computer through the engine.
+   - P6c: repositories matched between Local and Cloud by git remote (D9).
 7. Distribution: signing, notarization, Windows and Linux (auto-update and an
    ad-hoc signed macOS dmg arrived in Phase 3).

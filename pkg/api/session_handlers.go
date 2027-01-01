@@ -113,7 +113,7 @@ func requireSessionIDOwner(w http.ResponseWriter, r *http.Request, sessionID str
 				respondError(w, http.StatusNotFound, "Session not found")
 				return false
 			}
-			return requireSessionOwner(w, r, meta.UserID) && requireBotAppAllowed(w, r, meta.AppName)
+			return requireSessionOwner(w, r, meta.UserID) && requireAppAllowed(w, r, meta.AppName)
 		}
 		// Scoped storage misses must not fall through to daemon-local data.
 		respondError(w, http.StatusNotFound, "Session not found")
@@ -129,7 +129,7 @@ func requireSessionIDOwner(w http.ResponseWriter, r *http.Request, sessionID str
 			respondError(w, http.StatusNotFound, "Session not found")
 			return false
 		}
-		return requireSessionOwner(w, r, meta.UserID) && requireBotAppAllowed(w, r, meta.AppName)
+		return requireSessionOwner(w, r, meta.UserID) && requireAppAllowed(w, r, meta.AppName)
 	}
 	respondError(w, http.StatusNotFound, "Session not found")
 	return false
@@ -149,7 +149,7 @@ func StudioSessionsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Bot sessions are listed to OAuth principals only with the bots scope.
-	if !requireBotAppAllowed(w, r, appName) {
+	if !requireAppAllowed(w, r, appName) {
 		return
 	}
 
@@ -167,7 +167,7 @@ func StudioSessionsHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		sessions := make([]StudioSessionResponse, 0, len(metas))
 		for _, m := range metas {
-			if !botAppAllowed(r, m.AppName) {
+			if !appAllowed(r, m.AppName) {
 				continue
 			}
 			sessions = append(sessions, storeMetaToResponse(m))
@@ -204,7 +204,7 @@ func StudioSessionsHandler(w http.ResponseWriter, r *http.Request) {
 
 	sessions := make([]StudioSessionResponse, 0, len(metas))
 	for _, m := range metas {
-		if !botAppAllowed(r, m.AppName) {
+		if !appAllowed(r, m.AppName) {
 			continue
 		}
 		sessions = append(sessions, StudioSessionResponse{
@@ -239,7 +239,7 @@ func StudioSessionHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "invalid app name")
 		return
 	}
-	if !requireBotAppAllowed(w, r, appName) {
+	if !requireAppAllowed(w, r, appName) {
 		return
 	}
 
@@ -266,7 +266,7 @@ func StudioSessionHandler(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusNotFound, "Session not found")
 			return
 		}
-		if !requireSessionOwner(w, r, meta.UserID) || !requireBotAppAllowed(w, r, meta.AppName) {
+		if !requireSessionOwner(w, r, meta.UserID) || !requireAppAllowed(w, r, meta.AppName) {
 			return
 		}
 
@@ -350,7 +350,7 @@ func StudioSessionHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "Session not found")
 		return
 	}
-	if !requireSessionOwner(w, r, meta.UserID) || !requireBotAppAllowed(w, r, meta.AppName) {
+	if !requireSessionOwner(w, r, meta.UserID) || !requireAppAllowed(w, r, meta.AppName) {
 		return
 	}
 
@@ -470,7 +470,7 @@ func StudioSessionTraceHandler(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusNotFound, "Session not found")
 			return
 		}
-		if !requireSessionOwner(w, r, meta.UserID) || !requireBotAppAllowed(w, r, meta.AppName) {
+		if !requireSessionOwner(w, r, meta.UserID) || !requireAppAllowed(w, r, meta.AppName) {
 			return
 		}
 
@@ -526,7 +526,7 @@ func StudioSessionTraceHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "Session not found")
 		return
 	}
-	if !requireSessionOwner(w, r, meta.UserID) || !requireBotAppAllowed(w, r, meta.AppName) {
+	if !requireSessionOwner(w, r, meta.UserID) || !requireAppAllowed(w, r, meta.AppName) {
 		return
 	}
 
@@ -996,13 +996,14 @@ func StudioDeleteSessionHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "invalid app name")
 		return
 	}
+	// Bot and Code Cloud sessions need their scope from OAuth principals.
+	if !requireAppAllowed(w, r, appName) {
+		return
+	}
 	if IsCodeCloudApp(appName) {
 		// Code Cloud sessions own a sandbox, bindings, a process run and
 		// agent sessions: delete them through the Code Cloud path.
 		CodeSessionDeleteHandler(w, r)
-		return
-	}
-	if !requireBotAppAllowed(w, r, appName) {
 		return
 	}
 	if IsBotApp(appName) {

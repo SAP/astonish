@@ -1,12 +1,12 @@
-import { AlertCircle, Code2, FolderGit2, GitBranch, Loader2, Pause, Plus, RotateCcw, Workflow } from 'lucide-react'
+import { Code2, FolderGit2, Loader2, Plus, RotateCcw, Workflow } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { Badge } from '@/components/ui/badge'
-import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
-import { formatTimeAgo } from '@/components/fleet/fleetUtils'
-import type { CodeProject, CodeSession, CodeSessionStatus } from '@/api/code'
+import type { CodeProject, CodeSession } from '@/api/code'
 import { buildPath } from '@/hooks/useHashRouter'
+import { ProjectStatusIcon, SessionRow, SkeletonRows } from './codeSidebarParts'
+import { isPendingSession, ROW_ACTIVE, ROW_IDLE } from './codeSidebarStatus'
 
 export interface CodeSidebarProps {
   sessions: CodeSession[]
@@ -23,107 +23,12 @@ export interface CodeSidebarProps {
   onNewProjectSession?: (projectId: string) => void
 }
 
-const STATUS_LABEL: Record<CodeSessionStatus, string> = {
-  starting: 'starting',
-  running: 'running',
-  paused: 'paused',
-  error: 'error',
-  gone: 'gone',
-}
-
-function isBusy(s: CodeSession): boolean {
-  return s.status === 'starting' || (s.status === 'running' && !!s.isRunning)
-}
-
-function sessionStatusLabel(s: CodeSession): string {
-  if (s.process?.gates) return 'Factory · needs your approval'
-  if (s.process?.status === 'waiting_user') return 'Factory · waiting for you'
-  if (s.process?.status === 'running') return `Factory · ${s.process.open ?? 0} open`
-  if (s.process?.status === 'interrupted' && s.process.reason) return 'Factory · interrupted'
-  if (s.process?.status === 'paused' || s.process?.status === 'interrupted') return 'Factory · paused'
-  if (s.status === 'running' && s.isRunning) return 'working'
-  return STATUS_LABEL[s.status] ?? s.status
-}
-
-const SUCCESS_DOT = 'size-2 rounded-full bg-[color:var(--success)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--success)_18%,transparent)]'
-
-function StatusIcon({ session }: { session: CodeSession }) {
-  if (isBusy(session)) {
-    return <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden />
-  }
-  if (session.status === 'paused') {
-    return <Pause className="size-3.5 text-muted-foreground" aria-hidden />
-  }
-  if (session.status === 'error') {
-    return <AlertCircle className="size-3.5 text-destructive" aria-hidden />
-  }
-  if (session.status === 'gone') {
-    return <span className="size-2 rounded-full bg-muted-foreground/40" aria-hidden />
-  }
-  return <span className={SUCCESS_DOT} aria-hidden />
-}
-
-function ProjectStatusIcon({ project }: { project: CodeProject }) {
-  if (project.status === 'publishing') return <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden />
-  if (project.status === 'failed') return <span className="size-2 rounded-full bg-destructive" aria-hidden />
-  return <span className={SUCCESS_DOT} aria-hidden />
-}
-
-const ROW = 'group flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
-const ROW_ACTIVE = 'border-[color:var(--border-soft)] bg-[color:var(--item-active)] text-foreground'
-const ROW_IDLE = 'border-transparent text-foreground/90 hover:bg-[color:var(--item-hover)]'
-
-/** Optimistic rows shown while the create request is in flight. */
-function isPendingSession(s: CodeSession): boolean {
-  return s.id.startsWith('pending-')
-}
-
-function SessionRow({ session, active, nested, onClick }: { session: CodeSession; active: boolean; nested?: boolean; onClick: () => void }) {
-  const title = session.title || 'Untitled session'
-  const status = sessionStatusLabel(session)
-  const pending = isPendingSession(session)
-  return (
-    <button
-      type="button"
-      onClick={pending ? undefined : onClick}
-      disabled={pending}
-      data-pending={pending || undefined}
-      aria-label={`session ${title} ${status}`}
-      aria-current={active ? 'page' : undefined}
-      className={cn(ROW, active ? ROW_ACTIVE : ROW_IDLE, nested && 'py-1.5')}
-    >
-      <span className="flex size-4 shrink-0 items-center justify-center">
-        <StatusIcon session={session} />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className={cn('block truncate text-[13px] leading-5', session.status === 'paused' && 'text-muted-foreground')}>{title}</span>
-      </span>
-      {session.role === 'origin' && <GitBranch className="size-3 shrink-0 text-muted-foreground" aria-label="origin" />}
-      <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatTimeAgo(session.updatedAt)}</span>
-    </button>
-  )
-}
-
 function SectionHeader({ label, count, action }: { label: string; count: number; action?: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-1 px-2 pt-4 pb-1.5">
       <span className="flex-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</span>
       {count > 0 && <span className="text-[11px] tabular-nums text-muted-foreground">{count}</span>}
       {action}
-    </div>
-  )
-}
-
-function SkeletonRows({ testId }: { testId: string }) {
-  return (
-    <div className="space-y-1.5 px-1" data-testid={testId} aria-busy="true">
-      {[0, 1, 2].map(i => (
-        <div key={i} className="flex items-center gap-2.5 px-1.5 py-2">
-          <Skeleton className="size-3.5 rounded-full" />
-          <Skeleton className="h-3.5 flex-1" />
-          <Skeleton className="h-3 w-8" />
-        </div>
-      ))}
     </div>
   )
 }

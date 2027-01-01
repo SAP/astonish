@@ -28,16 +28,19 @@
 //     apps scope;
 //   - P5d: the Bots API under /api/studio/bots and the Bot computer view
 //     under /api/browser/vnc (bots.go), for tokens holding the bots scope;
+//   - P6a: the Code Cloud API under /api/code (code.go), for tokens
+//     holding the code scope;
 //   - token answers carry the granted "scope" (the requested scopes it
 //     offers to the CLI client: openid, offline_access, chat, chat:tools,
-//     apps, bots). With FAKE_PLATFORM_NO_APPS=1 it neither advertises nor
-//     grants apps (a platform without Apps for the desktop), and with
-//     FAKE_PLATFORM_NO_BOTS=1 the same for bots;
+//     apps, bots, code). With FAKE_PLATFORM_NO_APPS=1 it neither advertises
+//     nor grants apps (a platform without Apps for the desktop), and with
+//     FAKE_PLATFORM_NO_BOTS=1 / FAKE_PLATFORM_NO_CODE=1 the same for bots /
+//     code;
 //   - every Studio answer carries Set-Cookie and X-Secret, which the
 //     gateway must not pass back.
 //
 // Debug routes: GET /debug/revoked lists the revoked tokens, GET
-// /debug/last-request shows the last /api/studio, /api/apps or /api/browser/vnc request as received
+// /debug/last-request shows the last /api/studio, /api/apps, /api/code or /api/browser/vnc request as received
 // (method, path, query, headers) and POST /debug/revoke-all forgets every
 // access and refresh token (a server-side sign-out). It prints {"port":N}
 // on stdout once it listens on 127.0.0.1.
@@ -89,6 +92,10 @@ var offersApps = os.Getenv("FAKE_PLATFORM_NO_APPS") != "1"
 // advertised in astonish_cli_scopes nor granted.
 var offersBots = os.Getenv("FAKE_PLATFORM_NO_BOTS") != "1"
 
+// offersCode is false with FAKE_PLATFORM_NO_CODE=1: code is then neither
+// advertised in astonish_cli_scopes nor granted.
+var offersCode = os.Getenv("FAKE_PLATFORM_NO_CODE") != "1"
+
 // cliScopes are the scopes advertised to the CLI client.
 func cliScopes() []string {
 	out := []string{"chat", "chat:tools"}
@@ -98,11 +105,14 @@ func cliScopes() []string {
 	if offersBots {
 		out = append(out, "bots")
 	}
+	if offersCode {
+		out = append(out, "code")
+	}
 	return out
 }
 
 // grantScopes keeps the requested scopes this platform offers, like the
-// real first-party CLI client (chat, chat:tools, apps and bots plus the protocol
+// real first-party CLI client (chat, chat:tools, apps, bots and code plus the protocol
 // scopes; tool:execute is refused, as on the real server).
 func grantScopes(requested string) string {
 	var out []string
@@ -116,6 +126,10 @@ func grantScopes(requested string) string {
 			}
 		case "bots":
 			if offersBots {
+				out = append(out, s)
+			}
+		case "code":
+			if offersCode {
 				out = append(out, s)
 			}
 		}
@@ -275,6 +289,11 @@ func main() {
 		st.mu.Lock()
 		defer st.mu.Unlock()
 		return hasScope(st.scopes[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")], "bots")
+	})
+	registerCodeRoutes(mux, newCodeStore(), studio, func(r *http.Request) bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return hasScope(st.scopes[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")], "code")
 	})
 	mux.HandleFunc("POST /api/studio/chat", studio(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

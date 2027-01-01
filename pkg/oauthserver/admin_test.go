@@ -44,6 +44,7 @@ func TestDiscovery_UsesOAuthJSONFieldNames(t *testing.T) {
 			map[string]any{"value": ScopeChatTools, "label": "Chat tools", "description": "Allows the agent to use tools in chat turns. Does not grant MCP access."},
 			map[string]any{"value": ScopeApps, "label": "Apps access", "description": "Lets the client list, run, edit and share your Apps, including app data sources that call public HTTP APIs. Data sources that run tools or use stored credentials also need Chat tools."},
 			map[string]any{"value": ScopeBots, "label": "Bots access", "description": "Lets the client create and run your Bots, their computer and routines. Bot tools also need Chat tools."},
+			map[string]any{"value": ScopeCode, "label": "Code Cloud access", "description": "Lets the client use your Code Cloud projects and sessions, including a shell in their containers where the project's secrets are available. GitHub connections and secrets are managed in the browser only."},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {

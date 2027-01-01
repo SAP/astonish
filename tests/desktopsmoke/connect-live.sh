@@ -8,7 +8,10 @@
 # with its content and PDF, the provider and team aliases and the team header
 # (P5b); Apps through /local/v1/remote-apps (P5c); a real Bot created,
 # started, listed, its files read, its browser started and its VNC page
-# loaded through an engine ticket, then deleted (P5d); then disconnects.
+# loaded through an engine ticket, then deleted (P5d); a real Code Cloud
+# session through /local/v1/remote-code created, started, its files and git
+# read, one chat turn answered, GitHub sign-in refused, then deleted (P6a);
+# then disconnects.
 #
 # The engine runs against a throwaway config base, so the secrets go to an
 # encrypted file there and never to the user's Keychain. No token is printed.
@@ -364,6 +367,72 @@ bots GET ""; expect_code 200 "list after delete"
 jq -e --arg id "$BOT_ID" 'all(.[]; .id != $id)' "$TMP/body" >/dev/null || fail "deleted Bot still listed"
 BOT_ID=""
 pass "the Bot was deleted through /remote-bots"
+
+# P6a: Code Cloud through /local/v1/remote-code -> /api/code with the code
+# scope: a real cloud session (a sandbox container) created, started, its
+# files and git read, one chat turn through /remote/chat, the GitHub sign-in
+# and secret declaration routes refused, then deleted.
+out="$(api GET /platform)"
+jq -e '(.scopes | index("code")) and (.offeredScopes | index("code"))' <<<"$out" >/dev/null || fail "the sign-in or the platform offer lacks code: $(jq -c '{scopes,offeredScopes}' <<<"$out")"
+pass "the sign-in holds code and the platform offers it"
+codec() { # method path [json]
+  local m="$1" p="$2" b="${3:-}"
+  local args=(-s --max-time 120 -X "$m" -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}")
+  [[ -n "$b" ]] && args+=(-H 'Content-Type: application/json' -d "$b")
+  curl "${args[@]}" "$BASE/remote-code/$p" >"$TMP/status" || echo 000 >"$TMP/status"
+}
+CODE_SID=""
+codec POST sessions '{"title":"p6a-smoke"}'; expect_code 201 "create a Code Cloud session"
+CODE_SID="$(jq -r '.id // empty' "$TMP/body")"
+[[ -n "$CODE_SID" ]] || fail "create answer: $(head -c 400 "$TMP/body")"
+# From here on a failure must not leave the session (and its container) behind.
+trap 'if [[ -n "$CODE_SID" ]]; then curl -s --max-time 120 -X DELETE "${AUTH[@]}" "$BASE/remote-code/sessions/$CODE_SID" >/dev/null 2>&1 || true; fi; cleanup' EXIT
+pass "created Code Cloud session $CODE_SID (status $(jq -r .status "$TMP/body"))"
+st=starting
+for _ in $(seq 1 90); do
+  codec GET "sessions/$CODE_SID"; expect_code 200 "get the Code Cloud session"
+  st="$(jq -r '.status // "starting"' "$TMP/body")"
+  [[ "$st" == running || "$st" == error || "$st" == gone ]] && break
+  sleep 2
+done
+case "$st" in
+  running) ;;
+  starting|paused) fail "the Code Cloud session did not reach running within 180 s (status $st): $(jq -c '{status,error,startup}' "$TMP/body" | head -c 600)" ;;
+  *) fail "the Code Cloud session did not start (status $st): $(jq -c '{status,error,startup}' "$TMP/body" | head -c 600)" ;;
+esac
+pass "the Code Cloud session is running (container $(jq -r '.container // "-"' "$TMP/body"))"
+codec GET sessions; expect_code 200 "list Code Cloud sessions"
+jq -e --arg id "$CODE_SID" 'any(.[]; .id == $id and .title == "p6a-smoke")' "$TMP/body" >/dev/null || fail "new session not listed: $(head -c 300 "$TMP/body")"
+codec GET "sessions/$CODE_SID/files?path="; expect_code 200 "the session's files"
+jq -e 'has("entries")' "$TMP/body" >/dev/null || fail "files answer has no entries: $(head -c 300 "$TMP/body")"
+NFILES="$(jq '.entries | length' "$TMP/body")"
+codec GET "sessions/$CODE_SID/git"; expect_code 200 "the session's git status"
+pass "the session is listed, its workspace lists $NFILES entr(y/ies) and its git status reads ($(jq -r '.message // (if .linked then "linked" else "not linked" end)' "$TMP/body"))"
+curl -sN --max-time 300 "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+  -d "$(jq -cn --arg id "$CODE_SID" '{sessionId:$id, appName:"astonish_cloud", message:"Reply with just the word pong."}')" \
+  "$BASE/remote/chat" >"$TMP/live-code" || true
+! grep -q 'insufficient_scope\|authorization_denied' "$TMP/live-code" || fail "the Code Cloud turn was refused: $(head -c 300 "$TMP/live-code")"
+grep -q '^event: error' "$TMP/live-code" && fail "the Code Cloud turn answered an error: $(grep -A1 -m1 '^event: error' "$TMP/live-code" | tail -1 | head -c 300)"
+NTEXT="$(grep -c '^event: text' "$TMP/live-code" || true)"
+[[ "$NTEXT" -ge 1 ]] || fail "no text event in the Code Cloud turn: $(head -c 500 "$TMP/live-code")"
+[[ "$(grep '^event:' "$TMP/live-code" | tail -1)" == "event: done" ]] || fail "the Code Cloud turn did not end with done: $(tail -c 300 "$TMP/live-code")"
+pass "a Code Cloud chat turn streamed $NTEXT text event(s) -> done through /remote/chat"
+codec POST github/oauth/start '{}'
+[[ "$(code)" == 403 ]] || fail "GitHub sign-in through the engine: got $(code), want 403: $(head -c 300 "$TMP/body")"
+pass "GitHub sign-in is refused to the desktop sign-in (403 $(jq -r '.error // empty' "$TMP/body"))"
+# Secret declarations are browser-only too: the platform's OAuth middleware
+# refuses the PUT for any project id before routing, so an id that does not
+# exist proves it without touching a real project.
+codec PUT "projects/p6a-smoke-no-such-project/secrets" '{"requirements":[{"name":"X","type":"api_key","required":true}]}'
+[[ "$(code)" == 403 && "$(jq -r '.error // empty' "$TMP/body")" == "this route needs a Studio session" ]] || fail "secret declarations through the engine: got $(code), want 403 Studio session: $(head -c 300 "$TMP/body")"
+codec GET "projects/p6a-smoke-no-such-project/secrets"
+[[ "$(code)" != 403 ]] || fail "reading secret statuses was refused: $(head -c 300 "$TMP/body")"
+pass "secret declarations are refused to the desktop sign-in (403 this route needs a Studio session); reading statuses is not ($(code))"
+codec DELETE "sessions/$CODE_SID"; expect_code 204 "delete the Code Cloud session"
+codec GET sessions; expect_code 200 "list after delete"
+jq -e --arg id "$CODE_SID" 'all(.[]; .id != $id)' "$TMP/body" >/dev/null || fail "deleted session still listed"
+CODE_SID=""
+pass "the Code Cloud session was deleted through /remote-code"
 
 # Path refusal on the real stack too.
 out="$(curl -s --path-as-is --max-time 10 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" "$BASE/remote/%2e%2e/oauth/token")"

@@ -41,6 +41,46 @@ type oauthRoute struct {
 	legacyFallthrough bool
 	// userOnly refuses service (client_credentials) principals.
 	userOnly bool
+	// sessionOnlyMethods are method-specific session-only routes: refused
+	// to OAuth bearers even with the scope, like sessionOnly.
+	sessionOnlyMethods []routeMethod
+}
+
+// routeMethod is one method-specific session-only route. segs are the path
+// segments after the leading "/"; "*" matches any one segment. With prefix,
+// longer paths match too.
+type routeMethod struct {
+	method string
+	segs   []string
+	prefix bool
+}
+
+// matches reports whether method and the cleaned path segments segs match.
+func (m routeMethod) matches(method string, segs []string) bool {
+	if method != m.method || len(segs) < len(m.segs) || (!m.prefix && len(segs) != len(m.segs)) {
+		return false
+	}
+	for i, want := range m.segs {
+		if want != "*" && segs[i] != want {
+			return false
+		}
+	}
+	return true
+}
+
+// codeBrowserOnly are the Code Cloud credential routes: GitHub sign-in,
+// token connect and disconnect, secret requirement declarations and secret
+// value writes. A token held by a desktop or CLI client must not grant
+// itself repository credentials, write secret values, or declare which
+// stored credentials a project's containers receive (a declaration can name
+// any credential the user already stored), so they need a Studio session.
+// Reading secret statuses (GET, no values) stays allowed.
+var codeBrowserOnly = []routeMethod{
+	{method: http.MethodPost, segs: []string{"api", "code", "github", "oauth"}, prefix: true},
+	{method: http.MethodPost, segs: []string{"api", "code", "github", "connections"}},
+	{method: http.MethodDelete, segs: []string{"api", "code", "github"}},
+	{method: http.MethodPut, segs: []string{"api", "code", "projects", "*", "secrets"}},
+	{method: http.MethodPut, segs: []string{"api", "code", "projects", "*", "secrets", "*", "value"}},
 }
 
 // oauthBearerRoutes is the table of routes that accept Astonish OAuth bearers.
@@ -51,6 +91,7 @@ var oauthBearerRoutes = []oauthRoute{
 	{prefix: "/api/browser/vnc/", capability: execution.CapabilityBots, userOnly: true, legacyFallthrough: true},
 	{prefix: "/api/studio/", capability: execution.CapabilityChat},
 	{exact: "/api/apps", prefix: "/api/apps/", capability: execution.CapabilityApps, sessionOnly: []string{"/api/apps/org", "/api/apps/org/", "/api/apps/promote"}, userOnly: true, legacyFallthrough: true},
+	{exact: "/api/code", prefix: "/api/code/", capability: execution.CapabilityCode, userOnly: true, legacyFallthrough: true, sessionOnlyMethods: codeBrowserOnly},
 }
 
 // userSignInMessage is the 403 text for a non-user principal on a userOnly
@@ -86,6 +127,21 @@ func (route oauthRoute) isSessionOnly(p string) bool {
 	return false
 }
 
+// isSessionOnlyMethod reports whether method and p match one of route's
+// method-specific session-only routes. p is cleaned first.
+func (route oauthRoute) isSessionOnlyMethod(method, p string) bool {
+	if len(route.sessionOnlyMethods) == 0 {
+		return false
+	}
+	segs := strings.Split(strings.TrimPrefix(path.Clean(p), "/"), "/")
+	for _, m := range route.sessionOnlyMethods {
+		if m.matches(method, segs) {
+			return true
+		}
+	}
+	return false
+}
+
 // OAuthStudioBearerMiddleware accepts Astonish-issued OAuth access tokens on
 // the routes of oauthBearerRoutes. Cookie/platform-session traffic, and every
 // other route, remains on PlatformAuthMiddleware's existing path.
@@ -102,6 +158,11 @@ func (route oauthRoute) isSessionOnly(p string) bool {
 //     Astonish OAuth token (a legacy platform JWT) is passed on unchanged.
 //     The org administration routes (/api/apps/org, /api/apps/org/...,
 //     /api/apps/promote) are refused to OAuth tokens: they need a Studio
+//     session.
+//   - /api/code and /api/code/ (Code Cloud) require the code scope and a
+//     user principal. A legacy platform JWT is passed on unchanged. The
+//     credential routes (GitHub sign-in, token connect and disconnect,
+//     secret value writes) are refused to OAuth tokens: they need a Studio
 //     session.
 //
 // A user principal may pick another team for one request with the
@@ -140,7 +201,7 @@ func OAuthStudioBearerMiddleware(validator BearerPrincipalValidator, resolveTena
 		if recognizer, ok := validator.(oauthTokenRecognizer); ok {
 			recognized = recognizer.IsOAuthAccessToken(auth)
 		}
-		if route.isSessionOnly(r.URL.Path) && (err == nil || recognized) {
+		if (route.isSessionOnly(r.URL.Path) || route.isSessionOnlyMethod(r.Method, r.URL.Path)) && (err == nil || recognized) {
 			respondError(w, http.StatusForbidden, "this route needs a Studio session")
 			return
 		}

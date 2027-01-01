@@ -39,7 +39,7 @@ vi.mock('@/api/code', async () => {
   }
 })
 
-import { createCodeSession, createProjectSession, getCodeSession, listCodeProcessPacks, listCodeProjects, listCodeSessions, type CodeProject, type CodeSession } from '@/api/code'
+import { CodeApiError, createCodeSession, createProjectSession, getCodeSession, listCodeProcessPacks, listCodeProjects, listCodeSessions, type CodeProject, type CodeSession } from '@/api/code'
 
 function project(partial: Partial<CodeProject> & Pick<CodeProject, 'id' | 'name' | 'currentEnv'>): CodeProject {
   return {
@@ -378,8 +378,17 @@ describe('CodeApp', () => {
 
   it('shows Session not found for an unknown session route', async () => {
     vi.mocked(listCodeSessions).mockResolvedValue([])
-    vi.mocked(getCodeSession).mockRejectedValue(new Error('not found'))
+    vi.mocked(getCodeSession).mockRejectedValue(new CodeApiError('session not found', 404))
     render(<CodeApp theme="dark" sessionId="gone" onNavigate={vi.fn()} />)
     expect(await screen.findByText('Session not found')).toBeInTheDocument()
+  })
+
+  it('shows the lookup error with Retry (not Session not found) when the lookup fails otherwise', async () => {
+    vi.mocked(listCodeSessions).mockResolvedValue([])
+    vi.mocked(getCodeSession).mockRejectedValue(new CodeApiError('internal error', 500))
+    render(<CodeApp theme="dark" sessionId="s-err" onNavigate={vi.fn()} />)
+    expect(await screen.findByText("Couldn't load the session: internal error")).toBeInTheDocument()
+    expect(screen.queryByText('Session not found')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 })

@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
 
 import { resetEngineInfo } from '../localEngine'
 import {
-  appsAccess, AppsAccess, BOTS_SCOPE, cancelConnect, ConnectError, ConnectErrorCode, connectErrorText, disconnectPlatform, fetchCliLogin, fetchPlatform, hostOf, lacksToolScope,
+  appsAccess, AppsAccess, BOTS_SCOPE, cancelConnect, CODE_SCOPE, ConnectError, ConnectErrorCode, connectErrorText, disconnectPlatform, fetchCliLogin, fetchPlatform, hostOf, lacksToolScope,
   pollConnect, reopenConnect, scopeAccess, ScopeAccess, startConnect,
 } from '../localPlatform'
 
@@ -152,5 +152,21 @@ describe('scopeAccess (bots)', () => {
   })
   it('the apps aliases are the generic access', () => {
     expect(AppsAccess).toBe(ScopeAccess)
+  })
+})
+
+describe('scopeAccess (code)', () => {
+  it('the code scope is "code"', () => {
+    expect(CODE_SCOPE).toBe('code')
+  })
+  it('a sign-in with code is available; unknown scopes too', () => {
+    expect(scopeAccess({ state: 'connected', scopes: ['chat', 'code'] }, CODE_SCOPE)).toBe(ScopeAccess.Available)
+    expect(scopeAccess({ state: 'connected' }, CODE_SCOPE)).toBe(ScopeAccess.Available)
+  })
+  it('a sign-in without code needs a new sign-in when the platform offers it', () => {
+    expect(scopeAccess({ state: 'connected', scopes: ['chat', 'bots'], offeredScopes: ['chat', 'bots', 'code'] }, CODE_SCOPE)).toBe(ScopeAccess.SignInAgain)
+  })
+  it('a platform that does not offer code', () => {
+    expect(scopeAccess({ state: 'connected', scopes: ['chat', 'bots'], offeredScopes: ['chat', 'bots'] }, CODE_SCOPE)).toBe(ScopeAccess.NotOffered)
   })
 })

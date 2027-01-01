@@ -41,6 +41,14 @@ import ChatSidebar from './ChatSidebar'
 import AppsSection from './AppsSection'
 import BotsSection from './BotsSection'
 import { loadSection, saveSection } from './desktopPrefs'
+import { CODE_CLOUD_APP } from '@/api/code'
+import useCodeCloud from '@/code/useCodeCloud'
+import CodeCloudMain from '@/code/CodeCloudMain'
+import CloudGroup from './CloudGroup'
+import useCloudSelection from './useCloudSelection'
+import { CloudAccess, cloudAccessOf, CloudView, CodeView, SidebarConnection, type SidebarConnectionId } from './cloudSelection'
+import { CODE_SCOPE } from './localPlatform'
+import { SCOPE_MISSING_EVENT, scopeOfEvent, setDesktopPlatformUrl } from './studioRouter'
 
 // Studio's own chat (the same component as the web), loaded on first use.
 const StudioChat = lazy(() => import('@/components/StudioChat'))
@@ -171,8 +179,13 @@ export default function DesktopApp() {
     return () => window.removeEventListener(PLATFORM_EXPIRED_EVENT, onExpired)
   }, [refreshPlatform])
 
+  // The Code tab's Cloud half (Code Cloud): which half shows, the Cloud page
+  // and the collapsed groups. Choosing a Local item shows the Local half.
+  const cloudNav = useCloudSelection()
+  const { showLocal } = cloudNav
+  const [codeQuery, setCodeQuery] = useState('')
   // Selecting a repository shows its start page; sessions open from the sidebar.
-  const selectRepo = useCallback((id: string) => { setStartError(null); setSelection({ repoId: id, sessionId: null }) }, [])
+  const selectRepo = useCallback((id: string) => { setStartError(null); setSelection({ repoId: id, sessionId: null }); showLocal() }, [showLocal])
   // The sidebar + opens the repository's start page and focuses its composer;
   // the session is created by the first message there (current branch or a
   // new workspace), so no empty session or unused workspace is ever made.
@@ -181,7 +194,7 @@ export default function DesktopApp() {
     selectRepo(id)
     setComposeSignal(n => n + 1)
   }, [selectRepo])
-  const openSession = useCallback((repoId: string, sessionId: string) => { setStartError(null); setSelection({ repoId, sessionId }) }, [])
+  const openSession = useCallback((repoId: string, sessionId: string) => { setStartError(null); setSelection({ repoId, sessionId }); showLocal() }, [showLocal])
 
   const showNotice = useCallback((text: string) => {
     setNotice(text)
@@ -484,6 +497,24 @@ export default function DesktopApp() {
   // A gateway answer for a missing scope (Apps, Bots): re-read the platform
   // so the section shows its sign-in banner.
   const onScopeMissing = useCallback(() => refreshPlatform(), [refreshPlatform])
+  // Code Cloud: the Cloud group of the Code tab, for the active team.
+  const cloudAccess = cloudAccessOf(status === EngineStatus.Ready ? platform : null)
+  const cloudEnabled = status === EngineStatus.Ready && platform?.state === PlatformState.Connected && cloudAccess === CloudAccess.Available
+  const { cloudSel, navigateCloud } = cloudNav
+  const cloudSessionId = cloudSel?.view === CloudView.Session ? cloudSel.id ?? '' : ''
+  const cloudProjectId = cloudSel?.view === CloudView.Project ? cloudSel.id ?? '' : ''
+  const cloud = useCodeCloud({
+    sessionId: cloudSessionId, projectId: cloudProjectId, onNavigate: navigateCloud,
+    enabled: cloudEnabled, reloadKey: teams.current || 'default',
+  })
+  useEffect(() => {
+    const on = (e: Event) => { if (scopeOfEvent(e) === CODE_SCOPE) refreshPlatform() }
+    window.addEventListener(SCOPE_MISSING_EVENT, on)
+    return () => window.removeEventListener(SCOPE_MISSING_EVENT, on)
+  }, [refreshPlatform])
+  // "Open in browser" links of the Code Cloud panes go to the signed-in platform.
+  const platformUrl = platform?.state === PlatformState.Connected || platform?.state === PlatformState.Expired ? platform.url ?? '' : ''
+  useEffect(() => { setDesktopPlatformUrl(platformUrl) }, [platformUrl])
   // StudioChat reports the chat it shows (a new chat gets its id from the
   // first turn's session event; New chat reports null).
   const onChatSessionChange = useCallback((sid: string | null) => {
@@ -527,6 +558,15 @@ export default function DesktopApp() {
   const scopedShown = view !== AppView.Settings && (shownSection === AppSection.Apps || shownSection === AppSection.Bots)
     ? shownSection : null
   useEffect(() => { if (scopedShown) refreshPlatform() }, [scopedShown, refreshPlatform])
+  // Opening the Code tab from another section while signed in re-reads the
+  // platform once, so the Cloud group matches what the platform offers now.
+  const prevSection = useRef(shownSection)
+  const connectedNow = platform?.state === PlatformState.Connected
+  useEffect(() => {
+    const prev = prevSection.current
+    prevSection.current = shownSection
+    if (shownSection === AppSection.Code && prev !== AppSection.Code && connectedNow) refreshPlatform()
+  }, [shownSection, connectedNow, refreshPlatform])
   const improveApp = (msg: string, systemContext: string) => {
     setPendingChat({ message: msg, systemContext })
     newChat()
@@ -620,6 +660,25 @@ export default function DesktopApp() {
   // streaming chat or Code session, typed text) while another one (or
   // Settings) shows.
   const expired = platform?.state === PlatformState.Expired
+  const cloudShown = cloudNav.codeView === CodeView.Cloud && cloudEnabled && !!cloudSel
+  const connection: SidebarConnectionId | undefined = !platform ? undefined
+    : platform.state === PlatformState.Connected ? SidebarConnection.Connected
+      : platform.state === PlatformState.Expired ? SidebarConnection.SignInAgain : SidebarConnection.SignedOut
+  const cloudGroup = status === EngineStatus.Ready && platform && (
+    <CloudGroup
+      access={cloudAccess}
+      host={chatHost}
+      query={codeQuery}
+      data={cloud}
+      selection={cloudShown ? cloudSel : null}
+      collapsed={cloudNav.collapsed.cloud}
+      onToggle={() => cloudNav.toggleGroup('cloud')}
+      onSelect={cloudNav.selectCloud}
+      onNewProjectSession={id => { void cloud.newProjectSession(id) }}
+      onSignIn={signInAgain}
+      onConnect={openConnect}
+    />
+  )
   const chatSection = sections.some(x => x.id === AppSection.Chat) && (
       <div className="flex min-h-0 min-w-0 flex-1" data-section={AppSection.Chat} hidden={inSettings || shownSection !== AppSection.Chat}>
         <ChatSidebar
@@ -708,8 +767,8 @@ export default function DesktopApp() {
         loading={loadingRepos}
         sessions={sessions.byRepo}
         sessionsLoaded={sessions.loaded}
-        selectedId={selectedId}
-        activeSessionId={selection?.sessionId ?? null}
+        selectedId={cloudShown ? null : selectedId}
+        activeSessionId={cloudShown ? null : selection?.sessionId ?? null}
         creatingRepoId={creatingRepoId}
         streamingSessionId={streamingSessionId}
         notice={notice}
@@ -723,10 +782,30 @@ export default function DesktopApp() {
         onRemove={remove}
         onOpenRepository={(id, target) => { void openRepo(id, target) }}
         onOpenSettings={openSettings}
+        connection={connection}
+        cloud={cloudGroup}
+        localCollapsed={cloudNav.collapsed.local}
+        onToggleLocal={() => cloudNav.toggleGroup('local')}
+        query={codeQuery}
+        onQueryChange={setCodeQuery}
+        hasCloudItems={cloudEnabled && (cloud.sessions.length > 0 || cloud.projects.length > 0)}
       />
       <main className="flex min-w-0 flex-1 flex-col">
         <CliInstallBanner />
-        <div className="min-h-0 flex-1">
+        {cloudEnabled && cloudSel && (
+          <div className="flex min-h-0 flex-1 flex-col" data-app={CODE_CLOUD_APP} data-mode={theme} hidden={!cloudShown} data-testid="code-cloud-main">
+            <CodeCloudMain
+              data={cloud}
+              theme={theme}
+              sessionId={cloudSessionId}
+              projectId={cloudProjectId}
+              subView={cloudSel.view === CloudView.Import || cloudSel.view === CloudView.Processes ? cloudSel.view : ''}
+              subKey={cloudSel.subKey ?? ''}
+              onNavigate={navigateCloud}
+            />
+          </div>
+        )}
+        <div className="min-h-0 flex-1" hidden={cloudShown}>
           <DesktopHome
             repositories={repositories}
             loading={loadingRepos}

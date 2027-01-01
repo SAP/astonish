@@ -3,14 +3,16 @@
 // transport into teamFetch that sends those calls through the local engine's
 // gateway (/local/v1/remote/*), so the webview never holds a platform token.
 // It also plugs the file-save seam into the engine's Downloads route. Apps
-// (/api/apps/*) and Bots (/api/studio/bots/*) have their own scoped gateways.
+// (/api/apps/*), Bots (/api/studio/bots/*) and Code Cloud (/api/code/*) have
+// their own scoped gateways.
 import { getActiveTeam, setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
 import { setSaveFileHandler } from '@/utils/saveFile'
 import { setAppSandboxResolver } from '@/components/chat/appSandbox'
 import { setBrowserViewerResolver } from '@/code/browserView'
+import { setCodeHost } from '@/code/codeHost'
 import { engineRequest, getEngineInfo, saveDownload } from './localEngine'
 import { PLATFORM_EXPIRED_EVENT, RemoteErrorCode } from './remotePlatform'
-import { APPS_SCOPE, BOTS_SCOPE } from './localPlatform'
+import { APPS_SCOPE, BOTS_SCOPE, CODE_SCOPE } from './localPlatform'
 
 /** Window event with the saved path (detail) after a download was saved. */
 export const DOWNLOAD_SAVED_EVENT = 'desktop:download-saved'
@@ -30,6 +32,8 @@ export const MISSING_SCOPE_CODE = 'missing_scope'
 export const APPS_SIGN_IN_TEXT = 'Sign in again to use Apps'
 /** What a Bots call answers in-band without the bots scope (none do today). */
 export const BOTS_SIGN_IN_TEXT = 'Sign in again to use Bots'
+/** What Code Cloud shows without the code scope. */
+export const CODE_SIGN_IN_TEXT = 'Sign in again to use Code Cloud'
 
 /** A web API family that the engine serves through its own scoped gateway. */
 interface RemoteFamily {
@@ -58,6 +62,10 @@ const REMOTE_FAMILIES: readonly RemoteFamily[] = [
   {
     web: '/api/studio/bots', remote: '/local/v1/remote-bots/', scope: BOTS_SCOPE,
     localOnly: new Set(), inBand: new Set(), missingText: BOTS_SIGN_IN_TEXT,
+  },
+  {
+    web: '/api/code', remote: '/local/v1/remote-code/', scope: CODE_SCOPE,
+    localOnly: new Set(), inBand: new Set(), missingText: CODE_SIGN_IN_TEXT,
   },
 ]
 
@@ -186,6 +194,33 @@ export async function saveToDownloads(blob: Blob, name: string): Promise<void> {
   window.dispatchEvent(new CustomEvent(DOWNLOAD_SAVED_EVENT, { detail: saved.path }))
 }
 
+// The signed-in platform's address: Code Cloud panes the app cannot show yet
+// link to the same page on the platform's web app.
+let platformUrl = ''
+
+/** Records the signed-in platform's URL ('' when signed out). Only an
+ * http: or https: URL is kept: anything else (javascript:, data:, a URL that
+ * does not parse) records '' so no browser link renders. */
+export function setDesktopPlatformUrl(url: string | null | undefined): void {
+  platformUrl = ''
+  const raw = (url ?? '').trim()
+  if (!raw) return
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return
+  platformUrl = raw.replace(/\/+$/, '')
+}
+
+/** The platform web address of a Code route, or undefined when signed out. */
+export function desktopBrowserUrl(route: string): string | undefined {
+  if (!platformUrl) return undefined
+  return `${platformUrl}/#${route.startsWith('/') ? route : `/${route}`}`
+}
+
 /** Routes Studio API calls and file saves through the engine (once, at startup). */
 export function installDesktopStudio(): void {
   setRequestTransport(desktopStudioFetch)
@@ -200,6 +235,11 @@ export function installDesktopStudio(): void {
   // The Computer pane loads a Bot's browser through an engine ticket (an
   // iframe cannot send the engine token).
   setBrowserViewerResolver(desktopBrowserViewerUrl)
+  // Code Cloud: Terminal, Preview and Computer need the browser for now
+  // (WebSocket, preview cookie, VNC), and credentials are managed only in the
+  // browser. Links open as ordinary target=_blank links: the webview has no
+  // opener permission and the engine opens only localhost URLs.
+  setCodeHost({ terminal: false, preview: false, computer: false, credentials: false, browserUrl: desktopBrowserUrl })
 }
 
 /** The platform's VNC viewer path of a browser status proxy_url. */

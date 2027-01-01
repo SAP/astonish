@@ -157,9 +157,11 @@ type connectFlow struct {
 	id           string
 	url          string
 	authorizeURL string
-	// offered are the scopes the platform offered at discovery.
-	offered []string
-	cancel  context.CancelFunc
+	// offered are the scopes the platform offered at discovery, and
+	// offeredAt is when that discovery read them.
+	offered   []string
+	offeredAt time.Time
+	cancel    context.CancelFunc
 	// stored is set (under platformManager.mu) once the sign-in is saved;
 	// from then on the flow can no longer be cancelled.
 	stored bool
@@ -860,6 +862,16 @@ func (m *platformManager) store(ctx context.Context, f *connectFlow, meta *platf
 		f.stored = true
 	}
 	m.mu.Unlock()
+	// The sign-in read the platform's offer (f.offered) at f.offeredAt: the
+	// next background re-read is due offerRecheck from that read, not at
+	// once, and not offerRecheck from the end of a slow sign-in either.
+	checked := time.Now()
+	if f != nil && !f.offeredAt.IsZero() {
+		checked = f.offeredAt
+	}
+	m.offerMu.Lock()
+	m.offerChecked = checked
+	m.offerMu.Unlock()
 	if m.onSignInChange != nil {
 		m.onSignInChange()
 	}
@@ -931,21 +943,22 @@ func (s *server) registerPlatformRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+pathPlatformConnect+"/{id}"+pathPlatformConnectOpen, s.needPlatform(s.handlePlatformConnectOpen))
 	mux.HandleFunc("POST "+pathPlatformDisconnect, s.needPlatform(s.handlePlatformDisconnect))
 	// The gateway (gateway.go). withRemote (server routes) sends every
-	// /local/v1/remote/, /local/v1/remote-apps/ and /local/v1/remote-bots/
-	// request to handleRemote
+	// /local/v1/remote/, /local/v1/remote-apps/, /local/v1/remote-bots/ and
+	// /local/v1/remote-code/ request to handleRemote
 	// before the mux sees it; these registrations are only a fallback for
 	// muxes built without withRemote (tests serving registerPlatformRoutes
 	// directly).
 	mux.HandleFunc(pathRemote, s.needPlatform(s.handleRemote))
 	mux.HandleFunc(pathRemoteApps, s.needPlatform(s.handleRemote))
 	mux.HandleFunc(pathRemoteBots, s.needPlatform(s.handleRemote))
+	mux.HandleFunc(pathRemoteCode, s.needPlatform(s.handleRemote))
 	// The Bot computer view (vnc.go): tickets need the engine token; the
 	// ticketed /local/v1/vnc/ route is served by withVNC before the mux.
 	mux.HandleFunc("POST "+pathVNCTickets, s.needPlatform(s.handleVNCTicket))
 }
 
 // withRemote sends every gateway (/local/v1/remote/, /local/v1/remote-apps/,
-// /local/v1/remote-bots/) request to the gateway before
+// /local/v1/remote-bots/, /local/v1/remote-code/) request to the gateway before
 // the mux sees it: the mux would answer a path with ".." or "//" with a
 // redirect to the cleaned path (possibly another engine route) instead of
 // refusing it.
@@ -1000,11 +1013,12 @@ func (s *server) handlePlatformConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offered, fail := m.discover(r.Context(), platformURL)
+	offeredAt := time.Now()
 	if fail != nil {
 		writeConnectError(w, http.StatusBadGateway, fail)
 		return
 	}
-	pending, err := client.StartOAuthLogin(platformURL, client.OAuthLoginOptions{SuccessHTML: platformSuccessHTML, Timeout: m.loginTimeout})
+	pending, err := client.StartOAuthLogin(platformURL, client.OAuthLoginOptions{SuccessHTML: platformSuccessHTML, Timeout: m.loginTimeout, OptionalScopes: client.DesktopOptionalScopes})
 	if err != nil {
 		writeConnectError(w, http.StatusInternalServerError, failWith(ConnectFailure, err.Error()))
 		return
@@ -1015,7 +1029,7 @@ func (s *server) handlePlatformConnect(w http.ResponseWriter, r *http.Request) {
 		log.Printf("desktop-engine: %v; signing in to %s for chat only", pending.ScopeWarning, hostOf(platformURL))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	f := &connectFlow{id: newFlowID(), url: platformURL, authorizeURL: pending.AuthorizeURL, offered: offered, cancel: cancel, status: ConnectPending}
+	f := &connectFlow{id: newFlowID(), url: platformURL, authorizeURL: pending.AuthorizeURL, offered: offered, offeredAt: offeredAt, cancel: cancel, status: ConnectPending}
 
 	// A new connect replaces any pending one.
 	m.flowMu.Lock()

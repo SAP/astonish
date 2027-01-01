@@ -4,19 +4,33 @@ import { Loader2, Plus, Trash2, X } from 'lucide-react'
 import { CODE_SECRET_FIELDS, type CodeSecretRequirement, type CodeSecretType } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import BrowserOnlyNotice from './BrowserOnlyNotice'
+import { useCodeHost } from './codeHost'
 import { SECRET_TYPE_LABELS } from './secretTypes'
 
 const SELECT_CLASS = 'h-9 rounded-md border border-input bg-transparent px-2 text-sm text-foreground shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50'
 
 export interface ProjectSecretEditorProps {
   initial?: CodeSecretRequirement
+  /** The web route that manages the declarations, linked on a restricted host. */
+  route?: string
   /** Saves the declaration; rejects with the server message to show inline. */
   onSave: (req: CodeSecretRequirement) => Promise<void>
   onCancel: () => void
 }
 
-/** Inline editor for one secret declaration (no values). */
-export default function ProjectSecretEditor({ initial, onSave, onCancel }: ProjectSecretEditorProps) {
+/** Inline editor for one secret declaration (no values). A restricted host
+ * (the desktop app) gets a browser notice instead: declarations are
+ * browser-only. */
+export default function ProjectSecretEditor(props: ProjectSecretEditorProps) {
+  const { credentials } = useCodeHost()
+  if (!credentials) {
+    return <BrowserOnlyNotice inline action="Manage in browser" what="secrets" message="Add, edit and enter secrets in the browser." route={props.route ?? '/code'} />
+  }
+  return <SecretDeclarationForm {...props} />
+}
+
+function SecretDeclarationForm({ initial, onSave, onCancel }: ProjectSecretEditorProps) {
   const [name, setName] = useState(initial?.name ?? '')
   const [type, setType] = useState<CodeSecretType>(initial?.type ?? 'api_key')
   const [description, setDescription] = useState(initial?.description ?? '')

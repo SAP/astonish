@@ -849,3 +849,99 @@ func TestGatewayBotsMissingScope(t *testing.T) {
 		t.Fatalf("platform after 403: %s", out)
 	}
 }
+
+func TestGatewayCodeMapping(t *testing.T) {
+	e, _, st := connectedAppsGateway(t, "openid offline_access chat chat:tools code", appsEcho)
+	for _, tc := range []struct{ method, local, want, query string }{
+		{http.MethodGet, pathRemoteCode + "sessions", "/api/code/sessions", ""},
+		{http.MethodPost, pathRemoteCode + "sessions", "/api/code/sessions", ""},
+		{http.MethodGet, pathRemoteCode + "sessions/s1", "/api/code/sessions/s1", ""},
+		{http.MethodDelete, pathRemoteCode + "sessions/s1", "/api/code/sessions/s1", ""},
+		{http.MethodGet, pathRemoteCode + "sessions/s1/files?path=src%2Fmain.go", "/api/code/sessions/s1/files", "path=src%2Fmain.go"},
+		{http.MethodGet, pathRemoteCode + "sessions/s1/git/changes", "/api/code/sessions/s1/git/changes", ""},
+		{http.MethodGet, pathRemoteCode + "projects", "/api/code/projects", ""},
+		{http.MethodPost, pathRemoteCode + "projects/p1/sessions", "/api/code/projects/p1/sessions", ""},
+		{http.MethodGet, pathRemoteCode + "github/repos?owner=acme", "/api/code/github/repos", "owner=acme"},
+	} {
+		var body io.Reader
+		if tc.method == http.MethodPost {
+			body = strings.NewReader(`{}`)
+		}
+		resp := e.do(t, tc.method, tc.local, body, auth("Content-Type", "application/json", "Cookie", "c=1", "X-Astonish-Team", "research"))
+		out := readAll(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", tc.method, tc.local, resp.StatusCode, out)
+		}
+		got := st.last(t)
+		if got.method != tc.method || got.path != tc.want || got.query != tc.query {
+			t.Fatalf("%s: upstream %s %s ? %s, want %s ? %s", tc.local, got.method, got.path, got.query, tc.want, tc.query)
+		}
+		if !strings.HasPrefix(got.header.Get("Authorization"), "Bearer access-") || got.header.Get("Cookie") != "" || got.header.Get("X-Astonish-Team") != "research" {
+			t.Fatalf("%s: upstream headers %v", tc.local, got.header)
+		}
+	}
+	n := st.count()
+	// The bare prefix (no /api/code root) and anything that could leave
+	// /api/code/ are refused locally.
+	for _, p := range []string{pathRemoteCode, pathRemoteCode + "../studio/sessions", pathRemoteCode + "%2e%2e/x", pathRemoteCode + "sessions%2Fs1", pathRemoteCode + "sessions%5cs1", pathRemoteCode + "a//b", pathRemoteCode + "sessions/"} {
+		resp := e.do(t, http.MethodGet, p, nil, auth())
+		body := readAll(t, resp)
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, `"code":"bad_path"`) {
+			t.Fatalf("%q: got %d %s", p, resp.StatusCode, body)
+		}
+	}
+	if st.count() != n {
+		t.Fatalf("%d refused requests reached the platform", st.count()-n)
+	}
+}
+
+func TestGatewayCodeMissingScope(t *testing.T) {
+	// Known scopes without code: answered locally.
+	e, _, st := connectedAppsGateway(t, "openid offline_access chat chat:tools apps bots", appsEcho)
+	for _, p := range []string{"sessions", "projects", "sessions/s1/files"} {
+		resp := e.do(t, http.MethodGet, pathRemoteCode+p, nil, auth())
+		body := readAll(t, resp)
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, `"code":"missing_scope"`) || !strings.Contains(body, `"scope":"code"`) || !strings.Contains(body, "Sign in again to use Code Cloud") {
+			t.Fatalf("%q: got %d %s", p, resp.StatusCode, body)
+		}
+	}
+	if n := st.count(); n != 0 {
+		t.Fatalf("%d requests reached the platform", n)
+	}
+
+	// Unknown scopes: the platform's insufficient_scope becomes missing_scope.
+	e2, _, st2 := connectedAppsGateway(t, "", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="code"`)
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "insufficient_scope", "scope": "code"})
+	})
+	resp := e2.do(t, http.MethodGet, pathRemoteCode+"sessions", nil, auth())
+	body := readAll(t, resp)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, `"code":"missing_scope"`) || !strings.Contains(body, `"scope":"code"`) || resp.Header.Get("WWW-Authenticate") != "" {
+		t.Fatalf("upstream refusal: %d %s", resp.StatusCode, body)
+	}
+	if st2.count() != 1 || st2.last(t).path != "/api/code/sessions" {
+		t.Fatalf("upstream requests: %d", st2.count())
+	}
+	if info, out := e2.platform(t); info.State != PlatformConnected {
+		t.Fatalf("platform after 403: %s", out)
+	}
+
+	// A route-level 403 that is not insufficient_scope (the credential
+	// routes refuse OAuth bearers) is relayed unchanged.
+	e3, _, _ := connectedAppsGateway(t, "openid offline_access chat code", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="astonish"`)
+		w.Header().Set("Set-Cookie", "leak=1")
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "this route needs a Studio session"})
+	})
+	resp = e3.do(t, http.MethodPost, pathRemoteCode+"github/oauth/start", strings.NewReader(`{}`), auth("Content-Type", "application/json"))
+	body = readAll(t, resp)
+	if resp.StatusCode != http.StatusForbidden || strings.Contains(body, "missing_scope") || !strings.Contains(body, "this route needs a Studio session") {
+		t.Fatalf("credential route: %d %s", resp.StatusCode, body)
+	}
+	if resp.Header.Get("WWW-Authenticate") != "" || resp.Header.Get("Set-Cookie") != "" {
+		t.Fatalf("credential route headers relayed: %v", resp.Header)
+	}
+	if info, out := e3.platform(t); info.State != PlatformConnected {
+		t.Fatalf("platform after credential 403: %s", out)
+	}
+}

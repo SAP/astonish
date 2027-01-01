@@ -54,7 +54,7 @@ func cliClient() *store.OAuthClient {
 		Active:       true,
 		RedirectURIs: []string{},
 		GrantTypes:   []string{GrantAuthorizationCode, GrantRefreshToken},
-		Scopes:       []string{ScopeChat, ScopeChatTools, ScopeApps, ScopeBots},
+		Scopes:       []string{ScopeChat, ScopeChatTools, ScopeApps, ScopeBots, ScopeCode},
 	}
 }
 

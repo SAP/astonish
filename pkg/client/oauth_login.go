@@ -30,7 +30,8 @@ const (
 	cliOAuthScopes = "openid offline_access chat"
 	// cliOAuthToolScopes adds chat:tools, which the agent of a chat turn needs
 	// to run any tool for an OAuth caller (it grants no MCP access). Optional
-	// scopes (chat:tools, apps, bots) are requested only when the server lists them
+	// scopes (chat:tools, apps, bots; code for the desktop app) are requested
+	// only when the caller wants them and the server lists them
 	// in astonish_cli_scopes: an older server answers invalid_scope to them.
 	// See buildCLIScopes.
 	cliOAuthToolScopes = cliOAuthScopes + " chat:tools"
@@ -91,7 +92,20 @@ type OAuthLoginOptions struct {
 	SuccessHTML string
 	// Timeout bounds Wait. Zero means oauthLoginTimeout (10 minutes).
 	Timeout time.Duration
+	// OptionalScopes are the optional scopes this caller wants, each
+	// requested only when the server advertises it for the first-party
+	// client. Nil means CLIOptionalScopes (the `astonish login` set).
+	OptionalScopes []string
 }
+
+// CLIOptionalScopes are the optional scopes `astonish login` requests. It
+// does not ask for code: the CLI does not use Code Cloud, and a token kept
+// on disk should not carry a shell into Code Cloud containers it never uses.
+var CLIOptionalScopes = []string{oauthserver.ScopeChatTools, oauthserver.ScopeApps, oauthserver.ScopeBots}
+
+// DesktopOptionalScopes are the optional scopes the desktop app requests:
+// the CLI set plus code for its Code tab.
+var DesktopOptionalScopes = []string{oauthserver.ScopeChatTools, oauthserver.ScopeApps, oauthserver.ScopeBots, oauthserver.ScopeCode}
 
 // ErrScopeLookup reports that the server's OAuth metadata could not be read,
 // so the sign-in asks only for chat (tools stay off until the next sign-in).
@@ -150,7 +164,11 @@ func StartOAuthLogin(serverURL string, opts OAuthLoginOptions) (*PendingOAuthLog
 		timeout = oauthLoginTimeout
 	}
 
-	scope, scopeErr := cliScopesFor(serverURL)
+	optional := opts.OptionalScopes
+	if optional == nil {
+		optional = CLIOptionalScopes
+	}
+	scope, scopeErr := cliScopesFor(serverURL, optional)
 	p := &PendingOAuthLogin{
 		AuthorizeURL: buildCLIAuthorizeURL(serverURL, redirectURI, state, pkce.challenge, scope),
 		RedirectURI:  redirectURI,
@@ -293,13 +311,13 @@ var (
 )
 
 // cliScopesFor returns the scopes to request from serverURL: chat, plus
-// chat:tools, apps and bots when its authorization server metadata lists them for
-// the CLI client (in that order), else the chat-only set older servers
-// accept. A server that answered without listing them is an older server (nil
+// each of optional (in the order given) that its authorization server
+// metadata lists for the first-party client, else the chat-only set older
+// servers accept. A server that answered without listing them is an older server (nil
 // error). A metadata read that failed (network error, non-200, unreadable
 // JSON) is retried once and then reported as ErrScopeLookup, so callers can
 // say that tools stay off for this sign-in instead of downgrading silently.
-func cliScopesFor(serverURL string) (string, error) {
+func cliScopesFor(serverURL string, optional []string) (string, error) {
 	var lastErr error
 	for attempt := 0; attempt < cliScopeLookupAttempts; attempt++ {
 		if attempt > 0 {
@@ -310,18 +328,20 @@ func cliScopesFor(serverURL string) (string, error) {
 			lastErr = err
 			continue
 		}
-		return buildCLIScopes(scopes), nil
+		return buildCLIScopes(scopes, optional), nil
 	}
 	return cliOAuthScopes, fmt.Errorf("%w: %v", ErrScopeLookup, lastErr)
 }
 
-// buildCLIScopes returns cliOAuthScopes plus each optional scope the server
-// advertises for the CLI client, in a fixed order (chat:tools, apps, bots).
-func buildCLIScopes(advertised []string) string {
+// buildCLIScopes returns cliOAuthScopes plus each scope of optional (the
+// caller's wanted scopes, in their order) that the server advertises for
+// the first-party client. An advertised scope the caller did not ask for is
+// never requested.
+func buildCLIScopes(advertised, optional []string) string {
 	scope := cliOAuthScopes
-	for _, optional := range []string{oauthserver.ScopeChatTools, oauthserver.ScopeApps, oauthserver.ScopeBots} {
-		if slices.Contains(advertised, optional) {
-			scope += " " + optional
+	for _, want := range optional {
+		if slices.Contains(advertised, want) {
+			scope += " " + want
 		}
 	}
 	return scope
@@ -585,7 +605,7 @@ func ExchangePlatformSessionForOAuth(serverURL, platformAccessToken string) (*To
 		_ = listener.Close()
 	}()
 
-	scope, scopeErr := cliScopesFor(serverURL)
+	scope, scopeErr := cliScopesFor(serverURL, CLIOptionalScopes)
 	if scopeErr != nil {
 		log.Printf("astonish login: %v; signing in for chat only (tools stay off until you sign in again)", scopeErr)
 	}

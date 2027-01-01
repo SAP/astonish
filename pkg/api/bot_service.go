@@ -39,19 +39,22 @@ const BotAppName = "astonish_bot"
 // IsBotApp reports whether app is the Bot namespace.
 func IsBotApp(app string) bool { return app == BotAppName }
 
-// isBotChatTurn reports whether a chat turn for app and sessionID runs a
-// Bot: the request names the Bot app, or the stored session belongs to it.
-// For an OAuth principal without the bots scope an inconclusive lookup (no
-// store, a lookup error, no record) counts as a Bot turn: the gate fails
-// closed. Other principals are unaffected.
-func isBotChatTurn(r *http.Request, app, sessionID string) bool {
-	if IsBotApp(app) {
-		return true
+// scopedTurnScopes returns the scopes, beyond chat, that a chat turn for app
+// and sessionID needs: the scope of the app the request names (appScope),
+// else that of the stored session's app. When the lookup is inconclusive (no
+// store, a lookup error, no record) for an OAuth principal, every scoped app
+// scope is returned: the gate fails closed. Other principals get nil then.
+func scopedTurnScopes(r *http.Request, app, sessionID string) []execution.Capability {
+	if scope := appScope(app); scope != "" {
+		return []execution.Capability{scope}
 	}
 	if sessionID == "" {
-		return false
+		return nil
 	}
-	inconclusive := oauthLacksBots(r)
+	var inconclusive []execution.Capability
+	if p, ok := execution.PrincipalFromContext(r.Context()); ok && p.Authentication == execution.AuthMethodOAuth {
+		inconclusive = scopedAppScopes
+	}
 	svc := store.FromRequest(r)
 	if svc == nil {
 		return inconclusive
@@ -64,14 +67,31 @@ func isBotChatTurn(r *http.Request, app, sessionID string) bool {
 	if err != nil || meta == nil {
 		return inconclusive
 	}
-	return IsBotApp(meta.AppName)
+	if scope := appScope(meta.AppName); scope != "" {
+		return []execution.Capability{scope}
+	}
+	return nil
+}
+
+// missingTurnScope returns the first scope of scopedTurnScopes that an OAuth
+// principal lacks, or "" when the turn may run. Non-OAuth principals are
+// never refused here.
+func missingTurnScope(r *http.Request, app, sessionID string) execution.Capability {
+	p, ok := execution.PrincipalFromContext(r.Context())
+	if !ok || p.Authentication != execution.AuthMethodOAuth {
+		return ""
+	}
+	for _, scope := range scopedTurnScopes(r, app, sessionID) {
+		if !p.HasScope(string(scope)) {
+			return scope
+		}
+	}
+	return ""
 }
 
 // respondBotsScopeRequired answers an OAuth request that lacks the bots scope.
 func respondBotsScopeRequired(w http.ResponseWriter) {
-	scope := string(execution.CapabilityBots)
-	w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+scope+`"`)
-	respondJSON(w, http.StatusForbidden, map[string]string{"error": "insufficient_scope", "scope": scope})
+	respondScopeRequired(w, execution.CapabilityBots)
 }
 
 // IsAgentWorkspaceApp reports whether app's sessions run in a retained

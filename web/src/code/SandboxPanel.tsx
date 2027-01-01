@@ -5,7 +5,9 @@ import { codeTerminalWsUrl, type CodeProcessView } from '@/api/code'
 import SandboxTerminal from '@/components/SandboxTerminal'
 import { Button } from '@/components/ui/button'
 import type { PlanMessage } from '@/components/chat/chatTypes'
+import { buildPath } from '@/hooks/useHashRouter'
 import { cn } from '@/lib/utils'
+import BrowserOnlyNotice from './BrowserOnlyNotice'
 import CodePlanPane from './CodePlanPane'
 import { planProgress } from './planProgress'
 import BrowserPane from './BrowserPane'
@@ -15,6 +17,7 @@ import GitPane from './GitPane'
 import PreviewPane from './PreviewPane'
 import ProcessPane from './ProcessPane'
 import ServicesPane from './ServicesPane'
+import { useCodeHost } from './codeHost'
 
 import { SandboxTab, type SandboxTabId } from './sandboxTabs'
 
@@ -99,6 +102,8 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
     else select(focus.tab)
   }, [focus?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const host = useCodeHost()
+  const route = buildPath('code', { sessionId })
   const progress = plan ? planProgress(plan) : null
   const badge = processBadge(process)
 
@@ -110,10 +115,12 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
       case SandboxTab.Process:
         return <ProcessPane sessionId={sessionId} visible={visible} running={running} streaming={streaming} refreshSignal={processSignal} onView={onProcessView} onOpenRole={onOpenRole} onOpenFile={openFile} dossierSignal={dossierSignal} />
       case SandboxTab.Preview:
+        if (!host.preview) return <BrowserOnlyNotice what="the preview" route={route} />
         return <PreviewPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal} />
       case SandboxTab.Services:
         return <ServicesPane sessionId={sessionId} visible={visible} projectId={projectId} onPinsChanged={onPinsChanged} />
       case SandboxTab.Terminal:
+        if (!host.terminal) return <BrowserOnlyNotice what="the terminal" route={route} />
         return (
           <div className="h-full p-2">
             <SandboxTerminal wsUrl={codeTerminalWsUrl(sessionId)} theme={theme} banner={`Connected to ${container || 'session container'}`} reconnectable />
@@ -124,6 +131,7 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
       case SandboxTab.Git:
         return <GitPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal + gitSignal} onChanged={onGitChanged} />
       case SandboxTab.Compute:
+        if (!host.computer) return <BrowserOnlyNotice what="the computer view" route={route} />
         return <BrowserPane sessionId={sessionId} visible={visible} running={running} activitySignal={browserSignal} />
     }
   }

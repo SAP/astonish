@@ -321,7 +321,8 @@ func TestRefreshOAuthTokenContextCancel(t *testing.T) {
 
 // chat:tools is requested only from a server that lists it for the CLI
 // client; an older server (which answers invalid_scope to it) gets the
-// chat-only set. A failed lookup is reported, not silent.
+// chat-only set. A failed lookup is reported, not silent. The CLI never
+// requests code, even when the server offers it; the desktop set does.
 func TestCLIScopesForFollowsServerMetadata(t *testing.T) {
 	cliScopeLookupBackoff = time.Millisecond
 	for _, tc := range []struct {
@@ -329,20 +330,24 @@ func TestCLIScopesForFollowsServerMetadata(t *testing.T) {
 		status  int
 		meta    string
 		want    string
+		desktop string // "" means the same as want
 		wantErr bool
 	}{
-		{"current server", 200, `{"authorization_endpoint":"x","astonish_cli_scopes":["chat","chat:tools"]}`, cliOAuthToolScopes, false},
-		{"apps server", 200, `{"astonish_cli_scopes":["chat","chat:tools","apps"]}`, "openid offline_access chat chat:tools apps", false},
-		{"apps listed first", 200, `{"astonish_cli_scopes":["apps","chat:tools","chat"]}`, "openid offline_access chat chat:tools apps", false},
-		{"apps without tools", 200, `{"astonish_cli_scopes":["chat","apps"]}`, "openid offline_access chat apps", false},
-		{"bots server", 200, `{"astonish_cli_scopes":["chat","chat:tools","apps","bots"]}`, "openid offline_access chat chat:tools apps bots", false},
-		{"bots listed first", 200, `{"astonish_cli_scopes":["bots","apps","chat:tools","chat"]}`, "openid offline_access chat chat:tools apps bots", false},
-		{"bots without apps", 200, `{"astonish_cli_scopes":["chat","chat:tools","bots"]}`, "openid offline_access chat chat:tools bots", false},
-		{"older server", 200, `{"authorization_endpoint":"x","scopes_supported":["openid","offline_access","tool:execute","chat"]}`, cliOAuthScopes, false},
-		{"chat only", 200, `{"astonish_cli_scopes":["chat"]}`, cliOAuthScopes, false},
-		{"tool:execute is not chat:tools", 200, `{"astonish_cli_scopes":["chat","tool:execute"]}`, cliOAuthScopes, false},
-		{"not json", 200, `nope`, cliOAuthScopes, true},
-		{"proxy error", 502, `bad gateway`, cliOAuthScopes, true},
+		{"current server", 200, `{"authorization_endpoint":"x","astonish_cli_scopes":["chat","chat:tools"]}`, cliOAuthToolScopes, "", false},
+		{"apps server", 200, `{"astonish_cli_scopes":["chat","chat:tools","apps"]}`, "openid offline_access chat chat:tools apps", "", false},
+		{"apps listed first", 200, `{"astonish_cli_scopes":["apps","chat:tools","chat"]}`, "openid offline_access chat chat:tools apps", "", false},
+		{"apps without tools", 200, `{"astonish_cli_scopes":["chat","apps"]}`, "openid offline_access chat apps", "", false},
+		{"bots server", 200, `{"astonish_cli_scopes":["chat","chat:tools","apps","bots"]}`, "openid offline_access chat chat:tools apps bots", "", false},
+		{"bots listed first", 200, `{"astonish_cli_scopes":["bots","apps","chat:tools","chat"]}`, "openid offline_access chat chat:tools apps bots", "", false},
+		{"bots without apps", 200, `{"astonish_cli_scopes":["chat","chat:tools","bots"]}`, "openid offline_access chat chat:tools bots", "", false},
+		{"code server", 200, `{"astonish_cli_scopes":["chat","chat:tools","apps","bots","code"]}`, "openid offline_access chat chat:tools apps bots", "openid offline_access chat chat:tools apps bots code", false},
+		{"code listed first", 200, `{"astonish_cli_scopes":["code","bots","apps","chat:tools","chat"]}`, "openid offline_access chat chat:tools apps bots", "openid offline_access chat chat:tools apps bots code", false},
+		{"code without bots", 200, `{"astonish_cli_scopes":["chat","chat:tools","code"]}`, "openid offline_access chat chat:tools", "openid offline_access chat chat:tools code", false},
+		{"older server", 200, `{"authorization_endpoint":"x","scopes_supported":["openid","offline_access","tool:execute","chat"]}`, cliOAuthScopes, "", false},
+		{"chat only", 200, `{"astonish_cli_scopes":["chat"]}`, cliOAuthScopes, "", false},
+		{"tool:execute is not chat:tools", 200, `{"astonish_cli_scopes":["chat","tool:execute"]}`, cliOAuthScopes, "", false},
+		{"not json", 200, `nope`, cliOAuthScopes, "", true},
+		{"proxy error", 502, `bad gateway`, cliOAuthScopes, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hits := 0
@@ -356,16 +361,26 @@ func TestCLIScopesForFollowsServerMetadata(t *testing.T) {
 				_, _ = io.WriteString(w, tc.meta)
 			}))
 			defer srv.Close()
-			got, err := cliScopesFor(srv.URL + "/")
+			got, err := cliScopesFor(srv.URL+"/", CLIOptionalScopes)
 			if got != tc.want || (err != nil) != tc.wantErr {
 				t.Fatalf("scopes = %q err = %v, want %q err %v", got, err, tc.want, tc.wantErr)
 			}
 			if tc.wantErr && (!errors.Is(err, ErrScopeLookup) || hits != 2) {
 				t.Fatalf("failed lookup: err %v hits %d, want ErrScopeLookup after 2 tries", err, hits)
 			}
+			if strings.Contains(got, oauthserver.ScopeCode) {
+				t.Fatalf("CLI requested code: %q", got)
+			}
+			wantDesktop := tc.desktop
+			if wantDesktop == "" {
+				wantDesktop = tc.want
+			}
+			if got, _ := cliScopesFor(srv.URL+"/", DesktopOptionalScopes); got != wantDesktop {
+				t.Fatalf("desktop scopes = %q, want %q", got, wantDesktop)
+			}
 		})
 	}
-	if got, err := cliScopesFor("http://127.0.0.1:1"); got != cliOAuthScopes || !errors.Is(err, ErrScopeLookup) {
+	if got, err := cliScopesFor("http://127.0.0.1:1", CLIOptionalScopes); got != cliOAuthScopes || !errors.Is(err, ErrScopeLookup) {
 		t.Fatalf("unreachable server: %q %v", got, err)
 	}
 }
@@ -383,7 +398,7 @@ func TestCLIScopesForRetriesOnce(t *testing.T) {
 		_, _ = io.WriteString(w, `{"astonish_cli_scopes":["chat","chat:tools"]}`)
 	}))
 	defer srv.Close()
-	if got, err := cliScopesFor(srv.URL); got != cliOAuthToolScopes || err != nil || hits != 2 {
+	if got, err := cliScopesFor(srv.URL, CLIOptionalScopes); got != cliOAuthToolScopes || err != nil || hits != 2 {
 		t.Fatalf("scopes %q err %v hits %d", got, err, hits)
 	}
 }

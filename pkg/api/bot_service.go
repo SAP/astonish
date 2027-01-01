@@ -461,15 +461,18 @@ func botStartAsync(r *http.Request, pool sandbox.ToolNodePool, t *botTeam, messa
 	}()
 }
 
-// botSeedWorkspace writes IDENTITY.md and MEMORY.md (when missing) and the
-// outputs folder.
+// botSeedWorkspace writes IDENTITY.md, MEMORY.md and library/INDEX.md (when
+// missing) and the outputs folder. Handoffs point every role at
+// library/INDEX.md, so it must exist from the start: a missing file made the
+// first step of every new Bot's roles fail.
 func botSeedWorkspace(ctx context.Context, backend sandbox.Backend, ws, sessionID string, b *store.BotRecord, message string) error {
 	identity := fmt.Sprintf("# %s\n\nI am %s, a Bot. My job, in the words of the person who created me:\n\n> %s\n",
 		b.Name, b.Name, strings.ReplaceAll(strings.TrimSpace(message), "\n", "\n> "))
 	memory := "# Memory\n\nLasting facts and preferences I learned (newest last).\n"
-	script := "cd " + shellQuote(ws) + " && mkdir -p outputs && " +
+	script := "cd " + shellQuote(ws) + " && mkdir -p outputs " + shellQuote(BotLibraryDir) + " && " +
 		"( [ -e IDENTITY.md ] || printf '%s' " + shellQuote(identity) + " > IDENTITY.md ) && " +
-		"( [ -e MEMORY.md ] || printf '%s' " + shellQuote(memory) + " > MEMORY.md )"
+		"( [ -e MEMORY.md ] || printf '%s' " + shellQuote(memory) + " > MEMORY.md ) && " +
+		"( [ -e " + shellQuote(BotLibraryIndex) + " ] || printf '%s' " + shellQuote(botLibraryIndexHeader) + " > " + shellQuote(BotLibraryIndex) + " )"
 	out, code, err := codeExecScript(ctx, backend, sessionID, script)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("seed workspace: %s", strings.TrimSpace(out))

@@ -35,7 +35,7 @@ type CodeProcessItemArg struct {
 	Kind   string `json:"kind" jsonschema:"Item kind id from the process pack."`
 	Title  string `json:"title" jsonschema:"Short title."`
 	Detail string `json:"detail,omitempty" jsonschema:"What exactly is needed."`
-	Owner  string `json:"owner,omitempty" jsonschema:"Role id; required only for clarification kinds (whoever must answer)."`
+	Owner  string `json:"owner,omitempty" jsonschema:"Role id. Required for kinds listed with \"needs an owner\" in this tool's description (the role that does or answers it); other kinds have a fixed owner."`
 	Parent string `json:"parent,omitempty" jsonschema:"Id of a related item (e.g. the work item a review checks)."`
 	Work   string `json:"work,omitempty" jsonschema:"Bots: the work this task belongs to (a short slug such as market-report); required unless parent is set. Reuse an active work for a follow-up or change; use a new slug for a new request. A task with a parent inherits its work."`
 	// WorkTitle names a new work (Bots).
@@ -223,7 +223,7 @@ func codePackKindList(p *process.Pack) string {
 	var parts []string
 	for _, k := range p.Kinds {
 		s := string(k.ID) + " (" + k.Label
-		if k.Clarification {
+		if k.Clarification || k.AnyOwner {
 			s += ", needs an owner"
 		} else {
 			s += ", owner " + string(k.Owner)

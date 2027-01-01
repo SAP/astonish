@@ -75,3 +75,23 @@ func TestBotRoutineDeleteTool(t *testing.T) {
 		t.Fatalf("unknown id: %v", err)
 	}
 }
+
+// routine_create tells the Lead that an empty time zone is UTC; the stored
+// routine must run in UTC too, not in the server's zone.
+func TestBotRoutineEmptyTimezoneIsUTC(t *testing.T) {
+	f, bt := botRoutineFixture(t)
+	ctx := f.request(f.user).Context()
+	j, err := botCreateRoutine(ctx, bt, "Weekly scan", "0 9 * * 1", "", "Scan competitors.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Schedule.Timezone != "UTC" {
+		t.Fatalf("timezone = %q, want UTC", j.Schedule.Timezone)
+	}
+	if j, err = botCreateRoutine(ctx, bt, "Daily", "0 8 * * *", "Europe/Berlin", "x"); err != nil || j.Schedule.Timezone != "Europe/Berlin" {
+		t.Fatalf("explicit zone = %+v %v", j, err)
+	}
+	if _, err := botCreateRoutine(ctx, bt, "Bad", "0 8 * * *", "Mars/Olympus", "x"); err == nil {
+		t.Fatal("unknown zone accepted")
+	}
+}

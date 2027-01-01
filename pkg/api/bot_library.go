@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"sort"
 	"strings"
@@ -249,15 +250,35 @@ func botLibraryFor(pool sandbox.ToolNodePool, sessionID, artifactsDir string) *b
 		files: newBotContainerWorkspace(pool, sessionID)}
 }
 
-// botReadLibraryIndex reads INDEX.md (bounded) for the Lead's context.
+// botReadLibraryIndex reads INDEX.md (bounded) for the Lead's context. A Bot
+// created before the index was seeded, or whose seeding failed, gets the
+// empty header written here: every handoff points its roles at the file.
 func botReadLibraryIndex(ctx context.Context, pool sandbox.ToolNodePool, sessionID string) string {
 	ws := newBotContainerWorkspace(pool, sessionID)
 	if ws == nil {
 		return ""
 	}
+	return botEnsureLibraryIndex(ctx, ws, sessionID)
+}
+
+// botEnsureLibraryIndex returns INDEX.md, creating it with the empty header
+// when it is missing (under the library lock, never over existing content).
+func botEnsureLibraryIndex(ctx context.Context, ws tools.BotWorkspace, key string) string {
 	s, ok, err := ws.ReadFile(ctx, BotLibraryIndex, botLibraryIndexMax)
-	if err != nil || !ok {
+	if err != nil {
 		return ""
+	}
+	if !ok {
+		mu := botLibraryLock(key)
+		mu.Lock()
+		defer mu.Unlock()
+		if cur, exists, rerr := ws.ReadFile(ctx, BotLibraryIndex, botLibraryIndexMax); rerr == nil && exists {
+			return strings.TrimSpace(cur)
+		}
+		if werr := ws.WriteFile(ctx, BotLibraryIndex, botLibraryIndexHeader); werr != nil {
+			slog.Warn("bot library index seed", "error", werr)
+		}
+		return strings.TrimSpace(botLibraryIndexHeader)
 	}
 	return strings.TrimSpace(s)
 }
@@ -298,7 +319,7 @@ func botWorksSection(run *process.Run) string {
 // botLibrarySection is the library index for the Lead.
 func botLibrarySection(index string) string {
 	index = strings.TrimSpace(index)
-	if index == "" {
+	if index == "" || index == strings.TrimSpace(botLibraryIndexHeader) {
 		return "## Reference library (" + BotLibraryIndex + ")\nEmpty.\n"
 	}
 	// INDEX.md lives in the workspace, so agents can edit it like MEMORY.md:

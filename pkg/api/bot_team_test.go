@@ -1204,3 +1204,113 @@ func TestBotLeadContextCodeCloudRules(t *testing.T) {
 		t.Fatalf("Code Cloud rules without Code Cloud:\n%s", got)
 	}
 }
+
+// A new Bot's Lead is told its name is its job and to propose a specialist
+// for it (the evaluation saw a Lead ask what "Apple News" meant and another
+// route everything to the Generalist). Once the team has a specialist the
+// note is gone.
+func TestBotLeadJobNoteUntilSpecialist(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Apple News", false, nil)
+	ctx := f.request(f.user).Context()
+	run := f.run(bt)
+	got := botOrchestratorSystemContext(ctx, bt, run, "", "", "", nil)
+	for _, want := range []string{"Your job is what your name and description say: Apple News.", "not as a topic to ask about", "propose one with team_propose_role"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("context lacks %q:\n%s", want, got)
+		}
+	}
+	// A pending proposal waits for the user, a rejected one is their
+	// decision: the "name is the job" line stays, the nudge to propose goes.
+	for _, st := range []process.RoleProposalStatus{process.ProposalPending, process.ProposalRejected} {
+		withProposal := *run
+		withProposal.RoleProposals = []process.RoleProposal{{ID: "rp-1", Status: st, Role: process.RoleSpec{ID: "curator"}}}
+		n := botJobNote("Apple News", "", &withProposal)
+		if !strings.Contains(n, "Your job is what your name") || strings.Contains(n, "team_propose_role") {
+			t.Fatalf("%s proposal: note %q", st, n)
+		}
+	}
+	run.Pack.Roles = append(run.Pack.Roles, process.RoleSpec{ID: "apple-news-curator", Name: "Apple News Curator"})
+	if got := botOrchestratorSystemContext(ctx, bt, run, "", "", "", nil); strings.Contains(got, "Your job is what your name") {
+		t.Fatal("job note kept after a specialist joined")
+	}
+	if n := botJobNote("Competitor Watch", "Notion, Coda\n and   Obsidian releases", &process.Run{}); !strings.Contains(n, "Competitor Watch (Notion, Coda and Obsidian releases)") {
+		t.Fatalf("description not in the note on one line: %q", n)
+	}
+}
+
+// routine_create does not send the Lead to ask about a schedule the user
+// already gave, nor about a missing time zone; process_create_items says up
+// front that TASK items need an owner (every model hit that refusal once).
+func TestBotLeadToolContracts(t *testing.T) {
+	f := newBotFixture(t)
+	bt := f.newBot(store.BotScopePersonal, "Helper", false, nil)
+	var routine, create string
+	for _, tl := range botRoutineTools(bt) {
+		if tl.Name() == "routine_create" {
+			routine = tl.Description()
+		}
+	}
+	run := f.run(bt)
+	for _, tl := range teamOrchestratorTools(bt.runStore(), bt.bot.SessionID, &run.Pack, true, "deliver", nil) {
+		if tl.Name() == "process_create_items" {
+			create = tl.Description()
+		}
+	}
+	if !strings.Contains(routine, "create it right away") || !strings.Contains(routine, "else UTC") {
+		t.Fatalf("routine_create description %q", routine)
+	}
+	if !strings.Contains(create, "TASK (Task, needs an owner)") {
+		t.Fatalf("process_create_items description %q", create)
+	}
+}
+
+// Every handoff points roles at library/INDEX.md, so a new Bot's workspace
+// has it from the start (its absence failed the first step of every role),
+// and an existing INDEX.md is never overwritten.
+func TestBotSeedWorkspaceCreatesLibraryIndex(t *testing.T) {
+	ws := t.TempDir()
+	be := hostGitBackend{tmp: t.TempDir()}
+	b := &store.BotRecord{Name: "Apple News"}
+	if err := botSeedWorkspace(context.Background(), be, ws, "s1", b, "Daily Apple news"); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := os.ReadFile(filepath.Join(ws, BotLibraryIndex))
+	if err != nil || string(idx) != botLibraryIndexHeader {
+		t.Fatalf("INDEX.md = %q, %v", idx, err)
+	}
+	for _, f := range []string{"IDENTITY.md", "MEMORY.md", "outputs"} {
+		if _, err := os.Stat(filepath.Join(ws, f)); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, BotLibraryIndex), []byte("# Library\n- `a.md` — kept\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := botSeedWorkspace(context.Background(), be, ws, "s1", b, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if idx, _ := os.ReadFile(filepath.Join(ws, BotLibraryIndex)); !strings.Contains(string(idx), "kept") {
+		t.Fatalf("existing INDEX.md overwritten: %q", idx)
+	}
+}
+
+// Bots created before INDEX.md was seeded (or whose seeding failed) get it
+// on the Lead's next turn, never over existing content; the header alone
+// still reads as an empty library.
+func TestBotLibraryIndexEnsuredForExistingBots(t *testing.T) {
+	ws := &memBotWorkspace{files: map[string]string{}}
+	if got := botEnsureLibraryIndex(context.Background(), ws, "s-old"); got != strings.TrimSpace(botLibraryIndexHeader) {
+		t.Fatalf("ensure on a missing index = %q", got)
+	}
+	if ws.files[BotLibraryIndex] != botLibraryIndexHeader {
+		t.Fatalf("index not written: %q", ws.files[BotLibraryIndex])
+	}
+	if sec := botLibrarySection(botLibraryIndexHeader); !strings.Contains(sec, "\nEmpty.") {
+		t.Fatalf("header-only library section = %q", sec)
+	}
+	ws.files[BotLibraryIndex] = "# Library\n- `a.md` — kept\n"
+	if got := botEnsureLibraryIndex(context.Background(), ws, "s-old"); !strings.Contains(got, "kept") || ws.files[BotLibraryIndex] != "# Library\n- `a.md` — kept\n" {
+		t.Fatalf("existing index changed: %q", ws.files[BotLibraryIndex])
+	}
+}

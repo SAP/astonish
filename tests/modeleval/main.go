@@ -192,7 +192,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	rf := &RunFile{RunID: runID, Variant: o.variant, DaemonSHA: daemonSHA(), Reps: o.reps, Models: models, StrongModel: o.strongModel, CreatedAt: time.Now().UTC()}
+	rf := &RunFile{RunID: runID, Variant: o.variant, DaemonSHA: daemonSHA(), Branch: gitBranch(), Reps: o.reps, Models: models, StrongModel: o.strongModel, CreatedAt: time.Now().UTC()}
 	for _, s := range scenarios {
 		rf.Scenarios = append(rf.Scenarios, s.ID)
 	}
@@ -264,7 +264,7 @@ func needsHint(r RunRecord, threshold float64) bool {
 		return true
 	}
 	// A judge error leaves PathQuality at 0; that is no evidence of a poor path.
-	return r.Analysis != nil && !strings.HasPrefix(r.Analysis.Notes, "findings judge error") && r.Analysis.PathQuality < threshold
+	return r.Analysis != nil && !judgeFailed(r.Analysis) && r.Analysis.PathQuality < threshold
 }
 
 // runHintPass reruns each failed or detoured cell once (first matching
@@ -352,27 +352,46 @@ func finishRun(outDir, dir string, rf *RunFile, baseline *RunFile) error {
 	return nil
 }
 
+// daemonSHA fingerprints the code under test: the short HEAD sha, plus
+// "-dirty.<hash>" when the worktree differs from HEAD. The hash covers the
+// tracked diff and every untracked, non-ignored file (name and content), so
+// a new source file the daemon build picks up changes it too; gitignored
+// harness output (.model-eval/) does not.
 func daemonSHA() string {
 	out, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
 	if err != nil {
 		return "unknown"
 	}
 	sha := strings.TrimSpace(string(out))
-	if st, err := exec.Command("git", "status", "--porcelain", "--untracked-files=no").Output(); err == nil && len(strings.TrimSpace(string(st))) > 0 {
-		// A fingerprint of the uncommitted diff, so two dirty runs of
-		// different code can be told apart.
-		sha += "-dirty"
-		if diff, err := exec.Command("git", "diff", "HEAD").Output(); err == nil {
-			sum := sha256.Sum256(diff)
-			sha += "." + hex.EncodeToString(sum[:])[:8]
+	st, err := exec.Command("git", "status", "--porcelain").Output()
+	if err != nil || len(strings.TrimSpace(string(st))) == 0 {
+		return sha
+	}
+	h := sha256.New()
+	if diff, err := exec.Command("git", "diff", "HEAD").Output(); err == nil {
+		h.Write(diff)
+	}
+	if others, err := exec.Command("git", "ls-files", "-z", "--others", "--exclude-standard").Output(); err == nil {
+		for _, name := range strings.Split(string(others), "\x00") {
+			if name == "" {
+				continue
+			}
+			h.Write([]byte("\x00untracked\x00" + name + "\x00"))
+			if data, err := os.ReadFile(name); err == nil { // #nosec G304 -- repo-relative path from git
+				h.Write(data)
+			}
 		}
 	}
-	if br, err := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
-		if b := strings.TrimSpace(string(br)); b != "" && b != "HEAD" {
-			sha += " (" + b + ")"
-		}
+	return sha + "-dirty." + hex.EncodeToString(h.Sum(nil))[:8]
+}
+
+// gitBranch is the current branch, or "" on a detached HEAD.
+func gitBranch() string {
+	br, err := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD").Output()
+	if b := strings.TrimSpace(string(br)); err == nil && b != "HEAD" {
+		return b
 	}
-	return sha
+	return ""
 }
 
 // preflight checks that each model answers through the daemon (this is where

@@ -202,6 +202,20 @@ func TestClassifyFindingsServiceVsDiscoverabilityVsModel(t *testing.T) {
 	if md := RenderMarkdown(run, nil); !strings.Contains(md, "Findings judge failed for:** opus · s") {
 		t.Fatalf("judge failure not reported:\n%s", md)
 	}
+	// The typed field marks a failure without relying on the notes text.
+	run.Records[len(run.Records)-1].Analysis = &Analysis{JudgeError: "timeout"}
+	if f := ClassifyFindings(run, "opus"); f[0].Class != ClassUnverified {
+		t.Fatalf("JudgeError = %+v", f)
+	}
+	// A strong record that was never judged is still unknown evidence, but
+	// it is not reported as a judge failure.
+	run.Records[len(run.Records)-1].Analysis = nil
+	if f := ClassifyFindings(run, "opus"); f[0].Class != ClassUnverified {
+		t.Fatalf("never judged = %+v", f)
+	}
+	if md := RenderMarkdown(run, nil); strings.Contains(md, "Findings judge failed for:") {
+		t.Fatalf("never-judged record listed as a judge failure:\n%s", md)
+	}
 }
 
 func TestRenderMarkdownFindingsFirstAndBehaviorCards(t *testing.T) {

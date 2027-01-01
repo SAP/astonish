@@ -215,11 +215,14 @@ func analyzeInto(ctx context.Context, env *Env, sc Scenario, m ModelSpec, rec *R
 			return
 		}
 		if attempt == 0 {
+			// Ctrl-C (ctx cancelled) skips the retry instead of waiting.
 			select {
 			case <-time.After(judgeRetryWait):
-			case <-context.WithoutCancel(ctx).Done():
+			case <-ctx.Done():
+				rec.Analysis = &Analysis{JudgeError: err.Error(), Notes: "findings judge error: " + err.Error()}
+				return
 			}
 		}
 	}
-	rec.Analysis = &Analysis{Notes: "findings judge error: " + err.Error()}
+	rec.Analysis = &Analysis{JudgeError: err.Error(), Notes: "findings judge error: " + err.Error()}
 }

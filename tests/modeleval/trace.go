@@ -153,7 +153,9 @@ func StepsFromTrace(label string, evs []TraceEvent) []Step {
 // role session's label.
 func MergeSteps(groups ...[]Step) []Step {
 	var all []Step
-	seen := map[string]int{}
+	// candidates maps an identity to the merged steps that carry it; a step
+	// is dropped only when it mirrors one of them (see isMirrorPair).
+	candidates := map[string][]int{}
 	for _, g := range groups {
 		for _, st := range g {
 			k := stepIdentity(st)
@@ -161,13 +163,20 @@ func MergeSteps(groups ...[]Step) []Step {
 				all = append(all, st)
 				continue
 			}
-			if i, dup := seen[k]; dup {
-				if strings.HasPrefix(st.Session, "role:") && !strings.HasPrefix(all[i].Session, "role:") {
-					all[i] = st
+			dup := false
+			for _, i := range candidates[k] {
+				if isMirrorPair(all[i], st) {
+					if isRoleStep(st) {
+						all[i] = st // keep the role label
+					}
+					dup = true
+					break
 				}
+			}
+			if dup {
 				continue
 			}
-			seen[k] = len(all)
+			candidates[k] = append(candidates[k], len(all))
 			all = append(all, st)
 		}
 	}
@@ -353,17 +362,38 @@ func Probe(sc Scenario, steps []Step) Behavior {
 	return b
 }
 
-// stepIdentity identifies one real tool execution across traces: its call id
-// when present, else tool, args, result and time.
+// stepIdentity identifies one real tool execution as it appears in several
+// traces. The call id alone is not enough: OpenAI-compatible servers (vLLM,
+// Ollama) often emit short, reused ids such as call_0, so the tool and the
+// full args are part of the key. Without a call id it falls back to tool,
+// args, result and time (second resolution). The session is not part of the
+// key because a mirrored copy has a different label ("main/Developer" vs
+// "role:dev"); MergeSteps only merges such mirror pairs.
 func stepIdentity(st Step) string {
 	if st.Tool == "text" {
-		return "text\x00" + st.At.String() + "\x00" + st.Session
+		if st.At.IsZero() {
+			return ""
+		}
+		return "text\x00" + st.Args + "\x00" + st.At.String()
 	}
 	if st.CallID != "" {
-		return "id\x00" + st.CallID
+		return "id\x00" + st.CallID + "\x00" + st.Tool + "\x00" + st.fullArgs
 	}
 	if st.At.IsZero() {
 		return ""
 	}
 	return "k\x00" + st.Tool + "\x00" + st.fullArgs + "\x00" + st.Result + "\x00" + st.At.String()
+}
+
+// isRoleStep reports whether a step comes from a role session's own trace.
+func isRoleStep(st Step) bool { return strings.HasPrefix(st.Session, "role:") }
+
+// isMirrorPair reports whether a and b can be the same execution seen twice:
+// the main session's recursive trace mirrors each role's calls under a
+// nested label ("main/<Role>"), and the role's own trace has "role:<id>".
+// Steps from the same trace, or from two different role traces, are always
+// distinct executions even when their identity matches.
+func isMirrorPair(a, b Step) bool {
+	mirrored := func(st Step) bool { return strings.HasPrefix(st.Session, "main/") }
+	return (mirrored(a) && isRoleStep(b)) || (isRoleStep(a) && mirrored(b))
 }

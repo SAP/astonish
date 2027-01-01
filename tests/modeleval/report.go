@@ -219,7 +219,11 @@ func RenderMarkdown(run RunFile, baseline *RunFile) string {
 	scenarios := sortedScenarioIDs(run)
 
 	fmt.Fprintf(&b, "# Model comparison: %s\n\n", run.RunID)
-	fmt.Fprintf(&b, "- Variant: `%s`\n- Daemon: `%s`\n- Repetitions: %d\n- Created: %s\n", run.Variant, run.DaemonSHA, run.Reps, run.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"))
+	daemon := run.DaemonSHA
+	if run.Branch != "" {
+		daemon += "` on `" + run.Branch
+	}
+	fmt.Fprintf(&b, "- Variant: `%s`\n- Daemon: `%s`\n- Repetitions: %d\n- Created: %s\n", run.Variant, daemon, run.Reps, run.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"))
 	if baseline != nil {
 		fmt.Fprintf(&b, "- Baseline: `%s` (variant `%s`, daemon `%s`); cells show `value (Δ change)`\n", baseline.RunID, baseline.Variant, baseline.DaemonSHA)
 	}

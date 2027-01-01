@@ -248,6 +248,9 @@ type Analysis struct {
 	LikelyCause  Cause      `json:"likely_cause,omitempty"`
 	ServiceFlaw  string     `json:"service_flaw,omitempty"`
 	Notes        string     `json:"notes,omitempty"`
+	// JudgeError is set when the findings judge produced no judgement; the
+	// other fields are then empty and carry no evidence.
+	JudgeError string `json:"judge_error,omitempty"`
 }
 
 // Analyzer produces the findings Analysis of a finished run.
@@ -296,6 +299,7 @@ type RunFile struct {
 	RunID     string      `json:"runId"`
 	Variant   string      `json:"variant"`
 	DaemonSHA string      `json:"daemonSha"`
+	Branch    string      `json:"branch,omitempty"`
 	Reps      int         `json:"reps"`
 	Models    []ModelSpec `json:"models"`
 	Scenarios []string    `json:"scenarios"`

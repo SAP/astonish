@@ -27,9 +27,12 @@ const (
 
 var classRank = map[FindingClass]int{ClassServiceFlaw: 0, ClassDiscoverability: 1, ClassUnverified: 2, ClassModelLimit: 3}
 
-// judgeFailed reports a findings analysis that produced no judgement.
+// judgeFailed reports a findings judge that ran and produced no judgement.
+// A nil analysis (never judged: interrupted, or no analyzer) is not a
+// failure. Records written before JudgeError existed are recognised by
+// their notes prefix.
 func judgeFailed(a *Analysis) bool {
-	return a == nil || strings.HasPrefix(a.Notes, "findings judge error")
+	return a != nil && (a.JudgeError != "" || strings.HasPrefix(a.Notes, "findings judge error"))
 }
 
 // Evidence points at one friction occurrence.
@@ -86,11 +89,12 @@ func ClassifyFindings(run RunFile, strongModel string) []ServiceFinding {
 			hints[r.Scenario+"\x00"+r.Model] = r
 		}
 	}
-	// Scenarios where the strong model ran but its findings judge failed: there
-	// we cannot say the strong model did NOT hit a friction.
+	// Scenarios where the strong model ran without a judgement (its findings
+	// judge failed, or it was never judged): there we cannot say the strong
+	// model did NOT hit a friction.
 	strongUnknown := map[string]bool{}
 	for _, r := range run.Records {
-		if r.Variant != VariantHint && r.Model == strongModel && judgeFailed(r.Analysis) {
+		if r.Variant != VariantHint && r.Model == strongModel && (r.Analysis == nil || judgeFailed(r.Analysis)) {
 			strongUnknown[r.Scenario] = true
 		}
 	}

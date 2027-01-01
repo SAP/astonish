@@ -92,6 +92,34 @@ func TestReviewApprovedWithMinorFindings(t *testing.T) {
 	}
 }
 
+// Severity is matched case-insensitively; a non-review report cannot carry
+// findings; status findings without a verdict and only minor findings asks
+// for changes with nothing to fix, so it is rejected.
+func TestReviewFindingEdgeCases(t *testing.T) {
+	r := newSoftwareRun(t, nil)
+	code, _ := runToApproved(t, r)
+	rev := mk(t, r, "REV", "", code)
+	h, _ := r.Assign("qa", []string{rev}, "x", t0)
+	_ = r.StartHandoff(h.ID, t0)
+	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportFindings, Summary: "x", Findings: []Finding{{Title: "nit", Severity: SeverityMinor}}}); err == nil || !strings.Contains(err.Error(), "every finding is minor") {
+		t.Fatalf("status findings, no verdict, only minor: %v", err)
+	}
+	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportDone, Summary: "x", Verdict: VerdictApproved, Findings: []Finding{{Title: "nit", Severity: " Minor "}}}); err != nil {
+		t.Fatalf("mixed-case severity: %v", err)
+	}
+	if p := r.Handoff(h.ID).Pending; p == nil || p.Findings[0].Severity != SeverityMinor {
+		t.Fatalf("severity not normalized: %+v", p)
+	}
+
+	r = newSoftwareRun(t, nil)
+	req := mk(t, r, "REQ", "", "")
+	h, _ = r.Assign("po", []string{req}, "x", t0)
+	_ = r.StartHandoff(h.ID, t0)
+	if err := r.SubmitReport(h.ID, 1, Report{Status: ReportDone, Summary: "done", Findings: []Finding{{Title: "stray"}}}); err == nil || !strings.Contains(err.Error(), "only a review can report findings") {
+		t.Fatalf("non-review report with findings: %v", err)
+	}
+}
+
 func TestPackFindingsKindMustHaveOwner(t *testing.T) {
 	src := strings.Replace(basePack, "findings_kind: WORK", "findings_kind: Q", 1)
 	if _, err := ParsePack([]byte(src)); err == nil || !strings.Contains(err.Error(), "findings_kind") {

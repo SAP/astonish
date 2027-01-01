@@ -132,7 +132,7 @@ const (
 type Finding struct {
 	Title    string          `json:"title"`
 	Detail   string          `json:"detail,omitempty"`
-	Severity FindingSeverity `json:"severity,omitempty"`
+	Severity FindingSeverity `json:"severity,omitempty" jsonschema:"blocking (must be fixed before delivery; the default) or minor (worth noting, no fix round)."`
 }
 
 // Blocking reports whether the finding needs a fix (empty severity = blocking).
@@ -471,6 +471,7 @@ func (r *Run) SubmitReport(handoffID string, attempt int, rep Report) error {
 		return errors.New("this handoff is no longer running")
 	}
 	rep.NormalizeUnmet()
+	rep.NormalizeSeverities()
 	if err := r.ValidateReport(h, rep); err != nil {
 		return err
 	}
@@ -556,6 +557,19 @@ func (rep *Report) NormalizeUnmet() {
 		}
 	}
 	rep.Unmet = out
+}
+
+// NormalizeSeverities lower-cases and trims finding severities, so a model's
+// "Minor" or " BLOCKING" is accepted as the enum value it means.
+func (rep *Report) NormalizeSeverities() {
+	if len(rep.Findings) == 0 {
+		return
+	}
+	fs := append([]Finding(nil), rep.Findings...)
+	for i := range fs {
+		fs[i].Severity = FindingSeverity(strings.ToLower(strings.TrimSpace(string(fs[i].Severity))))
+	}
+	rep.Findings = fs
 }
 
 // ValidateReport checks a report against the pack before it is applied.

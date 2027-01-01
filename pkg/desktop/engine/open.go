@@ -23,7 +23,8 @@ const (
 	OpenFinder OpenTarget = "finder"
 	// OpenDefault opens a file with its default application.
 	OpenDefault OpenTarget = "default"
-	// OpenBrowser opens a localhost URL in the default browser.
+	// OpenBrowser opens a localhost URL in the default browser (and, via
+	// POST /local/v1/open-url, the signed-in platform's pages).
 	OpenBrowser OpenTarget = "browser"
 )
 
@@ -208,4 +209,76 @@ func (s *server) handleRepositoryOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"opened": opened})
+}
+
+// pathOpenURL opens a URL in the system browser (Desktop P6b): the Code
+// tab's "Open in browser" / "Manage in browser" links and a preview's
+// "Open in new tab".
+const pathOpenURL = "/local/v1/open-url"
+
+// errOpenURLRefused rejects URLs other than the signed-in platform's and
+// loopback ones.
+var errOpenURLRefused = errors.New("only the signed-in platform or loopback URLs can be opened")
+
+// openableURL validates raw for POST /local/v1/open-url: a loopback
+// http(s) URL (localURL), or an http(s) URL without user info whose scheme
+// and host equal platformURL's ("" = no sign-in: loopback only).
+func openableURL(raw, platformURL string) (string, error) {
+	if u, err := localURL(raw); err == nil {
+		return u, nil
+	}
+	if platformURL == "" {
+		return "", errOpenURLRefused
+	}
+	p, err := url.Parse(platformURL)
+	if err != nil || p.Host == "" {
+		return "", errOpenURLRefused
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" {
+		return "", errOpenURLRefused
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || scheme != strings.ToLower(p.Scheme) || !strings.EqualFold(u.Host, p.Host) {
+		return "", errOpenURLRefused
+	}
+	return u.String(), nil
+}
+
+// handleOpenURL opens a URL in the system browser (engine token). Only
+// loopback URLs and the signed-in (connected or expired) platform's own
+// origin are opened.
+func (s *server) handleOpenURL(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		URL string `json:"url"`
+	}
+	if !decodeJSONBody(w, r, 16<<10, &q) {
+		return
+	}
+	var platformURL string
+	if s.platform != nil {
+		if info := s.platform.info(); info.State == PlatformConnected || info.State == PlatformExpired {
+			platformURL = info.URL
+		}
+	}
+	u, err := openableURL(q.URL, platformURL)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	env := LoginEnv(r.Context())
+	name, args, err := openCommand(OpenBrowser, "", u, env)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	open := s.opener
+	if open == nil {
+		open = startDetached
+	}
+	if err := open(name, args, env); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not open the browser")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"opened": filepath.Base(name)})
 }

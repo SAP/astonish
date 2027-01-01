@@ -231,7 +231,8 @@ type platformManager struct {
 	afterStore  func()
 
 	// onSignInChange, when set, runs after every new sign-in (store) and
-	// every disconnect: the server drops its VNC viewer tickets there.
+	// every disconnect: the server drops its viewer and terminal tickets
+	// there and runs its other sign-in cleanups (server.signInChanged).
 	onSignInChange func()
 }
 
@@ -955,6 +956,12 @@ func (s *server) registerPlatformRoutes(mux *http.ServeMux) {
 	// The Bot computer view (vnc.go): tickets need the engine token; the
 	// ticketed /local/v1/vnc/ route is served by withVNC before the mux.
 	mux.HandleFunc("POST "+pathVNCTickets, s.needPlatform(s.handleVNCTicket))
+	// The Code Cloud terminal (code_terminal.go): the same, with the
+	// ticketed /local/v1/code-terminal/ route served by withCodeTerminal.
+	mux.HandleFunc("POST "+pathCodeTerminalTickets, s.needPlatform(s.handleCodeTerminalTicket))
+	// Code Cloud previews (code_preview.go): the engine token opens a
+	// loopback preview listener; the listener itself is a separate server.
+	mux.HandleFunc("POST "+pathCodePreviews, s.needPlatform(s.handleCodePreview))
 }
 
 // withRemote sends every gateway (/local/v1/remote/, /local/v1/remote-apps/,

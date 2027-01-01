@@ -101,7 +101,17 @@ const botsScope = "openid offline_access chat chat:tools bots"
 
 func issueTicket(t *testing.T, e *platformEngine, session string, extra ...string) (int, string) {
 	t.Helper()
-	body, _ := json.Marshal(map[string]string{"sessionId": session})
+	return issueScopedTicket(t, e, session, "", extra...)
+}
+
+// issueScopedTicket asks for a viewer ticket with scope ("" omits it).
+func issueScopedTicket(t *testing.T, e *platformEngine, session, scope string, extra ...string) (int, string) {
+	t.Helper()
+	req := map[string]string{"sessionId": session}
+	if scope != "" {
+		req["scope"] = scope
+	}
+	body, _ := json.Marshal(req)
 	resp := e.do(t, http.MethodPost, pathVNCTickets, strings.NewReader(string(body)), auth(append([]string{"Content-Type", "application/json"}, extra...)...))
 	return resp.StatusCode, readAll(t, resp)
 }
@@ -357,12 +367,12 @@ func TestVNCTicketRules(t *testing.T) {
 
 func TestVNCTicketStoreCap(t *testing.T) {
 	v := newVNCTickets()
-	first, err := v.issue("s0", "https://p.example", "")
+	first, err := v.issue(ticketVNC, "s0", "https://p.example", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(time.Millisecond)
-	second, err := v.issue("s0", "https://p.example", "")
+	second, err := v.issue(ticketVNC, "s0", "https://p.example", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,44 +381,44 @@ func TestVNCTicketStoreCap(t *testing.T) {
 	time.Sleep(time.Millisecond)
 	// The oldest ticket was used most recently: the second is the least
 	// recently used one and goes first.
-	if _, ok := v.lookup(first); !ok {
+	if _, ok := v.lookup(ticketVNC, first); !ok {
 		t.Fatal("first ticket unknown")
 	}
 	time.Sleep(time.Millisecond)
 	for i := 0; i < vncTicketCap-2; i++ {
-		if _, err := v.issue("s1", "https://p.example", ""); err != nil {
+		if _, err := v.issue(ticketVNC, "s1", "https://p.example", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if v.count() != vncTicketCap {
 		t.Fatalf("count %d", v.count())
 	}
-	if _, err := v.issue("s1", "https://p.example", ""); err != nil {
+	if _, err := v.issue(ticketVNC, "s1", "https://p.example", ""); err != nil {
 		t.Fatal(err)
 	}
 	if v.count() != vncTicketCap {
 		t.Fatalf("count %d", v.count())
 	}
-	if _, ok := v.lookup(second); ok {
+	if _, ok := v.lookup(ticketVNC, second); ok {
 		t.Fatal("the least recently used ticket was not evicted")
 	}
 	if secondCtx.Err() == nil {
 		t.Fatal("the evicted ticket's connections were not closed")
 	}
-	if _, ok := v.lookup(first); !ok || firstCtx.Err() != nil {
+	if _, ok := v.lookup(ticketVNC, first); !ok || firstCtx.Err() != nil {
 		t.Fatal("a recently used ticket was evicted")
 	}
 	// A ticket in use (an open tunnel) is evicted only after idle ones.
-	_, release, ok := v.acquire(first)
+	_, release, ok := v.acquire(ticketVNC, first)
 	if !ok {
 		t.Fatal("acquire")
 	}
 	for i := 0; i < vncTicketCap; i++ {
-		if _, err := v.issue("s2", "https://p.example", ""); err != nil {
+		if _, err := v.issue(ticketVNC, "s2", "https://p.example", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, ok := v.lookup(first); !ok {
+	if _, ok := v.lookup(ticketVNC, first); !ok {
 		t.Fatal("a ticket in use was evicted before idle ones")
 	}
 	release()
@@ -416,8 +426,14 @@ func TestVNCTicketStoreCap(t *testing.T) {
 	if v.count() != 0 || firstCtx.Err() == nil {
 		t.Fatal("clear kept a ticket or its connections")
 	}
-	if redactVNCPath(pathVNC+first+"/x") != pathVNC+first[:vncLogPrefix]+"…/x" {
-		t.Fatalf("redact %q", redactVNCPath(pathVNC+first+"/x"))
+	if redactTicketPath(pathVNC+first+"/x") != pathVNC+first[:vncLogPrefix]+"…/x" {
+		t.Fatalf("redact %q", redactTicketPath(pathVNC+first+"/x"))
+	}
+	if got := redactTicketPath(pathCodeTerminal + first); got != pathCodeTerminal+first[:vncLogPrefix]+"…" {
+		t.Fatalf("redact terminal %q", got)
+	}
+	if got := redactTicketPath("/local/v1/health"); got != "/local/v1/health" {
+		t.Fatalf("redact other %q", got)
 	}
 }
 
@@ -503,5 +519,53 @@ func TestVNCTunnelKeepsTicketActive(t *testing.T) {
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, msg, err := c.ReadMessage(); err != nil || string(msg) != "echo:again" {
 		t.Fatalf("echo after idle: %q %v", msg, err)
+	}
+}
+
+const codeScope = "openid offline_access chat chat:tools code"
+
+// TestVNCTicketScope: a viewer ticket names the scope it is for. "bots" is
+// the default, "code" opens a Code Cloud session's computer, anything else
+// is refused; a sign-in known to lack the scope is answered locally.
+func TestVNCTicketScope(t *testing.T) {
+	e, fp, rec := connectedVNC(t, codeScope)
+	// code is held: a code-scoped ticket opens the viewer.
+	st, out := issueScopedTicket(t, e, "s1", "code")
+	if st != http.StatusOK {
+		t.Fatalf("code ticket: %d %s", st, out)
+	}
+	var got struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil || !strings.HasPrefix(got.Path, pathVNC) {
+		t.Fatalf("code ticket path: %s", out)
+	}
+	resp := e.do(t, http.MethodGet, got.Path, nil, nil)
+	if body := readAll(t, resp); resp.StatusCode != http.StatusOK || !strings.Contains(body, "fake vnc /api/browser/vnc/s1/") {
+		t.Fatalf("code viewer: %d %s", resp.StatusCode, body)
+	}
+	if rec.last(t).path != "/api/browser/vnc/s1/" {
+		t.Fatalf("upstream %s", rec.last(t).path)
+	}
+	// The default scope is bots, which this sign-in lacks.
+	if st, out := issueTicket(t, e, "s1"); st != http.StatusForbidden || !strings.Contains(out, `"scope":"bots"`) || !strings.Contains(out, "Sign in again to use Bots") {
+		t.Fatalf("default (bots) ticket without bots: %d %s", st, out)
+	}
+	if st, out := issueScopedTicket(t, e, "s1", "bots"); st != http.StatusForbidden || !strings.Contains(out, `"code":"missing_scope"`) {
+		t.Fatalf("bots ticket without bots: %d %s", st, out)
+	}
+	for _, bad := range []string{"apps", "chat", "CODE", "code "} {
+		if st, out := issueScopedTicket(t, e, "s1", bad); st != http.StatusBadRequest {
+			t.Fatalf("scope %q: %d %s", bad, st, out)
+		}
+	}
+	// A sign-in with bots but not code: code is refused locally, bots works.
+	fp.set(func(f *fakePlatform) { f.scope = botsScope })
+	connectOK(t, e, fp)
+	if st, out := issueScopedTicket(t, e, "s1", "code"); st != http.StatusForbidden || !strings.Contains(out, `"code":"missing_scope"`) || !strings.Contains(out, `"scope":"code"`) || !strings.Contains(out, "Sign in again to use Code Cloud") {
+		t.Fatalf("code ticket without code: %d %s", st, out)
+	}
+	if st, out := issueTicket(t, e, "s1"); st != http.StatusOK {
+		t.Fatalf("default ticket with bots: %d %s", st, out)
 	}
 }

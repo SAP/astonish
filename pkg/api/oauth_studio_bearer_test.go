@@ -571,13 +571,34 @@ func TestOAuthBotsBearerServicePrincipalRefused(t *testing.T) {
 		tokens: map[string]execution.Principal{"svc-token": principal},
 		oauth:  map[string]bool{"svc-token": true},
 	}
-	for _, path := range []string{"/api/studio/bots", "/api/browser/vnc/sess-1/"} {
+	// The computer viewer serves Bots and Code Cloud: its refusal names
+	// neither.
+	for path, want := range map[string]string{"/api/studio/bots": "Bots needs a user sign-in", "/api/browser/vnc/sess-1/": "The Computer view needs a user sign-in"} {
 		rec := serveApps(t, v, nil, http.MethodGet, path, "svc-token", "", func(http.ResponseWriter, *http.Request) {
 			t.Fatalf("next handler reached for a service principal on %s", path)
 		})
-		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Bots needs a user sign-in") {
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), want) {
 			t.Fatalf("%s: status=%d body=%s", path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// A service principal holding only code is refused on the computer viewer
+// with the neutral text, not a Bots one.
+func TestOAuthVNCBearerCodeServicePrincipalRefused(t *testing.T) {
+	principal := appsPrincipal("chat", "chat:tools", "code")
+	principal.Kind = execution.PrincipalKindService
+	principal.ClientID = "svc-client"
+	v := studioOAuthValidatorStub{
+		tokens: map[string]execution.Principal{"svc-token": principal},
+		oauth:  map[string]bool{"svc-token": true},
+	}
+	rec := serveApps(t, v, nil, http.MethodGet, "/api/browser/vnc/sess-1/vnc.html", "svc-token", "", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("next handler reached for a service principal")
+	})
+	body := rec.Body.String()
+	if rec.Code != http.StatusForbidden || !strings.Contains(body, "The Computer view needs a user sign-in") || strings.Contains(body, "Bots") || strings.Contains(body, "Code") {
+		t.Fatalf("status=%d body=%s", rec.Code, body)
 	}
 }
 
@@ -612,8 +633,43 @@ func TestOAuthVNCBearerChatOnlyRefused(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="insufficient_scope", scope="bots"` {
+	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="insufficient_scope", scope="bots code"` {
 		t.Fatalf("WWW-Authenticate = %q", got)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `"error":"insufficient_scope"`) || !strings.Contains(body, `"scope":"bots"`) {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+// The VNC route accepts either the bots or the code scope: the handler's
+// session gate decides which one the session needs.
+func TestOAuthVNCBearerBotsOrCode(t *testing.T) {
+	v := studioOAuthValidatorStub{
+		tokens: map[string]execution.Principal{
+			"code-token": appsPrincipal("code"),
+			"bots-token": appsPrincipal("bots"),
+			"chat-token": appsPrincipal("chat", "chat:tools"),
+		},
+		oauth: map[string]bool{"code-token": true, "bots-token": true, "chat-token": true},
+	}
+	for _, token := range []string{"code-token", "bots-token"} {
+		called := false
+		rec := serveApps(t, v, nil, http.MethodGet, "/api/browser/vnc/sess-1/vnc.html", token, "", func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			if p, ok := execution.PrincipalFromContext(r.Context()); !ok || p.Authentication != execution.AuthMethodOAuth {
+				t.Fatalf("%s: principal = %#v present=%v", token, p, ok)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		if !called || rec.Code != http.StatusNoContent {
+			t.Fatalf("%s: called=%v status=%d body=%s", token, called, rec.Code, rec.Body.String())
+		}
+	}
+	rec := serveApps(t, v, nil, http.MethodGet, "/api/browser/vnc/sess-1/vnc.html", "chat-token", "", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("next handler reached with a chat-only token")
+	})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"error":"insufficient_scope"`) {
+		t.Fatalf("chat-only: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 

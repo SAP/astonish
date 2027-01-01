@@ -58,6 +58,19 @@ func requireLocalClient(token string, allowedOrigins []string, next http.Handler
 			next.ServeHTTP(w, r)
 			return
 		}
+		// The Code Cloud terminal tunnel (code_terminal.go) is a browser
+		// WebSocket, which cannot send the bearer either: its ticket is the
+		// credential, checked by handleCodeTerminal. Exactly the
+		// /local/v1/code-terminal/ prefix is exempt; its Origin must be
+		// absent or an app origin.
+		if isCodeTerminalPath(r) {
+			if origin != "" && !allowed[origin] {
+				writeError(w, http.StatusForbidden, "forbidden origin")
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		if origin != "" {
 			if !allowed[origin] {
 				writeError(w, http.StatusForbidden, "forbidden origin")

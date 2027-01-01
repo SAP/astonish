@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Activity, Cpu, FolderTree, Loader2, GitBranch, Globe, ListChecks, Play, Server, SquareTerminal, Workflow, type LucideIcon } from 'lucide-react'
 
-import { codeTerminalWsUrl, type CodeProcessView } from '@/api/code'
+import { codeTerminalWsUrl, hasCodeTerminalResolver, resolveCodeTerminalWsUrl, type CodeProcessView } from '@/api/code'
 import SandboxTerminal from '@/components/SandboxTerminal'
 import { Button } from '@/components/ui/button'
 import type { PlanMessage } from '@/components/chat/chatTypes'
@@ -11,6 +11,7 @@ import BrowserOnlyNotice from './BrowserOnlyNotice'
 import CodePlanPane from './CodePlanPane'
 import { planProgress } from './planProgress'
 import BrowserPane from './BrowserPane'
+import { BrowserViewerKind } from './browserView'
 import { processBadge } from './processBadge'
 import FilesPane from './FilesPane'
 import GitPane from './GitPane'
@@ -121,9 +122,12 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
         return <ServicesPane sessionId={sessionId} visible={visible} projectId={projectId} onPinsChanged={onPinsChanged} />
       case SandboxTab.Terminal:
         if (!host.terminal) return <BrowserOnlyNotice what="the terminal" route={route} />
+        // The web has no resolver: the terminal connects synchronously to the
+        // same host, exactly as before. The desktop resolves a fresh engine
+        // ticket on every connect.
         return (
           <div className="h-full p-2">
-            <SandboxTerminal wsUrl={codeTerminalWsUrl(sessionId)} theme={theme} banner={`Connected to ${container || 'session container'}`} reconnectable />
+            <SandboxTerminal wsUrl={codeTerminalWsUrl(sessionId)} resolveUrl={hasCodeTerminalResolver() ? () => resolveCodeTerminalWsUrl(sessionId) : undefined} theme={theme} banner={`Connected to ${container || 'session container'}`} reconnectable />
           </div>
         )
       case SandboxTab.Files:
@@ -132,7 +136,7 @@ export default function SandboxPanel({ sessionId, container, source = '@base', t
         return <GitPane sessionId={sessionId} visible={visible} refreshSignal={refreshSignal + gitSignal} onChanged={onGitChanged} />
       case SandboxTab.Compute:
         if (!host.computer) return <BrowserOnlyNotice what="the computer view" route={route} />
-        return <BrowserPane sessionId={sessionId} visible={visible} running={running} activitySignal={browserSignal} />
+        return <BrowserPane sessionId={sessionId} visible={visible} running={running} activitySignal={browserSignal} viewerKind={BrowserViewerKind.Code} />
     }
   }
 

@@ -59,6 +59,9 @@ type fakePlatform struct {
 	cliScopes []string
 	// vnc, when set, serves /api/browser/vnc/ (the Bot viewer tests).
 	vnc http.HandlerFunc
+	// preview, when set, serves every request whose Host starts with a
+	// p<hex>-<port>-preview label (the Code Cloud preview tests).
+	preview http.HandlerFunc
 }
 
 func newFakePlatform(t *testing.T) *fakePlatform {
@@ -217,7 +220,19 @@ func newFakePlatform(t *testing.T) *fakePlatform {
 		}
 		h(w, r)
 	})
-	f.srv = httptest.NewServer(mux)
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		label, _, _ := strings.Cut(r.Host, ".")
+		if previewHostRe.MatchString(label) {
+			f.mu.Lock()
+			h := f.preview
+			f.mu.Unlock()
+			if h != nil {
+				h(w, r)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(f.srv.Close)
 	return f
 }

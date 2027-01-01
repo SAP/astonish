@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 
 import { CodeApiError, type CodeBrowserStatus } from '@/api/code'
 import BrowserPane from '../BrowserPane'
-import { setBrowserViewerResolver, viewerUrlFor } from '../browserView'
+import { BrowserViewerKind, setBrowserViewerResolver, viewerUrlFor } from '../browserView'
 
 const ready = { state: 'running', view_available: true, proxy_url: '/api/browser/vnc/s1/' }
 const stopped = { state: 'stopped', view_available: false, proxy_url: '/api/browser/vnc/s1/' }
@@ -149,8 +149,8 @@ describe('BrowserPane viewer resolver', () => {
 
   /** A resolver whose answers the test settles one by one. */
   function pendingResolver() {
-    const calls: Array<{ proxy: string; resolve: (url: string) => void; reject: (err: Error) => void }> = []
-    setBrowserViewerResolver(proxy => new Promise<string>((resolve, reject) => { calls.push({ proxy, resolve, reject }) }))
+    const calls: Array<{ proxy: string; kind: string; resolve: (url: string) => void; reject: (err: Error) => void }> = []
+    setBrowserViewerResolver((proxy, kind) => new Promise<string>((resolve, reject) => { calls.push({ proxy, kind, resolve, reject }) }))
     return calls
   }
 
@@ -214,5 +214,17 @@ describe('BrowserPane viewer resolver', () => {
     const fresh = calls.find(c => c.proxy === '/api/browser/vnc/s2/')!
     await act(async () => { fresh.resolve('http://e/local/v1/vnc/fresh/') })
     expect(screen.getByTitle('Container browser').getAttribute('src')).toBe('http://e/local/v1/vnc/fresh/')
+  })
+
+  it('passes the Bot kind by default and the given viewerKind otherwise', async () => {
+    const calls = pendingResolver()
+    const api = { start: vi.fn(), status: vi.fn().mockResolvedValue(ready) }
+    const { unmount } = render(<BrowserPane sessionId="s1" visible api={api} />)
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].kind).toBe('bot')
+    unmount()
+    render(<BrowserPane sessionId="s1" visible api={api} viewerKind={BrowserViewerKind.Code} />)
+    await waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls[1].kind).toBe('code')
   })
 })

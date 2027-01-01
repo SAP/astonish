@@ -343,7 +343,7 @@ func main() {
 		})
 	}
 	fmt.Printf("{\"port\":%d}\n", ln.Addr().(*net.TCPAddr).Port)
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Handler: withPreview(mux), ReadHeaderTimeout: 5 * time.Second}
 	if err := srv.Serve(ln); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

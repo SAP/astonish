@@ -1536,7 +1536,8 @@ GET  /local/v1/vnc/<ticket>/<rest>        (ticket only; HTTP and WebSocket)
   is evicted first). Every ticket is dropped when the sign-in changes (a new
   sign-in or a disconnect), and a ticket whose platform no longer matches the
   sign-in answers 404. Only the first 6 characters of a ticket are logged
-  (`redactVNCPath`). Without `bots` a ticket is refused with `missing_scope`.
+  (`redactTicketPath`). Without `bots` a ticket is refused with `missing_scope`
+  (a code-scoped ticket, P6b, needs `code` instead).
 - **Open tunnels end with their ticket.** Each ticket owns a context with a
   deadline at issue + 12 hours; every proxied request (and so the upgraded
   WebSocket, which `httputil.ReverseProxy` closes when the outbound request's
@@ -1546,7 +1547,8 @@ GET  /local/v1/vnc/<ticket>/<rest>        (ticket only; HTTP and WebSocket)
 - **Ticket issuance does not check Bot-ness.** The engine has no Bot store and
   issues a ticket for any well-formed session id. The platform is the
   authority: under OAuth its VNC route opens only the main session of a Bot
-  the caller owns (`vncOAuthBotGate`), so a ticket for any other session only
+  the caller owns, or (since P6b, with `code`) the caller's own Code Cloud
+  session (`vncOAuthSessionGate`), so a ticket for any other session only
   proxies that 403.
 - **Engine token exemption.** Only the exact `/local/v1/vnc/` prefix is
   exempt from the engine bearer (`requireLocalClient`), and the loopback Host
@@ -1572,9 +1574,10 @@ GET  /local/v1/vnc/<ticket>/<rest>        (ticket only; HTTP and WebSocket)
   the app's own origin differs from the engine's, so the page can neither
   read the app's memory nor make the browser attach the token. All it can do
   is use its own ticket, i.e. reach that one session's viewer.
-- **Platform side.** Under OAuth `/api/browser/vnc/*` needs `bots` and a user
-  principal, and opens only the main session of a Bot the caller owns (never
-  a Code Cloud session).
+- **Platform side.** Under OAuth `/api/browser/vnc/*` needs a user principal
+  and opens only the main session of a Bot the caller owns (with `bots`); since
+  P6b also the caller's own Code Cloud sessions (with `code`, "Code Cloud
+  panes (Phase 6b)").
 
 **States.** Expired: the expired banner. Signed in without `bots` (an older
 sign-in): "Bots needs a new sign-in to <host>." with Sign in again. A
@@ -1686,10 +1689,233 @@ until it runs, lists its files and git status, runs one chat turn through
 and deletes the session.
 
 **Known gaps (not verified).** The click-through in the real Tauri window.
-The "Open in browser" / "Manage in browser" links are plain `target="_blank"`
-anchors: whether the Tauri window opens them in the system browser (instead of
-doing nothing or navigating the webview) has not been checked; check it in
-the Tauri window before relying on it.
+Since P6b the "Open in browser" / "Manage in browser" links no longer rely on
+plain `target="_blank"` anchors in the webview: they call
+`codeHost.openExternal`, which opens them in the system browser through the
+engine (`POST /local/v1/open-url`, "Code Cloud panes (Phase 6b)"). That this
+works when clicked in the Tauri window has still not been checked.
+
+## Code Cloud panes (Phase 6b)
+
+A running Cloud session's **Terminal**, **Preview** and **Computer** tabs now
+work inside the app, with the web's own components. Each needed something the
+webview cannot do through the gateway (a WebSocket built from
+`window.location`, a cookie on a preview host, an iframe that cannot send a
+token), so each gets the smallest engine path that lets the component run
+unchanged behind a resolver seam. The webview never holds a platform token
+or a preview cookie; the engine always adds them.
+
+```
+Terminal  SandboxTerminal ─ws─► /local/v1/code-terminal/<t> ─(bearer)─► /api/code/sessions/<id>/terminal
+Preview   PreviewPane iframe ─► http://127.0.0.1:<lp>/__astonish/enter?k=<key> ─► / (gate, cookie jar, Host=p…-preview)─► preview host ─► app port
+Computer  BrowserPane iframe ─► /local/v1/vnc/<t>/ (scope code) ─► /api/browser/vnc/<sid>/ (own Code Cloud session)
+Links     openExternal ─► POST /local/v1/open-url (platform origin or loopback only) ─► system browser
+```
+
+**Terminal** (`pkg/desktop/engine/code_terminal.go`):
+
+```
+POST /local/v1/code-terminal-tickets {sessionId}  (engine token) -> {"path":"/local/v1/code-terminal/<ticket>"}
+GET  /local/v1/code-terminal/<ticket>             (ticket only; WebSocket upgrade)
+     -> <platform>/api/code/sessions/<sessionId>/terminal  with the bearer and the team header
+```
+
+- **Ticket.** The VNC ticket store with a ticket kind (`ticketTerminal`; Bot
+  and Code viewers are `ticketVNC`): the same 256 random bits, one session,
+  one platform and the team, the same idle (30 minutes) and maximum (12 hours)
+  lifetimes, the same cap. A ticket is valid only on the route of its kind: a
+  terminal ticket never opens a viewer and a viewer ticket never opens a
+  terminal. Without `code` a ticket is refused with `missing_scope`. Every
+  sign-in change drops the tickets and closes the open tunnels, as for VNC.
+- **Engine token exemption.** Only the exact `/local/v1/code-terminal/`
+  prefix is exempt from the engine bearer (`requireLocalClient`), next to the
+  VNC one; the loopback Host check still applies and the Origin must be absent
+  or an app origin. An unknown or expired ticket, or an extra path after it,
+  is 404; anything but a GET WebSocket upgrade is 405.
+- **Proxy.** Cookie, Authorization, Referer, the team header and **Origin**
+  from the webview are dropped; the engine sets the bearer and
+  `X-Astonish-Team`. No Origin is sent upstream: the platform's terminal
+  accepts Origin-less clients (a CLI) and refuses foreign ones
+  (`docs/architecture/code-cloud.md`, "Terminal origin check"). Upstream
+  redirects are refused; `Set-Cookie` and `WWW-Authenticate` are stripped.
+- **Web.** `SandboxPanel` passes `SandboxTerminal` a per-connect `resolveUrl`
+  (`resolveCodeTerminalWsUrl` in `web/src/api/code.ts`), so every connect and
+  Reconnect gets a fresh ticket; a failure shows "Could not connect:
+  <reason>" with Reconnect.
+
+**Preview** (`pkg/desktop/engine/code_preview.go`). The platform serves a
+session's app port on its own preview host (`p<hash>-<port>-preview.<domain>`),
+opened by a token exchange that sets the `astonish_preview` cookie on that
+host. The webview cannot hold that cookie (macOS WebKit blocks third-party
+cookies in iframes) and must never see it, so the engine serves each preview
+on its own loopback address:
+
+```
+POST /local/v1/code-previews {sessionId, port}  (engine token)
+     -> {"url":"http://127.0.0.1:<lp>/__astonish/enter?k=<key>","origin":"http://127.0.0.1:<lp>","port":<lp>}
+GET  http://127.0.0.1:<lp>/__astonish/enter?k=<key>  (answered by the engine: a page that navigates to /)
+http://127.0.0.1:<lp>/...                      (no engine token; loopback Host, then the request gate)
+     -> https://p<hash>-<port>-preview.<domain>/...  with the engine's preview cookie and the listener's cookie jar
+```
+
+- **Address from the platform.** The engine reads the port's `previewUrl`
+  from `GET /api/code/sessions/<id>/ports` itself (bearer, team, one refresh
+  after a rejected token) and never trusts a URL sent by the webview. The
+  address must be https (http only for an http platform), without user info,
+  with a `p<16 hex>-<port>-preview` first label, the `/__astonish_preview`
+  path and a `t` query; a port that is not listed is 404 "that app is not
+  running".
+  A refused address is logged with a reason that names at most its first
+  host label, never the token or the full URL.
+- **Preview cookie.** The engine performs the exchange (it expects the `302`
+  with the cookie) and keeps the cookie on its side; it is never logged or
+  sent to the webview. Each request drops the client's own `astonish_preview*`
+  cookies and adds the engine's.
+  **Re-exchange:** a 403 from the platform's preview gate ("Preview access
+  required" / "Preview link expired", for example after a pause) makes the
+  engine read the address again and exchange a fresh token once (serialised;
+  refused if the preview host changed); a GET or HEAD is then retried once.
+- **The app runs at the root.** Every request is forwarded to the preview
+  host with its Host header and TLS SNI (a `*.localhost` preview host of a
+  local platform is dialled at the platform's address), over HTTP/1.1, so
+  absolute paths, the app's own cookies and its WebSockets (for example Vite
+  live reload) work. Upstream redirects are not followed.
+- **Per-listener cookie jar.** Every preview listener is its own origin but
+  they all share the browser's `127.0.0.1` cookie jar (cookies ignore
+  ports), and WKWebView likely blocks the app's cookies in the third-party
+  iframe anyway. So each listener keeps a server-side jar
+  (`net/http/cookiejar`, keyed to the upstream preview origin): every
+  upstream `Set-Cookie` (but `astonish_preview*`) is stored in it and still
+  relayed to the client (see below), and every upstream request carries the
+  client's cookies (but `astonish_preview*`) with any cookie the jar holds
+  replaced by the jar's value, then the jar's cookies the client did not
+  send, then the engine's preview cookie. So two previews that both set
+  `sid` each get their own, and a cookie WebKit blocked is still replayed.
+  The jar is dropped with the listener. Residual: cookies the app's own JS
+  reads or writes (`document.cookie`) still live in the browser's shared
+  `127.0.0.1` jar.
+- **Header rewriting.** Requests: Authorization and the team header are
+  dropped; an `Origin` equal to the local address becomes the preview host's
+  origin and a `Referer` under it is rewritten the same way, so the app's
+  same-origin checks pass (any other Origin is forwarded unchanged).
+  Responses: `astonish_preview*` cookies are dropped and the `Domain`
+  attribute of every other `Set-Cookie` is removed (so it lands on the
+  loopback host); `X-Frame-Options` is always removed. On an HTML document
+  (not a `101`, `Content-Type` `text/html`/XHTML or none) any CSP
+  `frame-ancestors` is removed (other CSP directives are kept) and the engine
+  adds `Content-Security-Policy: frame-ancestors <app origins>`, so only the
+  app may frame the preview; other responses (scripts, images, JSON) get no
+  engine CSP. An absolute `Location` on the preview host is rewritten to the
+  local address.
+- **Request gate.** The threat: the listener attaches the engine's preview
+  cookie to whatever reaches it, so any web page in any of the user's
+  browsers could otherwise send cross-site requests (form POSTs, images,
+  `fetch`, navigations, WebSockets) to `http://127.0.0.1:<lp>/` and act on
+  the session's app as the user. A cookie gate cannot work: the pane's
+  iframe is itself cross-site from the app's document (`tauri://localhost`)
+  and macOS WebKit blocks third-party cookies, so the iframe would never send
+  it back. The gate uses Fetch Metadata instead, which browsers set
+  themselves and web pages cannot forge. The listener binds `127.0.0.1`
+  only and first accepts only its own Host (`127.0.0.1:<lp>` or
+  `localhost:<lp>`; anything else is 403, against DNS rebinding). Then a
+  request passes only if one of:
+  1. it is a WebSocket upgrade whose `Origin` is exactly the listener's own
+     origin (`http://127.0.0.1:<lp>` or `http://localhost:<lp>`); another or
+     a missing Origin is 403;
+  2. it is not an upgrade and `Sec-Fetch-Site` is `same-origin` (with an
+     `Origin`, it must be the listener's own) or `none` (a navigation the
+     user typed, bookmarked or reloaded, which a web page cannot produce);
+  3. it is `GET /__astonish/enter?k=<key>` with the listener's key: 256
+     random bits (64 hex) made when the listener is created, compared in
+     constant time, the same for a reused listener, handed only to the
+     webview and never logged. The engine answers it itself (it is never
+     proxied): `200 text/html` with `Cache-Control: no-store`,
+     `Referrer-Policy: no-referrer` and `Content-Security-Policy:
+     default-src 'none'; script-src 'sha256-<hash>'; frame-ancestors <app
+     origins>`, a page whose only (hash-pinned) inline script does
+     `location.replace('/')`. That navigation is initiated by the
+     now-same-origin document, so it carries `Sec-Fetch-Site: same-origin`
+     and passes rule 2. A wrong or missing key is 403, another method 405.
+
+  Everything else — `cross-site`, `same-site` (another `127.0.0.1` port is
+  same-site, not same-origin), a missing `Sec-Fetch-Site` — is 403 "Open
+  this preview from Astonish"; the gate fails closed. Residual risk: a
+  non-browser local process (for example of another OS user on the Mac) can
+  forge any header and reach an open preview, the same exposure as any local
+  dev server on `127.0.0.1`.
+- **Lifecycle.** One listener per (platform, team, session, port), reused
+  while open. It closes after 15 minutes without a request (an open
+  WebSocket counts as in use), on every sign-in change (a new sign-in or a
+  disconnect) and on engine shutdown; open requests and WebSockets end with
+  it. At most 16 are open; the least recently used is closed first.
+- **Web.** `PreviewPane` asks the seam (`setCodePreviewResolver` in
+  `web/src/code/previewSource.ts`) for a `PreviewSource {src, external}` and
+  loads `src`; "Open in new tab" opens `external` (the same local address)
+  through `codeHost.openExternal`. Reload re-resolves. While it resolves the
+  pane shows "Connecting to the preview…"; a failure shows "Couldn't open the
+  preview: <reason>" with Retry. The desktop resolver (`desktopCodePreview`)
+  accepts only an entry URL matching
+  `^http://127\.0\.0\.1:\d+/__astonish/enter\?k=[0-9a-f]{64}$`.
+
+**Computer.** The Bots VNC tickets ("Bots (Phase 5d)") take a scope:
+`POST /local/v1/vnc-tickets {sessionId, scope}` with `scope` `bots` (the
+default, a Bot's computer) or `code` (a Code Cloud session's computer); any
+other value is 400. The engine answers `missing_scope` locally when the
+sign-in is known to lack it. The platform decides which sessions each scope
+opens: its VNC route accepts `bots` or `code`, and under OAuth the handler
+(`vncOAuthSessionGate`) opens the caller's own Bot with `bots` and the
+caller's own Code Cloud session with `code`, refusing every other session
+(`docs/architecture/oauth-authorization.md`, "OAuth route table"). The
+Computer pane reads its status from the owner-checked
+`GET /api/code/sessions/{id}/browser` (the web too) and passes
+`BrowserViewerKind.Code` to the viewer resolver (`browserView.ts`;
+`desktopBrowserViewerUrl` maps it to the `code` scope). The Bots view is
+unchanged (`BrowserViewerKind.Bot`, scope `bots`).
+
+**Links** (`pkg/desktop/engine/open.go`). `POST /local/v1/open-url {url}`
+(engine token) opens a URL in the system browser only when it is a loopback
+http(s) URL (`localhost` or `127.0.0.1`, as the local open route) or an
+http(s) URL whose scheme and host equal the signed-in (connected or expired)
+platform's exactly (`openableURL`); URLs with user info, other schemes,
+hosts or ports are 400. Signed out, only loopback URLs open. It is the
+desktop's `codeHost.openExternal` (`openExternalUrl` in `studioRouter.ts`),
+so "Open in browser", "Manage in browser" and the preview's "Open in new
+tab" open the default browser. If the engine refuses or cannot be reached,
+the app falls back to `window.open`.
+
+**Web seams.** The web stays identical by default; the desktop installs
+engine-backed resolvers in `installDesktopStudio`:
+
+| Seam | Web default | Desktop |
+| --- | --- | --- |
+| `setCodeTerminalResolver` (`web/src/api/code.ts`) | same-host `codeTerminalWsUrl` | `desktopCodeTerminalUrl` (a terminal ticket) |
+| `setCodePreviewResolver` (`web/src/code/previewSource.ts`) | the port's token URL on the preview host | `desktopCodePreview` (a loopback listener) |
+| `setBrowserViewerResolver` kind argument (`web/src/code/browserView.ts`) | same-host viewer URL | `desktopBrowserViewerUrl` (a VNC ticket, scope by kind) |
+| `setCodeHost` (`web/src/code/codeHost.ts`) | `WEB_CODE_HOST` | `terminal`, `preview`, `computer` on; `credentials` off; `openExternal` = `openExternalUrl` |
+
+The credential screens stay browser-only ("Manage in browser"), and the P6a
+`codeBrowserOnly` routes are unchanged.
+
+**Sign-in changes.** A sign-out or a new sign-in drops every terminal and VNC
+ticket (closing open terminals and viewers) and closes every preview
+listener. A sign-in without `code` shows the P6a Cloud-group messages.
+
+**Smoke.** `connect.sh code` covers the engine against the fake platform: a
+terminal ticket and an echo through the tunnel, a preview entry page, a page,
+an asset, a cookie (relayed and replayed by the listener's jar) and a
+WebSocket through a local listener, the preview gate's refusals (cross-site,
+same-site, no `Sec-Fetch-Site`, a foreign Origin, a WebSocket with a foreign
+or missing Origin, a wrong entry key), a code-scoped VNC page,
+`open-url` refusals, and everything closed after a disconnect.
+`connect-live.sh` drives a real Code Cloud session on k8s-local: its terminal
+echoes a command, a server started in it through the services route is listed
+and its page loads through an engine preview listener, and its browser starts
+and its VNC page loads through a code ticket.
+
+**Known gaps (not verified).** The click-through in the real Tauri window
+(including whether `open-url` opens the system browser from it), and the
+embedding inside WKWebView: the terminal WebSocket, the preview iframe on a
+loopback origin and the live VNC WebSocket.
 
 ## Spike findings (Phase 0)
 
@@ -1758,7 +1984,11 @@ Not verified in Phase 0:
      accepts OAuth bearers on `/api/code`; GitHub connections and secrets,
      declarations included, stay browser-only; the CLI does not request it) and the `/local/v1/remote-code/*`
      gateway family — done, see "Code Cloud in the Code tab (Phase 6a)".
-   - P6b (next): ticketed Terminal, Preview and Computer through the engine.
-   - P6c: repositories matched between Local and Cloud by git remote (D9).
+   - P6b: Terminal, Preview and Computer of Code Cloud sessions in the app
+     (a ticketed terminal tunnel, loopback preview listeners, code-scoped VNC
+     tickets; OAuth `code` opens the user's own Code Cloud computers) and
+     links opened in the system browser through `open-url` — done, see "Code
+     Cloud panes (Phase 6b)".
+   - P6c (next): repositories matched between Local and Cloud by git remote (D9).
 7. Distribution: signing, notarization, Windows and Linux (auto-update and an
    ad-hoc signed macOS dmg arrived in Phase 3).

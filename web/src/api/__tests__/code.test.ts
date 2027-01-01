@@ -2,6 +2,10 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   CODE_CLOUD_APP,
   codeTerminalWsUrl,
+  fetchCodeBrowserStatus,
+  hasCodeTerminalResolver,
+  resolveCodeTerminalWsUrl,
+  setCodeTerminalResolver,
   createCodeSession,
   deleteCodeSession,
   fetchCodePorts,
@@ -41,6 +45,7 @@ describe('code API', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch
     setActiveTeam(null)
+    setCodeTerminalResolver(null)
   })
 
   it('exports the cloud app name', () => {
@@ -119,5 +124,41 @@ describe('code API', () => {
     expect(codeTerminalWsUrl('s 1')).toBe(`ws://${window.location.host}/api/code/sessions/s%201/terminal`)
     setActiveTeam('acme')
     expect(codeTerminalWsUrl('s1')).toBe(`ws://${window.location.host}/api/code/sessions/s1/terminal?team=acme`)
+  })
+
+  it('fetchCodeBrowserStatus GETs the owner-checked Code route', async () => {
+    const status = { state: 'running', view_available: true, proxy_url: '/api/browser/vnc/s1/' }
+    globalThis.fetch = mockResponse(status)
+    await expect(fetchCodeBrowserStatus('s 1')).resolves.toEqual(status)
+    expect(call()[0]).toBe('/api/code/sessions/s%201/browser')
+    expect(call()[1]?.method ?? 'GET').toBe('GET')
+  })
+
+  it('resolveCodeTerminalWsUrl defaults to the same-host URL', async () => {
+    await expect(resolveCodeTerminalWsUrl('s1')).resolves.toBe(codeTerminalWsUrl('s1'))
+  })
+
+  it('resolveCodeTerminalWsUrl uses an installed resolver, and null restores the default', async () => {
+    const r = vi.fn().mockResolvedValue('ws://127.0.0.1:4321/local/v1/code-terminal/t1')
+    setCodeTerminalResolver(r)
+    await expect(resolveCodeTerminalWsUrl('s1')).resolves.toBe('ws://127.0.0.1:4321/local/v1/code-terminal/t1')
+    expect(r).toHaveBeenCalledWith('s1')
+    setCodeTerminalResolver(null)
+    await expect(resolveCodeTerminalWsUrl('s1')).resolves.toBe(codeTerminalWsUrl('s1'))
+  })
+
+  it('hasCodeTerminalResolver reports whether a resolver is installed', () => {
+    expect(hasCodeTerminalResolver()).toBe(false)
+    setCodeTerminalResolver(() => Promise.resolve('ws://x/'))
+    expect(hasCodeTerminalResolver()).toBe(true)
+    setCodeTerminalResolver(null)
+    expect(hasCodeTerminalResolver()).toBe(false)
+  })
+
+  it('resolveCodeTerminalWsUrl rejects on a resolver failure or empty answer (no fallback)', async () => {
+    setCodeTerminalResolver(() => Promise.reject(new Error('no engine')))
+    await expect(resolveCodeTerminalWsUrl('s1')).rejects.toThrow('no engine')
+    setCodeTerminalResolver(() => Promise.resolve(''))
+    await expect(resolveCodeTerminalWsUrl('s1')).rejects.toThrow('no terminal URL')
   })
 })

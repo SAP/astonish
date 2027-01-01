@@ -164,6 +164,41 @@ export function codeTerminalWsUrl(id: string): string {
   return `${proto}//${window.location.host}${sessionPath(id, '/terminal')}${query}`
 }
 
+/**
+ * Where the Code Cloud terminal connects. The web connects to the same host
+ * (codeTerminalWsUrl); the desktop app installs a resolver that asks its local
+ * engine for a ticketed tunnel URL. Resolved on every connect (and Reconnect),
+ * so a ticket is never reused.
+ */
+export type CodeTerminalResolver = (sessionId: string) => Promise<string>
+
+let terminalResolver: CodeTerminalResolver | null = null
+
+/** Override (or, with null, restore) how the terminal WebSocket URL is resolved. */
+export function setCodeTerminalResolver(r: CodeTerminalResolver | null): void {
+  terminalResolver = r
+}
+
+/**
+ * Whether a terminal resolver is installed (the desktop app). The web has
+ * none and connects synchronously to codeTerminalWsUrl.
+ */
+export function hasCodeTerminalResolver(): boolean {
+  return terminalResolver !== null
+}
+
+/**
+ * The terminal WebSocket URL for a session: the installed resolver's answer,
+ * or the same-host URL when none is installed. A resolver failure (or empty
+ * answer) rejects; there is no same-host fallback where a resolver is set.
+ */
+export async function resolveCodeTerminalWsUrl(id: string): Promise<string> {
+  if (!terminalResolver) return codeTerminalWsUrl(id)
+  const url = await terminalResolver(id)
+  if (!url) throw new Error('no terminal URL')
+  return url
+}
+
 export interface CodeFileEntry {
   name: string
   path: string
@@ -792,9 +827,9 @@ export async function startCodeBrowser(id: string): Promise<CodeBrowserStatus> {
   return json<CodeBrowserStatus>(await teamFetch(`/api/code/sessions/${encodeURIComponent(id)}/browser`, { method: 'POST' }))
 }
 
-/** Container browser (KasmVNC) status — the existing per-session endpoint. */
+/** Container browser (KasmVNC) status of a Code Cloud session (owner-checked). */
 export async function fetchCodeBrowserStatus(id: string): Promise<CodeBrowserStatus> {
-  return json<CodeBrowserStatus>(await teamFetch(`/api/sessions/${encodeURIComponent(id)}/browser`))
+  return json<CodeBrowserStatus>(await teamFetch(`/api/code/sessions/${encodeURIComponent(id)}/browser`))
 }
 
 /** Shared git view of a project session (terminal, agent and UI agree). */

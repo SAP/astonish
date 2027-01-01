@@ -21,6 +21,7 @@ import (
 	"github.com/SAP/astonish/pkg/browser"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/sandbox"
+	"github.com/SAP/astonish/pkg/store"
 	"github.com/gorilla/mux"
 )
 
@@ -189,21 +190,54 @@ var vncBotSession = func(ctx context.Context, sessionID string) bool {
 	return botTeamForSession(ctx, sessionID) != nil
 }
 
-// vncOAuthBotGate limits OAuth principals (the desktop app, the CLI) to the
-// computers of their own Bots: the bots scope never opens a Code Cloud or
-// other non-Bot session browser. Cookie sessions and legacy bearers carry no
-// OAuth principal and are unchanged. It writes a 403 and returns false when
-// the request is refused.
-func vncOAuthBotGate(w http.ResponseWriter, r *http.Request, sessionID string) bool {
+// vncCodeSession reports whether sessionID is a Code Cloud session the
+// caller owns. The lookup is owner-enforcing (resolveSessionStore), so
+// another user's session reads as not found. It is a variable so tests can
+// stub it.
+var vncCodeSession = func(ctx context.Context, r *http.Request, sessionID string) (bool, error) {
+	svc := store.FromRequest(r)
+	if svc == nil {
+		return false, fmt.Errorf("session storage unavailable")
+	}
+	ss := resolveSessionStore(svc, sessionID, r.WithContext(ctx))
+	if ss == nil {
+		return false, nil
+	}
+	meta, err := ss.GetSessionMeta(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	// No platform-admin bypass for OAuth principals: only the recorded owner.
+	return meta != nil && IsCodeCloudApp(meta.AppName) && meta.UserID != "" && meta.UserID == effectiveUserID(r), nil
+}
+
+// vncOAuthSessionGate limits OAuth principals (the desktop app, the CLI) to
+// the computers of their own Bots (with the bots scope) and their own Code
+// Cloud sessions (with the code scope). Every other session is refused, and
+// a failed lookup fails closed. Cookie sessions and legacy bearers carry no
+// OAuth principal and are unchanged. It writes the answer and returns false
+// when the request is refused.
+func vncOAuthSessionGate(w http.ResponseWriter, r *http.Request, sessionID string) bool {
 	principal, ok := execution.PrincipalFromContext(r.Context())
 	if !ok || principal.Authentication != execution.AuthMethodOAuth {
 		return true
 	}
-	if !vncBotSession(r.Context(), sessionID) {
-		respondError(w, http.StatusForbidden, "this sign-in may open only Bot computers")
-		return false
+	if vncBotSession(r.Context(), sessionID) {
+		if oauthLacksScope(r, execution.CapabilityBots) {
+			respondScopeRequired(w, execution.CapabilityBots)
+			return false
+		}
+		return true
 	}
-	return true
+	if isCode, err := vncCodeSession(r.Context(), r, sessionID); err == nil && isCode {
+		if oauthLacksScope(r, execution.CapabilityCode) {
+			respondScopeRequired(w, execution.CapabilityCode)
+			return false
+		}
+		return true
+	}
+	respondError(w, http.StatusForbidden, "this sign-in may open only its own Bot and Code Cloud computers")
+	return false
 }
 
 // BrowserVNCProxyHandler proxies HTTP and WebSocket requests to the KasmVNC
@@ -235,7 +269,7 @@ func BrowserVNCProxyHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !vncOAuthBotGate(w, r, sessionID) {
+	if !vncOAuthSessionGate(w, r, sessionID) {
 		return
 	}
 	setVNCTeamCookie(w, r, containerName)

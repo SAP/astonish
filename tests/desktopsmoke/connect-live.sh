@@ -10,8 +10,11 @@
 # started, listed, its files read, its browser started and its VNC page
 # loaded through an engine ticket, then deleted (P5d); a real Code Cloud
 # session through /local/v1/remote-code created, started, its files and git
-# read, one chat turn answered, GitHub sign-in refused, then deleted (P6a);
-# then disconnects.
+# read, one chat turn answered, GitHub sign-in refused (P6a), a command run
+# in its terminal through an engine terminal ticket, a server started in it
+# loaded through an engine preview listener, its browser started and its VNC
+# page loaded through a code-scoped ticket (P6b), then deleted; then
+# disconnects.
 #
 # The engine runs against a throwaway config base, so the secrets go to an
 # encrypted file there and never to the user's Keychain. No token is printed.
@@ -70,7 +73,7 @@ fail() { echo "FAIL: $*"; [[ -f "$(LOG)" ]] && tail -30 "$(LOG)"; exit 1; }
 pass() { echo "ok   $*"; }
 
 echo "==> building astonish"
-(cd "$ROOT" && go build -o "$TMP/astonish" .)
+(cd "$ROOT" && go build -o "$TMP/astonish" . && go build -o "$TMP/wsprobe" ./tests/desktopsmoke/wsprobe)
 BIN="$TMP/astonish"
 TOKEN="$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | xxd -p -c 64)"
 AUTH=(-H "Authorization: Bearer $TOKEN")
@@ -428,6 +431,85 @@ codec PUT "projects/p6a-smoke-no-such-project/secrets" '{"requirements":[{"name"
 codec GET "projects/p6a-smoke-no-such-project/secrets"
 [[ "$(code)" != 403 ]] || fail "reading secret statuses was refused: $(head -c 300 "$TMP/body")"
 pass "secret declarations are refused to the desktop sign-in (403 this route needs a Studio session); reading statuses is not ($(code))"
+
+# P6b: the session's Terminal, Preview and Computer through the engine.
+ENGINE="${BASE%/local/v1}"
+ENGINE_HOSTPORT="${ENGINE#http://}"
+# Terminal: a ticket, then a real shell through /local/v1/code-terminal/<t>.
+# The platform terminal takes raw input as binary frames (what wsprobe
+# sends). The expected text is computed by the shell, so the echo of the
+# typed input alone cannot match it.
+out="$(api POST /code-terminal-tickets "$(jq -cn --arg s "$CODE_SID" '{sessionId:$s}')")"; expect_code 200 "Code Cloud terminal ticket"
+TPATH="$(jq -r '.path // empty' <<<"$out")"
+[[ "$TPATH" =~ ^/local/v1/code-terminal/[0-9a-f]{64}$ ]] || fail "terminal ticket path: $out"
+"$TMP/wsprobe" -url "ws://$ENGINE_HOSTPORT$TPATH" -origin tauri://localhost -send 'echo p6b-$((6*7))-ok\n' -expect 'p6b-42-ok' -timeout 45s >"$TMP/ws.out" 2>&1 ||
+  fail "the Code Cloud terminal did not run a command through the engine tunnel: $(cat "$TMP/ws.out" | head -c 800)"
+pass "the Code Cloud terminal ran a command through the engine tunnel (p6b-42-ok)"
+
+# Preview: a service listening on 8765 in the session, listed by the
+# platform's port scan and served through an engine loopback listener.
+PPORT=8765
+codec POST "sessions/$CODE_SID/services" "$(jq -cn --argjson p "$PPORT" '{name:"p6b-web", command:("python3 -m http.server " + ($p|tostring) + " --bind 0.0.0.0"), port:$p}')"
+[[ "$(code)" == 201 || "$(code)" == 200 ]] || fail "start a service in the Code Cloud session: got $(code): $(head -c 300 "$TMP/body")"
+pass "started service p6b-web (python3 -m http.server $PPORT) in the session"
+listed=false
+for _ in $(seq 1 30); do
+  codec GET "sessions/$CODE_SID/ports"; expect_code 200 "the session's ports"
+  if jq -e --argjson p "$PPORT" 'any(.ports[]?; .port == $p)' "$TMP/body" >/dev/null; then listed=true; break; fi
+  sleep 2
+done
+if [[ "$listed" != true ]]; then
+  codec GET "sessions/$CODE_SID/services/p6b-web/logs?tail=40"
+  fail "port $PPORT was not listed within 60 s (ports: $(jq -c '[.ports[]?.port]' "$TMP/body" 2>/dev/null)); service log: $(jq -r '.log // empty' "$TMP/body" | tail -c 600)"
+fi
+pass "the platform lists port $PPORT of the session"
+out="$(api POST /code-previews "$(jq -cn --arg s "$CODE_SID" --argjson p "$PPORT" '{sessionId:$s, port:$p}')")"; expect_code 200 "open the Code Cloud preview"
+PENTRY="$(jq -r '.url // empty' <<<"$out")"; PORIGIN="$(jq -r '.origin // empty' <<<"$out")"; PLPORT="$(jq -r '.port // empty' <<<"$out")"
+[[ "$PORIGIN" == "http://127.0.0.1:$PLPORT" && "$PENTRY" =~ ^http://127\.0\.0\.1:[0-9]+/__astonish/enter\?k=[0-9a-f]{64}$ && "$PENTRY" == "$PORIGIN/"* ]] ||
+  fail "preview answer is not a loopback entry URL: $(jq -c '{origin, port}' <<<"$out")"
+PURL="$PORIGIN/"
+st="$(curl -s --max-time 30 -D "$TMP/preview.headers" -o "$TMP/preview.body" -w '%{http_code} %{content_type}' "$PENTRY" || echo 000)"
+[[ "$st" == "200 text/html"* ]] && grep -q "location.replace('/')" "$TMP/preview.body" || fail "the preview entry page: $st $(head -c 300 "$TMP/preview.body")"
+grep -qi '^cache-control: *no-store' "$TMP/preview.headers" || fail "the preview entry is cacheable: $(cat "$TMP/preview.headers")"
+pass "the engine answers the preview entry route itself (no-store page navigating to /)"
+st="$(curl -s --max-time 60 -D "$TMP/preview.headers" -o "$TMP/preview.body" -w '%{http_code} %{content_type}' -H 'Sec-Fetch-Site: same-origin' "$PURL" || echo 000)"
+[[ "$st" == "200 text/html"* ]] || fail "the preview through the engine listener: $st $(head -c 300 "$TMP/preview.body")"
+grep -qi '<html' "$TMP/preview.body" || fail "the preview page is not HTML: $(head -c 300 "$TMP/preview.body")"
+! grep -qi '^x-frame-options:' "$TMP/preview.headers" || fail "the preview relayed X-Frame-Options: $(cat "$TMP/preview.headers")"
+! grep -qi '^set-cookie: *astonish_preview' "$TMP/preview.headers" || fail "the preview relayed the preview cookie"
+grep -qi '^content-security-policy:.*frame-ancestors' "$TMP/preview.headers" || fail "the preview has no engine frame-ancestors: $(cat "$TMP/preview.headers")"
+pass "the session's app ($(wc -c <"$TMP/preview.body" | tr -d ' ') bytes of HTML) loads at the root of the engine preview listener $PURL (same-origin), no X-Frame-Options, frame-ancestors set"
+st="$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' -H 'Sec-Fetch-Site: cross-site' "$PURL" || echo 000)"
+[[ "$st" == 403 ]] || fail "the preview answered a cross-site request: $st"
+st="$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' "$PURL" || echo 000)"
+[[ "$st" == 403 ]] || fail "the preview answered a request without Sec-Fetch-Site: $st"
+pass "the preview listener refuses cross-site requests and requests without Sec-Fetch-Site (403)"
+codec POST "sessions/$CODE_SID/services/p6b-web/stop"; expect_code 200 "stop the preview service"
+pass "the preview service was stopped"
+
+# Computer: the session's browser started and its VNC page loaded through a
+# code-scoped engine ticket (the platform opens an own Code Cloud session's
+# computer to an OAuth bearer with code).
+codec POST "sessions/$CODE_SID/browser"
+[[ "$(code)" == 200 || "$(code)" == 201 || "$(code)" == 202 ]] || fail "start the Code Cloud session's browser: got $(code): $(head -c 300 "$TMP/body")"
+view=false
+for _ in $(seq 1 60); do
+  codec GET "sessions/$CODE_SID/browser"; expect_code 200 "the Code Cloud session's browser status"
+  view="$(jq -r '.view_available // false' "$TMP/body")"
+  [[ "$view" == true ]] && break
+  sleep 2
+done
+[[ "$view" == true ]] || fail "the Code Cloud session's browser view did not become available within 120 s: $(head -c 400 "$TMP/body")"
+pass "the Code Cloud session's browser is up (state $(jq -r .state "$TMP/body"), proxy $(jq -r '.proxy_url // empty' "$TMP/body"))"
+out="$(api POST /vnc-tickets "$(jq -cn --arg s "$CODE_SID" '{sessionId:$s, scope:"code"}')")"; expect_code 200 "code VNC ticket"
+VPATH="$(jq -r '.path // empty' <<<"$out")"
+[[ "$VPATH" =~ ^/local/v1/vnc/[0-9a-f]{64}/$ ]] || fail "code VNC ticket path: $out"
+st="$(curl -s --max-time 60 -D "$TMP/vnc.headers" -o "$TMP/vnc.body" -w '%{http_code}' "$ENGINE$VPATH" || echo 000)"
+[[ "$st" == 200 ]] || fail "the Code Cloud session's VNC page through the code ticket: $st $(head -c 300 "$TMP/vnc.body")"
+grep -qi '<html' "$TMP/vnc.body" || fail "the Code Cloud VNC page is not HTML: $(head -c 300 "$TMP/vnc.body")"
+! grep -qi '^x-frame-options:' "$TMP/vnc.headers" || fail "X-Frame-Options relayed: $(cat "$TMP/vnc.headers")"
+pass "the Code Cloud session's VNC page ($(wc -c <"$TMP/vnc.body" | tr -d ' ') bytes of HTML) loads through a code-scoped engine ticket, no X-Frame-Options"
+
 codec DELETE "sessions/$CODE_SID"; expect_code 204 "delete the Code Cloud session"
 codec GET sessions; expect_code 200 "list after delete"
 jq -e --arg id "$CODE_SID" 'all(.[]; .id != $id)' "$TMP/body" >/dev/null || fail "deleted session still listed"

@@ -461,10 +461,16 @@ No Go files, tests, assertions or helpers are tagged/rewritten. Mixed files reta
 
 `make model-eval-health` runs the agreed models on the complex Chat, Bot and Code Cloud scenarios with `REPS=3` and compares them with the accepted baseline when one exists. The manual procedure, including the investigation rules, is `tests/modeleval/HEALTH-CHECK.md`.
 
-- **Build check (before any paid call).** `CheckBuild` reads the Go VCS stamps of `./astonish` (the daemon binary) and of `/usr/local/bin/astonish-host` in `ghcr.io/sap/astonish-sandbox-base:latest`. An image built from other code than the binary stops the run, because tools run inside the image. A binary older than HEAD in non-harness files, or built from a modified tree, is a warning. `-skip-build-check` skips it.
-- **Run health (`results.json` `health`, top of `report.md`).** A run is invalid when the build check failed, when cells are missing (interrupted), or when a third or more of one model's cells end in `error`. `error` is never a model outcome: it is the daemon, a provider or the harness. Findings-judge failures and a baseline that is itself invalid are warnings.
-- **Noise-aware comparison.** With a baseline, "Changes vs baseline" lists pass rate, judge score, wall time, tokens and tool calls per scenario × model. A change counts only when both sides have at least two repetitions, the repetitions do not overlap and the medians differ by at least 10%. Pass rate counts when it moves by more than half. Single runs are "inconclusive", never a change.
-- **Accepted baseline.** `go run ./tests/modeleval -accept <run dir|.model-eval/latest>` writes `.model-eval/accepted.txt`; invalid runs are refused without `-force`. `-baseline accepted` (the health target's default) resolves it.
+- **Build check (before any paid call).** `CheckBuild` finds the process listening on the `-base` port (`lsof`/`ps`) and reads the Go VCS stamps of its executable. It also resolves the sandbox image the way the Docker backend does (`ASTONISH_SANDBOX_IMAGE`, else `:<version>` for a release daemon from `/api/version`, else `:latest`) and reads the stamps of its `/usr/local/bin/astonish-host`. The run stops (invalid) when:
+  - the image and the binary come from different commits;
+  - only one of them was built from a modified worktree;
+  - the running daemon started before its executable was rebuilt, so it runs older code than the stamp;
+  - a stamp cannot be read, so the code is unverified.
+
+  A binary that differs from HEAD in non-harness files, or that was built from a modified tree, is a warning. Two dirty builds from the same base commit count as a match. `-skip-build-check` runs anyway, but the run is then invalid.
+- **Run health (`results.json` `health`, top of `report.md`).** A run is invalid when the build check failed or was skipped, when cells are missing (interrupted), or when a third or more of one model's cells end in `error`. `error` is never a model outcome: it is the daemon, a provider or the harness. Findings-judge failures and a baseline that is itself invalid are warnings. An invalid run is not compared with the baseline.
+- **Noise-aware comparison.** With a baseline, "Changes vs baseline" lists pass rate, judge score, wall time, tokens and tool calls per scenario × model. Wall time, tokens and tool calls use passing repetitions only, because an error or give-up ends early and would look cheaper. A change counts only when both sides have at least two repetitions, the repetitions do not overlap and the medians differ by at least 10%. Pass rate counts when it moves by more than half, so with 3 repetitions one flipped cell never counts. Single runs are "inconclusive", never a change.
+- **Accepted baseline.** `go run ./tests/modeleval -accept <run dir|.model-eval/latest>` writes `.model-eval/accepted.txt` (the run id; the run must be in the output directory). Invalid runs, and runs recorded before health checks existed, are refused without `-force`; a run with fewer than 2 repetitions is accepted with a warning. `-baseline accepted` (the health target's default; `NOBASELINE=1` skips it) resolves it.
 
 #### Behavior evaluation
 

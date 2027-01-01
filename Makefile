@@ -279,13 +279,13 @@ model-eval:
 
 # Health check (tests/modeleval/HEALTH-CHECK.md): the agreed models and the
 # complex scenarios, 3 repetitions, compared with the accepted baseline when
-# there is one. Several hours of paid calls. Accept a valid run afterwards with
+# there is one (NOBASELINE=1 skips the comparison). Several hours of paid calls. Accept a valid run afterwards with
 #   go run ./tests/modeleval -accept .model-eval/latest
 HEALTH_MODELS ?= opus-5.5,deepseek-v4.1-flash,qwen-3.8-27b
 HEALTH_SCENARIOS ?= factory-task-tracker,chat-research-app,chat-data-pipeline,bot-competitor-watch,bot-apple-news
 .PHONY: model-eval-health
 model-eval-health:
-	go run ./tests/modeleval -base $(or $(BASE),http://localhost:9393) -models "$(HEALTH_MODELS)" -scenarios "$(HEALTH_SCENARIOS)" -reps $(or $(REPS),3) -variant $(or $(VARIANT),health) $(if $(BASELINE),-baseline $(BASELINE),$(if $(wildcard .model-eval/accepted.txt),-baseline accepted))
+	go run ./tests/modeleval -base $(or $(BASE),http://localhost:9393) -models "$(HEALTH_MODELS)" -scenarios "$(HEALTH_SCENARIOS)" -reps $(or $(REPS),3) -variant $(or $(VARIANT),health) $(if $(NOBASELINE),,$(if $(BASELINE),-baseline $(BASELINE),$(if $(wildcard .model-eval/accepted.txt),-baseline accepted)))
 
 # PTY/Bot acceptance tests — slow, launch real child processes in pseudo-terminals.
 # Excluded from CI (gated behind the `pty` build tag); run locally.

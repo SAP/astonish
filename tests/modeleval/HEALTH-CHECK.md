@@ -13,8 +13,9 @@ The harness is `tests/modeleval` (design: `docs/architecture/testing.md`,
 1. Start from `main` (or the branch under test) with a clean tree.
 2. Rebuild so the daemon **and** the sandbox image run this code:
    `make dev-reinstall`. The run refuses to start when the sandbox image was
-   built from other code than the daemon binary (a stale image made an
-   earlier measurement test old tools).
+   built from other code than the running daemon, when the daemon was not
+   restarted after a rebuild, or when the build stamps cannot be read (a
+   stale image made an earlier measurement test old tools).
 3. Check that the providers in `tests/modeleval/models.yaml` answer (the
    preflight does this; a VPN outage shows up here, not as model failures).
 
@@ -32,12 +33,14 @@ The report (`.model-eval/<run>/report.md`) starts with:
 
 - **Run health**: valid or INVALID, with the build stamps (HEAD, daemon
   binary, sandbox image) and every issue. An invalid run is not compared and
-  its findings are not acted on. Causes: stale sandbox image, interrupted
-  run, a model with a third or more of its cells ending in `error`
-  (daemon/provider/harness, never a model outcome).
+  its findings are not acted on. Causes: stale sandbox image or daemon,
+  unreadable stamps or a skipped build check, interrupted run, a model with
+  a third or more of its cells ending in `error` (daemon/provider/harness,
+  never a model outcome).
 - **Changes vs baseline**: a change counts only when the repetitions do not
   overlap and the medians differ by at least 10% (pass rate: by more than
-  half). Everything else is "within noise" or "inconclusive (single run)".
+  half). Cost (wall time, tokens, tool calls) uses passing repetitions
+  only. Everything else is "within noise" or "inconclusive (single run)".
 - **Service findings**, behavior cards, then the outcome and metric tables.
 
 If the run is valid and is the new reference, accept it:

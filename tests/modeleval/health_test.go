@@ -11,9 +11,13 @@ import (
 
 // fakeExec answers the commands CheckBuild runs.
 type fakeExec struct {
-	head, binary, image string
-	binaryModified      bool
-	diff                string
+	head, binary, image           string
+	binaryModified, imageModified bool
+	diff                          string
+	// daemon: the listening process (empty: lsof finds nothing) and its
+	// start time in ps lstart format.
+	daemonExe, daemonStart string
+	imageRef               string // the image docker create was asked for
 }
 
 func (f fakeExec) Run(_ context.Context, _ string, name string, args ...string) (string, int, error) {
@@ -32,7 +36,21 @@ func (f fakeExec) Run(_ context.Context, _ string, name string, args ...string) 
 		if f.image == "" {
 			return "", 1, nil
 		}
-		return stamp(f.image, f.binaryModified), 0, nil
+		return stamp(f.image, f.imageModified), 0, nil
+	case strings.HasPrefix(joined, "lsof "):
+		if f.daemonExe == "" {
+			return "", 1, nil
+		}
+		return "4242\n", 0, nil
+	case strings.HasPrefix(joined, "ps -o args="):
+		return f.daemonExe + " daemon run --port 9393\n", 0, nil
+	case strings.HasPrefix(joined, "ps -o lstart="):
+		return f.daemonStart + "\n", 0, nil
+	case strings.HasPrefix(joined, "docker create"):
+		if f.imageRef != "" && !strings.HasSuffix(joined, " "+f.imageRef) {
+			return "", 1, nil // another image than expected: no stamp
+		}
+		return "", 0, nil
 	case strings.HasPrefix(joined, "go version -m"):
 		return stamp(f.binary, f.binaryModified), 0, nil
 	case strings.HasPrefix(joined, "git diff --name-only"):
@@ -50,23 +68,41 @@ func severities(issues []HealthIssue) string {
 }
 
 // The sandbox image built from other code than the daemon made an earlier
-// measurement silently test old tools; that must make the run invalid.
+// measurement silently test old tools; that must make the run invalid, as
+// must a daemon that runs older code than its binary, or unreadable stamps.
 func TestCheckBuild(t *testing.T) {
 	const a, b = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+	repo := t.TempDir()
+	exe := filepath.Join(repo, "astonish")
+	if err := os.WriteFile(exe, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	built := time.Now().Add(-time.Hour)
+	os.Chtimes(exe, built, built)
+	after := built.Add(time.Minute).Format(psTime)
+	before := built.Add(-time.Minute).Format(psTime)
+	t.Setenv("ASTONISH_SANDBOX_IMAGE", "")
 	for _, tc := range []struct {
-		name string
-		ex   fakeExec
-		want string
+		name    string
+		ex      fakeExec
+		version string
+		want    string
 	}{
-		{"all match", fakeExec{head: a, binary: a, image: a}, ""},
-		{"stale image", fakeExec{head: a, binary: a, image: b}, "invalid:build"},
-		{"binary behind HEAD in product code", fakeExec{head: b, binary: a, image: a, diff: "pkg/tools/grep_search.go\n"}, "warn:build"},
-		{"binary behind HEAD in harness only", fakeExec{head: b, binary: a, image: a, diff: ""}, ""},
-		{"modified worktree", fakeExec{head: a, binary: a, image: a, binaryModified: true}, "warn:build"},
-		{"no image stamp", fakeExec{head: a, binary: a}, "warn:build"},
+		{"all match", fakeExec{head: a, binary: a, image: a, daemonExe: exe, daemonStart: after}, "dev", ""},
+		{"stale image", fakeExec{head: a, binary: a, image: b, daemonExe: exe, daemonStart: after}, "dev", "invalid:build"},
+		{"only the binary dirty", fakeExec{head: a, binary: a, image: a, binaryModified: true, daemonExe: exe, daemonStart: after}, "dev", "invalid:build,warn:build"},
+		{"only the image dirty", fakeExec{head: a, binary: a, image: a, imageModified: true, daemonExe: exe, daemonStart: after}, "dev", "invalid:build"},
+		{"both dirty", fakeExec{head: a, binary: a, image: a, binaryModified: true, imageModified: true, daemonExe: exe, daemonStart: after}, "dev", "warn:build"},
+		{"daemon started before the rebuild", fakeExec{head: a, binary: a, image: a, daemonExe: exe, daemonStart: before}, "dev", "invalid:build"},
+		{"no daemon process found", fakeExec{head: a, binary: a, image: a}, "dev", "warn:build"},
+		{"binary behind HEAD in product code", fakeExec{head: b, binary: a, image: a, diff: "pkg/tools/grep_search.go\n", daemonExe: exe, daemonStart: after}, "dev", "warn:build"},
+		{"binary behind HEAD in harness only", fakeExec{head: b, binary: a, image: a, daemonExe: exe, daemonStart: after}, "dev", ""},
+		{"no image stamp", fakeExec{head: a, binary: a, daemonExe: exe, daemonStart: after}, "dev", "invalid:build"},
+		{"release daemon uses the release image", fakeExec{head: a, binary: a, image: a, daemonExe: exe, daemonStart: after, imageRef: sandboxImageRepo + ":v3.10.0"}, "v3.10.0", ""},
+		{"dev daemon uses :latest", fakeExec{head: a, binary: a, image: a, daemonExe: exe, daemonStart: after, imageRef: sandboxImageRepo + ":latest"}, "dev", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			info, issues := CheckBuild(context.Background(), tc.ex, t.TempDir())
+			info, issues := CheckBuild(context.Background(), tc.ex, repo, "9393", tc.version)
 			if got := severities(issues); got != tc.want {
 				t.Fatalf("issues = %q (%+v), want %q", got, issues, tc.want)
 			}
@@ -74,6 +110,19 @@ func TestCheckBuild(t *testing.T) {
 				t.Fatalf("binary = %q", info.Binary)
 			}
 		})
+	}
+	t.Setenv("ASTONISH_SANDBOX_IMAGE", "example.test/custom:1")
+	if got := daemonSandboxImage("dev"); got != "example.test/custom:1" {
+		t.Fatalf("env image = %q", got)
+	}
+}
+
+// -skip-build-check leaves the run unverified: invalid, so it cannot become
+// the baseline without -force.
+func TestSkippedBuildCheckIsInvalid(t *testing.T) {
+	h := NewRunHealth(nil, []HealthIssue{skippedBuildIssue})
+	if h.Valid {
+		t.Fatal("a run with a skipped build check is valid")
 	}
 }
 
@@ -177,6 +226,13 @@ func TestAcceptRunRefusesInvalid(t *testing.T) {
 	if _, err := AcceptRun(out, bad, false); err == nil || !strings.Contains(err.Error(), "stale image") {
 		t.Fatalf("accept invalid = %v", err)
 	}
+	legacy := write("legacy", nil)
+	if _, err := AcceptRun(out, legacy, false); err == nil || !strings.Contains(err.Error(), "no health record") {
+		t.Fatalf("accept a run without health = %v", err)
+	}
+	if _, err := AcceptRun(out, filepath.Join(t.TempDir(), "elsewhere"), false); err == nil {
+		t.Fatal("accepted a run outside the output directory")
+	}
 	if id, err := AcceptRun(out, good, false); err != nil || id != "good" {
 		t.Fatalf("accept valid = %q %v", id, err)
 	}
@@ -186,8 +242,52 @@ func TestAcceptRunRefusesInvalid(t *testing.T) {
 	if _, err := AcceptRun(out, bad, true); err != nil {
 		t.Fatalf("forced accept = %v", err)
 	}
-	md := RenderMarkdown(RunFile{RunID: "x", Health: &RunHealth{Valid: false, Issues: []HealthIssue{{HealthInvalid, "build", "stale image"}}}}, nil)
-	if !strings.Contains(md, "INVALID: do not compare") || !strings.Contains(md, "stale image") {
+	md := RenderMarkdown(RunFile{RunID: "x", Health: &RunHealth{Valid: false, Issues: []HealthIssue{{HealthInvalid, "build", "stale image"}}}}, &RunFile{RunID: "base"})
+	if !strings.Contains(md, "INVALID: do not compare") || !strings.Contains(md, "stale image") || !strings.Contains(md, "Not compared with `base`: this run is invalid") {
 		t.Fatalf("health not rendered:\n%s", md)
+	}
+	if w := baselineShapeWarnings(RunFile{Reps: 1}); len(w) != 1 || !strings.Contains(w[0], "inconclusive") {
+		t.Fatalf("shape warnings = %v", w)
+	}
+}
+
+// Pass rate: a single flipped repetition of three is noise; all-fail to
+// all-pass is a change.
+func TestCompareRunsPassRate(t *testing.T) {
+	mk := func(outs ...Outcome) RunFile {
+		rf := RunFile{RunID: "r", Scenarios: []string{"s"}, Models: []ModelSpec{{Name: "m"}}}
+		for i, o := range outs {
+			rf.Records = append(rf.Records, RunRecord{Scenario: "s", Model: "m", Rep: i + 1, Outcome: o})
+		}
+		return rf
+	}
+	pass := func(cs []Change) string {
+		for _, c := range cs {
+			if c.Metric == "pass rate" {
+				return c.Verdict
+			}
+		}
+		return ""
+	}
+	if v := pass(CompareRuns(mk(OutcomePass, OutcomePass, OutcomeFail), mk(OutcomePass, OutcomeFail, OutcomeFail))); v != ChangeNoise {
+		t.Fatalf("1/3 -> 2/3 = %q", v)
+	}
+	if v := pass(CompareRuns(mk(OutcomePass, OutcomePass, OutcomePass), mk(OutcomeFail, OutcomeFail, OutcomeFail))); v != ChangeBetter {
+		t.Fatalf("0 -> 1 = %q", v)
+	}
+}
+
+// Error cells end early with few tokens and tools; they must not make a
+// model look cheaper. Cost compares passing repetitions only.
+func TestCompareRunsCostIgnoresErrorCells(t *testing.T) {
+	cell := func(o Outcome, tokens int) RunRecord {
+		return RunRecord{Scenario: "s", Model: "m", Outcome: o, Metrics: Metrics{InputTokens: tokens, WallSeconds: float64(tokens) / 1000, ToolCalls: tokens / 1000}}
+	}
+	base := RunFile{RunID: "b", Scenarios: []string{"s"}, Models: []ModelSpec{{Name: "m"}}, Records: []RunRecord{cell(OutcomePass, 100000), cell(OutcomePass, 110000), cell(OutcomePass, 120000)}}
+	cur := RunFile{RunID: "c", Scenarios: []string{"s"}, Models: []ModelSpec{{Name: "m"}}, Records: []RunRecord{cell(OutcomePass, 105000), cell(OutcomePass, 115000), cell(OutcomeError, 500)}}
+	for _, c := range CompareRuns(cur, base) {
+		if c.Metric == "tokens" && (c.Verdict == ChangeBetter || c.CurN != 2) {
+			t.Fatalf("tokens change = %+v, want no change from 2 passing repetitions", c)
+		}
 	}
 }

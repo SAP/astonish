@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Run health: is this run trustworthy enough to compare and to act on?
@@ -36,7 +37,11 @@ type HealthIssue struct {
 // BuildInfo records which code produced the run: the repository HEAD, the
 // daemon binary and the sandbox image's astonish binary (Go VCS stamps).
 type BuildInfo struct {
-	Head           string `json:"head,omitempty"`
+	Head string `json:"head,omitempty"`
+	// DaemonPath is the executable of the process listening on the base
+	// URL's port (falls back to <repo>/astonish when it cannot be found).
+	DaemonPath     string `json:"daemonPath,omitempty"`
+	SandboxImage   string `json:"sandboxImage,omitempty"`
 	Binary         string `json:"binary,omitempty"`
 	BinaryModified bool   `json:"binaryModified,omitempty"`
 	Image          string `json:"image,omitempty"`
@@ -50,8 +55,50 @@ type RunHealth struct {
 	Issues []HealthIssue `json:"issues,omitempty"`
 }
 
-// sandboxImage is the image the local daemon's Docker sandboxes run.
-const sandboxImage = "ghcr.io/sap/astonish-sandbox-base:latest"
+// sandboxImageRepo is the published sandbox-base repository.
+const sandboxImageRepo = "ghcr.io/sap/astonish-sandbox-base"
+
+// daemonSandboxImage resolves the image the local Docker daemon runs, the way
+// pkg/sandbox/docker does: ASTONISH_SANDBOX_IMAGE, else the release tag for a
+// release daemon (version "v..."), else :latest for development builds.
+// sandbox.docker.sandbox_image in config.yaml is not wired into the Docker
+// backend, so it is not consulted here either.
+func daemonSandboxImage(daemonVersion string) string {
+	if img := strings.TrimSpace(os.Getenv("ASTONISH_SANDBOX_IMAGE")); img != "" {
+		return img
+	}
+	if v := strings.TrimSpace(daemonVersion); strings.HasPrefix(v, "v") {
+		return sandboxImageRepo + ":" + v
+	}
+	return sandboxImageRepo + ":latest"
+}
+
+// psTime is the layout of `ps -o lstart=` (macOS and procps).
+const psTime = "Mon Jan _2 15:04:05 2006"
+
+// daemonProcess finds the process listening on port: its executable and
+// start time. ok is false when lsof/ps are unavailable or nothing listens.
+func daemonProcess(ctx context.Context, ex Execer, port string) (exe string, started time.Time, ok bool) {
+	out, code, err := ex.Run(ctx, "", "lsof", "-nP", "-iTCP:"+port, "-sTCP:LISTEN", "-t")
+	if err != nil || code != 0 {
+		return "", time.Time{}, false
+	}
+	pid := strings.Fields(out)
+	if len(pid) == 0 {
+		return "", time.Time{}, false
+	}
+	args, code, err := ex.Run(ctx, "", "ps", "-o", "args=", "-p", pid[0])
+	if err != nil || code != 0 || len(strings.Fields(args)) == 0 {
+		return "", time.Time{}, false
+	}
+	exe = strings.Fields(args)[0]
+	if lstart, code, err := ex.Run(ctx, "", "ps", "-o", "lstart=", "-p", pid[0]); err == nil && code == 0 {
+		if t, perr := time.ParseInLocation(psTime, strings.Join(strings.Fields(lstart), " "), time.Local); perr == nil {
+			started = t
+		}
+	}
+	return exe, started, true
+}
 
 // vcsField extracts one `build vcs.<field>=` value from `go version -m`.
 func vcsField(out, field string) string {
@@ -69,26 +116,44 @@ func short(rev string) string {
 	return rev
 }
 
-// harnessOnlyPaths are excluded when deciding whether the daemon binary is
-// older than HEAD in a way that matters: harness and docs changes do not
-// change what the daemon does.
+// harnessOnlyPaths are excluded when deciding whether the daemon binary
+// differs from HEAD in a way that matters: harness and docs changes do not
+// change what the daemon does. This assumes no Markdown ships in the binary
+// (today go:embed covers YAML, schemas, fonts and web/dist only); revisit it
+// if prompts or skills are ever embedded from .md files.
 var harnessOnlyPaths = []string{":(exclude)tests/modeleval", ":(exclude)docs", ":(exclude)*.md"}
 
-// CheckBuild compares the repository HEAD, the daemon binary at
-// <repo>/astonish and the sandbox image. A sandbox image built from other
-// code than the binary makes the run invalid (tools run inside the image);
-// a binary older than HEAD in non-harness files, or built from a modified
-// tree, is a warning.
-func CheckBuild(ctx context.Context, ex Execer, repo string) (BuildInfo, []HealthIssue) {
+// CheckBuild compares the repository HEAD, the running daemon's binary and
+// the sandbox image the daemon uses. The run is invalid when the image and
+// the binary come from different code (tools run inside the image), when
+// the running daemon started before its binary was rebuilt (it runs older
+// code than the stamp says), or when a stamp cannot be read (the code is
+// unverified). A binary that differs from HEAD in non-harness files, or was
+// built from a modified tree, is a warning.
+func CheckBuild(ctx context.Context, ex Execer, repo, port, daemonVersion string) (BuildInfo, []HealthIssue) {
 	var info BuildInfo
 	var issues []HealthIssue
 	warn := func(check, format string, args ...any) {
 		issues = append(issues, HealthIssue{HealthWarn, check, fmt.Sprintf(format, args...)})
 	}
+	invalid := func(check, format string, args ...any) {
+		issues = append(issues, HealthIssue{HealthInvalid, check, fmt.Sprintf(format, args...)})
+	}
 	if out, code, err := ex.Run(ctx, repo, "git", "rev-parse", "HEAD"); err == nil && code == 0 {
 		info.Head = strings.TrimSpace(out)
 	}
-	if out, code, err := ex.Run(ctx, repo, "go", "version", "-m", filepath.Join(repo, "astonish")); err == nil && code == 0 {
+	info.DaemonPath = filepath.Join(repo, "astonish")
+	if exe, started, ok := daemonProcess(ctx, ex, port); ok {
+		info.DaemonPath = exe
+		if st, err := os.Stat(exe); err == nil && !started.IsZero() && st.ModTime().After(started.Add(time.Second)) {
+			invalid("build", "the daemon on port %s started at %s, before %s was rebuilt (%s): it runs older code than the stamp. Restart it (`./astonish daemon stop && ./astonish daemon start`, or `make dev-reinstall`)",
+				port, started.Format(time.Kitchen), exe, st.ModTime().Format(time.Kitchen))
+		}
+	} else {
+		warn("build", "could not find the process listening on port %s (lsof/ps); checked %s instead", port, info.DaemonPath)
+	}
+	info.SandboxImage = daemonSandboxImage(daemonVersion)
+	if out, code, err := ex.Run(ctx, repo, "go", "version", "-m", info.DaemonPath); err == nil && code == 0 {
 		info.Binary = vcsField(out, "revision")
 		info.BinaryModified = vcsField(out, "modified") == "true"
 	}
@@ -97,7 +162,7 @@ func CheckBuild(ctx context.Context, ex Execer, repo string) (BuildInfo, []Healt
 		defer os.RemoveAll(tmp)
 		name := filepath.Base(tmp)
 		bin := filepath.Join(tmp, "astonish-host")
-		if _, code, cerr := ex.Run(ctx, repo, "docker", "create", "--name", name, sandboxImage); cerr == nil && code == 0 {
+		if _, code, cerr := ex.Run(ctx, repo, "docker", "create", "--name", name, info.SandboxImage); cerr == nil && code == 0 {
 			if _, code, cerr := ex.Run(ctx, repo, "docker", "cp", name+":/usr/local/bin/astonish-host", bin); cerr == nil && code == 0 {
 				if out, code, verr := ex.Run(ctx, repo, "go", "version", "-m", bin); verr == nil && code == 0 {
 					info.Image = vcsField(out, "revision")
@@ -110,13 +175,19 @@ func CheckBuild(ctx context.Context, ex Execer, repo string) (BuildInfo, []Healt
 
 	switch {
 	case info.Binary == "" || info.Image == "":
-		warn("build", "could not read the build stamps (binary %q, sandbox image %q); the run's code is unverified", short(info.Binary), short(info.Image))
-	case info.Binary != info.Image || info.BinaryModified != info.ImageModified:
-		issues = append(issues, HealthIssue{HealthInvalid, "build",
-			fmt.Sprintf("the sandbox image was built from %s and the daemon binary from %s: tools would run old code. Run `make docker-sandbox-base` (or `make dev-reinstall`)", short(info.Image), short(info.Binary))})
+		invalid("build", "could not read the build stamps (daemon binary %s: %q, sandbox image %s: %q); the run's code is unverified. Check docker, the image and that the binary was built with VCS stamps",
+			info.DaemonPath, short(info.Binary), info.SandboxImage, short(info.Image))
+	case info.Binary != info.Image:
+		invalid("build", "the sandbox image %s was built from %s and the daemon binary from %s: tools would run other code. Run `make docker-sandbox-base` (or `make dev-reinstall`)",
+			info.SandboxImage, short(info.Image), short(info.Binary))
+	case info.BinaryModified != info.ImageModified:
+		invalid("build", "the daemon binary and the sandbox image share base commit %s, but only %s was built from a modified worktree: they are different code. Rebuild both with `make dev-reinstall`",
+			short(info.Binary), map[bool]string{true: "the binary", false: "the image"}[info.BinaryModified])
 	}
 	if info.BinaryModified {
-		warn("build", "the daemon binary was built from a modified worktree; the fingerprint names only its base commit %s", short(info.Binary))
+		// Both dirty from the same base commit is treated as a match; the
+		// edits themselves cannot be compared from the stamps.
+		warn("build", "the daemon binary was built from a modified worktree; the fingerprint names only its base commit %s, not the edits", short(info.Binary))
 	}
 	if info.Binary != "" && info.Head != "" && info.Binary != info.Head {
 		args := append([]string{"diff", "--name-only", info.Binary, info.Head, "--", "."}, harnessOnlyPaths...)
@@ -125,7 +196,7 @@ func CheckBuild(ctx context.Context, ex Execer, repo string) (BuildInfo, []Healt
 		case derr != nil || code != 0:
 			warn("build", "the daemon binary (%s) is not HEAD (%s) and the difference could not be checked", short(info.Binary), short(info.Head))
 		case strings.TrimSpace(out) != "":
-			warn("build", "the daemon binary (%s) is older than HEAD (%s) in %d non-harness file(s); rebuild with `make dev-reinstall` to measure HEAD",
+			warn("build", "the daemon binary (%s) differs from HEAD (%s) in %d non-harness file(s); rebuild with `make dev-reinstall` to measure HEAD",
 				short(info.Binary), short(info.Head), len(strings.Fields(out)))
 		}
 	}
@@ -182,6 +253,10 @@ func AssessRun(rf RunFile, expected int) []HealthIssue {
 	}
 	return issues
 }
+
+// skippedBuildIssue marks a run whose build check was skipped: its code is
+// unverified, so it is invalid (and cannot be accepted without -force).
+var skippedBuildIssue = HealthIssue{HealthInvalid, "build", "build check skipped (-skip-build-check); the run's code is unverified"}
 
 // NewRunHealth combines build and run issues.
 func NewRunHealth(build *BuildInfo, issues ...[]HealthIssue) *RunHealth {
@@ -339,7 +414,7 @@ func CompareRuns(cur, base RunFile) []Change {
 
 func renderChanges(b *strings.Builder, changes []Change, base RunFile) {
 	b.WriteString("\n## Changes vs baseline\n\n")
-	fmt.Fprintf(b, "Baseline `%s` (variant `%s`). A change counts only when the repetitions do not overlap and the medians differ by at least %.0f%% (pass rate: by more than half). With a single repetition on either side nothing is concluded.\n\n", base.RunID, base.Variant, minRelChange*100)
+	fmt.Fprintf(b, "Baseline `%s` (variant `%s`). A change counts only when the repetitions do not overlap and the medians differ by at least %.0f%% (pass rate: by more than half, so with 3 repetitions a single flipped cell never counts). Wall time, tokens and tool calls use only the passing repetitions. With a single repetition on either side nothing is concluded.\n\n", base.RunID, base.Variant, minRelChange*100)
 	var sig, inconclusive []Change
 	noise := 0
 	for _, c := range changes {
@@ -383,23 +458,41 @@ func AcceptRun(outDir, runDir string, force bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	h := rf.Health
-	if h == nil {
-		h = NewRunHealth(nil, AssessRun(*rf, 0))
+	if abs, aerr := filepath.Abs(runDir); aerr == nil {
+		if out, oerr := filepath.Abs(outDir); oerr == nil && filepath.Dir(abs) != out {
+			return "", fmt.Errorf("run %s is not in the output directory %s; the accepted pointer stores only the run id", runDir, outDir)
+		}
 	}
-	if !h.Valid && !force {
-		var why []string
+	h := rf.Health
+	var why []string
+	switch {
+	case h == nil:
+		why = append(why, "the run has no health record (recorded before health checks existed), so its build was never checked")
+	case !h.Valid:
 		for _, is := range h.Issues {
 			if is.Severity == HealthInvalid {
 				why = append(why, is.Detail)
 			}
 		}
-		return "", fmt.Errorf("run %s is invalid (%s); pass -force to accept it anyway", rf.RunID, strings.Join(why, "; "))
+	}
+	if len(why) > 0 && !force {
+		return "", fmt.Errorf("run %s cannot be the baseline (%s); pass -force to accept it anyway", rf.RunID, strings.Join(why, "; "))
 	}
 	if err := os.WriteFile(filepath.Join(outDir, acceptedName+".txt"), []byte(rf.RunID+"\n"), 0o600); err != nil {
 		return "", err
 	}
 	return rf.RunID, nil
+}
+
+// baselineShapeWarnings notes an accepted run that cannot support later
+// comparisons well: fewer than 2 repetitions makes every comparison
+// inconclusive.
+func baselineShapeWarnings(rf RunFile) []string {
+	var w []string
+	if rf.Reps < 2 {
+		w = append(w, fmt.Sprintf("the run has %d repetition(s): every comparison against it will be inconclusive (use REPS=3)", rf.Reps))
+	}
+	return w
 }
 
 // errNoAccepted means no run has been accepted yet.

@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -100,6 +101,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(stdout, "accepted %s as the baseline (%s)\n", id, filepath.Join(o.out, acceptedName+".txt"))
+		if rf, err := LoadRunFile(resolveRunDir(o.accept)); err == nil {
+			for _, w := range baselineShapeWarnings(*rf) {
+				fmt.Fprintln(stderr, "warning:", w)
+			}
+		}
 		return 0
 	}
 	if o.checkReport != "" {
@@ -202,16 +208,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// Which code is measured: a sandbox image from other code than the
 	// daemon makes every tool result stale, so it stops the run here.
 	var build *BuildInfo
-	var buildIssues []HealthIssue
+	buildIssues := []HealthIssue{skippedBuildIssue}
 	if !o.skipBuildCheck {
 		bctx, bcancel := context.WithTimeout(ctx, 2*time.Minute)
-		bi, issues := CheckBuild(bctx, osExec{}, repoRoot())
+		port := "9393"
+		if u, perr := url.Parse(o.base); perr == nil && u.Port() != "" {
+			port = u.Port()
+		}
+		bi, issues := CheckBuild(bctx, osExec{}, repoRoot(), port, client.DaemonVersion(bctx))
 		bcancel()
 		build, buildIssues = &bi, issues
 		for _, is := range issues {
 			fmt.Fprintf(stderr, "build check %s: %s\n", is.Severity, is.Detail)
 			if is.Severity == HealthInvalid {
-				fmt.Fprintln(stderr, "stopping before any paid call; -skip-build-check runs anyway (the run is then marked invalid)")
+				fmt.Fprintln(stderr, "stopping before any paid call; -skip-build-check runs anyway, and the run is then marked invalid")
 				return 1
 			}
 		}

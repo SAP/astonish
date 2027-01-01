@@ -52,8 +52,9 @@ function loadWidth(key: string): number | null {
 /**
  * The agent workspace: header, agent tabs, transcript and composer on the
  * left, a resizable tabbed panel on the right. A dragged panel width persists
- * in localStorage and double-clicking the edge restores the default; every panel pane stays mounted (hidden when not selected) so
- * terminals, iframes and polling survive tab switches.
+ * in localStorage and double-clicking the edge restores the default. Every
+ * panel pane stays mounted (hidden when not selected) so terminals, iframes
+ * and polling survive tab switches.
  */
 export default function AgentWorkspaceLayout({
   header, tabs, transcript, composer, overlay, panelTabs = [], panelTab, onPanelTabChange, panelWidthKey, panelLabel = 'Workspace panel',
@@ -111,6 +112,7 @@ export default function AgentWorkspaceLayout({
               aria-label={`Resize ${panelLabel.toLowerCase()}`}
               onPointerDown={startResize}
               onDoubleClick={resetWidth}
+              title="Drag to resize · double-click to reset"
               className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-primary/20"
             />
             <div className="flex min-w-0 flex-1 flex-col border-l border-border bg-[color:var(--panel-bg,var(--background))]">

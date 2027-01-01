@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import AgentWorkspaceLayout, { AGENT_PANEL_DEFAULT } from '../AgentWorkspaceLayout'
 
@@ -41,5 +41,23 @@ describe('AgentWorkspaceLayout panel width', () => {
     expect(window.localStorage.getItem(`${KEY}.v2`)).toBeNull()
     fireEvent.doubleClick(edge)
     expect(panel.style.width).toBe('546px')
+  })
+
+  it('a dragged width is kept, and double-click resets it to the default', () => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(
+      { left: 0, top: 0, right: 2000, bottom: 800, width: 2000, height: 800, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
+    )
+    renderLayout()
+    const panel = screen.getByTestId('agent-panel')
+    const edge = screen.getByRole('separator')
+    expect(edge).toHaveAttribute('title', 'Drag to resize · double-click to reset')
+    fireEvent.pointerDown(edge)
+    fireEvent.pointerMove(window, { clientX: 1200 })
+    fireEvent.pointerUp(window)
+    expect(panel.style.width).toBe('800px')
+    expect(window.localStorage.getItem(`${KEY}.v2`)).toBe('800')
+    fireEvent.doubleClick(edge)
+    expect(panel.style.width).toBe('546px')
+    vi.restoreAllMocks()
   })
 })

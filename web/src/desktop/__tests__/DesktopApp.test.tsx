@@ -1271,7 +1271,7 @@ describe('DesktopApp Code Cloud', () => {
       codeCloud.data = cloudData({ projects: [matching] })
       render(<DesktopApp />)
       expect(await screen.findByRole('button', { name: 'Open in Cloud · rocket' })).toBeInTheDocument()
-      await userEvent.click(screen.getByRole('button', { name: 'session Fix the build' }))
+      await userEvent.click(await screen.findByRole('button', { name: 'session Fix the build' }))
       expect(await screen.findByRole('button', { name: /Continue in Cloud/ })).toBeEnabled()
     })
 
@@ -1297,7 +1297,7 @@ describe('DesktopApp Code Cloud', () => {
       await waitFor(() => expect(codeCloud.options).toMatchObject({ enabled: true }))
       expect(await screen.findByRole('heading', { name: 'anvil' })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: /Open in Cloud/ })).toBeNull()
-      await userEvent.click(screen.getByRole('button', { name: 'session Fix the build' }))
+      await userEvent.click(await screen.findByRole('button', { name: 'session Fix the build' }))
       expect(await screen.findByText('This Mac · anvil · main')).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: /Continue in Cloud/ })).toBeNull()
     })

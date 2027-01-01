@@ -26,7 +26,8 @@ function data(extra: Partial<CodeCloudData> = {}): CodeCloudData {
   return {
     sessions: [s1], projects: [], projectsLoading: false, loading: false, listError: null, starting: false, startError: null,
     dismissStartError: vi.fn(), start: vi.fn().mockResolvedValue(undefined), newProjectSession: vi.fn(), refresh: vi.fn(),
-    refreshAll: vi.fn(), refreshProjects: vi.fn().mockResolvedValue(undefined), retryList: vi.fn(), missing: false, ...extra,
+    refreshAll: vi.fn(), refreshProjects: vi.fn().mockResolvedValue(undefined), retryList: vi.fn(), missing: false,
+    lookupError: null, retryLookup: vi.fn(), ...extra,
   }
 }
 
@@ -43,6 +44,15 @@ describe('CodeCloudMain', () => {
     expect(screen.getByText('Loading session…')).toBeInTheDocument()
     rerender(<CodeCloudMain {...base} data={data({ missing: true })} sessionId="sX" />)
     expect(screen.getByText('Session not found')).toBeInTheDocument()
+  })
+
+  it('shows a lookup error with Retry instead of not found', async () => {
+    const d = data({ lookupError: 'insufficient_scope' })
+    render(<CodeCloudMain {...base} data={d} sessionId="sX" />)
+    expect(screen.getByText("Couldn't load the session: insufficient_scope")).toBeInTheDocument()
+    expect(screen.queryByText('Session not found')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(d.retryLookup).toHaveBeenCalledTimes(1)
   })
 
   it('shows the project page, import and Process Studio', () => {

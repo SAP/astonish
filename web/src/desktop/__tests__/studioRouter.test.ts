@@ -229,6 +229,20 @@ describe('Code Cloud routes', () => {
     expect(desktopBrowserUrl('code')).toBe('https://p.example/#/code')
     setDesktopPlatformUrl(null)
     expect(desktopBrowserUrl('/code')).toBeUndefined()
+    setDesktopPlatformUrl('http://127.0.0.1:9393')
+    expect(desktopBrowserUrl('/code')).toBe('http://127.0.0.1:9393/#/code')
+  })
+
+  it.each([
+    'javascript:alert(1)',
+    'JavaScript:alert(1)//',
+    'data:text/html,<script>alert(1)</script>',
+    'file:///etc/passwd',
+    'not a url',
+  ])('browser links are dropped for a non-http(s) platform URL: %s', url => {
+    setDesktopPlatformUrl('https://p.example')
+    setDesktopPlatformUrl(url)
+    expect(desktopBrowserUrl('/code/s/abc')).toBeUndefined()
   })
 })
 

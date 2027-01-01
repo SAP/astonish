@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
-  createCodeSession, createProjectSession, getCodeSession, listCodeProjects, listCodeSessions,
+  CodeApiError, createCodeSession, createProjectSession, getCodeSession, listCodeProjects, listCodeSessions,
   type CodeProject, type CodeSession,
 } from '@/api/code'
 import { buildPath } from '@/hooks/useHashRouter'
@@ -49,8 +49,13 @@ export interface CodeCloudData {
   retryList: () => void
   /** The open session, from the list or a direct lookup. */
   activeSession?: CodeSession
-  /** The open session does not exist. */
+  /** The open session does not exist (the lookup answered 404). */
   missing: boolean
+  /** The direct lookup of the open session failed for another reason
+   * (403, 5xx, network); null otherwise. */
+  lookupError: string | null
+  /** Runs the failed direct lookup again. */
+  retryLookup: () => void
 }
 
 export default function useCodeCloud({ sessionId, projectId = '', onNavigate, enabled = true, reloadKey }: UseCodeCloudOptions): CodeCloudData {
@@ -62,7 +67,9 @@ export default function useCodeCloud({ sessionId, projectId = '', onNavigate, en
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
   const [lastStart, setLastStart] = useState<StartRequest | null>(null)
-  const [direct, setDirect] = useState<{ id: string; session?: CodeSession; missing?: boolean } | null>(null)
+  const [direct, setDirect] = useState<{ id: string; session?: CodeSession; missing?: boolean; error?: string } | null>(null)
+  // Bumped by retryLookup to run the direct lookup again.
+  const [lookupAttempt, setLookupAttempt] = useState(0)
   const mounted = useRef(true)
   // Bumped when reloadKey/enabled change so answers for the old key are dropped.
   const generation = useRef(0)
@@ -204,11 +211,22 @@ export default function useCodeCloud({ sessionId, projectId = '', onNavigate, en
     let cancelled = false
     getCodeSession(sessionId)
       .then(s => { if (!cancelled) setDirect({ id: sessionId, session: s }) })
-      .catch(() => { if (!cancelled) setDirect({ id: sessionId, missing: true }) })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        // Only a 404 means the session is gone; anything else (a refused
+        // scope, a server error, the network) is an error the user can retry.
+        if (err instanceof CodeApiError && err.status === 404) setDirect({ id: sessionId, missing: true })
+        else setDirect({ id: sessionId, error: err instanceof Error ? err.message : String(err) })
+      })
     return () => { cancelled = true }
-  }, [sessionId, listed, loading, enabled])
+  }, [sessionId, listed, loading, enabled, lookupAttempt])
   const activeSession = listed ?? (direct?.id === sessionId ? direct.session : undefined)
   const missing = !listed && direct?.id === sessionId && !!direct.missing
+  const lookupError = !listed && direct?.id === sessionId && direct.error ? direct.error : null
+  const retryLookup = useCallback(() => {
+    setDirect(null)
+    setLookupAttempt(n => n + 1)
+  }, [])
 
   const retryList = useCallback(() => {
     setLoading(true)
@@ -220,5 +238,6 @@ export default function useCodeCloud({ sessionId, projectId = '', onNavigate, en
   return {
     sessions, projects, projectsLoading, loading, listError, starting, startError, retryStart, dismissStartError,
     start, newProjectSession, refresh, refreshAll, refreshProjects, retryList, activeSession, missing,
+    lookupError, retryLookup,
   }
 }

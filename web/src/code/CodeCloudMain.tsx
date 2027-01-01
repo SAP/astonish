@@ -21,8 +21,21 @@ export interface CodeCloudMainProps {
   onNavigate: (path: string) => void
 }
 
-/** Shown while a deep-linked session loads, or when it no longer exists. */
-export function CodeSessionPlaceholder({ session, missing }: { session?: CodeSession; missing?: boolean }) {
+/** Shown while a deep-linked session loads, when it no longer exists, or
+ * when its lookup failed (with a Retry button). */
+export function CodeSessionPlaceholder({ session, missing, error, onRetry }: { session?: CodeSession; missing?: boolean; error?: string | null; onRetry?: () => void }) {
+  if (error) {
+    return (
+      <div className="flex h-full min-h-0 flex-col items-center justify-center gap-2 px-6 text-center">
+        <p className="text-sm font-medium text-foreground">Couldn't load the session: {error}</p>
+        {onRetry && (
+          <button type="button" onClick={onRetry} className="mt-1 rounded-md border border-border px-3 py-1 text-xs text-foreground hover:bg-muted">
+            Retry
+          </button>
+        )}
+      </div>
+    )
+  }
   if (missing) {
     return (
       <div className="flex h-full min-h-0 flex-col items-center justify-center gap-2 px-6 text-center">
@@ -54,7 +67,7 @@ export default function CodeCloudMain({ data, theme, sessionId, projectId = '', 
         onNavigate={onNavigate}
       />
     ) : (
-      <CodeSessionPlaceholder key={sessionId} missing={data.missing} />
+      <CodeSessionPlaceholder key={sessionId} missing={data.missing} error={data.lookupError} onRetry={data.retryLookup} />
     )
   }
   if (projectId) {

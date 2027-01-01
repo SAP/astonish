@@ -198,9 +198,21 @@ export async function saveToDownloads(blob: Blob, name: string): Promise<void> {
 // link to the same page on the platform's web app.
 let platformUrl = ''
 
-/** Records the signed-in platform's URL ('' when signed out). */
+/** Records the signed-in platform's URL ('' when signed out). Only an
+ * http: or https: URL is kept: anything else (javascript:, data:, a URL that
+ * does not parse) records '' so no browser link renders. */
 export function setDesktopPlatformUrl(url: string | null | undefined): void {
-  platformUrl = (url ?? '').replace(/\/+$/, '')
+  platformUrl = ''
+  const raw = (url ?? '').trim()
+  if (!raw) return
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return
+  platformUrl = raw.replace(/\/+$/, '')
 }
 
 /** The platform web address of a Code route, or undefined when signed out. */

@@ -19,7 +19,7 @@ function data(over: Partial<CodeCloudData> = {}): CodeCloudData {
   return {
     sessions: [], projects: [], projectsLoading: false, loading: false, listError: null, startError: null, starting: false,
     dismissStartError: vi.fn(), start: vi.fn(), newProjectSession: vi.fn(), refresh: vi.fn(), refreshAll: vi.fn(),
-    refreshProjects: vi.fn(), retryList: vi.fn(), missing: false, ...over,
+    refreshProjects: vi.fn(), retryList: vi.fn(), missing: false, lookupError: null, retryLookup: vi.fn(), ...over,
   }
 }
 

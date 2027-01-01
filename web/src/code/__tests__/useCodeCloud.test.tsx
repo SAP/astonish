@@ -15,7 +15,7 @@ vi.mock('@/api/code', async (orig) => ({
   getCodeSession: (...a: unknown[]) => getCodeSession(...a),
 }))
 
-import type { CodeProject, CodeSession } from '@/api/code'
+import { CodeApiError, type CodeProject, type CodeSession } from '@/api/code'
 import useCodeCloud, { POLL_MS } from '../useCodeCloud'
 import { takePendingTurn } from '../pendingTurn'
 
@@ -149,7 +149,7 @@ describe('useCodeCloud', () => {
   it('looks up a deep-linked session not in the list and reports a missing one', async () => {
     getCodeSession.mockImplementation(async (id: string) => {
       if (id === 'deep') return session('deep')
-      throw new Error('not found')
+      throw new CodeApiError('session not found', 404)
     })
     const { result, rerender } = renderHook(({ id }) => useCodeCloud({ sessionId: id, onNavigate: vi.fn() }), { initialProps: { id: 'deep' } })
     await waitFor(() => expect(result.current.activeSession?.id).toBe('deep'))
@@ -157,5 +157,23 @@ describe('useCodeCloud', () => {
     rerender({ id: 'gone' })
     await waitFor(() => expect(result.current.missing).toBe(true))
     expect(result.current.activeSession).toBeUndefined()
+    expect(result.current.lookupError).toBeNull()
+  })
+
+  it.each([
+    ['403', new CodeApiError('insufficient_scope', 403), 'insufficient_scope'],
+    ['500', new CodeApiError('internal error', 500), 'internal error'],
+    ['network', new TypeError('Failed to fetch'), 'Failed to fetch'],
+  ])('a %s lookup failure is an error, not missing, and Retry looks again', async (_name, failure, message) => {
+    getCodeSession.mockRejectedValueOnce(failure)
+    const { result } = renderHook(() => useCodeCloud({ sessionId: 'deep', onNavigate: vi.fn() }))
+    await waitFor(() => expect(result.current.lookupError).toBe(message))
+    expect(result.current.missing).toBe(false)
+    expect(result.current.activeSession).toBeUndefined()
+    getCodeSession.mockResolvedValueOnce(session('deep'))
+    act(() => { result.current.retryLookup() })
+    await waitFor(() => expect(result.current.activeSession?.id).toBe('deep'))
+    expect(result.current.lookupError).toBeNull()
+    expect(result.current.missing).toBe(false)
   })
 })

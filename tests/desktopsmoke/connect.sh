@@ -794,6 +794,37 @@ mode_code() {
   api DELETE "/remote-code/sessions/$bsid" >/dev/null; expect_code 204 "delete branch session"
   pass "a project session starts on an existing branch (git status reads it); an unknown branch answers 404"
 
+  # P6c: Continue in Cloud's engine push: the session folder's uncommitted
+  # work is committed and HEAD lands on astonish/<name> at origin (here a
+  # local bare repository), with the user's own git.
+  local hrepo="$TMP/handoff-repo" hbare="$TMP/handoff-origin.git" hbranch="astonish/smoke-$RANDOM$RANDOM"
+  git init -q --bare "$hbare"
+  git init -q -b main "$hrepo"
+  git -C "$hrepo" config user.name smoke
+  git -C "$hrepo" config user.email smoke@astonish.local
+  echo one >"$hrepo/README.md"
+  git -C "$hrepo" add README.md
+  git -C "$hrepo" commit -q -m init
+  git -C "$hrepo" remote add origin "$hbare"
+  echo dirty >>"$hrepo/README.md"
+  hrepo="$(cd "$hrepo" && pwd -P)"
+  out="$(api POST /repositories "$(jq -cn --arg p "$hrepo" '{path:$p}')")"; expect_code 201 "add handoff repository"
+  local hrid; hrid="$(jq -r .id <<<"$out")"
+  out="$(api POST "/repositories/$hrid/sessions")"; expect_code 201 "create handoff session"
+  local hsid; hsid="$(jq -r .session.id <<<"$out")"
+  out="$(api POST "/repositories/$hrid/sessions/$hsid/handoff/push" "$(jq -cn --arg b "$hbranch" '{branch:$b}')")"; expect_code 200 "handoff push"
+  jq -e --arg b "$hbranch" '.branch == $b and .committed == true and (.head | length) >= 7' <<<"$out" >/dev/null || fail "handoff push answer: $out"
+  local rhead; rhead="$(git --git-dir="$hbare" rev-parse "refs/heads/$hbranch")" || fail "bare remote lacks $hbranch"
+  [[ "$rhead" == "$(git -C "$hrepo" rev-parse HEAD)" ]] || fail "pushed head $rhead != local HEAD"
+  [[ -z "$(git -C "$hrepo" status --porcelain)" ]] || fail "handoff left uncommitted changes"
+  [[ "$(git -C "$hrepo" rev-parse --abbrev-ref HEAD)" == main ]] || fail "handoff changed the local branch"
+  api POST "/repositories/$hrid/sessions/$hsid/handoff/push" '{"branch":"main"}' >/dev/null; expect_code 400 "handoff invalid branch"
+  api POST "/repositories/$hrid/sessions/$hsid/handoff/push" '{"branch":"astonish/../x"}' >/dev/null; expect_code 400 "handoff dotted branch"
+  api DELETE "/repositories/$hrid/sessions/$hsid" >/dev/null
+  api DELETE "/repositories/$hrid" >/dev/null
+  rm -rf "$hrepo" "$hbare"
+  pass "handoff push commits the dirty folder and pushes HEAD to $hbranch on origin (local bare remote; local branch unchanged); an invalid branch answers 400"
+
   out="$(api GET "/remote-code/sessions/$sid/files?path=")"; expect_code 200 "files"
   jq -e '.path == "" and any(.entries[]; .name == "README.md" and .path == "README.md" and .dir == false)' <<<"$out" >/dev/null || fail "files: $out"
   out="$(api GET "/remote-code/sessions/$sid/files/content?path=README.md")"; expect_code 200 "file content"

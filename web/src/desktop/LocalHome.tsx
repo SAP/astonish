@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, FolderGit2, GitBranchPlus, Loader2, Monitor } from 'lucide-react'
+import { AlertCircle, Cloud, FolderGit2, GitBranchPlus, Loader2, Monitor } from 'lucide-react'
 
+import type { CodeProject } from '@/api/code'
 import type { AttachmentPayload } from '@/api/studioChat'
+import { Button } from '@/components/ui/button'
 import CodeComposer from '@/code/CodeComposer'
 import { loadCodeMode, saveCodeMode, type CodeModeId } from '@/code/codeModes'
 import { loadAutoApproveDefault } from './desktopPrefs'
@@ -42,10 +44,16 @@ export interface LocalHomeProps {
   onManageProviders?: () => void
   /** Called after the default model changed. */
   onModelChanged?: () => void
+  /** The Code Cloud project matching this repository's origin (shows Open in Cloud). */
+  cloudProject?: CodeProject | null
+  /** Starts a Cloud session on the project and opens it in the Cloud area. */
+  onOpenInCloud?: (project: CodeProject) => Promise<void>
 }
 
 /** A repository's start page, like the Code Cloud home: describe the change to start a session. */
-export default function LocalHome({ repository, onStart, starting, error, focusSignal = 0, onManageProviders, onModelChanged }: LocalHomeProps) {
+export default function LocalHome({
+  repository, onStart, starting, error, focusSignal = 0, onManageProviders, onModelChanged, cloudProject, onOpenInCloud,
+}: LocalHomeProps) {
   const composerRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (focusSignal > 0) composerRef.current?.querySelector('textarea')?.focus()
@@ -63,6 +71,21 @@ export default function LocalHome({ repository, onStart, starting, error, focusS
   const [copy, setCopy] = useState<WorkspaceCopyId>(WorkspaceCopy.Committed)
   const setMode = (m: CodeModeId) => { setModeState(m); saveCodeMode(m) }
   const inWorkspace = repository.isGit && where === SessionWhere.Workspace
+
+  const [opening, setOpening] = useState(false)
+  const [openError, setOpenError] = useState<string | null>(null)
+  const openInCloud = async () => {
+    if (!cloudProject || !onOpenInCloud || opening) return
+    setOpening(true)
+    setOpenError(null)
+    try {
+      await onOpenInCloud(cloudProject)
+    } catch (err) {
+      setOpenError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setOpening(false)
+    }
+  }
 
   const [images, setImages] = useState<AttachmentPayload[]>([])
   const start = () => {
@@ -88,6 +111,18 @@ export default function LocalHome({ repository, onStart, starting, error, focusS
             <h1 className="text-3xl font-semibold tracking-tight text-foreground">{repository.name}</h1>
             <p className="mx-auto max-w-md break-all font-mono text-xs text-muted-foreground">{repository.path}</p>
           </div>
+          {cloudProject && onOpenInCloud && (
+            <Button size="sm" variant="outline" disabled={opening} onClick={() => { void openInCloud() }}
+              title={`Start a Code Cloud session on ${cloudProject.name}`}>
+              {opening ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Cloud className="size-3.5" aria-hidden />}
+              {`Open in Cloud · ${cloudProject.name}`}
+            </Button>
+          )}
+          {openError && !opening && (
+            <p role="alert" className="flex items-start gap-2 text-xs text-destructive">
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden /> <span className="break-words">{openError}</span>
+            </p>
+          )}
         </div>
         {repository.missing ? (
           <p className="text-sm text-destructive">{MISSING_FOLDER_TEXT}</p>

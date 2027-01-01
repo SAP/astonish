@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Loader2, RefreshCw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -41,7 +41,8 @@ import ChatSidebar from './ChatSidebar'
 import AppsSection from './AppsSection'
 import BotsSection from './BotsSection'
 import { loadSection, saveSection } from './desktopPrefs'
-import { CODE_CLOUD_APP } from '@/api/code'
+import { CODE_CLOUD_APP, createProjectSession, type CodeProject } from '@/api/code'
+import { matchCloudProject } from './cloudMatch'
 import useCodeCloud from '@/code/useCodeCloud'
 import CodeCloudMain from '@/code/CodeCloudMain'
 import CloudGroup from './CloudGroup'
@@ -507,6 +508,25 @@ export default function DesktopApp() {
     sessionId: cloudSessionId, projectId: cloudProjectId, onNavigate: navigateCloud,
     enabled: cloudEnabled, reloadKey: teams.current || 'default',
   })
+  // Open in Cloud / Continue in Cloud: only for a repository whose origin
+  // matches a Cloud project (the Local and Cloud groups stay separate).
+  const cloudProjects = cloud.projects
+  const { refresh: refreshCloud, refreshAll: refreshCloudAll } = cloud
+  const { selectCloud } = cloudNav
+  const selectedRepo = repositories.find(r => r.id === selectedId) ?? null
+  const selectedCloudProject = useMemo(
+    () => (cloudEnabled && selectedRepo ? matchCloudProject(selectedRepo, cloudProjects) : null),
+    [cloudEnabled, selectedRepo, cloudProjects],
+  )
+  const openCloudSession = useCallback((id: string) => {
+    void refreshCloud()
+    selectCloud({ view: CloudView.Session, id })
+  }, [refreshCloud, selectCloud])
+  const onOpenInCloud = useCallback(async (project: CodeProject) => {
+    const created = await createProjectSession(project.id)
+    refreshCloudAll()
+    selectCloud({ view: CloudView.Session, id: created.id })
+  }, [refreshCloudAll, selectCloud])
   useEffect(() => {
     const on = (e: Event) => { if (scopeOfEvent(e) === CODE_SCOPE) refreshPlatform() }
     window.addEventListener(SCOPE_MISSING_EVENT, on)
@@ -821,6 +841,9 @@ export default function DesktopApp() {
             onStreamingChange={onStreamingChange}
             onManageProviders={() => openSettings(SettingsSection.Models)}
             onModelChanged={refreshConfig}
+            cloudProject={selectedCloudProject}
+            onOpenInCloud={onOpenInCloud}
+            onContinueInCloud={openCloudSession}
           />
         </div>
       </main>

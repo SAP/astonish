@@ -1093,7 +1093,7 @@ func getInternalTools(loadHostConfig bool) ([]tool.Tool, error) {
 
 	grepSearchTool, err := functiontool.New(functiontool.Config{
 		Name:        "grep_search",
-		Description: "Search for text/regex patterns in files. Default is literal search: | ( ) . * are matched as plain characters unless regex=true (a literal search with no matches for a regex-looking pattern is retried once as a regex, and pattern_mode says so). Supports context lines (context, before_context, after_context), file type filters (type='go'), glob filters, multiline mode, and case sensitivity. Returns file paths, line numbers, content, and match kind ('match' or 'context'). Uses ripgrep when available.",
+		Description: "Search for text/regex patterns in files. Literal by default (| ( . * are plain characters); set regex=true for regex. Supports context lines (context, before_context, after_context), file type filters (type='go'), glob filters, multiline mode, and case sensitivity. Returns file paths, line numbers, content, and match kind ('match' or 'context'). Uses ripgrep when available.",
 	}, GrepSearch)
 	if err != nil {
 		return nil, err

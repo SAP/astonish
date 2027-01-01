@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,5 +113,90 @@ func TestGrepSearchGlobRelativeToSearchPath(t *testing.T) {
 				t.Fatalf("path %q is not clean and absolute", m.File)
 			}
 		}
+	}
+}
+
+// The regex retry shares the search budget. A timeout or failure of the
+// retry keeps the valid literal result (no matches); a caller cancellation
+// is reported as the first pass would report it.
+func TestGrepSearchRegexRetryIsBestEffort(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "a.js"), []byte("nothing here\n"), 0o644)
+	old := grepRunner
+	t.Cleanup(func() { grepRunner = old })
+	fail := func(retryErr error, cancel context.CancelFunc) {
+		grepRunner = func(ctx context.Context, args GrepSearchArgs, p string, m, h int) ([]GrepMatch, string, error) {
+			if !args.Regex {
+				return []GrepMatch{}, "", nil
+			}
+			if cancel != nil {
+				cancel()
+			}
+			return nil, "", retryErr
+		}
+	}
+
+	fail(errGrepTimeout, nil)
+	res, err := GrepSearch(nil, GrepSearchArgs{Pattern: "foo|bar", SearchPath: dir})
+	if err != nil || res.Total != 0 || res.PatternMode != "literal" || !strings.Contains(res.Note, "did not finish in time") {
+		t.Fatalf("retry timeout = %+v, %v", res, err)
+	}
+
+	fail(errors.New("rg exploded"), nil)
+	res, err = GrepSearch(nil, GrepSearchArgs{Pattern: "foo|bar", SearchPath: dir})
+	if err != nil || res.Total != 0 || res.PatternMode != "literal" {
+		t.Fatalf("retry failure = %+v, %v", res, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fail(context.Canceled, cancel)
+	if _, err := GrepSearch(&toolContextStub{Context: ctx}, GrepSearchArgs{Pattern: "foo|bar", SearchPath: dir}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller cancel during retry = %v, want context.Canceled", err)
+	}
+}
+
+// The fallback keeps the regex pass's context lines and truncation.
+func TestGrepSearchFallbackWithContextAndCap(t *testing.T) {
+	dir := t.TempDir()
+	var b strings.Builder
+	for i := 0; i < 5; i++ {
+		b.WriteString("before\nfoo hit\nafter\n")
+	}
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte(b.String()), 0o644)
+	res, err := GrepSearch(nil, GrepSearchArgs{Pattern: "foo|zzz", SearchPath: dir, Context: 1, MaxResults: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var matches, ctxLines int
+	for _, m := range res.Matches {
+		if !filepath.IsAbs(m.File) {
+			t.Fatalf("path %q not absolute", m.File)
+		}
+		switch m.Kind {
+		case "match":
+			matches++
+		case "context":
+			ctxLines++
+		}
+	}
+	if res.PatternMode != "regex (fallback)" || matches != 2 || ctxLines == 0 || !res.Capped {
+		t.Fatalf("fallback with context/cap = mode %q matches %d context %d capped %v", res.PatternMode, matches, ctxLines, res.Capped)
+	}
+}
+
+// An absolute glob under search_path still works after the switch to
+// relative globs; a missing search_path is still an error.
+func TestGrepSearchAbsoluteGlobAndMissingPath(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(dir, "sub", "a.go"), []byte("hit\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "b.go"), []byte("hit\n"), 0o644)
+	res, err := GrepSearch(nil, GrepSearchArgs{Pattern: "hit", SearchPath: dir, IncludeGlobs: []string{filepath.Join(dir, "sub", "*.go")}})
+	if err != nil || res.Total != 1 {
+		t.Fatalf("absolute glob = %+v, %v", res, err)
+	}
+	if _, err := GrepSearch(nil, GrepSearchArgs{Pattern: "hit", SearchPath: filepath.Join(dir, "missing")}); err == nil {
+		t.Fatal("missing search_path should be an error")
 	}
 }

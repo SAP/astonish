@@ -207,23 +207,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	// Which code is measured: a sandbox image from other code than the
 	// daemon makes every tool result stale, so it stops the run here.
-	var build *BuildInfo
-	buildIssues := []HealthIssue{skippedBuildIssue}
-	if !o.skipBuildCheck {
-		bctx, bcancel := context.WithTimeout(ctx, 2*time.Minute)
-		port := "9393"
-		if u, perr := url.Parse(o.base); perr == nil && u.Port() != "" {
-			port = u.Port()
-		}
-		bi, issues := CheckBuild(bctx, osExec{}, repoRoot(), port, client.DaemonVersion(bctx))
-		bcancel()
-		build, buildIssues = &bi, issues
-		for _, is := range issues {
-			fmt.Fprintf(stderr, "build check %s: %s\n", is.Severity, is.Detail)
-			if is.Severity == HealthInvalid {
-				fmt.Fprintln(stderr, "stopping before any paid call; -skip-build-check runs anyway, and the run is then marked invalid")
-				return 1
-			}
+	build, buildIssues := runBuildCheck(ctx, o, client, stderr, func(ctx context.Context, port, version string) (BuildInfo, []HealthIssue) {
+		return CheckBuild(ctx, osExec{}, repoRoot(), port, version)
+	})
+	for _, is := range buildIssues {
+		if is.Severity == HealthInvalid && !o.skipBuildCheck {
+			fmt.Fprintln(stderr, "stopping before any paid call; -skip-build-check runs anyway, and the run is then marked invalid")
+			return 1
 		}
 	}
 
@@ -288,6 +278,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 130
 	}
 	return 0
+}
+
+// runBuildCheck runs the build check (or records that it was skipped, which
+// makes the run invalid) and prints its issues.
+func runBuildCheck(ctx context.Context, o options, client *Client, stderr io.Writer, check func(ctx context.Context, port, version string) (BuildInfo, []HealthIssue)) (*BuildInfo, []HealthIssue) {
+	if o.skipBuildCheck {
+		fmt.Fprintf(stderr, "build check %s: %s\n", skippedBuildIssue.Severity, skippedBuildIssue.Detail)
+		return nil, []HealthIssue{skippedBuildIssue}
+	}
+	bctx, bcancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer bcancel()
+	port := "9393"
+	if u, perr := url.Parse(o.base); perr == nil && u.Port() != "" {
+		port = u.Port()
+	}
+	version := ""
+	if client != nil {
+		version = client.DaemonVersion(bctx)
+	}
+	bi, issues := check(bctx, port, version)
+	for _, is := range issues {
+		fmt.Fprintf(stderr, "build check %s: %s\n", is.Severity, is.Detail)
+	}
+	return &bi, issues
 }
 
 // runMatrix runs rep × scenario × model, interleaving models so drift over

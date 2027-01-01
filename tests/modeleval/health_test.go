@@ -37,13 +37,14 @@ func (f fakeExec) Run(_ context.Context, _ string, name string, args ...string) 
 			return "", 1, nil
 		}
 		return stamp(f.image, f.imageModified), 0, nil
-	case strings.HasPrefix(joined, "lsof "):
+	case strings.HasPrefix(joined, "lsof -nP -iTCP"):
 		if f.daemonExe == "" {
 			return "", 1, nil
 		}
 		return "4242\n", 0, nil
-	case strings.HasPrefix(joined, "ps -o args="):
-		return f.daemonExe + " daemon run --port 9393\n", 0, nil
+	case strings.HasPrefix(joined, "lsof -nP -a -p"):
+		// relative argv[0] is irrelevant: lsof reports the executable
+		return "p4242\nftxt\nn" + f.daemonExe + "\n", 0, nil
 	case strings.HasPrefix(joined, "ps -o lstart="):
 		return f.daemonStart + "\n", 0, nil
 	case strings.HasPrefix(joined, "docker create"):
@@ -95,6 +96,7 @@ func TestCheckBuild(t *testing.T) {
 		{"both dirty", fakeExec{head: a, binary: a, image: a, binaryModified: true, imageModified: true, daemonExe: exe, daemonStart: after}, "dev", "warn:build"},
 		{"daemon started before the rebuild", fakeExec{head: a, binary: a, image: a, daemonExe: exe, daemonStart: before}, "dev", "invalid:build"},
 		{"no daemon process found", fakeExec{head: a, binary: a, image: a}, "dev", "warn:build"},
+		{"daemon start time unreadable", fakeExec{head: a, binary: a, image: a, daemonExe: exe, daemonStart: "garbage"}, "dev", "warn:build"},
 		{"binary behind HEAD in product code", fakeExec{head: b, binary: a, image: a, diff: "pkg/tools/grep_search.go\n", daemonExe: exe, daemonStart: after}, "dev", "warn:build"},
 		{"binary behind HEAD in harness only", fakeExec{head: b, binary: a, image: a, daemonExe: exe, daemonStart: after}, "dev", ""},
 		{"no image stamp", fakeExec{head: a, binary: a, daemonExe: exe, daemonStart: after}, "dev", "invalid:build"},
@@ -118,11 +120,26 @@ func TestCheckBuild(t *testing.T) {
 }
 
 // -skip-build-check leaves the run unverified: invalid, so it cannot become
-// the baseline without -force.
+// the baseline without -force. Tested through the same wiring run() uses.
 func TestSkippedBuildCheckIsInvalid(t *testing.T) {
-	h := NewRunHealth(nil, []HealthIssue{skippedBuildIssue})
-	if h.Valid {
-		t.Fatal("a run with a skipped build check is valid")
+	var se strings.Builder
+	called := false
+	check := func(context.Context, string, string) (BuildInfo, []HealthIssue) {
+		called = true
+		return BuildInfo{}, nil
+	}
+	build, issues := runBuildCheck(context.Background(), options{skipBuildCheck: true, base: "http://localhost:9393"}, nil, &se, check)
+	if called || build != nil || NewRunHealth(build, issues).Valid || !strings.Contains(se.String(), "build check skipped") {
+		t.Fatalf("skipped: called=%v build=%v issues=%+v stderr=%q", called, build, issues, se.String())
+	}
+	var gotPort string
+	check = func(_ context.Context, port, _ string) (BuildInfo, []HealthIssue) {
+		gotPort = port
+		return BuildInfo{Binary: "a"}, nil
+	}
+	build, issues = runBuildCheck(context.Background(), options{base: "http://127.0.0.1:9494"}, nil, &se, check)
+	if gotPort != "9494" || build == nil || !NewRunHealth(build, issues).Valid {
+		t.Fatalf("checked: port=%q build=%v issues=%+v", gotPort, build, issues)
 	}
 }
 

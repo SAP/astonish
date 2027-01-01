@@ -62,7 +62,9 @@ const sandboxImageRepo = "ghcr.io/sap/astonish-sandbox-base"
 // pkg/sandbox/docker does: ASTONISH_SANDBOX_IMAGE, else the release tag for a
 // release daemon (version "v..."), else :latest for development builds.
 // sandbox.docker.sandbox_image in config.yaml is not wired into the Docker
-// backend, so it is not consulted here either.
+// backend, so it is not consulted here either. ASTONISH_SANDBOX_IMAGE is read
+// from the harness's environment; a daemon started by launchd/systemd may
+// have another one (an API reporting the backend's image would close that).
 func daemonSandboxImage(daemonVersion string) string {
 	if img := strings.TrimSpace(os.Getenv("ASTONISH_SANDBOX_IMAGE")); img != "" {
 		return img
@@ -87,11 +89,24 @@ func daemonProcess(ctx context.Context, ex Execer, port string) (exe string, sta
 	if len(pid) == 0 {
 		return "", time.Time{}, false
 	}
-	args, code, err := ex.Run(ctx, "", "ps", "-o", "args=", "-p", pid[0])
-	if err != nil || code != 0 || len(strings.Fields(args)) == 0 {
+	// The executable itself (lsof's txt entry, or /proc on Linux), not
+	// argv[0]: that can be relative (./astonish) or a bare name.
+	if out, code, err := ex.Run(ctx, "", "lsof", "-nP", "-a", "-p", pid[0], "-d", "txt", "-Fn"); err == nil && code == 0 {
+		for _, l := range strings.Split(out, "\n") {
+			if p, ok := strings.CutPrefix(strings.TrimSpace(l), "n"); ok && filepath.IsAbs(p) {
+				exe = p
+				break
+			}
+		}
+	}
+	if exe == "" {
+		if p, err := os.Readlink("/proc/" + pid[0] + "/exe"); err == nil {
+			exe = p
+		}
+	}
+	if exe == "" {
 		return "", time.Time{}, false
 	}
-	exe = strings.Fields(args)[0]
 	if lstart, code, err := ex.Run(ctx, "", "ps", "-o", "lstart=", "-p", pid[0]); err == nil && code == 0 {
 		if t, perr := time.ParseInLocation(psTime, strings.Join(strings.Fields(lstart), " "), time.Local); perr == nil {
 			started = t
@@ -121,7 +136,8 @@ func short(rev string) string {
 // change what the daemon does. This assumes no Markdown ships in the binary
 // (today go:embed covers YAML, schemas, fonts and web/dist only); revisit it
 // if prompts or skills are ever embedded from .md files.
-var harnessOnlyPaths = []string{":(exclude)tests/modeleval", ":(exclude)docs", ":(exclude)*.md"}
+// The Makefile is excluded too: it is not part of the binary.
+var harnessOnlyPaths = []string{":(exclude)tests/modeleval", ":(exclude)docs", ":(exclude)*.md", ":(exclude)Makefile"}
 
 // CheckBuild compares the repository HEAD, the running daemon's binary and
 // the sandbox image the daemon uses. The run is invalid when the image and
@@ -145,7 +161,12 @@ func CheckBuild(ctx context.Context, ex Execer, repo, port, daemonVersion string
 	info.DaemonPath = filepath.Join(repo, "astonish")
 	if exe, started, ok := daemonProcess(ctx, ex, port); ok {
 		info.DaemonPath = exe
-		if st, err := os.Stat(exe); err == nil && !started.IsZero() && st.ModTime().After(started.Add(time.Second)) {
+		st, err := os.Stat(exe)
+		switch {
+		case err != nil || started.IsZero():
+			warn("build", "could not compare the daemon's start time with %s; a daemon not restarted after a rebuild would go unnoticed", exe)
+		case st.ModTime().After(started.Add(time.Second)):
+			// Also trips after a rebuild of identical code: fails safe.
 			invalid("build", "the daemon on port %s started at %s, before %s was rebuilt (%s): it runs older code than the stamp. Restart it (`./astonish daemon stop && ./astonish daemon start`, or `make dev-reinstall`)",
 				port, started.Format(time.Kitchen), exe, st.ModTime().Format(time.Kitchen))
 		}

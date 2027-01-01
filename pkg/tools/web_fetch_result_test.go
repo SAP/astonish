@@ -1,11 +1,15 @@
 package tools
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/SAP/astonish/pkg/sandbox/netpolicy"
 )
 
 // Pages models misread as content in the evaluation: a 404 body ("404: Not
@@ -31,6 +35,21 @@ func TestWebFetchErrorStatusAndThinPages(t *testing.T) {
 			fmt.Fprint(w, "<html><body>Please enable JS and disable any ad blocker</body></html>")
 		case "/denied":
 			w.WriteHeader(403)
+		case "/api":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error":"missing query parameter 'q'"}`)
+		case "/limited":
+			w.WriteHeader(429)
+			fmt.Fprint(w, "Too many requests, retry after 60 seconds")
+		case "/proxy":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(403)
+			fmt.Fprint(w, `{"error":"egress denied","detail":"policy violation: host not allowed"}`)
+		case "/long":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(404)
+			fmt.Fprint(w, "<html><body><h1>Not Found</h1><p>"+strings.Repeat("lost ", 200)+"</p></body></html>")
 		case "/down":
 			w.WriteHeader(503)
 		case "/spa":
@@ -64,8 +83,36 @@ func TestWebFetchErrorStatusAndThinPages(t *testing.T) {
 		}
 	}
 
+	// The start of the response is kept, labelled, so the facts survive.
+	for _, tc := range []struct{ path, want string }{
+		{"/api", `missing query parameter 'q'`},
+		{"/limited", "rate-limited; wait before retrying"},
+		{"/limited", "retry after 60 seconds"},
+		{"/missing", `Response began: "404: Not Found"`},
+		{"/wall", "Please enable JS"},
+		{"/api", "Use http_request to see the full response"},
+	} {
+		_, err := WebFetch(nil, WebFetchArgs{URL: srv.URL + tc.path})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: err = %v, want %q", tc.path, err, tc.want)
+		}
+	}
+	if _, err := WebFetch(nil, WebFetchArgs{URL: srv.URL + "/long"}); err == nil || strings.Contains(err.Error(), "<h1>") || len(err.Error()) > 700 {
+		t.Fatalf("long HTML error not stripped and bounded: %v", err)
+	}
+	// A site's 403 is not a network-policy denial; the egress proxy's is.
+	for _, tc := range []struct {
+		path   string
+		denial bool
+	}{{"/denied", false}, {"/wall", false}, {"/proxy", true}} {
+		_, err := WebFetch(nil, WebFetchArgs{URL: srv.URL + tc.path})
+		if got := netpolicy.LooksLikeNetworkToolDenial(map[string]any{"error": err.Error()}); got != tc.denial {
+			t.Fatalf("%s: denial detected = %v, want %v (%v)", tc.path, got, tc.denial, err)
+		}
+	}
+
 	res, err := WebFetch(nil, WebFetchArgs{URL: srv.URL + "/spa"})
-	if err != nil || !strings.Contains(res.Note, "JavaScript") {
+	if err != nil || !strings.Contains(res.Note, "JavaScript") || strings.Contains(res.Note, "Do not treat") {
 		t.Fatalf("empty JS page: err=%v note=%q", err, res.Note)
 	}
 	res, err = WebFetch(nil, WebFetchArgs{URL: srv.URL + "/spa", Mode: "raw"})
@@ -79,5 +126,23 @@ func TestWebFetchErrorStatusAndThinPages(t *testing.T) {
 	res, err = WebFetch(nil, WebFetchArgs{URL: srv.URL + "/json"})
 	if err != nil || res.Note != "" {
 		t.Fatalf("short JSON is not a thin page: err=%v note=%q", err, res.Note)
+	}
+}
+
+// Routines fetch through the constrained transport: an error status is a
+// tool error there too, with the same wording.
+func TestWebFetchRoutinePathErrorStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(404)
+		fmt.Fprint(w, "404: Not Found")
+	}))
+	defer srv.Close()
+	p := RoutineReadPolicy{
+		Authorize: func(context.Context, string) error { return nil },
+		AllowIP:   func(context.Context, string, net.IP) error { return nil },
+	}
+	_, err := WebFetch(&toolContextStub{Context: WithRoutineReadPolicy(context.Background(), p)}, WebFetchArgs{URL: srv.URL + "/gone"})
+	if err == nil || !strings.Contains(err.Error(), "HTTP 404") || !strings.Contains(err.Error(), "404: Not Found") {
+		t.Fatalf("routine path: %v", err)
 	}
 }

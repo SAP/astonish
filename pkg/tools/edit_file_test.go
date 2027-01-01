@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // resetTestCache redirects the file read cache to a temp directory
@@ -372,7 +373,10 @@ func TestEditFile_NotFoundHints(t *testing.T) {
 		{"reflowed", "The store keeps tasks\nin a JSON file.\n", "The store keeps tasks in a JSON file.", "different whitespace or line breaks (near line 1)"},
 		{"crlf", "one\r\ntwo\r\nthree\r\n", "one\ntwo", "CRLF"},
 		{"anchor line", "## Design\nThe server uses node:http.\nIt has no data.\n", "The server uses node:http.\nIt keeps data.", `is at line 2`},
-		{"guessed", "## Design\nreal text\n", "## File layout\nsomething", "not even its first line is in the file"},
+		{"guessed", "## Design\nreal text\n", "## File layout\nsomething", "none of its lines is in the file"},
+		// A common first line is not an anchor; the unique second line is.
+		{"common first line", "if err != nil {\n\treturn a\n}\nif err != nil {\n\treturn b, wrapped\n}\n", "if err != nil {\n\treturn b, wrapped\n\tlog()", `"return b, wrapped" is at line 5`},
+		{"only common lines", "if err != nil {\n\treturn nil\n}\nif err != nil {\n\treturn nil\n}\n", "if err != nil {\n\treturn nil, x", "appears 2 times (first at line 1)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeTestFile(t, dir, tc.name+".md", tc.content)
@@ -384,5 +388,11 @@ func TestEditFile_NotFoundHints(t *testing.T) {
 				t.Fatal("file changed on a failed edit")
 			}
 		})
+	}
+}
+
+func TestClipHintKeepsRunes(t *testing.T) {
+	if got := clipHint(strings.Repeat("é", 70)); !utf8.ValidString(got) || !strings.HasSuffix(got, "…") || len([]rune(got)) != 61 {
+		t.Fatalf("clipHint = %q", got)
 	}
 }

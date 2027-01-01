@@ -484,20 +484,34 @@ func editNotFoundHint(content, oldString string) string {
 		return "the file uses CRLF (\\r\\n) line endings and old_string uses \\n; include the \\r or edit line by line"
 	}
 	lineOf := func(idx int) int { return strings.Count(content[:idx], "\n") + 1 }
-	if i := indexIgnoringSpace(content, oldString); i >= 0 {
-		return fmt.Sprintf("the text exists with different whitespace or line breaks (near line %d); read_file that range and copy old_string exactly", lineOf(i))
+	// The whitespace-insensitive search copies the file; skip it for huge
+	// files (the hint is only a convenience on the failure path).
+	if len(content) <= editHintMaxBytes {
+		if i := indexIgnoringSpace(content, oldString); i >= 0 {
+			return fmt.Sprintf("the text exists with different whitespace or line breaks (near line %d); read_file that range and copy old_string exactly", lineOf(i))
+		}
 	}
+	// Anchor on the first line of old_string that occurs exactly once in the
+	// file: a common line (`if err != nil {`, `</div>`) would point at the
+	// wrong place.
+	common := ""
 	for _, l := range strings.Split(oldString, "\n") {
 		l = strings.TrimSpace(l)
 		if len(l) < 4 {
 			continue
 		}
-		if i := strings.Index(content, l); i >= 0 {
+		switch n := strings.Count(content, l); {
+		case n == 1:
+			i := strings.Index(content, l)
 			return fmt.Sprintf("its line %q is at line %d, but the text around it differs; read_file around line %d and copy old_string exactly", clipHint(l), lineOf(i), lineOf(i))
+		case n > 1 && common == "":
+			common = fmt.Sprintf("its line %q appears %d times (first at line %d) and no line of it is unique, so the location is unclear; read_file the region you mean and copy old_string exactly", clipHint(l), n, lineOf(strings.Index(content, l)))
 		}
-		break // only the first substantial line is a reliable anchor
 	}
-	return "not even its first line is in the file (the text may be guessed, or the file changed); read_file the file again before editing"
+	if common != "" {
+		return common
+	}
+	return "none of its lines is in the file (the text may be guessed, or the file changed); read_file the file again before editing"
 }
 
 // indexIgnoringSpace returns the byte offset in content where needle
@@ -534,9 +548,13 @@ func indexIgnoringSpace(content, needle string) int {
 	return offs[at]
 }
 
+// editHintMaxBytes bounds the file size for the whitespace-insensitive hint.
+const editHintMaxBytes = 4 << 20
+
+// clipHint shortens s to 60 characters (runes, not bytes).
 func clipHint(s string) string {
-	if len(s) > 60 {
-		return s[:60] + "…"
+	if r := []rune(s); len(r) > 60 {
+		return string(r[:60]) + "…"
 	}
 	return s
 }

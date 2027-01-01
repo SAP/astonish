@@ -118,8 +118,13 @@ Reading a file into the model and publishing a file to the user are two distinct
 
 Models act on whatever a tool result looks like, so a failure must not be shaped like a success (found in the model evaluation, `tests/modeleval`):
 
-- `web_fetch` returns an **error** for an HTTP status of 400 or above, with a short reason: the page does not exist, the site refused the request (login, bot protection, rate limit) or the server failed. Before, a 404 body (`404: Not Found`) or a bot wall (`Please enable JS and disable any ad blocker`, HTTP 401) came back as content, and a model cited it. The message avoids the words that proxy-denial detection matches, so a site's own 403 is not treated as a sandbox egress denial. An HTML page with fewer than 200 characters of extracted text (JavaScript-rendered or blocked) still succeeds, but with a `note` saying not to treat it as the page's content. `mode=raw` is exempt because it returns the HTML itself.
-- `edit_file` "old_string not found" says why: the text exists with different whitespace or line breaks (with the line), the file uses CRLF, the first line of `old_string` is at line N but the text around it differs, or not even its first line is in the file (guessed text, or the file changed).
+- `web_fetch` returns an **error** for an HTTP status of 400 or above. The error has a short reason (the page does not exist, rate-limited, the site refused the request, the server failed), the first 300 characters of the response as text, clearly labelled as not the page's content, and a pointer to `http_request` for the full response and headers. Before, a 404 body (`404: Not Found`) or a bot wall (`Please enable JS and disable any ad blocker`, HTTP 401) came back as content, and a model cited it. A site's own 403 is worded so that proxy-denial detection does not treat it as a sandbox egress denial. A 403 whose body is the egress proxy's denial (`egress denied`, `policy violation`) is reported with wording that detection does recognise. Flows or routines that branched on a `status` of 400 or above now get a tool error instead. An HTML page with fewer than 200 characters of extracted text still succeeds, with a `note` that it may be JavaScript-rendered or blocked. `mode=raw` is exempt because it returns the HTML itself.
+- `edit_file` "old_string not found" says why:
+  - the text exists with different whitespace or line breaks (with the line; only for files up to 4 MiB, because the check copies the file);
+  - the file uses CRLF;
+  - a line of `old_string` that occurs exactly once in the file is at line N, but the text around it differs;
+  - its lines occur only several times, so the location is unclear;
+  - none of its lines is in the file (guessed text, or the file changed).
 
 ### Canonical File Arguments and Direct Schemas
 

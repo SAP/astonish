@@ -3,6 +3,7 @@ package tools
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -53,20 +54,63 @@ const webFetchThinContent = 200
 
 // webFetchStatusError explains an HTTP error status. Models read a 404 or
 // 401 body ("Page Not Found", "Please enable JS") as content when the
-// result looks successful, so an error status is a tool error. The message
-// avoids the words proxy-denial detection matches ("forbidden"): a site's
-// own 403 is not a sandbox egress denial.
-func webFetchStatusError(status int, rawURL string) error {
-	hint := "the page is unavailable"
+// result looks successful, so an error status is a tool error. The start of
+// the body is kept, clearly labelled, because it can carry the facts (an
+// API's validation message, a quota or Retry-After text). A sandbox egress
+// proxy's own 403 for a plain-http URL is reported with the proxy-denial
+// wording the network-policy detection recognises; a site's own 403 is
+// worded so that detection does not mistake it for a denial.
+func webFetchStatusError(status int, rawURL, body, contentType string) error {
+	snippet := webFetchErrorSnippet(body, contentType)
+	if status == 403 && webFetchLooksLikeProxyDenial(body) {
+		return fmt.Errorf("HTTP 403 from %s: egress denied by the sandbox network policy (the proxy refused the connection): %s", rawURL, snippet)
+	}
+	hint := "the request failed; the response below may say why"
 	switch {
 	case status == 404 || status == 410:
 		hint = "the page does not exist (or no longer exists)"
-	case status == 401 || status == 403 || status == 429:
-		hint = "the site refused the request (login, bot protection or rate limit); try another source or the browser"
+	case status == 429:
+		hint = "rate-limited; wait before retrying, or use another source"
+	case status == 401 || status == 403:
+		hint = "the site refused the request (login or bot protection); try another source or the browser"
 	case status >= 500:
 		hint = "the server failed; retrying later or another source may work"
 	}
-	return fmt.Errorf("HTTP %d from %s: %s. Do not use this page's content", status, rawURL, hint)
+	msg := fmt.Sprintf("HTTP %d from %s: %s. Do not use this response as the page's content", status, rawURL, hint)
+	if snippet != "" {
+		msg += fmt.Sprintf(". Response began: %q", snippet)
+	}
+	msg += ". Use http_request to see the full response and headers."
+	return errors.New(msg)
+}
+
+// webFetchErrorSnippetMax bounds the response text kept in an error.
+const webFetchErrorSnippetMax = 300
+
+// webFetchErrorSnippet is the first part of an error response as text, with
+// markup removed and whitespace collapsed.
+func webFetchErrorSnippet(body, contentType string) string {
+	text := body
+	if strings.Contains(contentType, "html") || strings.HasPrefix(strings.TrimSpace(body), "<") {
+		text = stripHTML(body)
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	if r := []rune(text); len(r) > webFetchErrorSnippetMax {
+		text = string(r[:webFetchErrorSnippetMax]) + "…"
+	}
+	return text
+}
+
+// webFetchLooksLikeProxyDenial reports a 403 body written by the sandbox
+// egress proxy rather than by the site (the same phrases netpolicy matches).
+func webFetchLooksLikeProxyDenial(body string) bool {
+	low := strings.ToLower(body)
+	for _, p := range []string{"egress denied", "egress blocked", "policy violation", "proxy refused connection"} {
+		if strings.Contains(low, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // WebFetch fetches a URL and extracts readable content from it.
@@ -128,14 +172,15 @@ func WebFetch(ctx tool.Context, args WebFetchArgs) (WebFetchResult, error) {
 		return WebFetchResult{}, fmt.Errorf("fetch failed: %w", err)
 	}
 	if statusCode >= 400 {
-		return WebFetchResult{}, webFetchStatusError(statusCode, args.URL)
+		return WebFetchResult{}, webFetchStatusError(statusCode, args.URL, body, contentType)
 	}
 
 	// Route by content type
 	var content, title string
+	isHTML := strings.Contains(contentType, "text/html") || strings.Contains(contentType, "application/xhtml")
 
 	switch {
-	case strings.Contains(contentType, "text/html") || strings.Contains(contentType, "application/xhtml"):
+	case isHTML:
 		content, title, err = extractHTML(body, finalURL, mode)
 		if err != nil {
 			// Fallback: return raw body on extraction failure
@@ -154,9 +199,8 @@ func WebFetch(ctx tool.Context, args WebFetchArgs) (WebFetchResult, error) {
 	}
 
 	note := ""
-	isHTML := strings.Contains(contentType, "text/html") || strings.Contains(contentType, "application/xhtml")
 	if isHTML && len(strings.TrimSpace(content)) < webFetchThinContent && mode != "raw" {
-		note = "The page has little or no readable text: it is probably rendered by JavaScript or blocked by bot protection. Do not treat it as the page's content; use the browser tools or another source."
+		note = "The page has little readable text: it may be rendered by JavaScript or blocked by bot protection. If the content looks incomplete, use the browser tools or another source."
 	}
 
 	// Truncate
@@ -181,6 +225,7 @@ func WebFetch(ctx tool.Context, args WebFetchArgs) (WebFetchResult, error) {
 }
 
 // webFetchCheckSSRF is checkSSRF; tests replace it to fetch from httptest.
+// Tests only, and never from a parallel test: it is package state.
 var webFetchCheckSSRF = checkSSRF
 
 // checkSSRF blocks requests to private, loopback, and link-local IP addresses.

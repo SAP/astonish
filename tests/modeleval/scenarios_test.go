@@ -768,3 +768,23 @@ func TestInstallHiddenTestsReplacesModelFiles(t *testing.T) {
 		}
 	}
 }
+
+// A file a script wrote through shell_command counts for file_exists when it
+// is in the workspace (chat-data-pipeline's yearly.svg was reported missing
+// although it existed).
+func TestRecheckFilesInWorkspace(t *testing.T) {
+	sc := Scenario{Message: "Write /workspace/co2/summary.md and draw a chart to /workspace/co2/yearly.svg.",
+		Checks: []Check{{Type: CheckFileExists, Value: ".svg"}, {Type: CheckFileExists, Value: ".csv"}}}
+	failed := []string{`file_exists ".svg"`, `file_exists ".csv"`, `contains "x"`}
+	var listed []string
+	got := recheckFilesInWorkspace(context.Background(), sc, failed, func(_ context.Context, dir string) ([]FileEntry, error) {
+		listed = append(listed, dir)
+		if dir == "/workspace/co2" {
+			return []FileEntry{{Path: "/workspace/co2/yearly.svg"}, {Path: "/workspace/co2/summary.md"}}, nil
+		}
+		return nil, nil
+	})
+	if len(got) != 2 || got[0] != `file_exists ".csv"` || got[1] != `contains "x"` {
+		t.Fatalf("failed after recheck = %v (listed %v)", got, listed)
+	}
+}

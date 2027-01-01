@@ -270,10 +270,11 @@ test-compute-lifecycle:
 
 # Model comparison harness (docs/architecture/testing.md). Runs the same tasks
 # on several models against the already-running local daemon; real, paid model
-# calls. Example: make model-eval MODELS=qwen-3.8-27b SCENARIOS=chat-apple-news REPS=1
+# calls, so MODELS and SCENARIOS are required (csv, or all).
+# Example: make model-eval MODELS=qwen-3.8-27b SCENARIOS=chat-apple-news REPS=1
 .PHONY: model-eval
 model-eval:
-	go run ./tests/modeleval -base $(or $(BASE),http://localhost:9393) -models $(or $(MODELS),all) -scenarios $(or $(SCENARIOS),all) -reps $(or $(REPS),3) -variant $(or $(VARIANT),baseline) $(if $(BASELINE),-baseline $(BASELINE)) $(if $(KEEP),-keep)
+	go run ./tests/modeleval -base $(or $(BASE),http://localhost:9393) -models "$(MODELS)" -scenarios "$(SCENARIOS)" -reps $(or $(REPS),3) -variant $(or $(VARIANT),baseline) $(if $(BASELINE),-baseline $(BASELINE)) $(if $(KEEP),-keep)
 
 # PTY/Bot acceptance tests — slow, launch real child processes in pseudo-terminals.
 # Excluded from CI (gated behind the `pty` build tag); run locally.

@@ -1354,3 +1354,125 @@ func TestFileReadCache_RoleSessionsAreIsolated(t *testing.T) {
 }
 
 func intPtr(v int) *int { return &v }
+
+// A session whose first action is an edit has not seen the file: the guard
+// must refuse it even though the session has no reads yet. Unscoped callers
+// (local in-process tools) keep the lenient first-use behavior.
+func TestEditGuard_SessionWithZeroReadsIsRefused(t *testing.T) {
+	resetTestCache(t)
+	oldCaller := currentCaller
+	t.Cleanup(func() { currentCaller = oldCaller })
+	path := filepath.Join(t.TempDir(), "a.js")
+	os.WriteFile(path, []byte("old"), 0644)
+
+	currentCaller = "chat@fresh-session"
+	_, err := EditFile(nil, EditFileArgs{Path: path, OldString: "old", NewString: "new"})
+	if err == nil || !strings.Contains(err.Error(), "no current read") {
+		t.Fatalf("first edit of an unread file by a session = %v, want refusal", err)
+	}
+	if _, err := ReadFile(nil, ReadFileArgs{Path: path}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EditFile(nil, EditFileArgs{Path: path, OldString: "old", NewString: "new"}); err != nil {
+		t.Fatalf("edit after read: %v", err)
+	}
+
+	currentCaller = ""
+	os.WriteFile(path, []byte("old"), 0644)
+	resetTestCache(t)
+	if _, err := EditFile(nil, EditFileArgs{Path: path, OldString: "old", NewString: "new"}); err != nil {
+		t.Fatalf("unscoped caller with an empty cache stays lenient: %v", err)
+	}
+}
+
+// Session A's edit invalidates session B's read (B's copy is stale), so B's
+// next edit is refused with a message that covers "changed since".
+func TestEditGuard_OtherSessionEditInvalidatesRead(t *testing.T) {
+	resetTestCache(t)
+	oldCaller := currentCaller
+	t.Cleanup(func() { currentCaller = oldCaller })
+	path := filepath.Join(t.TempDir(), "a.js")
+	os.WriteFile(path, []byte("one two"), 0644)
+
+	currentCaller = "chat@b"
+	ReadFile(nil, ReadFileArgs{Path: path})
+	currentCaller = "chat@a"
+	ReadFile(nil, ReadFileArgs{Path: path})
+	if _, err := EditFile(nil, EditFileArgs{Path: path, OldString: "one", NewString: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	currentCaller = "chat@b"
+	_, err := EditFile(nil, EditFileArgs{Path: path, OldString: "two", NewString: "2"})
+	if err == nil || !strings.Contains(err.Error(), "changed since") {
+		t.Fatalf("stale session edit = %v, want a refusal mentioning the change", err)
+	}
+}
+
+// Eviction removes idle sessions' entries before an active session loses any.
+func TestFileReadCache_EvictsIdleSessionsFirst(t *testing.T) {
+	resetTestCache(t)
+	oldCaller, oldNow := currentCaller, timeNowUnixNano
+	t.Cleanup(func() { currentCaller, timeNowUnixNano = oldCaller, oldNow })
+	var clock int64
+	timeNowUnixNano = func() int64 { clock++; return clock }
+
+	c := LoadFileReadCache()
+	currentCaller = "chat@active"
+	for i := 0; i < 10; i++ { // oldest entries, but the session stays active
+		c.Set(buildCacheKey(fmt.Sprintf("/w/active-%d", i), 1, 0), CacheEntry{Source: "read"})
+	}
+	currentCaller = "chat@finished"
+	for i := 0; i < maxCacheSize; i++ {
+		c.Set(buildCacheKey(fmt.Sprintf("/w/done-%d", i), 1, 0), CacheEntry{Source: "read"})
+	}
+	currentCaller = "chat@active"
+	c.Set(buildCacheKey("/w/active-new", 1, 0), CacheEntry{Source: "read"})
+	c.Save()
+
+	got := LoadFileReadCache()
+	if len(got.Entries) != maxCacheSize {
+		t.Fatalf("entries = %d, want %d", len(got.Entries), maxCacheSize)
+	}
+	currentCaller = "chat@active"
+	for i := 0; i < 10; i++ {
+		if !got.HasSeenEntry(fmt.Sprintf("/w/active-%d", i)) {
+			t.Fatalf("active session lost /w/active-%d while an idle session had entries", i)
+		}
+	}
+}
+
+// The caller reaches the cache through ExecuteTool (as `astonish node`
+// passes it), and a "|" in a caller cannot break the key format.
+func TestExecuteTool_CallerScopesCache(t *testing.T) {
+	resetTestCache(t)
+	oldCaller := currentCaller
+	t.Cleanup(func() { currentCaller = oldCaller })
+	path := filepath.Join(t.TempDir(), "a.md")
+	os.WriteFile(path, []byte("x"), 0644)
+	read := func(caller string) ReadFileResult {
+		t.Helper()
+		out, err := ExecuteTool(context.Background(), "read_file", map[string]any{"path": path}, caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, ok := out.(ReadFileResult)
+		if !ok {
+			t.Fatalf("result type %T", out)
+		}
+		return r
+	}
+	if r := read("chat@one"); r.Unchanged {
+		t.Fatal("first read unchanged")
+	}
+	if r := read("chat@one"); !r.Unchanged {
+		t.Fatal("repeat read by the same session should be unchanged")
+	}
+	if r := read("chat@two|x"); r.Unchanged {
+		t.Fatal("another session's first read must return content")
+	}
+	for k := range LoadFileReadCache().Entries {
+		if parseCacheKeyPath(k) != path {
+			t.Fatalf("key %q does not parse back to the path", k)
+		}
+	}
+}

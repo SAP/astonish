@@ -272,8 +272,12 @@ instead of a full 58KB re-read. Only mutations (detected by mtime change) force 
 Before `edit_file` proceeds, it checks the cache for a `read`, `edit` or `write` entry (any range) that **the current caller** recorded for the target path. If none exists, the edit is rejected with a tool **error** (not a success-shaped result, so the model sees the edit did not happen):
 
 ```
-edit refused: you have not read <path> in this session; call read_file on it first, then retry the edit
+edit refused: this session has no current read of <path> (never read here, or the file changed since); call read_file on it first, then retry the edit
 ```
+
+The message covers both causes: the session never read the file, or another session's edit or write invalidated its read (path-wide invalidation, below).
+
+The guard is always active for a session-scoped caller (`<agent>@<session>`), including a session whose very first action is an edit: that is the hallucinated-edit case the guard exists for. Only unscoped callers (local in-process tools, tests) keep the lenient first-use mode, where the guard switches on after the caller's first read (`FileReadCache.EditGuardActive`).
 
 This prevents hallucinated edits where the LLM guesses file content without reading it. After a successful read, the cache entry exists and subsequent edits proceed normally.
 
@@ -322,8 +326,8 @@ slog.Info("file_read_cache", "hit", false, "path", path, "reason", "mtime_change
 
 #### Cache Size Limits
 
-- Maximum 500 entries across all callers in a container (LRU eviction by access time)
-- Cache entries store only metadata (~150 bytes each), not file content — max cache size ~15KB
+- Maximum 500 entries across all callers in a container. Nothing removes a finished session's entries, so eviction goes by caller first: the callers least recently active lose all their entries before an active session loses any, and within a caller the oldest entries go first. A busy factory run therefore cannot evict another live role's reads and cause false "no current read" refusals.
+- Cache entries store only metadata, not file content. With session-scoped keys (`agent@<session uuid>|<path>:o:l`) an entry is ~250 bytes, so a full cache is ~125 KB. `Save()` rewrites the file on every cached read, edit or write; at this size that is well under a millisecond.
 
 #### Impact
 
@@ -393,7 +397,7 @@ Layers 1 and 2 are independent and can be implemented in parallel. Layer 3 depen
   - `force=true` bypass
   - `source` field: dedup only on `"read"` entries
   - Cache file persistence (write, reload in fresh process)
-  - LRU eviction at 100 entries
+  - Eviction at 500 entries, idle callers first
   - Corrupt/missing cache file (graceful degradation)
 
 - **Integration validation**: re-run a fleet issue after deployment and compare:

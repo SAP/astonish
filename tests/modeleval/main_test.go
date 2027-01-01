@@ -93,7 +93,12 @@ func TestParseFlagsAndCheckReportCLI(t *testing.T) {
 	if code := run([]string{"-reps", "0"}, &so, &se); code != 2 {
 		t.Fatalf("reps 0 exit = %d", code)
 	}
-	if code := run([]string{"-base", "http://10.1.2.3:9393", "-root", ".", "-skip-preflight"}, &so, &se); code != 2 || !strings.Contains(se.String(), "local daemon") {
+	se.Reset()
+	if code := run([]string{"-root", ".", "-skip-preflight"}, &so, &se); code != 2 || !strings.Contains(se.String(), "paid model calls") {
+		t.Fatalf("no -models/-scenarios must refuse to run: exit = %d stderr=%s", code, se.String())
+	}
+	se.Reset()
+	if code := run([]string{"-base", "http://10.1.2.3:9393", "-root", ".", "-skip-preflight", "-models", "all", "-scenarios", "all"}, &so, &se); code != 2 || !strings.Contains(se.String(), "local daemon") {
 		t.Fatalf("non-loopback exit = %d stderr=%s", code, se.String())
 	}
 	if code := run([]string{"-check-report", t.TempDir(), "-root", "."}, &so, &se); code != 1 {

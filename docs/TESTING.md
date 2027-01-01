@@ -499,11 +499,11 @@ make e2e-down
 
 ### Model comparison (`make model-eval`)
 
-Runs the same tasks on several models against the already-running local daemon on `:9393`. It makes real, paid model calls and is not part of `go test`. Results go to `.model-eval/<run-id>/` (`results.json`, `report.md`), and `.model-eval/latest` points at the newest run. Details: [`docs/architecture/testing.md`](architecture/testing.md#model-comparison-harness-make-model-eval).
+Runs the same tasks on several models against the already-running local daemon on `:9393`. It makes real, paid model calls and is not part of `go test`, so `MODELS` and `SCENARIOS` are required (csv, or `all`). Results go to `.model-eval/<run-id>/` (`results.json`, `report.md`), and `.model-eval/latest` points at the newest run. Details: [`docs/architecture/testing.md`](architecture/testing.md#model-comparison-harness-make-model-eval).
 
 ```bash
 make model-eval MODELS=qwen-3.8-27b SCENARIOS=chat-apple-news REPS=1
-make model-eval VARIANT=slim-prompt BASELINE=.model-eval/<run-id>
+make model-eval MODELS=all SCENARIOS=chat-apple-news VARIANT=slim-prompt BASELINE=.model-eval/<run-id>
 ```
 
 Each run also records how the model worked (its tool steps, whether it reached the intended capability, anti-patterns, recoveries, read-cache misreads, compactions). A findings judge classifies where it struggled, failed or detoured cells are rerun once with a hint, and `report.md` opens with ranked **service findings**: flaws that also trip the strong model, discoverability flaws a hint fixes, and plain model limits (`findings.json` has the same data). Factory scenarios drive a real Code Cloud run and grade it with hidden tests:

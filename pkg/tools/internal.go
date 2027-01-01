@@ -189,7 +189,7 @@ type ReadFileResult struct {
 }
 
 // readFileUnchangedNote explains an "unchanged" reply, which carries no content.
-const readFileUnchangedNote = "Content omitted: this file has not changed since your own earlier read_file of this range, so that content is already in your conversation. If you no longer have it, call read_file again with force=true."
+const readFileUnchangedNote = "Unchanged since your earlier read_file of this range; content omitted. If you no longer have it, use force=true."
 
 func ReadFile(ctx tool.Context, args ReadFileArgs) (ReadFileResult, error) {
 	if strings.TrimSpace(args.Path) == "" {
@@ -1175,8 +1175,8 @@ func ExecuteTool(ctx context.Context, name string, args map[string]interface{}, 
 	if err != nil {
 		return nil, err
 	}
-	// Set the current caller for cache scoping. Safe because astonish node
-	// dispatches sequentially (one tool call at a time).
+	// Set the current caller for cache scoping. Safe because each astonish
+	// node process serves one request at a time (see currentCaller).
 	currentCaller = caller
 
 	// Helper to marshal map to struct

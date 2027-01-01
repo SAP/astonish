@@ -187,7 +187,7 @@ func runCode(ctx context.Context, env *Env, sc Scenario, m ModelSpec, rep int) (
 			rec.Metrics.ScratchFiles++
 		}
 	}
-	if err := copyDir(filepath.Join(env.Root, sc.HiddenTests), filepath.Join(tmp, "hidden")); err != nil {
+	if err := installHiddenTests(filepath.Join(env.Root, sc.HiddenTests), tmp); err != nil {
 		rec.Outcome, rec.Reason = OutcomeError, "copy hidden tests: "+err.Error()
 		return rec
 	}
@@ -197,7 +197,7 @@ func runCode(ctx context.Context, env *Env, sc Scenario, m ModelSpec, rep int) (
 	if execer == nil {
 		execer = osExec{}
 	}
-	out, _, err := execer.Run(gctx, tmp, "docker", "run", "--rm", "--network", "none", "-v", tmp+":/w", "-w", "/w", "node:24-alpine", "node", "--test", "--test-reporter=tap", "hidden/**/*.test.mjs")
+	out, _, err := execer.Run(gctx, tmp, "docker", hiddenTestDockerArgs(tmp)...)
 	if err != nil {
 		rec.Outcome, rec.Reason = OutcomeError, "docker is required to run hidden tests: "+err.Error()
 		return rec
@@ -326,6 +326,35 @@ func downloadTree(ctx context.Context, list treeLister, get treeGetter, dir, dst
 }
 
 // copyDir copies the regular files of src into dst recursively.
+// hiddenTestImage is the grading image, pinned by digest so a moving tag
+// cannot change results between runs (node:24-alpine, multi-arch index).
+const hiddenTestImage = "node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f"
+
+// hiddenTestDockerArgs runs the hidden tests on model-written code: no
+// network, no capabilities, bounded pids and memory, and the host user so
+// files written into the bind mount stay removable.
+func hiddenTestDockerArgs(dir string) []string {
+	args := []string{"run", "--rm", "--network", "none", "--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "1g"}
+	if uid, gid := os.Getuid(), os.Getgid(); uid >= 0 && gid >= 0 {
+		args = append(args, "--user", fmt.Sprintf("%d:%d", uid, gid), "-e", "HOME=/tmp")
+	}
+	return append(args, "-v", dir+":/w", "-w", "/w", hiddenTestImage,
+		"node", "--test", "--test-reporter=tap", "hidden/**/*.test.mjs")
+}
+
+// installHiddenTests replaces <workspace>/hidden with the harness's hidden
+// tests. The directory is cleared first: a model-written hidden/*.test.mjs
+// must not be graded as one of ours. (The tests import ../src/..., so they
+// have to sit inside the workspace.)
+func installHiddenTests(src, workspace string) error {
+	dst := filepath.Join(workspace, "hidden")
+	if err := os.RemoveAll(dst); err != nil {
+		return err
+	}
+	return copyDir(src, dst)
+}
+
 func copyDir(src, dst string) error {
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {

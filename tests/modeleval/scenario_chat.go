@@ -32,6 +32,9 @@ type Env struct {
 	Analyzer Analyzer
 	// HintMode adds the scenario's hints to the request (hint reruns).
 	HintMode bool
+	// RestoreFile records the user's default model while a run has changed
+	// it (see withDefaultModel); "" disables the record.
+	RestoreFile string
 }
 
 func (e *Env) logf(format string, args ...any) {

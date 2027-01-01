@@ -388,14 +388,14 @@ func gradeFactoryWorkspace(ctx context.Context, env *Env, sc Scenario, sessionID
 	if _, err := downloadRelTree(ctx, env.Client, sessionID, tmp); err != nil {
 		return 0, 0, "", fmt.Errorf("download workspace: %w", err)
 	}
-	if err := copyDir(filepath.Join(env.Root, sc.HiddenTests), filepath.Join(tmp, "hidden")); err != nil {
+	if err := installHiddenTests(filepath.Join(env.Root, sc.HiddenTests), tmp); err != nil {
 		return 0, 0, "", fmt.Errorf("copy hidden tests: %w", err)
 	}
 	execer := env.Exec
 	if execer == nil {
 		execer = osExec{}
 	}
-	out, _, err = execer.Run(ctx, tmp, "docker", "run", "--rm", "--network", "none", "-v", tmp+":/w", "-w", "/w", "node:24-alpine", "node", "--test", "--test-reporter=tap", "hidden/**/*.test.mjs")
+	out, _, err = execer.Run(ctx, tmp, "docker", hiddenTestDockerArgs(tmp)...)
 	if err != nil {
 		return 0, 0, out, fmt.Errorf("docker is required to run hidden tests: %w", err)
 	}

@@ -433,11 +433,11 @@ No Go files, tests, assertions or helpers are tagged/rewritten. Mixed files reta
   - Scenarios: `bot-apple-news`, `bot-competitor-watch`, `chat-apple-news`, `chat-research-report`, `chat-research-app`, `chat-data-pipeline`, `code-connect-four`, `factory-task-tracker`.
 - **Model selection:**
   - Chat and code runs pin provider/model on `POST /api/studio/chat`.
-  - Bots and Code Cloud factory runs cannot pin a model (factory role and Orchestrator turns follow the personal default). These runs are therefore serialized and temporarily set the personal default via `PATCH /api/user-settings/default-model`. The saved value is restored on success, failure, timeout and SIGINT/SIGTERM.
+  - Bots and Code Cloud factory runs cannot pin a model (factory role and Orchestrator turns follow the personal default). These runs are therefore serialized and temporarily set the personal default via `PATCH /api/user-settings/default-model`. The saved value is restored on success, failure, timeout and SIGINT/SIGTERM/SIGHUP. Before changing it, the harness writes the original to `.model-eval/.default-model-restore.json`; if a run is killed without cleanup (SIGKILL, crash), the next harness start restores it from that file before doing anything else.
   - While a Bot or factory scenario runs, the same user's other chats also use that model.
 - **Grading:**
   - Deterministic checks run first.
-  - The code scenario seeds the fixture into the session `/workspace` via the session files upload route and downloads the result afterwards. The hidden `node --test` tests run in `docker run --rm --network none node:24-alpine`, so model-written code never runs on the host.
+  - The code scenario seeds the fixture into the session `/workspace` via the session files upload route and downloads the result afterwards. The hidden `node --test` tests run in `docker run --rm --network none node:24-alpine@sha256:…` (digest-pinned) with `--cap-drop ALL`, `no-new-privileges`, pids and memory limits and the host uid/gid, so model-written code never runs on the host and leaves no root-owned files. `hidden/` in the downloaded workspace is cleared before the harness tests are copied in, so model-written files there are never graded.
   - Open-ended results are scored by the judge model (Opus 5.5) against a fixed rubric, returning a JSON verdict.
   - Outcomes: `pass`, `fail`, `gave_up`, `asked_user`, `timeout`, `error`.
 - **Metrics:** wall time, model calls, tokens, compactions, tool calls per tool, invalid/unknown tool calls, tool-discovery calls, repeated reads of one path, read-cache "unchanged" hits and scratch files left behind. They come from the live SSE stream (`usage`, `compaction`, `tool_call`, `tool_result`) and the session detail.
@@ -446,7 +446,7 @@ No Go files, tests, assertions or helpers are tagged/rewritten. Mixed files reta
   - `.model-eval/<run-id>/report.md`: models as columns, scenarios as rows, medians over repetitions, session ids.
   - `.model-eval/latest` points at the newest run. `.model-eval/` is gitignored.
 - **Options:**
-  - `MODELS=`, `SCENARIOS=`, `REPS=` (default 3).
+  - `MODELS=` and `SCENARIOS=` are required (csv, or `all`): every cell makes paid model calls, so there is no default matrix. `REPS=` defaults to 3. The run line prints the cell count.
   - `VARIANT=`: label for the change being tested.
   - `BASELINE=<dir>`: adds a before/after delta per model.
   - `KEEP=1`: keeps sessions and Bots for inspection.
@@ -455,7 +455,7 @@ No Go files, tests, assertions or helpers are tagged/rewritten. Mixed files reta
   - The API does not expose Bot role-session compactions, so they are reported as n/a.
   - The session detail clips tool results to 2000 characters.
   - Per-message timestamps exist only in the live SSE stream.
-- **Examples:** `make model-eval MODELS=qwen-3.8-27b SCENARIOS=chat-apple-news REPS=1`; `make model-eval VARIANT=slim-prompt BASELINE=.model-eval/<run-id>`.
+- **Examples:** `make model-eval MODELS=qwen-3.8-27b SCENARIOS=chat-apple-news REPS=1`; `make model-eval MODELS=all SCENARIOS=chat-apple-news VARIANT=slim-prompt BASELINE=.model-eval/<run-id>`.
 
 #### Behavior evaluation
 

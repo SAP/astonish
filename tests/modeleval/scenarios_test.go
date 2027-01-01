@@ -706,3 +706,65 @@ func TestRunBotStopWithoutPlanIsAskedUser(t *testing.T) {
 		t.Fatalf("got %s %q", rec.Outcome, rec.Reason)
 	}
 }
+
+// A run killed without cleanup leaves a restore record; the next start puts
+// the user's default model back and removes the record.
+func TestDefaultModelRestoreRecordSurvivesKill(t *testing.T) {
+	f, c := newFake(t)
+	orig := DefaultModel{Provider: "sap", Model: "opus"}
+	f.defaultModel = orig
+	file := filepath.Join(t.TempDir(), "restore.json")
+	env := &Env{Client: c, Cleanup: &CleanupRegistry{}, RestoreFile: file}
+
+	var recorded []byte
+	if err := withDefaultModel(context.Background(), env, testModel, func() {
+		recorded, _ = os.ReadFile(file) // what a SIGKILL right now would leave
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(recorded), `"defaultModel":"opus"`) {
+		t.Fatalf("restore record during the run = %q", recorded)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("record not removed after a normal restore: %v", err)
+	}
+
+	// Simulate the kill: the default is still the test model, the record exists.
+	f.defaultModel = DefaultModel{Provider: testModel.Provider, Model: testModel.Model}
+	if err := os.WriteFile(file, recorded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	if err := recoverDefaultModel(context.Background(), c, file, &log); err != nil {
+		t.Fatal(err)
+	}
+	if f.defaultModel != orig {
+		t.Fatalf("default model after recovery = %+v", f.defaultModel)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("record not removed after recovery: %v", err)
+	}
+	if err := recoverDefaultModel(context.Background(), c, file, &log); err != nil {
+		t.Fatalf("no record must be a no-op: %v", err)
+	}
+}
+
+func TestInstallHiddenTestsReplacesModelFiles(t *testing.T) {
+	src, ws := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(src, "real.test.mjs"), []byte("real"), 0o644)
+	os.MkdirAll(filepath.Join(ws, "hidden"), 0o755)
+	os.WriteFile(filepath.Join(ws, "hidden", "planted.test.mjs"), []byte("test('x',()=>{})"), 0o644)
+	if err := installHiddenTests(src, ws); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(filepath.Join(ws, "hidden"))
+	if len(entries) != 1 || entries[0].Name() != "real.test.mjs" {
+		t.Fatalf("hidden/ = %v, want only the harness tests", entries)
+	}
+	args := strings.Join(hiddenTestDockerArgs(ws), " ")
+	for _, want := range []string{"--network none", "--cap-drop ALL", "no-new-privileges", "--pids-limit", "--memory", "node:24-alpine@sha256:", "--user "} {
+		if !strings.Contains(args, want) {
+			t.Errorf("docker args %q lack %q", args, want)
+		}
+	}
+}

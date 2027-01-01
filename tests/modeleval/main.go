@@ -34,8 +34,8 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs := flag.NewFlagSet("modeleval", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&o.base, "base", "http://localhost:9393", "local daemon base URL (loopback only)")
-	fs.StringVar(&o.models, "models", "all", "comma-separated model names from models.yaml, or all")
-	fs.StringVar(&o.scenarios, "scenarios", "all", "comma-separated scenario ids, or all")
+	fs.StringVar(&o.models, "models", "", "required: comma-separated model names from models.yaml, or all")
+	fs.StringVar(&o.scenarios, "scenarios", "", "required: comma-separated scenario ids, or all")
 	fs.IntVar(&o.reps, "reps", 3, "repetitions per model × scenario")
 	fs.StringVar(&o.variant, "variant", "baseline", "label for the prompt/engine variant under test")
 	fs.StringVar(&o.baseline, "baseline", "", "earlier run directory to compare against")
@@ -103,6 +103,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	// Every cell is a set of real, paid model calls: the matrix is chosen
+	// explicitly, never by default.
+	if strings.TrimSpace(o.models) == "" || strings.TrimSpace(o.scenarios) == "" {
+		fmt.Fprintln(stderr, "set -models and -scenarios (comma-separated, or all); every cell makes paid model calls. Example: make model-eval MODELS=qwen-3.8-27b SCENARIOS=chat-apple-news REPS=1")
+		return 2
+	}
+
 	allModels, judgeName, err := LoadModels(filepath.Join(o.root, "models.yaml"))
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -138,6 +145,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if err := os.MkdirAll(o.out, 0o750); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	restoreFile := filepath.Join(o.out, ".default-model-restore.json")
+	if err := recoverDefaultModel(ctx, client, restoreFile, stderr); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	cleanup := &CleanupRegistry{}
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -156,7 +172,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	judge := &Judge{Client: client, Model: allModels[judgeName]}
 	env := &Env{Client: client, Judge: judge, Analyzer: &FindingsJudge{Client: client, Model: allModels[judgeName]},
-		Root: o.root, Keep: o.keep, Exec: osExec{}, Log: stderr, Cleanup: cleanup}
+		Root: o.root, Keep: o.keep, Exec: osExec{}, Log: stderr, Cleanup: cleanup, RestoreFile: restoreFile}
 	if o.strongModel == "" {
 		o.strongModel = judgeName
 	}
@@ -178,7 +194,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for _, s := range scenarios {
 		rf.Scenarios = append(rf.Scenarios, s.ID)
 	}
-	fmt.Fprintf(stdout, "run %s: %d scenario(s) × %d model(s) × %d rep(s) → %s\n", runID, len(scenarios), len(models), o.reps, dir)
+	fmt.Fprintf(stdout, "run %s: %d scenario(s) × %d model(s) × %d rep(s) = %d cell(s) of paid model calls, plus judge and hint reruns → %s\n", runID, len(scenarios), len(models), o.reps, len(scenarios)*len(models)*o.reps, dir)
 
 	record := func(prefix string) func(RunRecord) {
 		return func(rec RunRecord) {

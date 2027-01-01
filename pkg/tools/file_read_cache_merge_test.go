@@ -3,9 +3,11 @@ package tools
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Parallel tool calls run as separate node processes that each load, change
@@ -67,6 +69,9 @@ func TestFileReadCacheSaveAppliesInvalidationAndUnverified(t *testing.T) {
 }
 
 func TestFileReadCacheConcurrentSaves(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the cache file lock is unix-only (the sandbox node runs on Linux)")
+	}
 	resetTestCache(t)
 	prev := currentCaller
 	currentCaller = "chat@dev"
@@ -89,5 +94,75 @@ func TestFileReadCacheConcurrentSaves(t *testing.T) {
 	}
 	if _, err := os.Stat(cacheFilePath + ".lock"); err != nil {
 		t.Fatalf("lock file: %v", err)
+	}
+}
+
+// Within one copy, a later invalidation removes an entry set earlier, so the
+// save does not write it back.
+func TestFileReadCacheSetThenInvalidateInOneCopy(t *testing.T) {
+	resetTestCache(t)
+	prev := currentCaller
+	currentCaller = "chat@dev"
+	t.Cleanup(func() { currentCaller = prev })
+	c := LoadFileReadCache()
+	c.Set(buildCacheKey("/w/a.js", 1, 0), CacheEntry{Source: "read"})
+	c.InvalidatePath("/w/a.js")
+	c.Save()
+	if _, ok := LoadFileReadCache().Get(buildCacheKey("/w/a.js", 1, 0)); ok {
+		t.Fatal("entry set before the invalidation was saved")
+	}
+}
+
+// Session A read a file; session B edited it and saved first; A's save then
+// lands with its old read entry. That entry is for an older version of the
+// file, so it no longer lets A edit without reading again.
+func TestFileReadCacheStaleReadAfterOtherEditIsNotSeen(t *testing.T) {
+	resetTestCache(t)
+	prev := currentCaller
+	t.Cleanup(func() { currentCaller = prev })
+	path := filepath.Join(t.TempDir(), "a.js")
+	os.WriteFile(path, []byte("one"), 0o644)
+	info, _ := os.Stat(path)
+
+	currentCaller = "chat@a"
+	a := LoadFileReadCache()
+	a.Set(buildCacheKey(path, 1, 0), CacheEntry{Source: "read", MtimeNs: info.ModTime().UnixNano(), Verified: true})
+
+	later := info.ModTime().Add(2 * time.Second)
+	os.WriteFile(path, []byte("two"), 0o644)
+	os.Chtimes(path, later, later)
+	currentCaller = "chat@b"
+	b := LoadFileReadCache()
+	b.InvalidatePath(path)
+	b.Set(buildCacheKey(path, 1, 0), CacheEntry{Source: "edit", MtimeNs: later.UnixNano(), Verified: true})
+	b.Save()
+
+	currentCaller = "chat@a"
+	a.Save() // lands last, re-adding A's old read entry
+	if LoadFileReadCache().HasSeenEntry(path) {
+		t.Fatal("a read of an older version counts as seen")
+	}
+	currentCaller = "chat@b"
+	if !LoadFileReadCache().HasSeenEntry(path) {
+		t.Fatal("the editing session's own entry must still count")
+	}
+}
+
+// Two copies set the same key; the newer entry wins, not the later save.
+func TestFileReadCacheSameKeyNewerEntryWins(t *testing.T) {
+	resetTestCache(t)
+	prev, oldNow := currentCaller, timeNowUnixNano
+	t.Cleanup(func() { currentCaller, timeNowUnixNano = prev, oldNow })
+	currentCaller = "chat@dev"
+	var clock int64
+	timeNowUnixNano = func() int64 { clock++; return clock }
+	key := buildCacheKey("/w/a.js", 1, 0)
+	older, newer := LoadFileReadCache(), LoadFileReadCache()
+	older.Set(key, CacheEntry{Source: "read", TotalLines: 1})
+	newer.Set(key, CacheEntry{Source: "read", TotalLines: 2})
+	newer.Save()
+	older.Save()
+	if e, _ := LoadFileReadCache().Get(key); e.TotalLines != 2 {
+		t.Fatalf("entry = %+v, want the newer one", e)
 	}
 }

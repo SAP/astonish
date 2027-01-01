@@ -206,9 +206,16 @@ func (c *FileReadCache) mergeDiskLocked() {
 		}
 	}
 	for key := range c.setKeys {
-		if entry, ok := c.Entries[key]; ok {
-			merged[key] = entry
+		entry, ok := c.Entries[key]
+		if !ok {
+			continue
 		}
+		// Two copies set the same key: keep the newer entry, not the
+		// later save.
+		if d, exists := merged[key]; exists && d.AccessTime > entry.AccessTime {
+			continue
+		}
+		merged[key] = entry
 	}
 	c.Entries = merged
 	c.setKeys, c.invalidated, c.allUnverified = nil, nil, false
@@ -244,8 +251,18 @@ func (c *FileReadCache) HasSeenEntry(path string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	prefix := callerKeyPrefix()
+	// An entry recorded for an older version of the file does not count:
+	// another session's edit may have landed after this entry was saved
+	// (the save order of parallel tool calls is not the edit order).
+	var mtime int64
+	if info, err := os.Stat(path); err == nil {
+		mtime = info.ModTime().UnixNano()
+	}
 	for key, entry := range c.Entries {
 		if !strings.HasPrefix(key, prefix) || parseCacheKeyPath(key) != path {
+			continue
+		}
+		if mtime != 0 && entry.MtimeNs != 0 && entry.MtimeNs != mtime {
 			continue
 		}
 		switch entry.Source {

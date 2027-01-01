@@ -275,7 +275,7 @@ Before `edit_file` proceeds, it checks the cache for a `read`, `edit` or `write`
 edit refused: this session has no current read of <path> (never read here, or the file changed since); call read_file on it first, then retry the edit
 ```
 
-The message covers both causes: the session never read the file, or another session's edit or write invalidated its read (path-wide invalidation, below).
+The message covers both causes: the session never read the file, or the file changed since its read (another session's edit or write invalidates reads path-wide, and an entry recorded for an older mtime no longer counts).
 
 The guard is always active for a session-scoped caller (`<agent>@<session>`), including a session whose very first action is an edit: that is the hallucinated-edit case the guard exists for. Only unscoped callers (local in-process tools, tests) keep the lenient first-use mode, where the guard switches on after the caller's first read (`FileReadCache.EditGuardActive`).
 
@@ -288,6 +288,8 @@ Cache keys are `caller|path:offset:limit`. In sandboxed sessions the host `NodeT
 #### Concurrent saves
 
 Each sandbox tool call is a separate `astonish node` process, and parallel tool calls run at the same time. Every process loads the cache file, changes its copy and saves it. `FileReadCache` therefore records its own changes (entries set, paths invalidated, mark-all-unverified), and `Save` takes an exclusive `flock` on `<cache>.lock`, reloads the file and applies only those changes before the atomic rename. Without this, two parallel `write_file` calls dropped each other's `write` entry, and the next `edit_file` of the lost path was refused as unread.
+
+Two details keep the merge honest. When two copies set the same key, the entry with the newer access time wins, not the later save. And `HasSeenEntry` ignores an entry whose recorded mtime differs from the file's current mtime: if session B's edit saved before session A's stale save re-added A's old `read` entry, that entry describes an older version of the file and does not let A edit without reading again. The lock file is opened with `O_NOFOLLOW` and mode 0600.
 
 #### The `force` Parameter
 

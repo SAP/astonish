@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -233,6 +235,49 @@ func evalChecks(sc Scenario, detail *Detail, metrics Metrics, finalText string) 
 	return failed
 }
 
+// recheckFilesInWorkspace drops file_exists failures for files that exist in
+// the session workspace. Only the directories the scenario names are listed
+// (paths under /workspace in the message), plus /workspace itself.
+func recheckFilesInWorkspace(ctx context.Context, sc Scenario, failed []string, list func(context.Context, string) ([]FileEntry, error)) []string {
+	dirs := map[string]bool{"/workspace": true}
+	for _, m := range workspacePathRE.FindAllString(sc.Message, -1) {
+		dirs[path.Dir(strings.TrimRight(m, ".,;:)"))] = true
+	}
+	var files []string
+	for d := range dirs {
+		entries, err := list(ctx, d)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir {
+				files = append(files, e.Path)
+			}
+		}
+	}
+	var out []string
+	for _, f := range failed {
+		keep := true
+		for _, c := range sc.Checks {
+			if c.Type != CheckFileExists || f != fmt.Sprintf("%s %q", c.Type, c.Value) {
+				continue
+			}
+			for _, p := range files {
+				if strings.HasSuffix(p, c.Value) {
+					keep = false
+				}
+			}
+		}
+		if keep {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// workspacePathRE finds /workspace paths in a scenario message.
+var workspacePathRE = regexp.MustCompile(`/workspace/[^\s"'` + "`" + `]+`)
+
 // transcriptFor is what the judge sees.
 func transcriptFor(sc Scenario, detail *Detail, final string) string {
 	var b strings.Builder
@@ -372,7 +417,18 @@ func runChat(ctx context.Context, env *Env, sc Scenario, m ModelSpec, rep int) (
 		rec.Outcome, rec.Reason = OutcomeAskedUser, "turn ended waiting for the user (approval or question)"
 		return rec
 	}
-	if failed := evalChecks(sc, detail, rec.Metrics, final); len(failed) > 0 {
+	failed := evalChecks(sc, detail, rec.Metrics, final)
+	if len(failed) > 0 && rec.SessionID != "" {
+		// A file written by a script through shell_command is neither a
+		// write_file call nor a published artifact; look in the workspace
+		// before counting it missing (session files are deleted after this).
+		wctx, wcancel := cleanupCtx(ctx)
+		failed = recheckFilesInWorkspace(wctx, sc, failed, func(ctx context.Context, dir string) ([]FileEntry, error) {
+			return env.Client.ListFiles(ctx, rec.SessionID, dir)
+		})
+		wcancel()
+	}
+	if len(failed) > 0 {
 		rec.Outcome, rec.Reason = OutcomeFail, "failed checks: "+strings.Join(failed, ", ")
 		return rec
 	}

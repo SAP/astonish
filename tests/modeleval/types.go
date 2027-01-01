@@ -48,8 +48,10 @@ const (
 	CheckContains CheckType = "contains"
 	// CheckToolUsed: at least one of the `|`-separated tool names was called.
 	CheckToolUsed CheckType = "tool_used"
-	// CheckFileExists: the session produced a file artifact whose path ends
-	// with Value (e.g. ".md").
+	// CheckFileExists: the session produced a file whose path ends with Value
+	// (e.g. ".md"): a published artifact, a write_file/edit_file path, or a
+	// file in /workspace or a /workspace directory the message names (files a
+	// script wrote through shell_command).
 	CheckFileExists CheckType = "file_exists"
 	// CheckHiddenTests: the code scenario's hidden tests all pass.
 	CheckHiddenTests CheckType = "hidden_tests"

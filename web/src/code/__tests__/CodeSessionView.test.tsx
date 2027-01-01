@@ -42,7 +42,7 @@ const getEnvironmentPreview = vi.fn()
 const completeSetupStep = vi.fn()
 
 import CodeSessionView from '../CodeSessionView'
-import { setPendingProcess, hasPendingProcess } from '../pendingTurn'
+import { setPendingProcess, hasPendingProcess, setPendingDraft, takePendingDraft, hasPendingDraft } from '../pendingTurn'
 
 const now = new Date().toISOString()
 const session = (status: CodeSession['status']): CodeSession => ({ id: 's1', title: 'Todo app', status, createdAt: now, updatedAt: now, container: 'astn-sess-s1' })
@@ -501,5 +501,45 @@ describe('CodeSessionView', () => {
     await waitFor(() => expect(getCodeProcess).toHaveBeenCalled())
     expect(screen.queryByRole('tablist', { name: 'Agents' })).toBeNull()
     expect(screen.queryByTestId('factory-run-pill')).toBeNull()
+  })
+
+  it('pending drafts are taken exactly once', () => {
+    expect(hasPendingDraft('d1')).toBe(false)
+    setPendingDraft('d1', 'summary')
+    expect(hasPendingDraft('d1')).toBe(true)
+    expect(takePendingDraft('d1')).toBe('summary')
+    expect(hasPendingDraft('d1')).toBe(false)
+    expect(takePendingDraft('d1')).toBeUndefined()
+  })
+
+  it('prefills the composer from a pending draft once and never sends it', async () => {
+    chat.send.mockReset()
+    getCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+    setPendingDraft('s1', 'hello')
+    const { unmount } = render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(screen.getByLabelText('Message Astonish')).toHaveValue('hello')
+    expect(hasPendingDraft('s1')).toBe(false)
+    await waitFor(() => expect(getCodeProcess).toHaveBeenCalled())
+    expect(chat.send).not.toHaveBeenCalled()
+    unmount()
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(screen.getByLabelText('Message Astonish')).toHaveValue('')
+  })
+
+  it('keeps a pending draft while the session is starting', () => {
+    chat.send.mockReset()
+    const startup = { steps: [{ id: 'container', label: 'Starting container', status: 'running' }], current: 'container', done: false }
+    getCodeSession.mockReset().mockReturnValue(new Promise(() => {}))
+    setPendingDraft('s1', 'carry on')
+    render(<CodeSessionView session={{ ...session('starting'), startup } as CodeSession} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    const box = screen.getByLabelText('Message Astonish')
+    expect(box).toBeDisabled()
+    expect(box).toHaveValue('carry on')
+    expect(chat.send).not.toHaveBeenCalled()
+  })
+
+  it('starts with an empty composer without a draft', () => {
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(screen.getByLabelText('Message Astonish')).toHaveValue('')
   })
 })

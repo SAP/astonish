@@ -13,8 +13,12 @@
 # read, one chat turn answered, GitHub sign-in refused (P6a), a command run
 # in its terminal through an engine terminal ticket, a server started in it
 # loaded through an engine preview listener, its browser started and its VNC
-# page loaded through a code-scoped ticket (P6b), then deleted; then
-# disconnects.
+# page loaded through a code-scoped ticket (P6b), then deleted; a project
+# session of a GitHub-backed Code Cloud project pushes a throwaway branch
+# from its terminal, a second project session starts on that branch with
+# upstream tracking and a missing branch is refused with 404 (P6c; needs such
+# a project on the platform), then the branch and both sessions are deleted;
+# then disconnects.
 #
 # The engine runs against a throwaway config base, so the secrets go to an
 # encrypted file there and never to the user's Keychain. No token is printed.
@@ -183,7 +187,10 @@ ev, sid, ntext, last, err, reply = None, "", 0, "", "", []
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     line = line.rstrip("\r\n")
     if line.startswith("event:"):
-        ev = line[6:].strip(); last = ev
+        ev = line[6:].strip()
+        # session_title can arrive just after done; done is what ends the turn.
+        if ev != "session_title" or last != "done":
+            last = ev
     elif line.startswith("data:"):
         try:
             d = json.loads(line[5:].strip())
@@ -515,6 +522,106 @@ codec GET sessions; expect_code 200 "list after delete"
 jq -e --arg id "$CODE_SID" 'all(.[]; .id != $id)' "$TMP/body" >/dev/null || fail "deleted session still listed"
 CODE_SID=""
 pass "the Code Cloud session was deleted through /remote-code"
+
+# P6c: project sessions on a branch (what Continue in Cloud starts). Needs a
+# Code Cloud project backed by a GitHub repository. A first session pushes a
+# throwaway branch from its terminal; a second session is created on that
+# branch and must be checked out on it with upstream tracking; a branch that
+# does not exist is refused with 404. Both sessions are removed afterwards,
+# also on failure; the pushed branch is reported for deletion on GitHub.
+codec GET projects; expect_code 200 "list Code Cloud projects"
+P6C_PID="$(jq -r '[.[]? | select((.cloneUrl // "") != "" and .status == "ready")][0].id // empty' "$TMP/body")"
+[[ -n "$P6C_PID" ]] || fail "connect-live needs a Code Cloud project backed by a GitHub repository on :9494 — import one in the browser (GitHub connected) and rerun"
+P6C_PNAME="$(jq -r --arg id "$P6C_PID" '.[] | select(.id == $id) | .name' "$TMP/body")"
+P6C_RAND="$(openssl rand -hex 4 2>/dev/null || head -c 4 /dev/urandom | xxd -p)"
+P6C_BRANCH="astonish/p6c-smoke-$P6C_RAND"
+P6C_SID1=""
+P6C_SID2=""
+P6C_WS=""
+P6C_PUSHED=0
+# p6c_term SID COMMAND EXPECT OUTFILE: runs COMMAND in the session's terminal
+# through an engine terminal ticket and waits for EXPECT.
+p6c_term() {
+  local sid="$1" cmd="$2" want="$3" outf="$4" tp
+  tp="$(curl -s --max-time 60 "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+    -d "$(jq -cn --arg s "$sid" '{sessionId:$s}')" "$BASE/code-terminal-tickets" | jq -r '.path // empty' 2>/dev/null)"
+  [[ "$tp" =~ ^/local/v1/code-terminal/[0-9a-f]{64}$ ]] || { echo "no terminal ticket for $sid" >"$outf"; return 1; }
+  "$TMP/wsprobe" -url "ws://$ENGINE_HOSTPORT$tp" -origin tauri://localhost -send "$cmd\\n" -expect "$want" -timeout 120s >"$outf" 2>&1
+}
+p6c_cleanup() {
+  if [[ "$P6C_PUSHED" == 1 ]]; then
+    echo "note: $P6C_BRANCH may remain on GitHub; delete it there" >&2
+    P6C_PUSHED=0
+  fi
+  local s
+  for s in "$P6C_SID2" "$P6C_SID1"; do
+    [[ -n "$s" ]] && curl -s --max-time 120 -X DELETE "${AUTH[@]}" "$BASE/remote-code/sessions/$s" >/dev/null 2>&1 || true
+  done
+  P6C_SID1=""
+  P6C_SID2=""
+}
+trap 'p6c_cleanup; cleanup' EXIT
+# p6c_wait_running SID LABEL: polls the session for up to 240 s.
+p6c_wait_running() {
+  local sid="$1" label="$2" st=starting
+  for _ in $(seq 1 120); do
+    codec GET "sessions/$sid"; expect_code 200 "get $label"
+    st="$(jq -r '.status // "starting"' "$TMP/body")"
+    [[ "$st" == running || "$st" == error || "$st" == gone ]] && break
+    sleep 2
+  done
+  case "$st" in
+    running) ;;
+    starting|paused) fail "$label did not reach running within 240 s (status $st): $(jq -c '{status,error,startup}' "$TMP/body" | head -c 600)" ;;
+    *) fail "$label did not start (status $st): $(jq -c '{status,error,startup}' "$TMP/body" | head -c 600)" ;;
+  esac
+}
+pass "using Code Cloud project $P6C_PNAME ($P6C_PID) for the branch checks"
+
+codec POST "projects/$P6C_PID/sessions" '{"title":"p6c-push"}'; expect_code 201 "create a project session (default branch)"
+P6C_SID1="$(jq -r '.id // empty' "$TMP/body")"
+[[ -n "$P6C_SID1" ]] || fail "project session create answer: $(head -c 400 "$TMP/body")"
+p6c_wait_running "$P6C_SID1" "the default-branch project session"
+P6C_WS="$(jq -r '.workspace // empty' "$TMP/body")"
+[[ -n "$P6C_WS" ]] || fail "the project session has no workspace: $(head -c 400 "$TMP/body")"
+pass "project session $P6C_SID1 is running on the default branch (workspace $P6C_WS)"
+# The expected text is printed by echo (the quotes split it), so the echo of
+# the typed command cannot match it.
+# The container holds no GitHub credentials (by design), so the branch is
+# created in the terminal and pushed through the platform's own git push.
+p6c_term "$P6C_SID1" "cd $(printf '%q' "$P6C_WS") && git checkout -q -b $P6C_BRANCH && echo p6c-branch-o''k" "p6c-branch-ok" "$TMP/p6c-branch.out" ||
+  fail "creating $P6C_BRANCH in the Code Cloud container failed: $(head -c 1500 "$TMP/p6c-branch.out")"
+P6C_PUSHED=1
+codec POST "sessions/$P6C_SID1/git/push" '{}'; expect_code 200 "push $P6C_BRANCH through the platform"
+[[ "$(jq -r '.branch // empty' "$TMP/body")" == "$P6C_BRANCH" ]] || fail "platform push answer: $(head -c 400 "$TMP/body")"
+pass "pushed $P6C_BRANCH to the project's GitHub repository through the platform's git push"
+
+codec POST "projects/$P6C_PID/sessions" "$(jq -cn --arg b "$P6C_BRANCH" '{title:"p6c-branch", branch:$b}')"; expect_code 201 "create a project session on $P6C_BRANCH"
+P6C_SID2="$(jq -r '.id // empty' "$TMP/body")"
+[[ -n "$P6C_SID2" ]] || fail "branch session create answer: $(head -c 400 "$TMP/body")"
+p6c_wait_running "$P6C_SID2" "the project session on $P6C_BRANCH"
+codec GET "sessions/$P6C_SID2/git"; expect_code 200 "the branch session's git status"
+[[ "$(jq -r '.branch // empty' "$TMP/body")" == "$P6C_BRANCH" && "$(jq -r '.tracking' "$TMP/body")" == true ]] ||
+  fail "the branch session is not on $P6C_BRANCH with tracking: $(jq -c '{branch,tracking,head,message}' "$TMP/body" | head -c 400)"
+pass "project session $P6C_SID2 started on $P6C_BRANCH with upstream tracking"
+
+codec POST "projects/$P6C_PID/sessions" "$(jq -cn --arg b "astonish/does-not-exist-$P6C_RAND" '{title:"p6c-missing", branch:$b}')"
+if [[ "$(code)" == 201 ]]; then
+  # Do not leave a session behind if the platform accepted it.
+  s="$(jq -r '.id // empty' "$TMP/body")"
+  [[ -n "$s" ]] && curl -s --max-time 120 -X DELETE "${AUTH[@]}" "$BASE/remote-code/sessions/$s" >/dev/null 2>&1 || true
+fi
+expect_code 404 "a project session on a branch that does not exist"
+pass "a project session on a missing branch is refused (404 $(jq -r '.error // empty' "$TMP/body"))"
+
+P6C_PUSHED=0
+echo "note: $P6C_BRANCH stays on GitHub (the platform has no branch delete and the container has no credentials); delete it on GitHub"
+for s in "$P6C_SID2" "$P6C_SID1"; do
+  codec DELETE "sessions/$s"; expect_code 204 "delete project session $s"
+done
+P6C_SID1=""
+P6C_SID2=""
+pass "both project sessions were deleted through /remote-code"
 
 # Path refusal on the real stack too.
 out="$(curl -s --path-as-is --max-time 10 -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" "$BASE/remote/%2e%2e/oauth/token")"

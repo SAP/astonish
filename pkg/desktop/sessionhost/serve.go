@@ -37,6 +37,7 @@ const (
 	pathReintegrate = "/session/v1/reintegrate/{step}"
 	pathModel       = "/session/v1/model"
 	pathPermissions = "/session/v1/permissions"
+	pathHandoff     = "/session/v1/handoff-summary"
 	maxTitleBody    = 4 << 10
 	minTokenLength  = 32
 	// maxTurnBody fits a message and a few pasted screenshots (base64).
@@ -355,6 +356,38 @@ func routes(h *Host) http.Handler {
 			writeError(w, http.StatusBadRequest, err.Error())
 		default:
 			writeJSON(w, http.StatusOK, info)
+		}
+	})
+	mux.HandleFunc("POST "+pathHandoff, func(w http.ResponseWriter, r *http.Request) {
+		hs, ok := h.agent.(HandoffSummarizer)
+		if !ok {
+			writeError(w, http.StatusNotImplemented, "handoff summaries are not supported")
+			return
+		}
+		var req struct {
+			Branch string `json:"branch"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxTitleBody)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		var summary string
+		err := h.RunExclusive(func() error {
+			var e error
+			summary, e = hs.HandoffSummary(r.Context(), strings.TrimSpace(req.Branch))
+			return e
+		})
+		switch {
+		case errors.Is(err, ErrBusy):
+			writeError(w, http.StatusConflict, "busy")
+		case errors.Is(err, ErrNoModel):
+			writeError(w, http.StatusConflict, ErrNoModel.Error())
+		case errors.Is(err, ErrNothingToSummarize):
+			writeError(w, http.StatusConflict, ErrNothingToSummarize.Error())
+		case err != nil:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		default:
+			writeJSON(w, http.StatusOK, map[string]string{"summary": summary})
 		}
 	})
 	mux.HandleFunc("GET "+pathPermissions, func(w http.ResponseWriter, r *http.Request) {

@@ -607,6 +607,7 @@ func fillCodeSessionBinding(b *store.CodeSessionBinding, row *teament.CodeSessio
 	b.Role = store.CodeSessionRole(row.Role)
 	b.UserID = row.UserID
 	b.ParentSessionID = row.ParentSessionID
+	b.Branch = row.Branch
 	b.CreatedAt = row.CreatedAt
 }
 
@@ -633,11 +634,18 @@ func (s *teamCodeProjectStore) BindSession(ctx context.Context, b *store.CodeSes
 	existing, err := s.client.CodeSessionBinding.Get(ctx, b.SessionID)
 	switch {
 	case err == nil:
+		branch := b.Branch
+		if branch == "" && existing.ProjectID == pid {
+			// A rebind to the same project without a branch (setup steps,
+			// bot bridges) keeps the branch the session was created on.
+			branch = existing.Branch
+		}
 		row, err = existing.Update().
 			SetProjectID(pid).
 			SetEnvVersion(b.EnvVersion).
 			SetRole(role).
 			SetUserID(b.UserID).
+			SetBranch(branch).
 			Save(ctx)
 	case teament.IsNotFound(err):
 		row, err = s.client.CodeSessionBinding.Create().
@@ -646,6 +654,7 @@ func (s *teamCodeProjectStore) BindSession(ctx context.Context, b *store.CodeSes
 			SetEnvVersion(b.EnvVersion).
 			SetRole(role).
 			SetUserID(b.UserID).
+			SetBranch(b.Branch).
 			Save(ctx)
 	}
 	if err != nil {

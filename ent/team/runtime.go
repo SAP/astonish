@@ -401,16 +401,20 @@ func init() {
 	codesessionbindingDescParentSessionID := codesessionbindingFields[5].Descriptor()
 	// codesessionbinding.DefaultParentSessionID holds the default value on creation for the parent_session_id field.
 	codesessionbinding.DefaultParentSessionID = codesessionbindingDescParentSessionID.Default.(string)
+	// codesessionbindingDescBranch is the schema descriptor for branch field.
+	codesessionbindingDescBranch := codesessionbindingFields[6].Descriptor()
+	// codesessionbinding.DefaultBranch holds the default value on creation for the branch field.
+	codesessionbinding.DefaultBranch = codesessionbindingDescBranch.Default.(string)
 	// codesessionbindingDescProcessRev is the schema descriptor for process_rev field.
-	codesessionbindingDescProcessRev := codesessionbindingFields[7].Descriptor()
+	codesessionbindingDescProcessRev := codesessionbindingFields[8].Descriptor()
 	// codesessionbinding.DefaultProcessRev holds the default value on creation for the process_rev field.
 	codesessionbinding.DefaultProcessRev = codesessionbindingDescProcessRev.Default.(int64)
 	// codesessionbindingDescProcessLeaseOwner is the schema descriptor for process_lease_owner field.
-	codesessionbindingDescProcessLeaseOwner := codesessionbindingFields[8].Descriptor()
+	codesessionbindingDescProcessLeaseOwner := codesessionbindingFields[9].Descriptor()
 	// codesessionbinding.DefaultProcessLeaseOwner holds the default value on creation for the process_lease_owner field.
 	codesessionbinding.DefaultProcessLeaseOwner = codesessionbindingDescProcessLeaseOwner.Default.(string)
 	// codesessionbindingDescCreatedAt is the schema descriptor for created_at field.
-	codesessionbindingDescCreatedAt := codesessionbindingFields[10].Descriptor()
+	codesessionbindingDescCreatedAt := codesessionbindingFields[11].Descriptor()
 	// codesessionbinding.DefaultCreatedAt holds the default value on creation for the created_at field.
 	codesessionbinding.DefaultCreatedAt = codesessionbindingDescCreatedAt.Default.(func() time.Time)
 	// codesessionbindingDescID is the schema descriptor for id field.

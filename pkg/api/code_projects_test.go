@@ -372,7 +372,9 @@ type codeProjectTestEnv struct {
 	bundleFiles map[string]string
 	// fetches counts host fetches of the default branch (rebuild).
 	fetches int
-	mu2     sync.Mutex
+	// fetchBranches are the branches of every host fetch, in order.
+	fetchBranches []string
+	mu2           sync.Mutex
 }
 
 func newCodeProjectTestEnv(t *testing.T) *codeProjectTestEnv {
@@ -463,9 +465,10 @@ func newCodeProjectTestEnv(t *testing.T) *codeProjectTestEnv {
 		}
 		return nil
 	}
-	codeHostFetchBundleFn = func(_ context.Context, _, _, token string) (string, string, error) {
+	codeHostFetchBundleFn = func(_ context.Context, _, branch, token string) (string, string, error) {
 		env.mu2.Lock()
 		env.fetches++
+		env.fetchBranches = append(env.fetchBranches, branch)
 		n := env.fetches
 		env.mu2.Unlock()
 		if token != codeProjectTestToken {
@@ -675,6 +678,12 @@ func TestCodeProjectSessionUsesEnvChain(t *testing.T) {
 	}
 	if !aligned {
 		t.Fatal("new project session did not align its checkout")
+	}
+	if !env.execRan(s.ID, "checkout -q -f -B 'main'") || !env.execRan(s.ID, "--set-upstream-to=origin/'main' 'main'") {
+		t.Fatal("default-branch align did not check out main with upstream")
+	}
+	if got := env.lastFetchBranch(); got != "main" {
+		t.Fatalf("align fetched %q, want main", got)
 	}
 	// Deleting the project is refused while sessions are bound.
 	if rec := env.do(t, http.MethodDelete, "/api/code/projects/"+p.ID, nil); rec.Code != http.StatusConflict {
@@ -936,5 +945,208 @@ func TestCodeProjectWithoutCreatorFailsClosed(t *testing.T) {
 		if rec := env.asUser(t, "member", c.method, c.path); rec.Code != http.StatusForbidden {
 			t.Fatalf("%s %s by member on creator-less project = %d %s", c.method, c.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// execRan reports whether an exec in session id contained frag.
+func (e *codeProjectTestEnv) execRan(id, frag string) bool {
+	for _, c := range e.backend.ExecCalls() {
+		if c.SessionID == id && strings.Contains(strings.Join(c.Spec.Command, " "), frag) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *codeProjectTestEnv) lastFetchBranch() string {
+	e.mu2.Lock()
+	defer e.mu2.Unlock()
+	if len(e.fetchBranches) == 0 {
+		return ""
+	}
+	return e.fetchBranches[len(e.fetchBranches)-1]
+}
+
+// knowBranches makes codeHostRemoteHeadFn report only the given branches.
+func (e *codeProjectTestEnv) knowBranches(branches ...string) {
+	known := map[string]bool{}
+	for _, b := range branches {
+		known[b] = true
+	}
+	codeHostRemoteHeadFn = func(_ context.Context, _, branch, token string) (string, error) {
+		if token != codeProjectTestToken {
+			return "", errors.New("bad token")
+		}
+		if !known[branch] {
+			return "", fmt.Errorf("%w: %s", errCodeBranchNotFound, branch)
+		}
+		return strings.Repeat("e", 40), nil
+	}
+}
+
+func (e *codeProjectTestEnv) sessionCount(t *testing.T) int {
+	t.Helper()
+	var list []CodeSessionResponse
+	rec := e.do(t, http.MethodGet, "/api/code/sessions", nil)
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("list = %d %s", rec.Code, rec.Body.String())
+	}
+	return len(list)
+}
+
+func TestCodeProjectSessionOnBranch(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	_, p := env.publish(t)
+	env.waitProject(t, p.ID, store.CodeProjectReady)
+	env.knowBranches("main", "feature/x")
+	rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", map[string]string{"title": "p6c", "branch": "feature/x"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("branch session = %d %s", rec.Code, rec.Body.String())
+	}
+	s := decodeCodeSession(t, rec)
+	waitCodeSessionReady(t, env, s.ID)
+	if got := env.lastFetchBranch(); got != "feature/x" {
+		t.Fatalf("fetched %q, want feature/x", got)
+	}
+	if !env.execRan(s.ID, "checkout -q -f -B 'feature/x'") || !env.execRan(s.ID, "--set-upstream-to=origin/'feature/x' 'feature/x'") {
+		t.Fatal("branch session did not check out feature/x with upstream")
+	}
+	// The default branch named explicitly behaves as no branch.
+	rec = env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", map[string]string{"branch": "main"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("default branch session = %d %s", rec.Code, rec.Body.String())
+	}
+	waitCodeSessionReady(t, env, decodeCodeSession(t, rec).ID)
+	if got := env.lastFetchBranch(); got != "main" {
+		t.Fatalf("fetched %q, want main", got)
+	}
+}
+
+func TestCodeProjectSessionBranchRefused(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	_, p := env.publish(t)
+	env.waitProject(t, p.ID, store.CodeProjectReady)
+	env.knowBranches("main", "feature/x")
+	before := env.sessionCount(t)
+	url := "/api/code/projects/" + p.ID + "/sessions"
+	for _, b := range []string{"-x", "a..b", "/a", "a b"} {
+		if rec := env.do(t, http.MethodPost, url, map[string]string{"branch": b}); rec.Code != http.StatusBadRequest {
+			t.Fatalf("branch %q = %d %s", b, rec.Code, rec.Body.String())
+		}
+	}
+	rec := env.do(t, http.MethodPost, url, map[string]string{"branch": "nope"})
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "Branch not found on GitHub") {
+		t.Fatalf("unknown branch = %d %s", rec.Code, rec.Body.String())
+	}
+	// A repository or auth failure is not reported as a missing branch.
+	codeHostRemoteHeadFn = func(context.Context, string, string, string) (string, error) {
+		return "", errors.New("remote: Repository not found.\nfatal: repository 'https://github.com/o/r.git/' not found")
+	}
+	rec = env.do(t, http.MethodPost, url, map[string]string{"branch": "feature/x"})
+	if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "Branch not found") {
+		t.Fatalf("repository not found = %d %s", rec.Code, rec.Body.String())
+	}
+	codeHostRemoteHeadFn = func(context.Context, string, string, string) (string, error) {
+		return "", errors.New("dial tcp: timeout with " + codeProjectTestToken)
+	}
+	rec = env.do(t, http.MethodPost, url, map[string]string{"branch": "feature/x"})
+	if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), codeProjectTestToken) {
+		t.Fatalf("unreachable GitHub = %d %s", rec.Code, rec.Body.String())
+	}
+	// A malformed body is refused.
+	req := httptest.NewRequest(http.MethodPost, url, strings.NewReader("{"))
+	mrec := httptest.NewRecorder()
+	env.router.ServeHTTP(mrec, req)
+	if rec := mrec; rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed body = %d %s", rec.Code, rec.Body.String())
+	}
+	saved := codeGitHubTokenFn
+	codeGitHubTokenFn = func(*http.Request, string) (string, error) { return "", errCodeGitHubNotConnected }
+	rec = env.do(t, http.MethodPost, url, map[string]string{"branch": "feature/x"})
+	codeGitHubTokenFn = saved
+	if rec.Code != codeGitHubNotConnectedStatus {
+		t.Fatalf("no token = %d %s", rec.Code, rec.Body.String())
+	}
+	cur, _ := env.projects.GetProject(context.Background(), p.ID)
+	cur.CloneURL = ""
+	if err := env.projects.UpdateProject(context.Background(), cur); err != nil {
+		t.Fatal(err)
+	}
+	if rec := env.do(t, http.MethodPost, url, map[string]string{"branch": "feature/x"}); rec.Code != http.StatusConflict {
+		t.Fatalf("no clone URL = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := env.sessionCount(t); got != before {
+		t.Fatalf("refused requests created sessions: %d -> %d", before, got)
+	}
+}
+
+func TestCodeProjectSessionBranchSeed(t *testing.T) {
+	env := newCodeImportTestEnv(t, map[string]string{"index.html": "hi"})
+	p := env.importRepo(t)
+	env.knowBranches("main", "feature/x")
+	env.backend.ExecResultFn = func(_ string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
+		if strings.Contains(strings.Join(spec.Command, " "), "git rev-parse -q --verify HEAD") {
+			return &sandbox.ExecResult{ExitCode: 1}, nil
+		}
+		return &sandbox.ExecResult{}, nil
+	}
+	rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", map[string]string{"branch": "feature/x"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("branch session = %d %s", rec.Code, rec.Body.String())
+	}
+	s := decodeCodeSession(t, rec)
+	waitCodeSessionReady(t, env, s.ID)
+	if got := env.lastFetchBranch(); got != "feature/x" {
+		t.Fatalf("seed fetched %q, want feature/x", got)
+	}
+	if !env.execRan(s.ID, "checkout -q -B 'feature/x'") || !env.execRan(s.ID, "--set-upstream-to=origin/'feature/x' 'feature/x'") {
+		t.Fatal("seed did not check out feature/x with upstream")
+	}
+	if v, _, _ := codeStartup.get(s.ID); len(v.Steps) < 2 || v.Steps[1].Label != "Getting the latest feature/x" {
+		t.Fatalf("startup steps %+v", v.Steps)
+	}
+}
+
+func TestCodeProjectSessionBranchRetryKeepsBranch(t *testing.T) {
+	env := newCodeProjectTestEnv(t)
+	_, p := env.publish(t)
+	env.waitProject(t, p.ID, store.CodeProjectReady)
+	env.knowBranches("main", "feature/x")
+	var mu sync.Mutex
+	fail := true
+	env.backend.ExecResultFn = func(_ string, spec sandbox.ExecSpec) (*sandbox.ExecResult, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if fail && strings.Contains(strings.Join(spec.Command, " "), "checkout -q -f -B 'feature/x'") {
+			return &sandbox.ExecResult{ExitCode: 1, Stderr: []byte("boom")}, nil
+		}
+		return &sandbox.ExecResult{}, nil
+	}
+	rec := env.do(t, http.MethodPost, "/api/code/projects/"+p.ID+"/sessions", map[string]string{"branch": "feature/x"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("branch session = %d %s", rec.Code, rec.Body.String())
+	}
+	s := decodeCodeSession(t, rec)
+	// A failed checkout of an explicit branch fails the code step.
+	if v := waitCodeStartup(t, s.ID); v.FailedStep != CodeStartupCode {
+		t.Fatalf("startup = %+v", v)
+	}
+	mu.Lock()
+	fail = false
+	mu.Unlock()
+	// The container is still on the default branch after the failed
+	// checkout; the retry takes the branch from the session's binding.
+	if b, _ := env.projects.GetBinding(context.Background(), s.ID); b == nil || b.Branch != "feature/x" {
+		t.Fatalf("binding = %+v, want branch feature/x", b)
+	}
+	env.mu2.Lock()
+	env.fetchBranches = nil
+	env.mu2.Unlock()
+	if rec := env.do(t, http.MethodPost, "/api/code/sessions/"+s.ID+"/startup/retry", nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d %s", rec.Code, rec.Body.String())
+	}
+	waitCodeSessionReady(t, env, s.ID)
+	if got := env.lastFetchBranch(); got != "feature/x" {
+		t.Fatalf("retry fetched %q, want feature/x", got)
 	}
 }

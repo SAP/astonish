@@ -21,6 +21,7 @@ vi.mock('../localWorkbench', async orig => ({
 }))
 
 import type { AgentChatAttachParams, AgentChatTransport } from '@/agents/useAgentChat'
+import type { CodeProject } from '@/api/code'
 import type { ConnectChatParams } from '@/api/studioChat'
 import type { LocalSession, Repository } from '../localEngine'
 import LocalSessionView from '../LocalSessionView'
@@ -236,6 +237,30 @@ describe('LocalSessionView', () => {
     expect(screen.getByRole('button', { name: /Reintegrate/ })).toBeEnabled()
     const panel = screen.getByRole('complementary', { name: 'Session panel' })
     expect(within(panel).getByText('/ws/anvil-1')).toBeInTheDocument()
+  })
+
+  it('Continue in Cloud shows with a matching project, disabled while a turn runs or read-only', async () => {
+    const project = { id: 'p1', name: 'rocket', repoOwner: 'acme', repoName: 'anvil', cloneUrl: 'x', status: 'ready' } as CodeProject
+    const t = fakeTransport()
+    const { unmount } = render(<LocalSessionView repository={repo} session={sess()} transport={t} cloudProject={project} />)
+    const btn = screen.getByRole('button', { name: /Continue in Cloud/ })
+    expect(btn).toBeEnabled()
+    await waitFor(() => expect(t.history).toHaveBeenCalled())
+    await send('go')
+    await waitFor(() => expect(screen.getByRole('button', { name: /Continue in Cloud/ })).toBeDisabled())
+    expect(screen.getByRole('button', { name: /Continue in Cloud/ })).toHaveAttribute('title', AFTER_TURN_TEXT)
+    t.done()
+    await waitFor(() => expect(screen.getByRole('button', { name: /Continue in Cloud/ })).toBeEnabled())
+    await userEvent.click(screen.getByRole('button', { name: /Continue in Cloud/ }))
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Continue Fix the build in Code Cloud')
+    unmount()
+    render(<LocalSessionView repository={repo} session={sess({ readOnly: true })} transport={fakeTransport()} cloudProject={project} />)
+    expect(screen.getByRole('button', { name: /Continue in Cloud/ })).toBeDisabled()
+  })
+
+  it('no Continue in Cloud without a matching project', () => {
+    render(<LocalSessionView repository={repo} session={sess()} transport={fakeTransport()} cloudProject={null} />)
+    expect(screen.queryByRole('button', { name: /Continue in Cloud/ })).toBeNull()
   })
 
   it('the header branch follows a checkout seen after a turn', async () => {

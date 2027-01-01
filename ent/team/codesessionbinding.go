@@ -29,6 +29,8 @@ type CodeSessionBinding struct {
 	UserID string `json:"user_id,omitempty"`
 	// ParentSessionID holds the value of the "parent_session_id" field.
 	ParentSessionID string `json:"parent_session_id,omitempty"`
+	// Branch holds the value of the "branch" field.
+	Branch string `json:"branch,omitempty"`
 	// Process holds the value of the "process" field.
 	Process map[string]interface{} `json:"process,omitempty"`
 	// ProcessRev holds the value of the "process_rev" field.
@@ -51,7 +53,7 @@ func (*CodeSessionBinding) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case codesessionbinding.FieldEnvVersion, codesessionbinding.FieldProcessRev:
 			values[i] = new(sql.NullInt64)
-		case codesessionbinding.FieldID, codesessionbinding.FieldRole, codesessionbinding.FieldUserID, codesessionbinding.FieldParentSessionID, codesessionbinding.FieldProcessLeaseOwner:
+		case codesessionbinding.FieldID, codesessionbinding.FieldRole, codesessionbinding.FieldUserID, codesessionbinding.FieldParentSessionID, codesessionbinding.FieldBranch, codesessionbinding.FieldProcessLeaseOwner:
 			values[i] = new(sql.NullString)
 		case codesessionbinding.FieldProcessLeaseUntil, codesessionbinding.FieldCreatedAt:
 			values[i] = new(sql.NullTime)
@@ -107,6 +109,12 @@ func (_m *CodeSessionBinding) assignValues(columns []string, values []any) error
 				return fmt.Errorf("unexpected type %T for field parent_session_id", values[i])
 			} else if value.Valid {
 				_m.ParentSessionID = value.String
+			}
+		case codesessionbinding.FieldBranch:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field branch", values[i])
+			} else if value.Valid {
+				_m.Branch = value.String
 			}
 		case codesessionbinding.FieldProcess:
 			if value, ok := values[i].(*[]byte); !ok {
@@ -191,6 +199,9 @@ func (_m *CodeSessionBinding) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("parent_session_id=")
 	builder.WriteString(_m.ParentSessionID)
+	builder.WriteString(", ")
+	builder.WriteString("branch=")
+	builder.WriteString(_m.Branch)
 	builder.WriteString(", ")
 	builder.WriteString("process=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Process))

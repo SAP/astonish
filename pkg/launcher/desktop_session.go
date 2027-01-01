@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/api"
@@ -16,10 +18,12 @@ import (
 	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/desktop/sessionhost"
 	"github.com/SAP/astonish/pkg/gitutil"
+	persistentsession "github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/tui"
 	"github.com/SAP/astonish/pkg/tui/backend"
 	"github.com/SAP/astonish/pkg/tui/events"
 	"google.golang.org/adk/session"
+	"google.golang.org/genai"
 )
 
 // desktopNoModelMessage is shown when a desktop turn runs without a model.
@@ -542,6 +546,92 @@ func (a *desktopAgent) SetModel(ctx context.Context, providerName, modelName str
 }
 
 var _ sessionhost.ModelSetter = (*desktopAgent)(nil)
+
+// desktopHandoffTimeout bounds the model call of a handoff summary.
+const desktopHandoffTimeout = 120 * time.Second
+
+// HandoffSummary asks the session's own model for a handoff summary of the
+// session (the compaction tip's events, as /compact sees them) for an agent
+// continuing on branch. The output passes through the session redactor;
+// without one the summary is refused.
+func (a *desktopAgent) HandoffSummary(ctx context.Context, branch string) (string, error) {
+	b := a.b
+	b.mu.Lock()
+	configured := b.configured
+	id := b.sessionID
+	title := b.title
+	workingDir := b.workingDir
+	var llm persistentsession.LLMFunc
+	var redactor *credentials.Redactor
+	if b.result != nil {
+		if b.result.LLM != nil {
+			llm = MakeLLMFunc(b.result.LLM)
+		}
+		if b.result.ChatAgent != nil {
+			redactor = b.result.ChatAgent.Redactor
+		}
+	}
+	b.mu.Unlock()
+	if !configured || llm == nil {
+		return "", fmt.Errorf("%w: %w", sessionhost.ErrNoModel, persistentsession.ErrNoModel)
+	}
+	contents, err := b.handoffContents(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, desktopHandoffTimeout)
+	defer cancel()
+	repo := ""
+	if workingDir != "" {
+		repo = filepath.Base(workingDir)
+	}
+	out, err := persistentsession.SummarizeForHandoff(ctx, llm, contents, persistentsession.HandoffInput{Title: title, Branch: branch, Repo: repo})
+	switch {
+	case errors.Is(err, persistentsession.ErrNothingToSummarize):
+		return "", fmt.Errorf("%w: %w", sessionhost.ErrNothingToSummarize, err)
+	case errors.Is(err, persistentsession.ErrNoModel):
+		return "", fmt.Errorf("%w: %w", sessionhost.ErrNoModel, err)
+	case err != nil:
+		return "", err
+	}
+	// The summary leaves this machine if the user sends it: without the
+	// session's redactor it is refused rather than returned unredacted.
+	if redactor == nil {
+		return "", errHandoffNoRedactor
+	}
+	return redactor.Redact(out), nil
+}
+
+// errHandoffNoRedactor is returned when a handoff summary cannot be passed
+// through the session's credential redactor.
+var errHandoffNoRedactor = errors.New("handoff summary: the session has no credential redactor")
+
+// handoffContents collects the contents of the session's lineage tip, the
+// same way compactToChild does.
+func (b *localAgentBackend) handoffContents(ctx context.Context, id string) ([]*genai.Content, error) {
+	if id == "" || b.sessionSvc == nil {
+		return nil, nil
+	}
+	if b.fileStore != nil {
+		id = b.fileStore.LatestDescendant(id)
+	}
+	resp, err := b.sessionSvc.Get(ctx, &session.GetRequest{AppName: codeAppName, UserID: b.effectiveUserID(), SessionID: id})
+	if err != nil {
+		return nil, fmt.Errorf("load session: %w", err)
+	}
+	if resp == nil || resp.Session == nil {
+		return nil, nil
+	}
+	var contents []*genai.Content
+	for ev := range resp.Session.Events().All() {
+		if ev != nil && ev.LLMResponse.Content != nil {
+			contents = append(contents, ev.LLMResponse.Content)
+		}
+	}
+	return contents, nil
+}
+
+var _ sessionhost.HandoffSummarizer = (*desktopAgent)(nil)
 
 func desktopPermissions(s backend.CodePermissionsSnapshot) sessionhost.Permissions {
 	return sessionhost.Permissions{

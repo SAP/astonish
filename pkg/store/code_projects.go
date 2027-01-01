@@ -478,8 +478,11 @@ type CodeSessionBinding struct {
 	Role       CodeSessionRole `json:"role"`
 	UserID     string          `json:"userId"`
 	// ParentSessionID is set for agent (role) sessions.
-	ParentSessionID string    `json:"parentSessionId,omitempty"`
-	CreatedAt       time.Time `json:"createdAt"`
+	ParentSessionID string `json:"parentSessionId,omitempty"`
+	// Branch is the requested non-default branch of a project session;
+	// empty means the project's default branch.
+	Branch    string    `json:"branch,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 var (

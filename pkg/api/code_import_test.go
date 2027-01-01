@@ -328,7 +328,7 @@ func TestCodeImportSessionSeedsCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	cur, _ := env.projects.GetProject(context.Background(), p.ID)
-	if err := codeSeedCheckout(context.Background(), pool.GetBackend(), codeWorkspace(pool), cur, s.ID, codeProjectTestToken); err != nil {
+	if err := codeSeedCheckout(context.Background(), pool.GetBackend(), codeWorkspace(pool), cur, s.ID, codeProjectTestToken, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(env.backend.PushFileCalls()) != before {

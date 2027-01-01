@@ -1917,6 +1917,163 @@ and its VNC page loads through a code ticket.
 embedding inside WKWebView: the terminal WebSocket, the preview iframe on a
 loopback origin and the live VNC WebSocket.
 
+## Continue in Cloud (Phase 6c)
+
+A local session's work can move to Code Cloud without leaving the app. The
+Local and Cloud groups stay separate and are never merged; the Local side only
+offers a button when a Cloud project has the same repository. The local
+session is left as it is, apart from one commit when it had uncommitted
+changes. There is no move from Cloud to local.
+
+```
+Local session ──[Continue in Cloud]──► engine: commit + push HEAD → origin astonish/<slug>-<id8>   (user's git credentials)
+                                   └──► engine → child: handoff summary (local model, redacted)
+          ──► /local/v1/remote-code/projects/{p}/sessions {title, branch} ──► platform: check branch, checkout + upstream
+          ──► setPendingDraft(newSession, summary) ──► Cloud area opens the session, summary in the composer (unsent)
+```
+
+**Matching** (`web/src/desktop/cloudMatch.ts`, pure functions). A repository
+matches a Code Cloud project when its `origin` remote (`Repository.remote`,
+already returned by the engine) and the project point at the same git host,
+owner and repository. The remote is parsed from `git@host:owner/repo`,
+`ssh://[user@]host[:port]/owner/repo` or `https://host/owner/repo`, lower-cased,
+with `.git` and trailing slashes dropped. The project's host is its `gitHost`,
+else the host of its `repoUrl`, else `github.com`. Only projects that can start
+sessions count: a `cloneUrl` is required and `failed` projects are skipped. Of
+several matches the most recently updated wins. The match uses the Cloud
+project list the desktop already loads; it adds no sidebar state.
+
+**Buttons.** Both show only when the sign-in holds `code` (the Cloud group is
+enabled) and a project matches the selected repository. Signed out, without
+the scope or without a match, neither appears.
+
+- The repository page (`LocalHome`) shows **"Open in Cloud · \<project\>"**.
+  It starts a plain project session on the project's default branch
+  (`createProjectSession(project.id)`, no branch), refreshes the Cloud lists
+  and opens the session in the Cloud area (`selectCloud`). A failure is shown
+  under the button.
+- A local session's header (`LocalSessionView`) shows **"Continue in Cloud"**.
+  It is disabled while a turn runs ("Available after this turn") and when the
+  session is read-only, and opens the dialog below.
+
+**Push route** (`pkg/desktop/engine/handoff.go`):
+
+```
+POST /local/v1/repositories/{rid}/sessions/{sid}/handoff/push {branch}
+     -> {"branch":"astonish/<slug>-<id8>","head":"<sha>","committed":true|false}
+```
+
+- The branch is `astonish/<slug>-<id8>`: the session title lower-cased with
+  runs of other characters turned into `-` (at most 40 characters, `session`
+  when empty) and the first 8 characters of the session id
+  (`handoffBranchName`). The engine accepts only
+  `^astonish/[a-z0-9][a-z0-9._-]{0,80}$` that git accepts as a ref name
+  (no `..`, no trailing `.` or `.lock`, no `/.`); anything else is 400.
+- In the session's folder (its workspace or the repository) it commits the
+  uncommitted changes, untracked files included, as `astonish: continue in
+  cloud`. Only that folder's paths are committed, even when other paths are
+  staged. Then it pushes `HEAD:refs/heads/<branch>` to `origin`.
+- It uses the engine's git runner with the user's login-shell environment
+  (`LoginEnv`), so the user's own credential helpers and SSH agent apply. No
+  token passes through the app or the webview.
+- The local branch, its checkout and its upstream are not changed.
+- Refused: a detached HEAD ("Check out a branch first"), no `origin` ("This
+  repository has no origin remote"), a branch without commits, a running turn
+  (409 "Wait for the agent to finish") and a read-only session. A git failure
+  (authentication, a rejected non-fast-forward) answers with git's message.
+
+**Summary route.**
+
+```
+POST /local/v1/repositories/{rid}/sessions/{sid}/handoff-summary {branch}   (engine; resumes the child if needed)
+POST /session/v1/handoff-summary {branch}                                     (child)
+     -> {"summary":"…"}   409 {code: busy | no_model | empty}   501 without support
+```
+
+- The child asks the session's own model, with its configured provider, for
+  a handoff summary of the session's events (the compaction tip's lineage, as
+  `/compact` sees them): the goal, decisions, what is done, what is left,
+  known problems and the branch (`session.SummarizeForHandoff`, next to the
+  compaction summarizer; 120 s timeout).
+- It runs under `RunExclusive`, so it never runs during a turn (409 `busy`).
+  No model configured is 409 `no_model`; a session without a conversation is
+  409 `empty`.
+- The transcript is rendered like a compaction prompt (role/text lines, 500
+  characters per part). A long one keeps its start (6 KB, where the goal is
+  usually stated) and its end, up to 30 KB in all, and drops the middle, so
+  the most recent work and open problems always reach the model
+  (`capHandoffTranscript`; compaction itself still keeps only the head).
+- The engine accepts the summary request only with a valid `astonish/…`
+  branch, the same check as the push route (400 otherwise), since the branch
+  is written into the prompt.
+- The output is trimmed, cut to 8000 bytes on a rune boundary and passed
+  through the session's redactor. A session without a redactor refuses the
+  summary (500) instead of returning it unredacted.
+- It is never sent automatically. The transcript never leaves the machine;
+  only the summary the user chooses to send reaches the platform.
+
+**Sessions on a branch.** The Cloud session is created through the gateway
+with `{title, branch}`. The platform checks that the branch exists on GitHub
+(404 "Branch not found on GitHub" otherwise), checks it out with upstream
+tracking and keeps it on a startup retry (`docs/architecture/code-cloud.md`,
+"Project sessions (P2)").
+
+**Composer draft seam** (`web/src/code/pendingTurn.ts`).
+`setPendingDraft(sessionId, text)`, next to `setPendingTurn`, leaves text for
+a new session's composer. `CodeSessionView` takes it once
+(`takePendingDraft`) as the composer's initial value and never sends it; the
+user edits and sends it, or clears it. The draft is the summary followed by
+"Continue from branch \`<branch>\`.", or only "Continue the work on branch
+\`<branch>\`." without a summary (`handoffDraft`). The web app never sets a
+draft, so its composer starts empty as before.
+
+**Dialog** (`ContinueInCloudDialog`). It names the project and the branch
+and lists the session folder's uncommitted files that Continue will commit
+and push, with a count and how many are untracked (new), noting that
+gitignored files are not included. If the changes cannot be read it says that
+every change in the folder, new files included, will be pushed. Continue is
+enabled once the changes are read, and a second click while a run is in
+flight does nothing. It has **"Include a summary of this session"** (on by
+default), **Continue** and **Cancel**.
+
+The commit runs the user's git hooks and commit signing as a normal commit
+does; a failing hook or a missing identity shows git's message with Retry.
+
+```
+Confirm ──Continue──► Pushing ──► Summarizing (skipped without a summary) ──► Starting ──► closed, Cloud session opened
+   │                     │                 │                                     │
+   │                     ▼                 ▼                                     ▼
+   │              Failed(Push)       Failed(Summary)                      Failed(Start)
+   └─Cancel─► closed
+```
+
+| State | Shows | Buttons |
+| --- | --- | --- |
+| Confirm | project, branch, uncommitted note, summary checkbox | Cancel, Continue |
+| Pushing / Summarizing / Starting | "Pushing your work…", "Writing a summary…", "Starting the Cloud session…" | Cancel (disabled); the dialog cannot be dismissed |
+| Failed at Push | git's message | Cancel, Retry (pushes again) |
+| Failed at Summary | the reason (for example "No model is configured for this session") | Cancel, Continue without summary, Retry |
+| Failed at Start | the platform's error | Cancel, Retry (starts again, does not push again) |
+
+On success the draft is set for the new session, the dialog closes and the
+Cloud area opens the session while it starts; once it is ready its composer
+holds the draft.
+
+**Out of scope.** Creating a project when none matches, a move from Cloud to
+local, carrying the full transcript, and marking, moving or reintegrating the
+local session.
+
+**Smoke.** `connect.sh code` covers a project session with a branch through
+`/remote-code` and an engine handoff push to a local bare remote.
+`connect-live.sh` needs a GitHub-backed project on the platform: a project
+session pushes a throwaway `astonish/p6c-smoke-<rand>` branch from its
+terminal, a second project session on that branch reports it with tracking,
+a missing branch is refused with 404, and the branch and both sessions are
+deleted.
+
+**Known gaps (not verified).** The click-through in the real Tauri window and
+a real summary from a live model through the dialog.
+
 ## Spike findings (Phase 0)
 
 Observed:
@@ -1989,6 +2146,10 @@ Not verified in Phase 0:
      tickets; OAuth `code` opens the user's own Code Cloud computers) and
      links opened in the system browser through `open-url` — done, see "Code
      Cloud panes (Phase 6b)".
-   - P6c (next): repositories matched between Local and Cloud by git remote (D9).
+   - P6c: repositories matched between Local and Cloud by git remote (D9),
+     "Open in Cloud" and "Continue in Cloud" (push to an `astonish/…` branch
+     with the user's git, a local handoff summary placed unsent in the new
+     Cloud session's composer, project sessions on a branch) — done, see
+     "Continue in Cloud (Phase 6c)".
 7. Distribution: signing, notarization, Windows and Linux (auto-update and an
    ad-hoc signed macOS dmg arrived in Phase 3).

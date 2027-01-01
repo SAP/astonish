@@ -9803,6 +9803,7 @@ type CodeSessionBindingMutation struct {
 	role                *codesessionbinding.Role
 	user_id             *string
 	parent_session_id   *string
+	branch              *string
 	process             *map[string]interface{}
 	process_rev         *int64
 	addprocess_rev      *int64
@@ -10119,6 +10120,42 @@ func (m *CodeSessionBindingMutation) ResetParentSessionID() {
 	m.parent_session_id = nil
 }
 
+// SetBranch sets the "branch" field.
+func (m *CodeSessionBindingMutation) SetBranch(s string) {
+	m.branch = &s
+}
+
+// Branch returns the value of the "branch" field in the mutation.
+func (m *CodeSessionBindingMutation) Branch() (r string, exists bool) {
+	v := m.branch
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBranch returns the old "branch" field's value of the CodeSessionBinding entity.
+// If the CodeSessionBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *CodeSessionBindingMutation) OldBranch(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBranch is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBranch requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBranch: %w", err)
+	}
+	return oldValue.Branch, nil
+}
+
+// ResetBranch resets all changes to the "branch" field.
+func (m *CodeSessionBindingMutation) ResetBranch() {
+	m.branch = nil
+}
+
 // SetProcess sets the "process" field.
 func (m *CodeSessionBindingMutation) SetProcess(value map[string]interface{}) {
 	m.process = &value
@@ -10379,7 +10416,7 @@ func (m *CodeSessionBindingMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *CodeSessionBindingMutation) Fields() []string {
-	fields := make([]string, 0, 10)
+	fields := make([]string, 0, 11)
 	if m.project_id != nil {
 		fields = append(fields, codesessionbinding.FieldProjectID)
 	}
@@ -10394,6 +10431,9 @@ func (m *CodeSessionBindingMutation) Fields() []string {
 	}
 	if m.parent_session_id != nil {
 		fields = append(fields, codesessionbinding.FieldParentSessionID)
+	}
+	if m.branch != nil {
+		fields = append(fields, codesessionbinding.FieldBranch)
 	}
 	if m.process != nil {
 		fields = append(fields, codesessionbinding.FieldProcess)
@@ -10428,6 +10468,8 @@ func (m *CodeSessionBindingMutation) Field(name string) (ent.Value, bool) {
 		return m.UserID()
 	case codesessionbinding.FieldParentSessionID:
 		return m.ParentSessionID()
+	case codesessionbinding.FieldBranch:
+		return m.Branch()
 	case codesessionbinding.FieldProcess:
 		return m.Process()
 	case codesessionbinding.FieldProcessRev:
@@ -10457,6 +10499,8 @@ func (m *CodeSessionBindingMutation) OldField(ctx context.Context, name string) 
 		return m.OldUserID(ctx)
 	case codesessionbinding.FieldParentSessionID:
 		return m.OldParentSessionID(ctx)
+	case codesessionbinding.FieldBranch:
+		return m.OldBranch(ctx)
 	case codesessionbinding.FieldProcess:
 		return m.OldProcess(ctx)
 	case codesessionbinding.FieldProcessRev:
@@ -10510,6 +10554,13 @@ func (m *CodeSessionBindingMutation) SetField(name string, value ent.Value) erro
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetParentSessionID(v)
+		return nil
+	case codesessionbinding.FieldBranch:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBranch(v)
 		return nil
 	case codesessionbinding.FieldProcess:
 		v, ok := value.(map[string]interface{})
@@ -10651,6 +10702,9 @@ func (m *CodeSessionBindingMutation) ResetField(name string) error {
 		return nil
 	case codesessionbinding.FieldParentSessionID:
 		m.ResetParentSessionID()
+		return nil
+	case codesessionbinding.FieldBranch:
+		m.ResetBranch()
 		return nil
 	case codesessionbinding.FieldProcess:
 		m.ResetProcess()

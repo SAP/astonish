@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"iter"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,13 +14,16 @@ import (
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/credentials"
 	"github.com/SAP/astonish/pkg/desktop/sessionhost"
 	"github.com/SAP/astonish/pkg/gitutil"
 	"github.com/SAP/astonish/pkg/provider"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/tui"
 	"github.com/SAP/astonish/pkg/tui/backend"
+	adkmodel "google.golang.org/adk/model"
 	adksession "google.golang.org/adk/session"
+	"google.golang.org/genai"
 )
 
 func TestRawEventTapReceivesApprovalPayload(t *testing.T) {
@@ -544,5 +548,112 @@ func TestDesktopSessionPermissionsWithoutAgent(t *testing.T) {
 	a.b.autoApprove = true
 	if _, err := a.SetPermission(context.Background(), sessionhost.PermissionAllFolders, true); !errors.Is(err, sessionhost.ErrPermissionLocked) {
 		t.Fatalf("locked = %v", err)
+	}
+}
+
+// handoffSummaryModel answers every request with a fixed summary and records
+// the prompt it received.
+type handoffSummaryModel struct {
+	mu     sync.Mutex
+	prompt string
+	reply  string
+}
+
+func (*handoffSummaryModel) Name() string { return "handoff-summary" }
+func (m *handoffSummaryModel) GenerateContent(_ context.Context, req *adkmodel.LLMRequest, _ bool) iter.Seq2[*adkmodel.LLMResponse, error] {
+	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+		m.mu.Lock()
+		if len(req.Contents) > 0 && len(req.Contents[0].Parts) > 0 {
+			m.prompt = req.Contents[0].Parts[0].Text
+		}
+		m.mu.Unlock()
+		yield(&adkmodel.LLMResponse{Content: genai.NewContentFromText(m.reply, genai.RoleModel)}, nil)
+	}
+}
+
+func TestDesktopSessionHandoffSummaryRedacted(t *testing.T) {
+	b := newFileStoreBackend(t, t.TempDir(), "owner")
+	b.sessionID = seedSession(t, b, "refactor the parser please")
+	b.workingDir = filepath.Join(t.TempDir(), "myrepo")
+	b.title = "Parser refactor"
+	b.configured = true
+	redactor := credentials.NewRedactor()
+	redactor.AddSecret("tok", "s3cr3t-token-value")
+	llm := &handoffSummaryModel{reply: "## Goal\nRefactor. token s3cr3t-token-value\n"}
+	b.result = &ChatFactoryResult{LLM: llm, ChatAgent: &agent.ChatAgent{Redactor: redactor}}
+	a := newDesktopAgent(b)
+
+	out, err := a.HandoffSummary(context.Background(), "astonish/parser-refactor-1234abcd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "s3cr3t-token-value") || !strings.HasPrefix(out, "## Goal") {
+		t.Fatalf("summary not redacted: %q", out)
+	}
+	for _, want := range []string{"refactor the parser please", "astonish/parser-refactor-1234abcd", "Repository: myrepo", "Parser refactor"} {
+		if !strings.Contains(llm.prompt, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+}
+
+// Without the session's redactor the summary is refused, not returned as is.
+func TestDesktopSessionHandoffSummaryNeedsRedactor(t *testing.T) {
+	b := newFileStoreBackend(t, t.TempDir(), "owner")
+	b.sessionID = seedSession(t, b, "refactor the parser please")
+	b.configured = true
+	b.result = &ChatFactoryResult{LLM: &handoffSummaryModel{reply: "## Goal\nRefactor.\n"}}
+	out, err := newDesktopAgent(b).HandoffSummary(context.Background(), "astonish/x-1234abcd")
+	if !errors.Is(err, errHandoffNoRedactor) || out != "" {
+		t.Fatalf("no redactor: %q, %v", out, err)
+	}
+}
+
+func TestDesktopSessionHandoffSummaryErrors(t *testing.T) {
+	a := newDesktopAgent(newTestBackend()) // configured == false
+	if _, err := a.HandoffSummary(context.Background(), "astonish/x"); !errors.Is(err, sessionhost.ErrNoModel) || !errors.Is(err, persistentsession.ErrNoModel) {
+		t.Fatalf("unconfigured: %v", err)
+	}
+	b := newTestBackend()
+	b.configured = true
+	b.result = &ChatFactoryResult{LLM: &handoffSummaryModel{reply: "x"}}
+	if _, err := newDesktopAgent(b).HandoffSummary(context.Background(), "astonish/x"); !errors.Is(err, sessionhost.ErrNothingToSummarize) {
+		t.Fatalf("no session: %v", err)
+	}
+}
+
+// The real desktop wiring (buildCodeBackend, as desktop-session runs it)
+// gives the session a redactor, so the fail-closed redactor check never
+// turns every handoff summary into an error. The model is swapped for a fake
+// after wiring; the redactor and the session store are the real ones.
+func TestDesktopSessionHandoffSummaryRealWiring(t *testing.T) {
+	dir := workspaceLaunchRepo(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	built, err := buildCodeBackend(context.Background(), &CodeConfig{WorkingDir: dir, Workspace: backend.WorkspaceCurrent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := built.(*localAgentBackend)
+	da := newDesktopAgent(b)
+	t.Cleanup(func() { _ = da.Close() })
+	if b.result == nil || b.result.ChatAgent == nil || b.result.ChatAgent.Redactor == nil {
+		t.Fatalf("real desktop wiring has no session redactor: %+v", b.result)
+	}
+	b.result.ChatAgent.Redactor.AddSecret("tok", "real-wiring-secret-1234")
+	b.sessionID = seedSession(t, b, "continue the parser work")
+	b.mu.Lock()
+	b.configured = true
+	b.result.LLM = &handoffSummaryModel{reply: "## Goal\nParser. key real-wiring-secret-1234\n"}
+	b.mu.Unlock()
+	out, err := da.HandoffSummary(context.Background(), "astonish/parser-1234abcd")
+	if err != nil {
+		t.Fatalf("handoff summary with the real wiring: %v", err)
+	}
+	if !strings.HasPrefix(out, "## Goal") || strings.Contains(out, "real-wiring-secret-1234") {
+		t.Fatalf("summary = %q", out)
 	}
 }

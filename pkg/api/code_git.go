@@ -406,6 +406,11 @@ func codeHostFetchBundle(ctx context.Context, cloneURL, branch, token string) (b
 	return out, sha, nil
 }
 
+// errCodeBranchNotFound is returned by codeHostRemoteHead when the remote
+// answers but has no such branch (as opposed to a repository, auth or
+// network failure).
+var errCodeBranchNotFound = errors.New("branch not found")
+
 // codeHostRemoteHeadFn is the test seam for codeHostRemoteHead.
 var codeHostRemoteHeadFn = codeHostRemoteHead
 
@@ -429,7 +434,7 @@ func codeHostRemoteHead(ctx context.Context, cloneURL, branch, token string) (st
 			return f[0], nil
 		}
 	}
-	return "", fmt.Errorf("branch %s not found", branch)
+	return "", fmt.Errorf("%w: %s", errCodeBranchNotFound, branch)
 }
 
 // codeBundleFileLimit bounds a single file read from a bundle (1 MiB).

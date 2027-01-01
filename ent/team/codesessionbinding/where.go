@@ -85,6 +85,11 @@ func ParentSessionID(v string) predicate.CodeSessionBinding {
 	return predicate.CodeSessionBinding(sql.FieldEQ(FieldParentSessionID, v))
 }
 
+// Branch applies equality check predicate on the "branch" field. It's identical to BranchEQ.
+func Branch(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEQ(FieldBranch, v))
+}
+
 // ProcessRev applies equality check predicate on the "process_rev" field. It's identical to ProcessRevEQ.
 func ProcessRev(v int64) predicate.CodeSessionBinding {
 	return predicate.CodeSessionBinding(sql.FieldEQ(FieldProcessRev, v))
@@ -333,6 +338,71 @@ func ParentSessionIDEqualFold(v string) predicate.CodeSessionBinding {
 // ParentSessionIDContainsFold applies the ContainsFold predicate on the "parent_session_id" field.
 func ParentSessionIDContainsFold(v string) predicate.CodeSessionBinding {
 	return predicate.CodeSessionBinding(sql.FieldContainsFold(FieldParentSessionID, v))
+}
+
+// BranchEQ applies the EQ predicate on the "branch" field.
+func BranchEQ(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEQ(FieldBranch, v))
+}
+
+// BranchNEQ applies the NEQ predicate on the "branch" field.
+func BranchNEQ(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldNEQ(FieldBranch, v))
+}
+
+// BranchIn applies the In predicate on the "branch" field.
+func BranchIn(vs ...string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldIn(FieldBranch, vs...))
+}
+
+// BranchNotIn applies the NotIn predicate on the "branch" field.
+func BranchNotIn(vs ...string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldNotIn(FieldBranch, vs...))
+}
+
+// BranchGT applies the GT predicate on the "branch" field.
+func BranchGT(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldGT(FieldBranch, v))
+}
+
+// BranchGTE applies the GTE predicate on the "branch" field.
+func BranchGTE(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldGTE(FieldBranch, v))
+}
+
+// BranchLT applies the LT predicate on the "branch" field.
+func BranchLT(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldLT(FieldBranch, v))
+}
+
+// BranchLTE applies the LTE predicate on the "branch" field.
+func BranchLTE(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldLTE(FieldBranch, v))
+}
+
+// BranchContains applies the Contains predicate on the "branch" field.
+func BranchContains(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldContains(FieldBranch, v))
+}
+
+// BranchHasPrefix applies the HasPrefix predicate on the "branch" field.
+func BranchHasPrefix(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldHasPrefix(FieldBranch, v))
+}
+
+// BranchHasSuffix applies the HasSuffix predicate on the "branch" field.
+func BranchHasSuffix(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldHasSuffix(FieldBranch, v))
+}
+
+// BranchEqualFold applies the EqualFold predicate on the "branch" field.
+func BranchEqualFold(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldEqualFold(FieldBranch, v))
+}
+
+// BranchContainsFold applies the ContainsFold predicate on the "branch" field.
+func BranchContainsFold(v string) predicate.CodeSessionBinding {
+	return predicate.CodeSessionBinding(sql.FieldContainsFold(FieldBranch, v))
 }
 
 // ProcessIsNil applies the IsNil predicate on the "process" field.

@@ -727,11 +727,14 @@ export async function retryCodeSessionStartup(id: string): Promise<CodeSession> 
   return json<CodeSession>(await teamFetch(sessionPath(id, '/startup/retry'), { method: 'POST' }))
 }
 
-export async function createProjectSession(projectId: string, title?: string): Promise<CodeSession> {
+export async function createProjectSession(projectId: string, title?: string, opts?: { branch?: string }): Promise<CodeSession> {
+  const body: { title?: string; branch?: string } = {}
+  if (title) body.title = title
+  if (typeof opts?.branch === 'string' && opts.branch !== '') body.branch = opts.branch
   return json<CodeSession>(await teamFetch(projectPath(projectId, '/sessions'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(title ? { title } : {}),
+    body: JSON.stringify(body),
   }))
 }
 

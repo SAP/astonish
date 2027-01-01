@@ -324,6 +324,62 @@ export async function reintegrate(
   }
 }
 
+/** Answer of the handoff push: the pushed branch, its commit and whether uncommitted work was committed. */
+export interface HandoffPushResult {
+  branch: string
+  head: string
+  committed: boolean
+}
+
+/**
+ * Commits the session folder's uncommitted work and pushes HEAD to `branch`
+ * on origin with the user's own git. Errors surface as EngineError with the
+ * engine's message (409 git/auth/detached/no origin, 400 invalid branch,
+ * 423 read_only).
+ */
+export async function handoffPush(rid: string, sid: string, branch: string): Promise<HandoffPushResult> {
+  return (await engineFetch(sessionPath(rid, sid, 'handoff/push'), { method: 'POST', body: JSON.stringify({ branch }) })).json()
+}
+
+/** Typed 409 codes of the handoff summary. */
+export const HandoffSummaryCode = {
+  NoModel: 'no_model',
+  Empty: 'empty',
+  Busy: 'busy',
+} as const
+export type HandoffSummaryCodeId = typeof HandoffSummaryCode[keyof typeof HandoffSummaryCode]
+
+const HANDOFF_SUMMARY_TEXT: Record<HandoffSummaryCodeId, string> = {
+  [HandoffSummaryCode.NoModel]: 'No model is configured for this session',
+  [HandoffSummaryCode.Empty]: 'This session has no conversation yet',
+  [HandoffSummaryCode.Busy]: 'Wait for the agent to finish',
+}
+
+/** A handoff summary the session could not write (its code says why). */
+export class HandoffSummaryError extends Error {
+  readonly code: HandoffSummaryCodeId
+  constructor(code: HandoffSummaryCodeId) {
+    super(HANDOFF_SUMMARY_TEXT[code])
+    this.name = 'HandoffSummaryError'
+    this.code = code
+  }
+}
+
+function isSummaryCode(code: string): code is HandoffSummaryCodeId {
+  return (Object.values(HandoffSummaryCode) as string[]).includes(code)
+}
+
+/** Has the session's own model write a handoff summary (redacted by the session). */
+export async function handoffSummary(rid: string, sid: string, branch: string): Promise<string> {
+  try {
+    const data = await (await engineFetch(sessionPath(rid, sid, 'handoff-summary'), { method: 'POST', body: JSON.stringify({ branch }) })).json()
+    return typeof data?.summary === 'string' ? data.summary : ''
+  } catch (err) {
+    if (err instanceof EngineError && err.status === 409 && isSummaryCode(err.code)) throw new HandoffSummaryError(err.code)
+    throw err
+  }
+}
+
 /** Renames a session; the title is trimmed by the engine. */
 export async function renameSession(rid: string, sid: string, title: string): Promise<{ id: string; title: string }> {
   const data = await (await engineFetch(sessionPath(rid, sid), {

@@ -60,6 +60,7 @@ type fakeCodeSession struct {
 	UpdatedAt string `json:"updatedAt"`
 	IsRunning bool   `json:"isRunning"`
 	ProjectID string `json:"projectId,omitempty"`
+	Branch    string `json:"branch,omitempty"`
 	team      string
 }
 
@@ -116,11 +117,21 @@ func registerCodeRoutes(mux *http.ServeMux, s *codeStore, studio func(http.Handl
 	}
 	create := func(w http.ResponseWriter, r *http.Request, project string) {
 		var req struct {
-			Title string `json:"title"`
+			Title  string `json:"title"`
+			Branch string `json:"branch"`
 		}
 		if err := decodeBody(r, &req); err != nil && !errors.Is(err, io.EOF) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 			return
+		}
+		// Like the platform: a project session's branch must exist on
+		// GitHub; the fake knows only feature/x (besides main).
+		if project != "" && req.Branch != "" && req.Branch != "main" && req.Branch != "feature/x" {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Branch not found on GitHub"})
+			return
+		}
+		if req.Branch == "main" {
+			req.Branch = ""
 		}
 		s.mu.Lock()
 		s.seq++
@@ -130,7 +141,7 @@ func registerCodeRoutes(mux *http.ServeMux, s *codeStore, studio func(http.Handl
 		}
 		cs := &fakeCodeSession{
 			ID: fmt.Sprintf("code-%d", s.seq), Title: title, Status: "running", IsRunning: true,
-			CreatedAt: now(), UpdatedAt: now(), ProjectID: project, team: teamOf(r),
+			CreatedAt: now(), UpdatedAt: now(), ProjectID: project, Branch: req.Branch, team: teamOf(r),
 		}
 		s.sessions[cs.ID] = cs
 		out := *cs
@@ -176,7 +187,11 @@ func registerCodeRoutes(mux *http.ServeMux, s *codeStore, studio func(http.Handl
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = io.WriteString(w, "hello")
 	}))
-	mux.HandleFunc("GET /api/code/sessions/{id}/git", withSession(func(w http.ResponseWriter, _ *http.Request, _ *fakeCodeSession) {
+	mux.HandleFunc("GET /api/code/sessions/{id}/git", withSession(func(w http.ResponseWriter, _ *http.Request, cs *fakeCodeSession) {
+		if cs.Branch != "" {
+			writeJSON(w, http.StatusOK, map[string]any{"linked": true, "branch": cs.Branch, "ahead": 0, "behind": 0, "dirty": 0, "tracking": true})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"linked": false, "ahead": 0, "behind": 0, "dirty": 0, "tracking": false, "message": "not a git repository"})
 	}))
 	mux.HandleFunc("GET /api/code/sessions/{id}/git/changes", withSession(func(w http.ResponseWriter, _ *http.Request, _ *fakeCodeSession) {

@@ -774,3 +774,68 @@ func TestServeTurnAttachments(t *testing.T) {
 		t.Fatalf("too many: %d", resp.StatusCode)
 	}
 }
+
+// handoffAgent is a fakeAgent that implements HandoffSummarizer.
+type handoffAgent struct {
+	fakeAgent
+	branch string
+	err    error
+}
+
+func (a *handoffAgent) HandoffSummary(_ context.Context, branch string) (string, error) {
+	a.mu.Lock()
+	a.branch = branch
+	a.mu.Unlock()
+	if a.err != nil {
+		return "", a.err
+	}
+	return "## Goal\nship " + branch, nil
+}
+
+func TestServeHandoffSummaryRoute(t *testing.T) {
+	if resp, _ := startServe(t, &fakeAgent{}).do(t, "POST", pathHandoff, `{"branch":"astonish/x"}`, nil); resp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("without HandoffSummarizer: %d", resp.StatusCode)
+	}
+	a := &handoffAgent{}
+	s := startServe(t, a)
+	resp, body := s.do(t, "POST", pathHandoff, `{"branch":"astonish/x-1"}`, nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"summary":"## Goal\nship astonish/x-1"`) || a.branch != "astonish/x-1" {
+		t.Fatalf("summary: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := s.do(t, "POST", pathHandoff, `{"branch":"x"}`, map[string]string{"Authorization": ""}); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("no token: %d", resp.StatusCode)
+	}
+	if resp, _ := s.do(t, "POST", pathHandoff, `nope`, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad body: %d", resp.StatusCode)
+	}
+	a.err = fmt.Errorf("%w: unconfigured", ErrNoModel)
+	if resp, body := s.do(t, "POST", pathHandoff, `{}`, nil); resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"error":"no_model"`) {
+		t.Fatalf("no model: %d %s", resp.StatusCode, body)
+	}
+	a.err = fmt.Errorf("%w: nothing", ErrNothingToSummarize)
+	if resp, body := s.do(t, "POST", pathHandoff, `{}`, nil); resp.StatusCode != http.StatusConflict || !strings.Contains(body, `"error":"empty"`) {
+		t.Fatalf("empty: %d %s", resp.StatusCode, body)
+	}
+	a.err = fmt.Errorf("provider exploded")
+	if resp, body := s.do(t, "POST", pathHandoff, `{}`, nil); resp.StatusCode != http.StatusInternalServerError || !strings.Contains(body, "provider exploded") {
+		t.Fatalf("other: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestServeHandoffSummaryBusyDuringTurn(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	a := &handoffAgent{}
+	a.turn = func(ctx context.Context, _ TurnRequest, emit func(Event)) error {
+		close(started)
+		<-release
+		return nil
+	}
+	s := startServe(t, a)
+	go func() { _, _ = s.do(t, "POST", pathTurn, `{"message":"go"}`, nil) }()
+	<-started
+	if resp, body := s.do(t, "POST", pathHandoff, `{"branch":"astonish/x"}`, nil); resp.StatusCode != http.StatusConflict || !strings.Contains(body, "busy") {
+		t.Fatalf("summary during turn: %d %s", resp.StatusCode, body)
+	}
+	close(release)
+}

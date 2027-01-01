@@ -1,5 +1,6 @@
 import { FolderPlus } from 'lucide-react'
 
+import type { CodeProject } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import LocalHome, { type LocalStartRequest } from './LocalHome'
 import LocalSessionView from './LocalSessionView'
@@ -40,6 +41,12 @@ export interface DesktopHomeProps {
   onManageProviders?: () => void
   /** The default or session model changed. */
   onModelChanged?: () => void
+  /** The Code Cloud project matching the selected repository's origin; null hides the Cloud buttons. */
+  cloudProject?: CodeProject | null
+  /** Open in Cloud on the repository page. */
+  onOpenInCloud?: (project: CodeProject) => Promise<void>
+  /** Continue in Cloud started this Cloud session. */
+  onContinueInCloud?: (sessionId: string) => void
 }
 
 function placeholder(id: string): LocalSession {
@@ -49,7 +56,7 @@ function placeholder(id: string): LocalSession {
 /** Main area: the repository start page or an open session (sessions are listed in the sidebar). */
 export default function DesktopHome({
   repositories, loading, selected, sessionId, sessions, onAdd, onStart, starting, startError, onChanged, onStreamingChange, composeSignal = 0,
-  onManageProviders, onModelChanged,
+  onManageProviders, onModelChanged, cloudProject = null, onOpenInCloud, onContinueInCloud,
 }: DesktopHomeProps) {
   if (loading && repositories.length === 0) {
     return (
@@ -93,10 +100,12 @@ export default function DesktopHome({
         onStreamingChange={onStreamingChange}
         onManageProviders={onManageProviders}
         onModelChanged={onModelChanged}
+        cloudProject={cloudProject}
+        onContinueInCloud={onContinueInCloud}
       />
     )
   }
 
   return <LocalHome key={selected.id} repository={selected} onStart={onStart} starting={starting} error={startError} focusSignal={composeSignal}
-    onManageProviders={onManageProviders} onModelChanged={onModelChanged} />
+    onManageProviders={onManageProviders} onModelChanged={onModelChanged} cloudProject={cloudProject} onOpenInCloud={onOpenInCloud} />
 }

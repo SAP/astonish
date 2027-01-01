@@ -106,6 +106,20 @@ func (_u *CodeSessionBindingUpdate) SetNillableParentSessionID(v *string) *CodeS
 	return _u
 }
 
+// SetBranch sets the "branch" field.
+func (_u *CodeSessionBindingUpdate) SetBranch(v string) *CodeSessionBindingUpdate {
+	_u.mutation.SetBranch(v)
+	return _u
+}
+
+// SetNillableBranch sets the "branch" field if the given value is not nil.
+func (_u *CodeSessionBindingUpdate) SetNillableBranch(v *string) *CodeSessionBindingUpdate {
+	if v != nil {
+		_u.SetBranch(*v)
+	}
+	return _u
+}
+
 // SetProcess sets the "process" field.
 func (_u *CodeSessionBindingUpdate) SetProcess(v map[string]interface{}) *CodeSessionBindingUpdate {
 	_u.mutation.SetProcess(v)
@@ -245,6 +259,9 @@ func (_u *CodeSessionBindingUpdate) sqlSave(ctx context.Context) (_node int, err
 	if value, ok := _u.mutation.ParentSessionID(); ok {
 		_spec.SetField(codesessionbinding.FieldParentSessionID, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.Branch(); ok {
+		_spec.SetField(codesessionbinding.FieldBranch, field.TypeString, value)
+	}
 	if value, ok := _u.mutation.Process(); ok {
 		_spec.SetField(codesessionbinding.FieldProcess, field.TypeJSON, value)
 	}
@@ -359,6 +376,20 @@ func (_u *CodeSessionBindingUpdateOne) SetParentSessionID(v string) *CodeSession
 func (_u *CodeSessionBindingUpdateOne) SetNillableParentSessionID(v *string) *CodeSessionBindingUpdateOne {
 	if v != nil {
 		_u.SetParentSessionID(*v)
+	}
+	return _u
+}
+
+// SetBranch sets the "branch" field.
+func (_u *CodeSessionBindingUpdateOne) SetBranch(v string) *CodeSessionBindingUpdateOne {
+	_u.mutation.SetBranch(v)
+	return _u
+}
+
+// SetNillableBranch sets the "branch" field if the given value is not nil.
+func (_u *CodeSessionBindingUpdateOne) SetNillableBranch(v *string) *CodeSessionBindingUpdateOne {
+	if v != nil {
+		_u.SetBranch(*v)
 	}
 	return _u
 }
@@ -531,6 +562,9 @@ func (_u *CodeSessionBindingUpdateOne) sqlSave(ctx context.Context) (_node *Code
 	}
 	if value, ok := _u.mutation.ParentSessionID(); ok {
 		_spec.SetField(codesessionbinding.FieldParentSessionID, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Branch(); ok {
+		_spec.SetField(codesessionbinding.FieldBranch, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.Process(); ok {
 		_spec.SetField(codesessionbinding.FieldProcess, field.TypeJSON, value)

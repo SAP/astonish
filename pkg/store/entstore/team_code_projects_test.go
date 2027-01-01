@@ -366,15 +366,37 @@ func TestCodeSessionBindingRoundTrip(t *testing.T) {
 	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-origin", ProjectID: p.ID, EnvVersion: 0, Role: store.CodeSessionOrigin, UserID: "u1"}); err != nil {
 		t.Fatalf("BindSession origin: %v", err)
 	}
-	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-proj", ProjectID: p.ID, EnvVersion: 1, Role: store.CodeSessionProject, UserID: "u2"}); err != nil {
+	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-proj", ProjectID: p.ID, EnvVersion: 1, Role: store.CodeSessionProject, UserID: "u2", Branch: "astonish/x-1234abcd"}); err != nil {
 		t.Fatalf("BindSession project: %v", err)
 	}
 	b, err := cp.GetBinding(ctx, "s-proj")
 	if err != nil || b == nil {
 		t.Fatalf("GetBinding = %+v, %v", b, err)
 	}
-	if b.ProjectID != p.ID || b.EnvVersion != 1 || b.Role != store.CodeSessionProject || b.UserID != "u2" || b.CreatedAt.IsZero() {
+	if b.ProjectID != p.ID || b.EnvVersion != 1 || b.Role != store.CodeSessionProject || b.UserID != "u2" || b.Branch != "astonish/x-1234abcd" || b.CreatedAt.IsZero() {
 		t.Fatalf("binding mismatch: %+v", b)
+	}
+
+	// A rebind to the same project without a branch keeps the branch; a
+	// rebind to another project clears it.
+	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-proj", ProjectID: p.ID, EnvVersion: 2, Role: store.CodeSessionProject, UserID: "u2"}); err != nil {
+		t.Fatalf("BindSession rebind same project: %v", err)
+	}
+	if b, _ := cp.GetBinding(ctx, "s-proj"); b == nil || b.Branch != "astonish/x-1234abcd" || b.EnvVersion != 2 {
+		t.Fatalf("rebind same project = %+v, want branch kept", b)
+	}
+	other := newTestCodeProject("bind-other")
+	if err := cp.CreateProject(ctx, other); err != nil {
+		t.Fatalf("CreateProject other: %v", err)
+	}
+	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-proj", ProjectID: other.ID, EnvVersion: 1, Role: store.CodeSessionProject, UserID: "u2"}); err != nil {
+		t.Fatalf("BindSession other project: %v", err)
+	}
+	if b, _ := cp.GetBinding(ctx, "s-proj"); b == nil || b.Branch != "" {
+		t.Fatalf("rebind other project = %+v, want branch cleared", b)
+	}
+	if err := cp.BindSession(ctx, &store.CodeSessionBinding{SessionID: "s-proj", ProjectID: p.ID, EnvVersion: 1, Role: store.CodeSessionProject, UserID: "u2"}); err != nil {
+		t.Fatalf("BindSession back: %v", err)
 	}
 
 	// Rebinding replaces the existing row.

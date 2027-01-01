@@ -7,6 +7,7 @@ import {
   resolveCodeTerminalWsUrl,
   setCodeTerminalResolver,
   createCodeSession,
+  createProjectSession,
   deleteCodeSession,
   fetchCodePorts,
   getCodeSession,
@@ -80,6 +81,27 @@ describe('code API', () => {
     expect(init.method).toBe('POST')
     expect(JSON.parse(init.body as string)).toEqual({ title: 'Todo app' })
     expect(new Headers(init.headers).get('Content-Type')).toBe('application/json')
+  })
+
+  it('createProjectSession sends only the title without a branch', async () => {
+    globalThis.fetch = mockResponse({ ...session, status: 'starting' }, true, 201)
+    await createProjectSession('p1', 'Todo app')
+    const [url, init] = call()
+    expect(url).toBe('/api/code/projects/p1/sessions')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body as string)).toEqual({ title: 'Todo app' })
+  })
+
+  it('createProjectSession ignores an empty branch', async () => {
+    globalThis.fetch = mockResponse({ ...session, status: 'starting' }, true, 201)
+    await createProjectSession('p1', 'Todo app', { branch: '' })
+    expect(JSON.parse(call()[1].body as string)).toEqual({ title: 'Todo app' })
+  })
+
+  it('createProjectSession sends the branch when given', async () => {
+    globalThis.fetch = mockResponse({ ...session, status: 'starting' }, true, 201)
+    await createProjectSession('p1', 'Todo app', { branch: 'astonish/todo-app-1234abcd' })
+    expect(JSON.parse(call()[1].body as string)).toEqual({ title: 'Todo app', branch: 'astonish/todo-app-1234abcd' })
   })
 
   it('pauseCodeSession POSTs /pause', async () => {

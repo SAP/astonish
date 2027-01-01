@@ -24,7 +24,7 @@ import { CodeMode, loadCodeMode, saveCodeMode, type CodeModeId } from './codeMod
 import useCodeChat from './useCodeChat'
 import useResizablePanel from './useResizablePanel'
 import useSetupStep from './useSetupStep'
-import { takePendingProcess, type PendingProcess } from './pendingTurn'
+import { takePendingDraft, takePendingProcess, type PendingProcess } from './pendingTurn'
 
 export interface CodeSessionViewProps {
   session: CodeSession
@@ -118,7 +118,9 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     // The selection resets when the run (or the role's session) is gone.
     if (processView && role !== ORCHESTRATOR_TAB && !roleSessionId) setRole(ORCHESTRATOR_TAB)
   }, [processView, role, roleSessionId, setRole])
-  const [input, setInput] = useState('')
+  // A pending draft (e.g. a "Continue in Cloud" summary) prefills the composer
+  // once; it is never sent automatically.
+  const [input, setInput] = useState(() => takePendingDraft(initial.id) ?? '')
   const [mode, setMode] = useState<CodeModeId>(loadCodeMode)
   const [autoApprove, setAutoApprove] = useState(true)
   const [busy, setBusy] = useState<null | 'pause' | 'resume' | 'delete'>(null)

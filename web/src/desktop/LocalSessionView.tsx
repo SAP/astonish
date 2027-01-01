@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Code2, FolderOpen, GitBranch, GitMerge, Lock, PanelRight } from 'lucide-react'
+import { Cloud, Code2, FolderOpen, GitBranch, GitMerge, Lock, PanelRight } from 'lucide-react'
 
 import type { AgentChatTransport } from '@/agents/useAgentChat'
+import type { CodeProject } from '@/api/code'
 import type { AttachmentPayload } from '@/api/studioChat'
 import { Button } from '@/components/ui/button'
 import type { PlanMessage } from '@/components/chat/chatTypes'
@@ -11,6 +12,7 @@ import { loadCodeMode, saveCodeMode, type CodeModeId } from '@/code/codeModes'
 import { planKey } from '@/code/planProgress'
 import useCodeChat from '@/code/useCodeChat'
 import useResizablePanel from '@/code/useResizablePanel'
+import ContinueInCloudDialog from './ContinueInCloudDialog'
 import { loadAutoApproveDefault } from './desktopPrefs'
 import LocalModelChip from './LocalModelChip'
 import LocalSidePanel, { LocalPanelTab, type LocalPanelFocus } from './LocalSidePanel'
@@ -45,6 +47,10 @@ export interface LocalSessionViewProps {
   onManageProviders?: () => void
   /** Called after the model changed (it is also the new default). */
   onModelChanged?: () => void
+  /** The Code Cloud project matching this repository's origin (shows Continue in Cloud). */
+  cloudProject?: CodeProject | null
+  /** A Cloud session was started from this session (open it in the Cloud area). */
+  onContinueInCloud?: (sessionId: string) => void
 }
 
 type OnEvent = (type: string, data: Record<string, unknown>) => void
@@ -74,7 +80,9 @@ function loadPanelOpen(): boolean {
 
 export const AFTER_TURN_TEXT = 'Available after this turn'
 
-export default function LocalSessionView({ repository, session, onChanged, transport: override, onStreamingChange, onManageProviders, onModelChanged }: LocalSessionViewProps) {
+export default function LocalSessionView({
+  repository, session, onChanged, transport: override, onStreamingChange, onManageProviders, onModelChanged, cloudProject, onContinueInCloud,
+}: LocalSessionViewProps) {
   const title = session.title || 'New session'
   const titleRef = useRef(title)
   useEffect(() => { titleRef.current = title }, [title])
@@ -122,6 +130,7 @@ export default function LocalSessionView({ repository, session, onChanged, trans
   const ws = session.workspace
   const root = ws?.path ?? repository.path
   const [reintegrating, setReintegrating] = useState(false)
+  const [handingOff, setHandingOff] = useState(false)
   // The branch shown in the header and panel follows checkouts made in the Git
   // tab, the terminal or by the agent (read after each Git change and turn).
   const [liveBranch, setLiveBranch] = useState<string | null>(null)
@@ -216,6 +225,13 @@ export default function LocalSessionView({ repository, session, onChanged, trans
         <Button size="sm" variant="ghost" aria-label={revealLabel()} title={revealLabel()} onClick={() => { void openOutside(OpenTarget.Finder) }}>
           <FolderOpen className="size-3.5" aria-hidden />
         </Button>
+        {cloudProject && (
+          <Button size="sm" variant="ghost" disabled={chat.isStreaming || readOnly}
+            title={chat.isStreaming ? AFTER_TURN_TEXT : readOnly ? READ_ONLY_TEXT : `Continue this session in Code Cloud (${cloudProject.name})`}
+            onClick={() => setHandingOff(true)}>
+            <Cloud className="size-3.5" aria-hidden /> Continue in Cloud
+          </Button>
+        )}
         {ws && (
           <Button size="sm" variant="outline" disabled={chat.isStreaming || readOnly}
             title={chat.isStreaming ? 'Wait for the agent to finish' : readOnly ? READ_ONLY_TEXT : `Bring the changes back into ${ws.sourceBranch}`}
@@ -314,6 +330,16 @@ export default function LocalSessionView({ repository, session, onChanged, trans
           </div>
         )}
       </div>
+      {cloudProject && (
+        <ContinueInCloudDialog
+          open={handingOff}
+          repository={repository}
+          session={session}
+          project={cloudProject}
+          onClose={() => setHandingOff(false)}
+          onStarted={id => { setHandingOff(false); onContinueInCloud?.(id) }}
+        />
+      )}
       {ws && (
         <ReintegrateDialog
           open={reintegrating}

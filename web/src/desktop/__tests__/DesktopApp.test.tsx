@@ -27,6 +27,8 @@ const engine = vi.hoisted(() => ({
   renameSession: vi.fn(),
   deleteSession: vi.fn(),
   engineFetch: vi.fn(),
+  handoffPush: vi.fn(),
+  handoffSummary: vi.fn(),
 }))
 
 const tauri = vi.hoisted(() => ({
@@ -140,6 +142,12 @@ vi.mock('@/code/CodeCloudMain', async () => {
   return { default: CodeCloudMainStub }
 })
 
+const codeApi = vi.hoisted(() => ({ createProjectSession: vi.fn() }))
+vi.mock('@/api/code', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/api/code')>()),
+  createProjectSession: codeApi.createProjectSession,
+}))
+
 vi.mock('../localEngine', async importOriginal => {
   const actual = await importOriginal<typeof import('../localEngine')>()
   return { ...actual, ...engine }
@@ -174,6 +182,7 @@ beforeEach(() => {
   window.sessionStorage.clear()
   appsSection.props = null
   Object.values(engine).forEach(fn => fn.mockReset())
+  codeApi.createProjectSession.mockReset()
   settingsApi.providerTypes.mockResolvedValue([{ id: 'openai', displayName: 'OpenAI', auth: 'api_key', fields: [], recommended: true }])
   settingsApi.listProviders.mockResolvedValue([])
   settingsApi.listProviderModels.mockResolvedValue([])
@@ -1246,5 +1255,83 @@ describe('DesktopApp Code Cloud', () => {
     unmount()
     render(<DesktopApp />)
     expect(await screen.findByRole('button', { name: 'Local group' })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  describe('Open in Cloud / Continue in Cloud', () => {
+    const matching = {
+      ...cloudProject, repoOwner: 'acme', repoName: 'anvil', repoUrl: 'https://github.com/acme/anvil',
+      cloneUrl: 'https://github.com/acme/anvil.git', updatedAt: '2026-01-01T00:00:00Z',
+    }
+    const originRepo = () => repo({ remote: 'git@github.com:Acme/anvil.git' })
+
+    it('a repository whose origin matches a project shows both buttons', async () => {
+      engine.listRepositories.mockResolvedValue([originRepo()])
+      engine.listSessions.mockResolvedValue([session()])
+      platformApi.fetchPlatform.mockResolvedValue(connected(['chat', 'code']))
+      codeCloud.data = cloudData({ projects: [matching] })
+      render(<DesktopApp />)
+      expect(await screen.findByRole('button', { name: 'Open in Cloud · rocket' })).toBeInTheDocument()
+      await userEvent.click(await screen.findByRole('button', { name: 'session Fix the build' }))
+      expect(await screen.findByRole('button', { name: /Continue in Cloud/ })).toBeEnabled()
+    })
+
+    it('no matching project, signed out or without the scope: no buttons', async () => {
+      engine.listRepositories.mockResolvedValue([originRepo()])
+      engine.listSessions.mockResolvedValue([session()])
+      codeCloud.data = cloudData({ projects: [matching] })
+      const { unmount } = render(<DesktopApp />)
+      expect(await screen.findByRole('heading', { name: 'anvil' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Open in Cloud/ })).toBeNull()
+      unmount()
+
+      platformApi.fetchPlatform.mockResolvedValue(connected(['chat', 'apps'], ['chat', 'apps', 'code']))
+      const second = render(<DesktopApp />)
+      expect(await screen.findByRole('heading', { name: 'anvil' })).toBeInTheDocument()
+      await screen.findByText('Sign in again to use Code Cloud')
+      expect(screen.queryByRole('button', { name: /Open in Cloud/ })).toBeNull()
+      second.unmount()
+
+      platformApi.fetchPlatform.mockResolvedValue(connected(['chat', 'code']))
+      codeCloud.data = cloudData({ projects: [{ ...matching, repoName: 'other' }] })
+      render(<DesktopApp />)
+      await waitFor(() => expect(codeCloud.options).toMatchObject({ enabled: true }))
+      expect(await screen.findByRole('heading', { name: 'anvil' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Open in Cloud/ })).toBeNull()
+      await userEvent.click(await screen.findByRole('button', { name: 'session Fix the build' }))
+      expect(await screen.findByText('This Mac · anvil · main')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Continue in Cloud/ })).toBeNull()
+    })
+
+    it('Open in Cloud starts a project session and opens it in the Cloud area', async () => {
+      engine.listRepositories.mockResolvedValue([originRepo()])
+      platformApi.fetchPlatform.mockResolvedValue(connected(['chat', 'code']))
+      codeCloud.data = cloudData({ projects: [matching] })
+      codeApi.createProjectSession.mockResolvedValue({ id: 'cs9', title: 'rocket', status: 'starting', createdAt: '', updatedAt: '' })
+      render(<DesktopApp />)
+      await userEvent.click(await screen.findByRole('button', { name: 'Open in Cloud · rocket' }))
+      await waitFor(() => expect(screen.getByTestId('code-cloud-stub')).toHaveAttribute('data-session', 'cs9'))
+      expect(codeApi.createProjectSession).toHaveBeenCalledWith('p1')
+      expect(screen.getByTestId('code-cloud-main')).not.toHaveAttribute('hidden')
+    })
+
+    it('Continue in Cloud pushes, starts on the branch and selects the Cloud session', async () => {
+      const { takePendingDraft } = await import('@/code/pendingTurn')
+      engine.listRepositories.mockResolvedValue([originRepo()])
+      engine.listSessions.mockResolvedValue([session()])
+      platformApi.fetchPlatform.mockResolvedValue(connected(['chat', 'code']))
+      codeCloud.data = cloudData({ projects: [matching] })
+      engine.handoffPush.mockResolvedValue({ branch: 'astonish/fix-the-build-s1', head: 'abc', committed: true })
+      engine.handoffSummary.mockResolvedValue('Summary text')
+      codeApi.createProjectSession.mockResolvedValue({ id: 'cs7', title: 'Fix the build', status: 'starting', createdAt: '', updatedAt: '' })
+      render(<DesktopApp />)
+      await userEvent.click(await screen.findByRole('button', { name: 'session Fix the build' }))
+      await userEvent.click(await screen.findByRole('button', { name: /Continue in Cloud/ }))
+      await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+      await waitFor(() => expect(screen.getByTestId('code-cloud-stub')).toHaveAttribute('data-session', 'cs7'))
+      expect(engine.handoffPush).toHaveBeenCalledWith('r1', 's1', 'astonish/fix-the-build-s1')
+      expect(codeApi.createProjectSession).toHaveBeenCalledWith('p1', 'Fix the build', { branch: 'astonish/fix-the-build-s1' })
+      expect(codeCloud.data?.refresh).toHaveBeenCalled()
+      expect(takePendingDraft('cs7')).toBe('Summary text\n\nContinue from branch `astonish/fix-the-build-s1`.')
+    })
   })
 })

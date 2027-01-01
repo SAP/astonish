@@ -64,6 +64,47 @@ type GrepSearchResult struct {
 	TruncatedReason string      `json:"truncated_reason,omitempty"`
 	PatternMode     string      `json:"pattern_mode"`
 	DurationMs      int64       `json:"duration_ms"`
+	// Note explains a regex fallback (see looksLikeRegex).
+	Note string `json:"note,omitempty"`
+}
+
+// regexIntent matches the constructs that show a pattern was written as a
+// regex: alternation (a|b), escaped metacharacters (\( \. \[ \| \$ ...),
+// character classes (\d \w \s \b), wildcards (.* .+), and anchors.
+//
+// Alternation only counts with no space on either side of the |: "a|b" is
+// regex intent, while "x | y", "string | number" and markdown table rows
+// ("| a | b |") are usually literal text.
+var regexIntent = regexp.MustCompile(`[^|\\\s]\|[^|\s]|\\[()\[\]{}.|*+?^$dDwWsSb]|\.[*+]|^\^|[^\\]\$$`)
+
+// looksLikeRegex reports whether a pattern sent in literal mode was probably
+// meant as a regex. Models often write regex without regex=true; a literal
+// search for "a|b" or "test\(" then finds nothing and says nothing.
+func looksLikeRegex(pattern string) bool {
+	if !regexIntent.MatchString(pattern) {
+		return false
+	}
+	re, err := regexp.Compile(pattern)
+	// A regex that matches the empty string (an empty alternative, "a|")
+	// matches every line: a fallback would return noise, not an answer.
+	return err == nil && !re.MatchString("")
+}
+
+// grepRunner runs one ripgrep pass (a variable so tests can simulate a
+// timeout or cancellation of the regex retry).
+var grepRunner = tryRipgrep
+
+// relGlob turns an absolute glob under the search directory into one
+// relative to it, because globs are matched relative to the directory rg
+// runs from (see tryRipgrep). Other globs are returned unchanged.
+func relGlob(glob, dir string) string {
+	if dir == "" || !filepath.IsAbs(glob) {
+		return glob
+	}
+	if rel, ok := strings.CutPrefix(glob, strings.TrimSuffix(dir, string(filepath.Separator))+string(filepath.Separator)); ok && rel != "" {
+		return rel
+	}
+	return glob
 }
 
 // ripgrepMatch represents a match from ripgrep's JSON output
@@ -142,12 +183,42 @@ func GrepSearch(ctx tool.Context, args GrepSearchArgs) (GrepSearchResult, error)
 	// type filters, multiline, and context lines. It is guaranteed available by
 	// pkg/tools/ripgrep (system rg or the pinned auto-provisioned build), so
 	// there is no pure-Go fallback.
-	matches, truncatedReason, err := tryRipgrep(runCtx, args, absPath, maxResults, headLimit)
+	matches, truncatedReason, err := grepRunner(runCtx, args, absPath, maxResults, headLimit)
 	if err != nil {
 		if errors.Is(err, errGrepTimeout) {
 			return GrepSearchResult{}, grepTimeoutError(absPath)
 		}
 		return GrepSearchResult{}, err
+	}
+
+	// A literal search that found nothing for a pattern written as a regex
+	// is retried once as a regex. Genuine literal searches lose nothing: the
+	// retry only runs when the literal search found no matches.
+	note := ""
+	if !args.Regex && len(matches) == 0 && looksLikeRegex(args.Pattern) {
+		rargs := args
+		rargs.Regex = true
+		rmatches, rtrunc, rerr := grepRunner(runCtx, rargs, absPath, maxResults, headLimit)
+		switch {
+		case rerr != nil && parent.Err() != nil:
+			// The caller cancelled (or its own deadline passed): report
+			// that, as the first pass would have.
+			return GrepSearchResult{}, parent.Err()
+		case rerr != nil && errors.Is(rerr, errGrepTimeout):
+			// The retry is best-effort: it shares the search budget, so a
+			// slow literal pass can leave too little time. The literal
+			// result (no matches) is still valid.
+			note = "No literal matches. A retry as a regex did not finish in time; narrow search_path or globs, or set regex=true."
+		case rerr != nil:
+			// The regex retry is best-effort; report the literal result.
+			note = "No literal matches. A retry as a regex failed, so only the literal search ran; set regex=true to search as a regex."
+		case len(rmatches) > 0:
+			matches, truncatedReason = rmatches, rtrunc
+			patternMode = "regex (fallback)"
+			note = "No literal matches, so this regex-looking pattern was searched as a regex; these are the regex matches. Set regex=true for regex searches."
+		default:
+			note = "No matches as literal text or as a regex in the searched files. Files excluded by search_path, globs, .gitignore or the 5 MB size limit were not searched."
+		}
 	}
 
 	capped := truncatedReason != ""
@@ -162,6 +233,7 @@ func GrepSearch(ctx tool.Context, args GrepSearchArgs) (GrepSearchResult, error)
 		TruncatedReason: truncatedReason,
 		PatternMode:     patternMode,
 		DurationMs:      elapsed,
+		Note:            note,
 	}, nil
 }
 
@@ -224,18 +296,30 @@ func tryRipgrep(ctx context.Context, args GrepSearchArgs, searchPath string, max
 		}
 	}
 
-	// Include globs (from both IncludeGlobs and Glob field)
+	// A directory is searched from inside (".") so
+	// globs with a slash (include_globs ["test/*.js"]) are matched relative
+	// to search_path, as models and the schema examples expect: ripgrep
+	// matches them against the path it prints, which for an absolute search
+	// path is absolute and never matches. Printed paths are made absolute
+	// again below.
+	rgDir := ""
+	target := searchPath
+	if fi, statErr := os.Stat(searchPath); statErr == nil && fi.IsDir() {
+		rgDir, target = searchPath, "."
+	}
+	// Include globs (from both IncludeGlobs and Glob field).
 	for _, glob := range args.IncludeGlobs {
-		rgArgs = append(rgArgs, "--glob", glob)
+		rgArgs = append(rgArgs, "--glob", relGlob(glob, rgDir))
 	}
 	if args.Glob != "" {
-		rgArgs = append(rgArgs, "--glob", args.Glob)
+		rgArgs = append(rgArgs, "--glob", relGlob(args.Glob, rgDir))
 	}
 
-	// Add pattern and path
-	rgArgs = append(rgArgs, args.Pattern, searchPath)
+	// Add pattern and path.
+	rgArgs = append(rgArgs, "--", args.Pattern, target)
 
 	cmd := exec.CommandContext(ctx, rgPath, rgArgs...)
+	cmd.Dir = rgDir
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, "", fmt.Errorf("ripgrep pipe setup failed: %w", err)
@@ -250,6 +334,13 @@ func tryRipgrep(ctx context.Context, args GrepSearchArgs, searchPath string, max
 	}
 
 	matches, truncatedReason, readErr := parseRipgrepOutput(stdout, maxResults, headLimit)
+	if rgDir != "" {
+		for i := range matches {
+			if !filepath.IsAbs(matches[i].File) {
+				matches[i].File = filepath.Join(rgDir, matches[i].File)
+			}
+		}
+	}
 	if truncatedReason != "" || readErr != nil {
 		// Never Wait with an unread pipe and a live producer: rg may be
 		// blocked writing. Kill instead of draining an arbitrarily large search.

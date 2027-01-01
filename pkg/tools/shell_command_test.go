@@ -334,3 +334,44 @@ func TestWriteFile_BlocksStoreKey(t *testing.T) {
 		t.Errorf("error should mention 'access denied', got: %v", err)
 	}
 }
+
+func TestShellResultNote(t *testing.T) {
+	minus1, zero, two, n127 := -1, 0, 2, 127
+	const amp, bash = "background=true", "not bash"
+	cases := []struct {
+		name, cmd string
+		res       ShellCommandResult
+		want      string
+	}{
+		{"plain", "npm test && echo ok", ShellCommandResult{ExitCode: &zero}, ""},
+		{"redirect", "node a.js 2>&1 | tail", ShellCommandResult{ExitCode: &zero}, ""},
+		{"redirect both", "cmd &>/dev/null", ShellCommandResult{ExitCode: &zero}, ""},
+		{"signal", "pkill -f node", ShellCommandResult{ExitCode: &minus1}, "terminated by a signal"},
+		{"ampersand end", "node server.js &", ShellCommandResult{ExitCode: &zero}, amp},
+		{"ampersand mid", "node server.js & sleep 1; curl localhost:3000", ShellCommandResult{ExitCode: &zero}, "later commands in this same call can use them"},
+		// nohup/setsid jobs were observed to stop when the call returns too.
+		{"nohup", "nohup node server.js > log 2>&1 &", ShellCommandResult{ExitCode: &zero}, amp},
+		{"setsid", "setsid node server.js > log 2>&1 &", ShellCommandResult{ExitCode: &zero}, amp},
+		{"waited", "a & b & wait", ShellCommandResult{ExitCode: &zero}, ""},
+		{"waited pid", "node s.js & pid=$!; curl x; wait $pid", ShellCommandResult{ExitCode: &zero}, ""},
+		{"ampersand timed out", "node server.js &", ShellCommandResult{TimedOut: true}, ""},
+		{"bad substitution", "npm test | tee x; echo ${PIPESTATUS[0]}", ShellCommandResult{Stdout: "ok\r\nsh: 1: Bad substitution\r\n", ExitCode: &two}, bash},
+		{"double bracket", "[[ -f a ]] && echo y", ShellCommandResult{Stdout: "sh: 1: [[: not found", ExitCode: &n127}, bash},
+		{"array", "a=(1 2); echo ${a[0]}", ShellCommandResult{Stdout: `sh: 1: Syntax error: "(" unexpected`, ExitCode: &two}, bash},
+		{"source", "source .env", ShellCommandResult{Stdout: "/bin/sh: 1: source: not found", ExitCode: &n127}, bash},
+		// Output that merely mentions these words is not a shell error.
+		{"pipestatus in output", "git show HEAD", ShellCommandResult{Stdout: "+ PIPESTATUS fails under sh, so we note it\nBad substitution is dash's error", ExitCode: &zero}, ""},
+		{"missing command", "duckdb -c x", ShellCommandResult{Stdout: "sh: 1: duckdb: not found", ExitCode: &n127}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := shellResultNote(tc.cmd, tc.res)
+			if tc.want == "" && got != "" {
+				t.Fatalf("note = %q, want none", got)
+			}
+			if tc.want != "" && !strings.Contains(got, tc.want) {
+				t.Fatalf("note = %q, want it to contain %q", got, tc.want)
+			}
+		})
+	}
+}

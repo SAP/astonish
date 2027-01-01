@@ -1413,7 +1413,7 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 	}
 }
 
-const directWriteMaxBytes = 48 * 1024
+const directWriteMaxBytes = common.DirectWriteMaxBytes
 
 // resolveAbsPath ensures a file path is absolute. If the path is relative,
 // it is resolved against the current working directory. Used when capturing

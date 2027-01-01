@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -663,6 +664,41 @@ type ShellCommandResult struct {
 	WaitingForInput bool   `json:"waiting_for_input,omitempty"`
 	SessionID       string `json:"session_id,omitempty"`
 	ExitCode        *int   `json:"exit_code,omitempty"`
+	// Note explains a result that models commonly misread (a signal kill,
+	// a job started with & that did not survive, a bash-only construct).
+	Note string `json:"note,omitempty"`
+}
+
+// shellAmpersandJob matches a single & (not &&, |&, >&) ending a command or
+// separating commands. Quotes are not parsed; the note is a hint only.
+var shellAmpersandJob = regexp.MustCompile(`(^|[^&>|])&(\s*$|\s+[^&\s])`)
+
+// shellWaitsForJobs matches a `wait` after an &: the jobs are waited for
+// inside the same call, so they are not cut short.
+var shellWaitsForJobs = regexp.MustCompile(`&[^&].*\bwait\b`)
+
+// shellBashOnlyError matches the errors dash (the sandbox /bin/sh) prints
+// for bash-only syntax: ${PIPESTATUS[0]} or ${x:0:1} (Bad substitution),
+// [[ ]], arrays and `function f {}` (Syntax error), source and disown.
+// Only these shell error lines count, never the word PIPESTATUS in output.
+var shellBashOnlyError = regexp.MustCompile(`(?m)^\s*(?:/bin/)?sh: \d+: (?:Bad substitution|\[\[: not found|Syntax error: "[(){}]" unexpected|source: not found|disown: not found)`)
+
+// shellResultNote returns a one-line explanation for results that look
+// successful or empty but are not, or "" when the result is plain.
+func shellResultNote(command string, res ShellCommandResult) string {
+	var notes []string
+	if res.ExitCode != nil && *res.ExitCode == -1 {
+		notes = append(notes, "exit_code -1 means the command was terminated by a signal, not that it failed normally. A common cause is `pkill -f <pattern>` matching this command's own shell; kill by PID or use `pkill -x <name>`.")
+	}
+	if !res.TimedOut && !res.WaitingForInput && shellAmpersandJob.MatchString(command) && !shellWaitsForJobs.MatchString(command) {
+		// Observed in the sandbox and on macOS/Linux hosts: jobs started
+		// with &, including nohup and setsid ones, do not outlive the call.
+		notes = append(notes, "Jobs started with & (also with nohup or setsid) run only until this call returns: later commands in this same call can use them, later calls cannot. For a server or watcher that later calls need, start it with background=true and read its output with process_read.")
+	}
+	if shellBashOnlyError.MatchString(res.Stdout) {
+		notes = append(notes, "Commands run with sh -c (dash), not bash: PIPESTATUS, ${x:0:1}, arrays, [[ ]], `function`, source and disown are unavailable. Use POSIX sh syntax (e.g. `[ ]`, `.` instead of source, redirect to a file instead of PIPESTATUS), or wrap the command in bash -c '...' if bash is installed.")
+	}
+	return strings.Join(notes, " ")
 }
 
 func ShellCommand(ctx tool.Context, args ShellCommandArgs) (ShellCommandResult, error) {
@@ -735,7 +771,9 @@ func ShellCommand(ctx tool.Context, args ShellCommandArgs) (ShellCommandResult, 
 		// tool.Context embeds context.Context; carry it through for cancellation.
 		waitCtx = ctx
 	}
-	return waitForShellSession(waitCtx, pm, sess, timeout)
+	res, err := waitForShellSession(waitCtx, pm, sess, timeout)
+	res.Note = shellResultNote(args.Command, res)
+	return res, err
 }
 
 // waitForShellSession blocks until the shell session exits, the context is
@@ -1014,7 +1052,7 @@ func getInternalTools(loadHostConfig bool) ([]tool.Tool, error) {
 
 	writeFileTool, err := functiontool.New(functiontool.Config{
 		Name:        "write_file",
-		Description: "Write content to a file with intelligent 'stdout' extraction. If the content is the output from shell_command (containing 'stdout' key), it will extract and write only the stdout value. For oversized content, create a bounded initial file ending in a unique continuation marker. Then repeatedly use edit_file to replace exactly that marker with the next bounded semantic section plus the same marker; the final edit removes the marker.",
+		Description: fmt.Sprintf("Write content to a file with intelligent 'stdout' extraction. If the content is the output from shell_command (containing 'stdout' key), it will extract and write only the stdout value. Direct writes are limited to %d KB (%d bytes); for larger content, create a bounded initial file ending in a unique continuation marker. Then repeatedly use edit_file to replace exactly that marker with the next bounded semantic section plus the same marker; the final edit removes the marker.", common.DirectWriteMaxBytes/1024, common.DirectWriteMaxBytes),
 	}, WriteFile)
 	if err != nil {
 		return nil, err
@@ -1022,7 +1060,7 @@ func getInternalTools(loadHostConfig bool) ([]tool.Tool, error) {
 
 	shellCommandTool, err := functiontool.New(functiontool.Config{
 		Name:        "shell_command",
-		Description: `Execute a shell command with PTY support. Use for executing project behavior: builds, tests, linters, git, package managers, CLIs, servers, scripts, and live process/overlay diagnostics. For routine filesystem inspection use dedicated tools: LIST with find_files or file_tree; READ with read_file; SEARCH with grep_search; locate symbols with code_definition / code_references. Browser installation probes must inspect /usr/bin/chromium and PATH inside the composed sandbox overlay, not just the host or outer container. Use browser_navigate for live browser proof; executable presence alone is not enough. Returns stdout, exit_code. If the command waits for input, returns waiting_for_input=true with a session_id — use process_write to respond. Set background=true to start without waiting.`,
+		Description: `Execute a shell command with PTY support. Use for executing project behavior: builds, tests, linters, git, package managers, CLIs, servers, scripts, and live process/overlay diagnostics. For routine filesystem inspection use dedicated tools: LIST with find_files or file_tree; READ with read_file; SEARCH with grep_search; locate symbols with code_definition / code_references. Browser installation probes must inspect /usr/bin/chromium and PATH inside the composed sandbox overlay, not just the host or outer container. Use browser_navigate for live browser proof; executable presence alone is not enough. Returns stdout, exit_code (and a note when the result needs explaining). Commands run with sh -c (dash in the sandbox), so bash-only syntax such as PIPESTATUS, arrays, [[ ]] and brace expansion may be unavailable; use bash -c '...' when you need it. Start servers and watchers that later calls need with background=true: jobs started with & (also nohup/setsid) inside a normal call stop when the call returns. exit_code -1 means the command was killed by a signal. If the command waits for input, returns waiting_for_input=true with a session_id — use process_write to respond.`,
 	}, ShellCommand)
 	if err != nil {
 		return nil, err

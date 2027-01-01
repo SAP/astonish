@@ -621,3 +621,39 @@ func TestDesktopSessionHandoffSummaryErrors(t *testing.T) {
 		t.Fatalf("no session: %v", err)
 	}
 }
+
+// The real desktop wiring (buildCodeBackend, as desktop-session runs it)
+// gives the session a redactor, so the fail-closed redactor check never
+// turns every handoff summary into an error. The model is swapped for a fake
+// after wiring; the redactor and the session store are the real ones.
+func TestDesktopSessionHandoffSummaryRealWiring(t *testing.T) {
+	dir := workspaceLaunchRepo(t)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+	built, err := buildCodeBackend(context.Background(), &CodeConfig{WorkingDir: dir, Workspace: backend.WorkspaceCurrent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := built.(*localAgentBackend)
+	da := newDesktopAgent(b)
+	t.Cleanup(func() { _ = da.Close() })
+	if b.result == nil || b.result.ChatAgent == nil || b.result.ChatAgent.Redactor == nil {
+		t.Fatalf("real desktop wiring has no session redactor: %+v", b.result)
+	}
+	b.result.ChatAgent.Redactor.AddSecret("tok", "real-wiring-secret-1234")
+	b.sessionID = seedSession(t, b, "continue the parser work")
+	b.mu.Lock()
+	b.configured = true
+	b.result.LLM = &handoffSummaryModel{reply: "## Goal\nParser. key real-wiring-secret-1234\n"}
+	b.mu.Unlock()
+	out, err := da.HandoffSummary(context.Background(), "astonish/parser-1234abcd")
+	if err != nil {
+		t.Fatalf("handoff summary with the real wiring: %v", err)
+	}
+	if !strings.HasPrefix(out, "## Goal") || strings.Contains(out, "real-wiring-secret-1234") {
+		t.Fatalf("summary = %q", out)
+	}
+}

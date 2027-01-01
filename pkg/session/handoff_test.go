@@ -77,8 +77,13 @@ func TestSummarizeForHandoffKeepsHeadAndTail(t *testing.T) {
 			t.Fatalf("prompt missing %q", want)
 		}
 	}
-	if strings.Contains(got, "middle 000 ") && strings.Contains(got, "middle 150 ") {
+	// The head budget ends early in the 300 middle messages and the tail
+	// starts late in them: message 150 is in the dropped middle.
+	if strings.Contains(got, "middle 150 ") {
 		t.Fatal("middle of the transcript was not dropped")
+	}
+	if !strings.Contains(got, "middle 299 ") {
+		t.Fatal("the last middle message before the end was dropped")
 	}
 	if !utf8.ValidString(got) {
 		t.Fatal("prompt is not valid UTF-8")

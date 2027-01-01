@@ -160,7 +160,7 @@ export default function ContinueInCloudDialog({ open, repository, session, proje
           <div role="note" className="space-y-1 text-xs text-muted-foreground">
             <p>{uncommittedText(changes.files.length, changes.untracked, changes.truncated)}</p>
             <ul aria-label="Files to commit" className="max-h-28 overflow-auto rounded border border-border px-2 py-1 font-mono">
-              {changes.files.map(f => <li key={f} className="truncate">{f}</li>)}
+              {changes.files.map((f, i) => <li key={`${i}:${f}`} className="truncate">{f}</li>)}
             </ul>
           </div>
         )}

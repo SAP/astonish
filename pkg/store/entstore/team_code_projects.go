@@ -634,12 +634,18 @@ func (s *teamCodeProjectStore) BindSession(ctx context.Context, b *store.CodeSes
 	existing, err := s.client.CodeSessionBinding.Get(ctx, b.SessionID)
 	switch {
 	case err == nil:
+		branch := b.Branch
+		if branch == "" && existing.ProjectID == pid {
+			// A rebind to the same project without a branch (setup steps,
+			// bot bridges) keeps the branch the session was created on.
+			branch = existing.Branch
+		}
 		row, err = existing.Update().
 			SetProjectID(pid).
 			SetEnvVersion(b.EnvVersion).
 			SetRole(role).
 			SetUserID(b.UserID).
-			SetBranch(b.Branch).
+			SetBranch(branch).
 			Save(ctx)
 	case teament.IsNotFound(err):
 		row, err = s.client.CodeSessionBinding.Create().

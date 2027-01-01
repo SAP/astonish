@@ -1494,6 +1494,14 @@ func (p *pinnedTeamDataStore) SessionPin(_ context.Context, _ string) (*store.Se
 	return p.pin, nil
 }
 
+func (p *pinnedTeamDataStore) SessionModePins(ctx context.Context, sessionID string) (map[store.ModelMode]store.SessionPin, error) {
+	pins, _ := p.mockTeamDataStore.SessionModePins(ctx, sessionID)
+	if p.pin != nil && (p.pin.Provider != "" || p.pin.Model != "") {
+		pins[store.ModelModeNormal] = *p.pin
+	}
+	return pins, nil
+}
+
 // pinnedOrgDataStore.ForTeam returns the test's pinnedTeamDataStore.
 type pinnedOrgDataStore struct {
 	*mockOrgDataStore
@@ -1692,8 +1700,9 @@ func TestSessionModelStatus_NoPins(t *testing.T) {
 
 type recordingTeamDataStore struct {
 	*mockTeamDataStore
-	setCalls []struct{ SessionID, Provider, Model string }
-	setErr   error
+	setCalls  []struct{ SessionID, Provider, Model string }
+	modeCalls []store.ModelMode
+	setErr    error
 }
 
 func (r *recordingTeamDataStore) SetSessionPin(_ context.Context, sessionID, provider, model string) error {
@@ -1702,6 +1711,19 @@ func (r *recordingTeamDataStore) SetSessionPin(_ context.Context, sessionID, pro
 	}
 	r.setCalls = append(r.setCalls, struct{ SessionID, Provider, Model string }{sessionID, provider, model})
 	return nil
+}
+
+// SetSessionModePin records normal-mode writes in setCalls (the legacy
+// single-pin contract) and every write in modeCalls.
+func (r *recordingTeamDataStore) SetSessionModePin(ctx context.Context, sessionID string, mode store.ModelMode, provider, model string) error {
+	if r.setErr != nil {
+		return r.setErr
+	}
+	r.modeCalls = append(r.modeCalls, mode)
+	if mode == store.ModelModeNormal {
+		r.setCalls = append(r.setCalls, struct{ SessionID, Provider, Model string }{sessionID, provider, model})
+	}
+	return r.mockTeamDataStore.SetSessionModePin(ctx, sessionID, mode, provider, model)
 }
 
 func buildPatchModelRequest(t *testing.T, svc *store.Services, pu *PlatformUser, sessionID, provider, modelName string) *http.Request {
@@ -1941,5 +1963,292 @@ func TestSlashCommand_Status_ReflectsSessionPin(t *testing.T) {
 	}
 	if !strings.Contains(body, "Session pin: active") {
 		t.Fatalf("/status missing session-pin indicator:\n%s", body)
+	}
+}
+
+// newModeModelServices wires a team-scoped session "sess-m" owned by u1 with
+// a mutable team default, returning the services, the recorder and the
+// team settings so tests can change the default afterwards.
+func newModeModelServices(t *testing.T) (*store.Services, *recordingTeamDataStore, *mockTeamSettingsStore, *PlatformUser) {
+	t.Helper()
+	recorder := &recordingTeamDataStore{mockTeamDataStore: newMockTeamDataStore()}
+	svc := newPatchModelServices(recorder,
+		map[string]store.ProviderConfig{"openai": {"type": "openai"}, "anthropic": {"type": "anthropic"}},
+		"anthropic", "claude-a", map[string]string{"openai": "sk", "anthropic": "sk"})
+	pu := &PlatformUser{ID: "u1", OrgSlug: "acme", TeamSlug: "eng", Role: "member"}
+	svc.Sessions = &memSessionStore{metas: map[string]*store.SessionMeta{
+		"sess-m": {ID: "sess-m", UserID: pu.ID, AppName: studioChatAppName},
+	}}
+	return svc, recorder, svc.Settings.(*mockTeamSettingsStore), pu
+}
+
+func modeModelRequest(svc *store.Services, pu *PlatformUser, method, target string, body []byte) *http.Request {
+	r := httptest.NewRequest(method, target, bytes.NewReader(body))
+	ctx := WithPlatformUser(store.WithServices(r.Context(), svc), pu)
+	return mux.SetURLVars(r.WithContext(ctx), map[string]string{"id": "sess-m"})
+}
+
+func patchModeModel(t *testing.T, svc *store.Services, pu *PlatformUser, mode, p, m string) PatchSessionModelResponse {
+	t.Helper()
+	body, _ := json.Marshal(PatchSessionModelRequest{Provider: p, Model: m, Mode: mode})
+	w := httptest.NewRecorder()
+	PatchSessionModelHandler(w, modeModelRequest(svc, pu, http.MethodPatch, "/api/studio/sessions/sess-m/model", body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("PATCH mode=%s: %d %s", mode, w.Code, w.Body.String())
+	}
+	var resp PatchSessionModelResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func getModeModelStatus(t *testing.T, svc *store.Services, pu *PlatformUser, mode string) SessionModelStatusResponse {
+	t.Helper()
+	w := httptest.NewRecorder()
+	GetSessionModelStatusHandler(w, modeModelRequest(svc, pu, http.MethodGet, "/api/studio/sessions/sess-m/model-status?mode="+mode, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET mode=%s: %d %s", mode, w.Code, w.Body.String())
+	}
+	var resp SessionModelStatusResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+// Given a session created while the team default is A,
+// When the team default later changes to B,
+// Then the session still resolves to A (sticky start).
+func TestSessionModelStickyAtCreate(t *testing.T) {
+	t.Parallel()
+	svc, _, settings, pu := newModeModelServices(t)
+	r := modeModelRequest(svc, pu, http.MethodPost, "/api/studio/chat", nil)
+
+	cfg := resolveStudioRequestConfig(r, StudioChatRequest{SessionID: "sess-m"}, "sess-m", true)
+	if cfg.General.DefaultProvider != "anthropic" || cfg.General.DefaultModel != "claude-a" {
+		t.Fatalf("new session = %s/%s, want anthropic/claude-a", cfg.General.DefaultProvider, cfg.General.DefaultModel)
+	}
+	settings.settings.DefaultProvider, settings.settings.DefaultModel = "openai", "gpt-b"
+
+	cfg = resolveStudioRequestConfig(r, StudioChatRequest{SessionID: "sess-m"}, "sess-m", false)
+	if cfg.General.DefaultProvider != "anthropic" || cfg.General.DefaultModel != "claude-a" {
+		t.Errorf("after default change = %s/%s, want the original anthropic/claude-a", cfg.General.DefaultProvider, cfg.General.DefaultModel)
+	}
+	// A brand-new session follows the new default.
+	svc.Sessions.(*memSessionStore).metas["sess-n"] = &store.SessionMeta{ID: "sess-n", UserID: pu.ID, AppName: studioChatAppName}
+	cfg = resolveStudioRequestConfig(r, StudioChatRequest{}, "sess-n", true)
+	if cfg.General.DefaultModel != "gpt-b" {
+		t.Errorf("new session after change = %s, want gpt-b", cfg.General.DefaultModel)
+	}
+}
+
+// Given a session with only a Normal pin,
+// When a Plan-mode turn resolves its model,
+// Then it uses the Normal pin; once Plan has its own pin, that wins.
+func TestSessionModelModePinFallsBackToNormal(t *testing.T) {
+	t.Parallel()
+	svc, recorder, _, pu := newModeModelServices(t)
+	ctx := context.Background()
+	_ = recorder.SetSessionModePin(ctx, "sess-m", store.ModelModeNormal, "openai", "gpt-normal")
+	r := modeModelRequest(svc, pu, http.MethodPost, "/api/studio/chat", nil)
+
+	cfg := resolveStudioRequestConfig(r, StudioChatRequest{SessionID: "sess-m", PlanMode: true}, "sess-m", false)
+	if cfg.General.DefaultModel != "gpt-normal" {
+		t.Errorf("plan without pin = %s, want gpt-normal", cfg.General.DefaultModel)
+	}
+	_ = recorder.SetSessionModePin(ctx, "sess-m", store.ModelModePlan, "anthropic", "claude-plan")
+	cfg = resolveStudioRequestConfig(r, StudioChatRequest{SessionID: "sess-m", GraphPlanMode: true}, "sess-m", false)
+	if cfg.General.DefaultModel != "claude-plan" {
+		t.Errorf("graph plan = %s, want claude-plan", cfg.General.DefaultModel)
+	}
+	cfg = resolveStudioRequestConfig(r, StudioChatRequest{SessionID: "sess-m", ModelMode: "factory"}, "sess-m", false)
+	if cfg.General.DefaultModel != "gpt-normal" {
+		t.Errorf("factory without pin = %s, want gpt-normal", cfg.General.DefaultModel)
+	}
+	cfg = resolveStudioRequestConfig(r, StudioChatRequest{SessionID: "sess-m"}, "sess-m", false)
+	if cfg.General.DefaultModel != "gpt-normal" {
+		t.Errorf("normal = %s, want gpt-normal", cfg.General.DefaultModel)
+	}
+}
+
+// Given a session pinned in Normal,
+// When PATCH mode=plan sets a model,
+// Then only the Plan pin changes.
+func TestPatchSessionModelMode(t *testing.T) {
+	t.Parallel()
+	svc, recorder, _, pu := newModeModelServices(t)
+	_ = recorder.SetSessionModePin(context.Background(), "sess-m", store.ModelModeNormal, "anthropic", "claude-n")
+	recorder.setCalls, recorder.modeCalls = nil, nil
+
+	resp := patchModeModel(t, svc, pu, "plan", "openai", "gpt-plan")
+	if resp.EffectiveModel != "gpt-plan" || resp.PinnedModel != "gpt-plan" {
+		t.Errorf("response = %+v, want gpt-plan", resp)
+	}
+	if len(recorder.setCalls) != 0 || len(recorder.modeCalls) != 1 || recorder.modeCalls[0] != store.ModelModePlan {
+		t.Errorf("writes normal=%v modes=%v, want only plan", recorder.setCalls, recorder.modeCalls)
+	}
+	pins := recorder.modePins["sess-m"]
+	if pins[store.ModelModeNormal].Model != "claude-n" || pins[store.ModelModePlan].Model != "gpt-plan" {
+		t.Errorf("pins = %+v", pins)
+	}
+	// Clearing Plan reports the inherited Normal model.
+	resp = patchModeModel(t, svc, pu, "plan", "", "")
+	if resp.EffectiveModel != "claude-n" {
+		t.Errorf("cleared plan effective = %s, want claude-n", resp.EffectiveModel)
+	}
+	if _, ok := recorder.modePins["sess-m"][store.ModelModePlan]; ok {
+		t.Error("plan pin not cleared")
+	}
+}
+
+// GET ?mode=plan reports the Plan effective model and lists per-mode pins.
+func TestModelStatusModes(t *testing.T) {
+	t.Parallel()
+	svc, recorder, _, pu := newModeModelServices(t)
+	ctx := context.Background()
+	_ = recorder.SetSessionModePin(ctx, "sess-m", store.ModelModeNormal, "anthropic", "claude-n")
+	_ = recorder.SetSessionModePin(ctx, "sess-m", store.ModelModePlan, "openai", "gpt-plan")
+
+	plan := getModeModelStatus(t, svc, pu, "plan")
+	if plan.EffectiveProvider != "openai" || plan.EffectiveModel != "gpt-plan" || plan.PinnedModel != "gpt-plan" {
+		t.Errorf("plan status = %+v", plan)
+	}
+	if plan.Modes["normal"].PinnedModel != "claude-n" || plan.Modes["plan"].PinnedModel != "gpt-plan" {
+		t.Errorf("modes = %+v", plan.Modes)
+	}
+	if _, ok := plan.Modes["factory"]; ok {
+		t.Errorf("factory listed without a pin: %+v", plan.Modes)
+	}
+	factory := getModeModelStatus(t, svc, pu, "factory")
+	if factory.EffectiveModel != "claude-n" {
+		t.Errorf("factory status = %s, want inherited claude-n", factory.EffectiveModel)
+	}
+	normal := getModeModelStatus(t, svc, pu, "")
+	if normal.EffectiveModel != "claude-n" {
+		t.Errorf("normal status = %s, want claude-n", normal.EffectiveModel)
+	}
+}
+
+// With an LLM pool the PATCH must not swap the shared ChatManager LLM (that
+// would move other sessions); without a pool a Normal PATCH still swaps.
+// Not parallel: it swaps package globals.
+func TestPatchSessionModelNoGlobalSwapWithPool(t *testing.T) {
+	cm := GetChatManager()
+	prevPool, prevSwap := cm.llmPool, chatManagerHotSwap
+	t.Cleanup(func() { cm.llmPool, chatManagerHotSwap = prevPool, prevSwap })
+	var swaps int
+	chatManagerHotSwap = func(*ChatManager, context.Context, string, string) error { swaps++; return nil }
+
+	svc, _, _, pu := newModeModelServices(t)
+	cm.llmPool = provider.NewPool()
+	patchModeModel(t, svc, pu, "", "openai", "gpt-5")
+	if swaps != 0 {
+		t.Fatalf("hot swaps with pool = %d, want 0", swaps)
+	}
+	cm.llmPool = nil
+	patchModeModel(t, svc, pu, "plan", "openai", "gpt-5")
+	if swaps != 0 {
+		t.Fatalf("hot swaps for plan mode = %d, want 0", swaps)
+	}
+	patchModeModel(t, svc, pu, "normal", "openai", "gpt-5")
+	if swaps != 1 {
+		t.Fatalf("hot swaps without pool = %d, want 1", swaps)
+	}
+}
+
+// The Code process start request's provider/model pin the session's Factory
+// model; role and Orchestrator turns then resolve it through ModelMode.
+func TestCodeProcessStartModelPinsFactory(t *testing.T) {
+	t.Parallel()
+	svc, recorder, _, pu := newModeModelServices(t)
+	_ = recorder.SetSessionModePin(context.Background(), "sess-m", store.ModelModeNormal, "anthropic", "claude-n")
+
+	var req codeProcessStartRequest
+	if err := json.Unmarshal([]byte(`{"request":"do it","provider":"openai","model":"gpt-factory"}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	r := modeModelRequest(svc, pu, http.MethodPost, "/api/code/sessions/sess-m/process", nil)
+	codePersistFactoryPin(r, "sess-m", req)
+	if got := recorder.modePins["sess-m"][store.ModelModeFactory]; got.Provider != "openai" || got.Model != "gpt-factory" {
+		t.Fatalf("factory pin = %+v", got)
+	}
+	if got := recorder.modePins["sess-m"][store.ModelModeNormal]; got.Model != "claude-n" {
+		t.Errorf("normal pin changed: %+v", got)
+	}
+	// Empty provider/model is a no-op.
+	recorder.modeCalls = nil
+	codePersistFactoryPin(r, "sess-m", codeProcessStartRequest{Request: "x"})
+	if len(recorder.modeCalls) != 0 {
+		t.Errorf("empty start pinned %v", recorder.modeCalls)
+	}
+
+	// A factory-mode process turn resolves the Factory pin.
+	chat := codeTurnRequest(codeTurnSpec{SessionID: "sess-m", ModelMode: store.ModelModeFactory})
+	if chat.ModelMode != "factory" {
+		t.Fatalf("codeTurnRequest ModelMode = %q", chat.ModelMode)
+	}
+	cfg := resolveStudioRequestConfig(r, chat, "sess-m", false)
+	if cfg.General.DefaultModel != "gpt-factory" {
+		t.Errorf("factory turn model = %s, want gpt-factory", cfg.General.DefaultModel)
+	}
+	// A role turn in its hidden session reads the main session's Factory pin.
+	roleReq := r.WithContext(withCodeTurnRole(r.Context(), codeTurnRole{Main: "sess-m", Role: "dev"}))
+	cfg = resolveStudioRequestConfig(roleReq, chat, "role-sess", false)
+	if cfg.General.DefaultModel != "gpt-factory" {
+		t.Errorf("role turn model = %s, want gpt-factory", cfg.General.DefaultModel)
+	}
+	// An explicit role model still wins.
+	chat = codeTurnRequest(codeTurnSpec{SessionID: "sess-m", ModelMode: store.ModelModeFactory, Provider: "anthropic", Model: "claude-role"})
+	cfg = resolveStudioRequestConfig(r, chat, "sess-m", false)
+	if cfg.General.DefaultProvider != "anthropic" || cfg.General.DefaultModel != "claude-role" {
+		t.Errorf("explicit role model = %s/%s", cfg.General.DefaultProvider, cfg.General.DefaultModel)
+	}
+}
+
+// An unknown mode (or a half-set pair) is rejected and never writes the
+// Normal pin.
+func TestPatchSessionModelRejectsBadInput(t *testing.T) {
+	t.Parallel()
+	svc, recorder, _, pu := newModeModelServices(t)
+	_ = recorder.SetSessionModePin(context.Background(), "sess-m", store.ModelModeNormal, "anthropic", "claude-n")
+	recorder.setCalls, recorder.modeCalls = nil, nil
+	for _, body := range []PatchSessionModelRequest{
+		{Provider: "openai", Model: "gpt", Mode: "Plan"},
+		{Provider: "openai", Model: "gpt", Mode: "factroy"},
+		{Provider: "openai", Model: ""},
+		{Provider: "", Model: "gpt"},
+	} {
+		raw, _ := json.Marshal(body)
+		w := httptest.NewRecorder()
+		PatchSessionModelHandler(w, modeModelRequest(svc, pu, http.MethodPatch, "/api/studio/sessions/sess-m/model", raw))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%+v: HTTP %d, want 400", body, w.Code)
+		}
+	}
+	if len(recorder.setCalls) != 0 || len(recorder.modeCalls) != 0 {
+		t.Errorf("bad input wrote pins: normal=%v modes=%v", recorder.setCalls, recorder.modeCalls)
+	}
+	w := httptest.NewRecorder()
+	GetSessionModelStatusHandler(w, modeModelRequest(svc, pu, http.MethodGet, "/api/studio/sessions/sess-m/model-status?mode=nope", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("GET unknown mode: HTTP %d, want 400", w.Code)
+	}
+}
+
+// A pin naming a provider that is no longer configured falls back to the
+// current default instead of failing every turn; the pin itself stays.
+func TestSessionModelPinUnknownProviderFallsBack(t *testing.T) {
+	t.Parallel()
+	svc, recorder, _, pu := newModeModelServices(t)
+	ctx := context.Background()
+	_ = recorder.SetSessionModePin(ctx, "sess-m", store.ModelModeNormal, "removed-provider", "m")
+	r := modeModelRequest(svc, pu, http.MethodPost, "/api/studio/chat", nil)
+	cfg := resolveStudioRequestConfig(r, StudioChatRequest{SessionID: "sess-m"}, "sess-m", false)
+	if cfg.General.DefaultProvider == "removed-provider" {
+		t.Fatalf("turn resolved to the removed provider: %+v", cfg.General)
+	}
+	if pins := recorder.modePins["sess-m"]; pins[store.ModelModeNormal].Provider != "removed-provider" {
+		t.Fatalf("pin changed: %+v", pins)
 	}
 }

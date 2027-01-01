@@ -984,15 +984,15 @@ func init() {
 	// session.DefaultMetadata holds the default value on creation for the metadata field.
 	session.DefaultMetadata = sessionDescMetadata.Default.(map[string]interface{})
 	// sessionDescLastSeq is the schema descriptor for last_seq field.
-	sessionDescLastSeq := sessionFields[15].Descriptor()
+	sessionDescLastSeq := sessionFields[16].Descriptor()
 	// session.DefaultLastSeq holds the default value on creation for the last_seq field.
 	session.DefaultLastSeq = sessionDescLastSeq.Default.(int64)
 	// sessionDescCreatedAt is the schema descriptor for created_at field.
-	sessionDescCreatedAt := sessionFields[16].Descriptor()
+	sessionDescCreatedAt := sessionFields[17].Descriptor()
 	// session.DefaultCreatedAt holds the default value on creation for the created_at field.
 	session.DefaultCreatedAt = sessionDescCreatedAt.Default.(func() time.Time)
 	// sessionDescUpdatedAt is the schema descriptor for updated_at field.
-	sessionDescUpdatedAt := sessionFields[17].Descriptor()
+	sessionDescUpdatedAt := sessionFields[18].Descriptor()
 	// session.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	session.DefaultUpdatedAt = sessionDescUpdatedAt.Default.(func() time.Time)
 	// session.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

@@ -15,6 +15,12 @@ vi.mock('@/api/code', async (orig) => ({
   getCodeSession: (...a: unknown[]) => getCodeSession(...a),
 }))
 
+const patchSessionModel = vi.fn()
+vi.mock('@/api/studioChat', async (orig) => ({
+  ...(await orig<typeof import('@/api/studioChat')>()),
+  patchSessionModel: (...a: unknown[]) => patchSessionModel(...a),
+}))
+
 import { CodeApiError, type CodeProject, type CodeSession } from '@/api/code'
 import useCodeCloud, { POLL_MS } from '../useCodeCloud'
 import { takePendingTurn } from '../pendingTurn'
@@ -70,6 +76,25 @@ describe('useCodeCloud', () => {
     expect(result.current.sessions.map(s => s.id)).toEqual(['new1', 's1'])
     expect(onNavigate).toHaveBeenCalledWith('/code/s/new1')
     expect(takePendingTurn('new1')?.text).toBe('Fix the bug')
+  })
+
+  it('a model picked on the home is pinned on the new session for its mode', async () => {
+    createCodeSession.mockResolvedValue(session('new9', { status: 'starting' }))
+    patchSessionModel.mockReset().mockResolvedValue({})
+    const { result } = renderHook(() => useCodeCloud({ sessionId: '', onNavigate: vi.fn() }))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await act(async () => { await result.current.start({ text: 'Plan it', mode: 'plan', autoApprove: false, provider: 'anthropic', model: 'claude-4' }) })
+    expect(patchSessionModel).toHaveBeenCalledWith('new9', 'anthropic', 'claude-4', 'plan')
+    expect(takePendingTurn('new9')).toMatchObject({ text: 'Plan it', provider: 'anthropic', model: 'claude-4' })
+  })
+
+  it('a start without a pick does not patch the session model', async () => {
+    createCodeSession.mockResolvedValue(session('new10', { status: 'starting' }))
+    patchSessionModel.mockReset()
+    const { result } = renderHook(() => useCodeCloud({ sessionId: '', onNavigate: vi.fn() }))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await act(async () => { await result.current.start({ text: 'x', mode: 'normal', autoApprove: false }) })
+    expect(patchSessionModel).not.toHaveBeenCalled()
   })
 
   it('a failed start removes the optimistic row and can be retried', async () => {

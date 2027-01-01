@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
 export const AGENT_PANEL_MIN = 320
-export const AGENT_PANEL_DEFAULT = 420
+/** Default panel width: 30% wider than the old 420px default. */
+export const AGENT_PANEL_DEFAULT = Math.round(420 * 1.3)
 
 export interface AgentPanelTab {
   id: string
@@ -31,26 +32,35 @@ export interface AgentWorkspaceLayoutProps {
   panelLabel?: string
 }
 
-function loadWidth(key: string): number {
+/** Saved widths use a new key: widths saved under the old default/toggle no longer apply. */
+function savedKey(key: string): string {
+  return `${key}.v2`
+}
+
+/** A width the user dragged to, or null for the default. */
+function loadWidth(key: string): number | null {
   try {
-    const n = Number(window.localStorage.getItem(key))
-    return Number.isFinite(n) && n >= AGENT_PANEL_MIN ? n : AGENT_PANEL_DEFAULT
+    const raw = window.localStorage.getItem(savedKey(key))
+    if (raw === null) return null
+    const n = Number(raw)
+    return Number.isFinite(n) && n >= AGENT_PANEL_MIN ? n : null
   } catch {
-    return AGENT_PANEL_DEFAULT
+    return null
   }
 }
 
 /**
  * The agent workspace: header, agent tabs, transcript and composer on the
- * left, a resizable tabbed panel on the right. The panel width persists in
- * localStorage; every panel pane stays mounted (hidden when not selected) so
+ * left, a resizable tabbed panel on the right. A dragged panel width persists
+ * in localStorage and double-clicking the edge restores the default; every panel pane stays mounted (hidden when not selected) so
  * terminals, iframes and polling survive tab switches.
  */
 export default function AgentWorkspaceLayout({
   header, tabs, transcript, composer, overlay, panelTabs = [], panelTab, onPanelTabChange, panelWidthKey, panelLabel = 'Workspace panel',
 }: AgentWorkspaceLayoutProps) {
   const bodyRef = useRef<HTMLDivElement>(null)
-  const [width, setWidth] = useState(() => loadWidth(panelWidthKey))
+  const [custom, setCustom] = useState<number | null>(() => loadWidth(panelWidthKey))
+  const width = custom ?? AGENT_PANEL_DEFAULT
   const [localTab, setLocalTab] = useState(panelTabs[0]?.id ?? '')
   const selected = panelTab ?? (panelTabs.some(t => t.id === localTab) ? localTab : panelTabs[0]?.id ?? '')
   const select = useCallback((id: string) => {
@@ -59,8 +69,11 @@ export default function AgentWorkspaceLayout({
   }, [onPanelTabChange])
 
   useEffect(() => {
-    try { window.localStorage.setItem(panelWidthKey, String(Math.round(width))) } catch { /* storage unavailable */ }
-  }, [panelWidthKey, width])
+    try {
+      if (custom === null) window.localStorage.removeItem(savedKey(panelWidthKey))
+      else window.localStorage.setItem(savedKey(panelWidthKey), String(Math.round(custom)))
+    } catch { /* storage unavailable */ }
+  }, [panelWidthKey, custom])
 
   const startResize = (e: React.PointerEvent) => {
     e.preventDefault()
@@ -68,7 +81,7 @@ export default function AgentWorkspaceLayout({
     if (!body) return
     const move = (ev: PointerEvent) => {
       const rect = body.getBoundingClientRect()
-      setWidth(Math.min(rect.width * 0.7, Math.max(AGENT_PANEL_MIN, rect.right - ev.clientX)))
+      setCustom(Math.min(rect.width * 0.7, Math.max(AGENT_PANEL_MIN, rect.right - ev.clientX)))
     }
     const up = () => {
       window.removeEventListener('pointermove', move)
@@ -77,10 +90,8 @@ export default function AgentWorkspaceLayout({
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
   }
-  const toggleWide = () => {
-    const total = bodyRef.current?.getBoundingClientRect().width ?? 1200
-    setWidth(w => (w > total * 0.5 ? AGENT_PANEL_DEFAULT : total * 0.55))
-  }
+  /** Double-click on the edge always returns to the default width. */
+  const resetWidth = () => setCustom(null)
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="agent-workspace">
@@ -99,7 +110,7 @@ export default function AgentWorkspaceLayout({
               aria-orientation="vertical"
               aria-label={`Resize ${panelLabel.toLowerCase()}`}
               onPointerDown={startResize}
-              onDoubleClick={toggleWide}
+              onDoubleClick={resetWidth}
               className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize hover:bg-primary/20"
             />
             <div className="flex min-w-0 flex-1 flex-col border-l border-border bg-[color:var(--panel-bg,var(--background))]">

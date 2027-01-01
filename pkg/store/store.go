@@ -145,6 +145,12 @@ type TeamDataStore interface {
 
 	SessionPin(ctx context.Context, sessionID string) (*SessionPin, error)
 	SetSessionPin(ctx context.Context, sessionID, provider, model string) error
+	// SessionModePins returns every non-empty per-mode pin of the session
+	// (normal from the session pin columns, plan/factory from mode_model_pins).
+	SessionModePins(ctx context.Context, sessionID string) (map[ModelMode]SessionPin, error)
+	// SetSessionModePin sets (or clears, when provider and model are empty)
+	// the session pin for one mode.
+	SetSessionModePin(ctx context.Context, sessionID string, mode ModelMode, provider, model string) error
 	AppPin(ctx context.Context, appSlug string) (*AppPin, error)
 	SetAppPin(ctx context.Context, appSlug, provider, model string) error
 }
@@ -163,6 +169,12 @@ type PersonalDataStore interface {
 	PersonalSettings() PersonalSettingsStore
 	SessionPin(ctx context.Context, sessionID string) (*SessionPin, error)
 	SetSessionPin(ctx context.Context, sessionID, provider, model string) error
+	// SessionModePins returns every non-empty per-mode pin of the session
+	// (normal from the session pin columns, plan/factory from mode_model_pins).
+	SessionModePins(ctx context.Context, sessionID string) (map[ModelMode]SessionPin, error)
+	// SetSessionModePin sets (or clears, when provider and model are empty)
+	// the session pin for one mode.
+	SetSessionModePin(ctx context.Context, sessionID string, mode ModelMode, provider, model string) error
 	AppPin(ctx context.Context, appSlug string) (*AppPin, error)
 	SetAppPin(ctx context.Context, appSlug, provider, model string) error
 }

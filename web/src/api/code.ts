@@ -1127,6 +1127,9 @@ export interface CodeProcessRole {
   description?: string
   /** The agent's brief: what it does and how (Markdown). */
   instructions?: string
+  /** The agent's chosen model ('' / absent = Default). */
+  provider?: string
+  model?: string
 }
 
 export interface CodeProcessKind {
@@ -1391,6 +1394,9 @@ export interface StartCodeProcessRequest {
   track?: CodeProcessTrack
   packId?: string
   scripted?: boolean
+  /** Model for this Factory run (persisted as the session's factory pin). */
+  provider?: string
+  model?: string
 }
 
 function normalizeRun(run: CodeProcessRun | null | undefined): CodeProcessRun | null {
@@ -1509,6 +1515,8 @@ export interface CodePackRole {
   name: string
   description?: string
   instructions: string
+  /** Provider for `model` ('' / absent = the system default). */
+  provider?: string
   model?: string
   capabilities?: string[]
   ownsDocs?: string[]

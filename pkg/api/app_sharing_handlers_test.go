@@ -123,6 +123,8 @@ type mockTeamDataStore struct {
 	apps     *mockAppStore
 	appState store.AppStateStore
 	appPins  map[string]*store.AppPin
+	// modePins stores session pins per mode (normal included).
+	modePins map[string]map[store.ModelMode]store.SessionPin
 }
 
 func newMockTeamDataStore() *mockTeamDataStore {
@@ -162,10 +164,47 @@ func (m *mockTeamDataStore) Audit() store.AuditStore              { return nil }
 func (m *mockTeamDataStore) AppStateSQL() store.AppStateSQLStore  { return nil }
 func (m *mockTeamDataStore) A2AAgents() store.A2AAgentStore       { return nil }
 
-func (m *mockTeamDataStore) SessionPin(_ context.Context, _ string) (*store.SessionPin, error) {
+func (m *mockTeamDataStore) SessionPin(_ context.Context, sessionID string) (*store.SessionPin, error) {
+	if pin, ok := m.modePins[sessionID][store.ModelModeNormal]; ok {
+		return &pin, nil
+	}
 	return nil, nil
 }
-func (m *mockTeamDataStore) SetSessionPin(_ context.Context, _, _, _ string) error { return nil }
+func (m *mockTeamDataStore) SetSessionPin(ctx context.Context, sessionID, provider, model string) error {
+	return m.SetSessionModePin(ctx, sessionID, store.ModelModeNormal, provider, model)
+}
+func (m *mockTeamDataStore) SessionModePins(_ context.Context, sessionID string) (map[store.ModelMode]store.SessionPin, error) {
+	return copyModePins(m.modePins[sessionID]), nil
+}
+func (m *mockTeamDataStore) SetSessionModePin(_ context.Context, sessionID string, mode store.ModelMode, provider, model string) error {
+	m.modePins = setModePin(m.modePins, sessionID, mode, provider, model)
+	return nil
+}
+
+// copyModePins returns a copy of one session's mode pins.
+func copyModePins(in map[store.ModelMode]store.SessionPin) map[store.ModelMode]store.SessionPin {
+	out := map[store.ModelMode]store.SessionPin{}
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// setModePin sets (or clears, when both are empty) one mode pin in pins.
+func setModePin(pins map[string]map[store.ModelMode]store.SessionPin, sessionID string, mode store.ModelMode, provider, model string) map[string]map[store.ModelMode]store.SessionPin {
+	if pins == nil {
+		pins = map[string]map[store.ModelMode]store.SessionPin{}
+	}
+	if pins[sessionID] == nil {
+		pins[sessionID] = map[store.ModelMode]store.SessionPin{}
+	}
+	if provider == "" && model == "" {
+		delete(pins[sessionID], mode)
+	} else {
+		pins[sessionID][mode] = store.SessionPin{Provider: provider, Model: model}
+	}
+	return pins
+}
 func (m *mockTeamDataStore) AppPin(_ context.Context, slug string) (*store.AppPin, error) {
 	if pin, ok := m.appPins[slug]; ok {
 		return pin, nil
@@ -190,6 +229,8 @@ type mockPersonalDataStore struct {
 	appState    store.AppStateStore
 	appPins     map[string]*store.AppPin
 	sessionPins map[string]*store.SessionPin
+	// modePins holds plan/factory pins (normal lives in sessionPins).
+	modePins map[string]map[store.ModelMode]store.SessionPin
 }
 
 func newMockPersonalDataStore() *mockPersonalDataStore {
@@ -222,6 +263,25 @@ func (m *mockPersonalDataStore) SetSessionPin(_ context.Context, sessionID, prov
 		m.sessionPins = make(map[string]*store.SessionPin)
 	}
 	m.sessionPins[sessionID] = &store.SessionPin{Provider: provider, Model: model}
+	return nil
+}
+func (m *mockPersonalDataStore) SessionModePins(_ context.Context, sessionID string) (map[store.ModelMode]store.SessionPin, error) {
+	pin, known := m.sessionPins[sessionID]
+	extra, hasExtra := m.modePins[sessionID]
+	if !known && !hasExtra {
+		return nil, fmt.Errorf("session mode pins: session %q not found", sessionID)
+	}
+	out := copyModePins(extra)
+	if pin != nil && (pin.Provider != "" || pin.Model != "") {
+		out[store.ModelModeNormal] = *pin
+	}
+	return out, nil
+}
+func (m *mockPersonalDataStore) SetSessionModePin(ctx context.Context, sessionID string, mode store.ModelMode, provider, model string) error {
+	if store.ParseModelMode(string(mode)) == store.ModelModeNormal {
+		return m.SetSessionPin(ctx, sessionID, provider, model)
+	}
+	m.modePins = setModePin(m.modePins, sessionID, mode, provider, model)
 	return nil
 }
 func (m *mockPersonalDataStore) AppPin(_ context.Context, slug string) (*store.AppPin, error) {

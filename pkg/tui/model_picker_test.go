@@ -913,3 +913,39 @@ func TestApplyModelPinRefreshesHeaderContextWindow(t *testing.T) {
 		t.Fatalf("header should not show fallback after pinning a known model: %q", out)
 	}
 }
+
+// modeModelBackend keeps a model per mode, like the code backend.
+type modeModelBackend struct {
+	modelCatalogBackend
+	modes []backend.ModelMode
+	byMode map[backend.ModelMode]string
+}
+
+func (b *modeModelBackend) SetModelMode(_ context.Context, mode backend.ModelMode) (string, string, error) {
+	b.modes = append(b.modes, mode)
+	return "openai", b.byMode[mode], nil
+}
+
+func TestModeToggleAppliesModeModel(t *testing.T) {
+	b := &modeModelBackend{byMode: map[backend.ModelMode]string{backend.ModelModeNormal: "normal-model", backend.ModelModePlan: "plan-model"}}
+	m := newModelPickerTestModel(t, b)
+	m.info.Mode = "code"
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	m = next.(model)
+	if !m.graphPlanMode || cmd == nil {
+		t.Fatalf("shift+tab: plan=%v cmd=%v", m.graphPlanMode, cmd != nil)
+	}
+	next, _ = m.Update(cmd())
+	m = next.(model)
+	if m.info.Model != "plan-model" || len(b.modes) != 1 || b.modes[0] != backend.ModelModePlan {
+		t.Fatalf("plan: model=%q modes=%v", m.info.Model, b.modes)
+	}
+	// Plan → Ask uses the Normal model.
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	m = next.(model)
+	next, _ = m.Update(cmd())
+	m = next.(model)
+	if m.info.Model != "normal-model" || b.modes[1] != backend.ModelModeNormal {
+		t.Fatalf("ask: model=%q modes=%v", m.info.Model, b.modes)
+	}
+}

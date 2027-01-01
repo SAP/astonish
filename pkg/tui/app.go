@@ -853,7 +853,7 @@ func (m model) Update(msg tea.Msg) (next tea.Model, command tea.Cmd) {
 		if msg.String() == "shift+tab" {
 			m.togglePlanMode()
 			m.refreshViewport()
-			return m, nil
+			return m, m.applyModeModelCmd()
 		}
 
 		// Enter sends; Shift+Enter / Alt+Enter / Ctrl+J insert a newline.
@@ -941,6 +941,9 @@ func (m model) Update(msg tea.Msg) (next tea.Model, command tea.Cmd) {
 
 	case modelPinAppliedMsg:
 		return m.applyModelPinApplied(msg)
+
+	case modelModeAppliedMsg:
+		return m.applyModelModeApplied(msg)
 
 	case providerInstancesLoadedMsg:
 		return m.applyProviderInstancesLoaded(msg)
@@ -1635,15 +1638,15 @@ func (m *model) restoreComposerPlaceholder() {
 
 func (m model) turnOptions() backend.TurnOptions {
 	if m.graphPlanMode {
-		return backend.TurnOptions{SystemContext: graphPlanModeSystemContext, GraphPlanMode: true}
+		return backend.TurnOptions{SystemContext: graphPlanModeSystemContext, GraphPlanMode: true, ModelMode: backend.ModelModePlan}
 	}
 	if m.planMode {
-		return backend.TurnOptions{SystemContext: planModeSystemContext, PlanMode: true}
+		return backend.TurnOptions{SystemContext: planModeSystemContext, PlanMode: true, ModelMode: backend.ModelModePlan}
 	}
 	if m.askMode {
-		return backend.TurnOptions{SystemContext: askModeSystemContext, AskMode: true}
+		return backend.TurnOptions{SystemContext: askModeSystemContext, AskMode: true, ModelMode: backend.ModelModeNormal}
 	}
-	return backend.TurnOptions{}
+	return backend.TurnOptions{ModelMode: backend.ModelModeNormal}
 }
 
 func isClipboardPasteKey(msg tea.KeyMsg) bool {
@@ -2398,6 +2401,10 @@ func (m model) handleSlash(text string) (tea.Model, tea.Cmd) {
 		m.tr.Apply(events.NewSystem("Type `@` plus part of a local path to attach file context from " + cwd + "."))
 	case text == "/plan":
 		m.togglePlanMode()
+		if cmd := m.applyModeModelCmd(); cmd != nil {
+			m.refreshViewport()
+			return m, cmd
+		}
 	case text == "/status":
 		m.tr.Apply(events.NewSystem(m.statusText()))
 	case text == "/exit" || text == "/quit" || text == "/q":

@@ -9,7 +9,7 @@ import type { LocalStartRequest } from './LocalHome'
 import RepositoriesSidebar from './RepositoriesSidebar'
 import {
   addRepository, createSession, engineLogs, fetchConfigSummary, fetchHealth, getEngineInfo, isEngineLost, listRepositories,
-  onEngineTerminated, pickFolder, removeRepository, resetEngineInfo, restartEngine,
+  onEngineTerminated, pickFolder, removeRepository, resetEngineInfo, restartEngine, setSessionModel,
   EngineError, LocalSessionError, type ConfigSummary, type Repository,
 } from './localEngine'
 import { READ_ONLY_TEXT } from './localTransport'
@@ -372,6 +372,15 @@ export default function DesktopApp() {
     setStartError(null)
     try {
       const s = first?.workspace ? await createSession(repoId, { workspace: first.workspace }) : await createSession(repoId)
+      if (first?.model) {
+        // The start page's pick applies to this new session only.
+        try {
+          await setSessionModel(repoId, s.id, first.model.provider, first.model.model, first.mode)
+        } catch (err) {
+          if (isEngineLost(err)) throw err
+          setStartError(message(err))
+        }
+      }
       if (first) setPendingTurn({ sessionId: s.id, text: first.text, mode: first.mode, autoApprove: first.autoApprove, attachments: first.attachments })
       sessions.add(repoId, s)
       setSelection({ repoId, sessionId: s.id })

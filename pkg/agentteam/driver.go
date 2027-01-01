@@ -556,6 +556,7 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 	turn := t.Host.RunTurn(stopCtx, TurnSpec{
 		SessionID: sid, MainSessionID: t.MainID, Role: h.Role, Handoff: id, Attempt: attempt,
 		Message: msg, SystemContext: t.Prompts.RoleSystemContext(run, role), Model: role.Model,
+		Provider:   role.Provider,
 		ToolGroups: append([]string(nil), role.ToolGroups...),
 		Admit: func() bool {
 			ok, err := t.admission(ctx, id, attempt, epoch)

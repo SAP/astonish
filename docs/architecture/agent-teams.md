@@ -74,6 +74,10 @@ Bots are stored per scope: personal Bots in the user's personal database, team B
 
 `store.AgentPackStore` implements `process.PackStore`, so `process.StoreSource{Store, ScopeKey: "bot:<id>"}` serves a Bot's pack in front of `BuiltinSource`. The tenant middleware fills `Services.Bots/AgentRuns/AgentPacks` (team) and `Services.PersonalBots/PersonalAgentRuns/PersonalAgentPacks` (personal); `Services.AgentTeams(scope)` returns one scope's stores and never falls back to the other.
 
+## Models per agent
+
+Each agent of a team has its own model. `RoleSpec.Provider`/`Model` (empty: the default model) travel with the role into `TurnSpec.Provider`/`Model`, so a change applies from that agent's next turn. The Bot Lead uses the Bot main session's Normal model pin. The Team tab sets them through owner-checked routes: `PUT /api/studio/bots/{id}/team/lead/model` and `PUT /api/studio/bots/{id}/team/roles/{role}/model` (`{provider, model}`; empty clears to Default; 404 unknown role, 400 unknown provider). The role route updates the stored pack and the open run's frozen pack copy. The team view includes `lead {provider, model, effectiveProvider, effectiveModel}`, and run pack roles carry `provider`/`model`. Code Cloud process turns run in the `factory` model mode; Bot turns in `normal`.
+
 ## Approval gates
 
 `Team.Gates` (optional, `agentteam.Gates`) lets an adapter keep approval gates in step with the documents roles write: `Prepare` reads the gated documents outside the compare-and-set and returns the change applied inside the write that finishes (or interrupts) a handoff; `SyncIfNeeded` raises gates a missed sync left out before more work starts. While gates are pending and the Orchestrator has nothing new, the driver rests quietly. Code Cloud implements it (`pkg/process/gates.go`, [code-cloud.md](code-cloud.md)); Bots have no gates.

@@ -487,6 +487,8 @@ func CodeSessionCreateHandler(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Sticky start: the session keeps the default it was created with.
+	snapshotSessionDefaultModel(r, meta.ID)
 	codeStartSessionAsync(r, pool, meta.ID, codeStartupPlan{})
 	respondJSON(w, http.StatusCreated, codeSessionView(r.Context(), r, pool, meta))
 }

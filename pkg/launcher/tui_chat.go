@@ -234,6 +234,14 @@ func (b *lazyCodeBackend) SetModelPin(ctx context.Context, provider, model strin
 	return b.inner.SetModelPin(ctx, provider, model)
 }
 
+func (b *lazyCodeBackend) SetModelMode(ctx context.Context, mode backend.ModelMode) (string, string, error) {
+	if inner, ok := b.inner.(backend.ModeModelBackend); ok {
+		return inner.SetModelMode(ctx, mode)
+	}
+	info := b.Info()
+	return info.Provider, info.Model, nil
+}
+
 func (b *lazyCodeBackend) ReadArtifactContent(ctx context.Context, sessionID, path string) (backend.ArtifactContent, error) {
 	if b.inner == nil {
 		return backend.ArtifactContent{}, fmt.Errorf("code backend not opened")
@@ -287,6 +295,8 @@ type platformBackend struct {
 	// session id exists yet (pre-chat model pick).
 	pendingProvider string
 	pendingModel    string
+	// activeMode is the composer mode whose session model is shown/changed.
+	activeMode backend.ModelMode
 
 	mu     sync.Mutex
 	closed bool
@@ -353,12 +363,35 @@ func (b *platformBackend) setModel(provider, modelName string) {
 	b.model = modelName
 }
 
+// currentMode is the active model mode (normal when unset).
+func (b *platformBackend) currentMode() backend.ModelMode {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.activeMode == "" {
+		return backend.ModelModeNormal
+	}
+	return b.activeMode
+}
+
+// SetModelMode makes mode active and shows the session's model for it.
+func (b *platformBackend) SetModelMode(_ context.Context, mode backend.ModelMode) (string, string, error) {
+	b.mu.Lock()
+	b.activeMode = mode
+	sid := b.sessionID
+	b.mu.Unlock()
+	if sid != "" {
+		b.refreshSessionModelStatus(sid)
+	}
+	info := b.Info()
+	return info.Provider, info.Model, nil
+}
+
 func (b *platformBackend) refreshSessionModelStatus(sessionID string) {
 	if sessionID == "" {
 		b.loadCascadeModelStatus()
 		return
 	}
-	status, err := b.client.GetSessionModelStatus(sessionID)
+	status, err := b.client.GetSessionModelStatusMode(sessionID, string(b.currentMode()))
 	if err != nil || status == nil {
 		return
 	}
@@ -514,7 +547,7 @@ func (b *platformBackend) SetModelPin(ctx context.Context, provider, model strin
 		return provider, model, nil
 	}
 
-	resp, err := b.client.PatchSessionModel(sessionID, provider, model)
+	resp, err := b.client.PatchSessionModelMode(sessionID, string(b.currentMode()), provider, model)
 	if err != nil {
 		return "", "", err
 	}

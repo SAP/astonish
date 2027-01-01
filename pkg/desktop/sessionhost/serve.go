@@ -36,6 +36,7 @@ const (
 	pathTitle       = "/session/v1/title"
 	pathReintegrate = "/session/v1/reintegrate/{step}"
 	pathModel       = "/session/v1/model"
+	pathModelMode   = "/session/v1/model/mode"
 	pathPermissions = "/session/v1/permissions"
 	pathHandoff     = "/session/v1/handoff-summary"
 	maxTitleBody    = 4 << 10
@@ -329,6 +330,7 @@ func routes(h *Host) http.Handler {
 			return
 		}
 		var req struct {
+			Mode     string `json:"mode"`
 			Provider string `json:"provider"`
 			Model    string `json:"model"`
 		}
@@ -341,10 +343,50 @@ func routes(h *Host) http.Handler {
 			writeError(w, http.StatusBadRequest, "provider and model are required")
 			return
 		}
+		mode, ok := normalizeMode(req.Mode)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "unknown mode")
+			return
+		}
 		var info Info
 		err := h.RunExclusive(func() error {
 			var e error
-			info, e = ms.SetModel(r.Context(), req.Provider, req.Model)
+			info, e = ms.SetModel(r.Context(), mode, req.Provider, req.Model)
+			return e
+		})
+		switch {
+		case errors.Is(err, ErrBusy):
+			writeError(w, http.StatusConflict, "busy")
+		case errors.Is(err, ErrModelUnavailable):
+			writeError(w, http.StatusConflict, ErrModelUnavailable.Error())
+		case err != nil:
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			writeJSON(w, http.StatusOK, info)
+		}
+	})
+	mux.HandleFunc("POST "+pathModelMode, func(w http.ResponseWriter, r *http.Request) {
+		sel, ok := h.agent.(ModeSelector)
+		if !ok {
+			writeError(w, http.StatusNotImplemented, "mode models are not supported")
+			return
+		}
+		var req struct {
+			Mode string `json:"mode"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxTitleBody)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		mode, ok := normalizeMode(req.Mode)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "unknown mode")
+			return
+		}
+		var info Info
+		err := h.RunExclusive(func() error {
+			var e error
+			info, e = sel.SelectMode(r.Context(), mode)
 			return e
 		})
 		switch {

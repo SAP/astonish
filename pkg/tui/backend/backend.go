@@ -205,6 +205,11 @@ type TurnOptions struct {
 	CodePlanApprovalRevision int64                        `json:"-"`
 	// Attachments are optional multimodal file/image payloads for this turn.
 	Attachments []Attachment
+	// ModelMode names the composer mode whose session model runs this turn.
+	// Empty means: plan for PlanMode/GraphPlanMode, normal for an approved
+	// plan execution, otherwise the backend's active mode (approval replies
+	// and retries continue on the mode of the turn they resume).
+	ModelMode ModelMode `json:"-"`
 }
 
 // NetworkGrantBackend is implemented by platform backends that can resolve
@@ -461,6 +466,24 @@ type AutoRoutingConfig struct {
 // HasMedium returns true if a medium model is configured.
 func (c *AutoRoutingConfig) HasMedium() bool {
 	return c != nil && c.MediumProvider != "" && c.MediumModel != ""
+}
+
+// ModelMode is the composer mode a session model belongs to. Each session
+// keeps one model per mode; a mode without its own model uses Normal's.
+type ModelMode string
+
+const (
+	ModelModeNormal  ModelMode = "normal"
+	ModelModePlan    ModelMode = "plan"
+	ModelModeFactory ModelMode = "factory"
+)
+
+// ModeModelBackend is optionally implemented by backends whose sessions keep
+// a model per mode. SetModelMode makes mode active: Info reports that mode's
+// model and later SetModelPin calls change that mode only. It returns the
+// mode's effective provider/model.
+type ModeModelBackend interface {
+	SetModelMode(ctx context.Context, mode ModelMode) (provider, model string, err error)
 }
 
 // AutoRoutingBackend is an optional capability for backends that support

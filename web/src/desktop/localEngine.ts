@@ -457,20 +457,37 @@ export function isEngineLost(err: unknown): boolean {
   return !(err instanceof EngineError) && err instanceof TypeError
 }
 
-/** The model a session uses (or will use when it has no running child). */
+/** A session's model for one mode. */
+export interface SessionModelPin {
+  provider: string
+  model: string
+}
+
+/**
+ * The model a session uses (or will use when it has no running child) for
+ * `mode`. `modes` holds the session's own per-mode pins; a mode without one
+ * uses the normal mode's model.
+ */
 export interface SessionModel {
   provider: string
   model: string
   configured: boolean
+  mode?: string
+  modes?: Record<string, SessionModelPin>
 }
 
-export async function getSessionModel(rid: string, sid: string): Promise<SessionModel> {
-  return (await engineFetch(sessionPath(rid, sid, 'model'))).json()
+export async function getSessionModel(rid: string, sid: string, mode?: string): Promise<SessionModel> {
+  const q = mode ? `?mode=${encodeURIComponent(mode)}` : ''
+  return (await engineFetch(sessionPath(rid, sid, 'model') + q)).json()
 }
 
-/** Switches a session's model from its next turn; it also becomes the default. */
-export async function setSessionModel(rid: string, sid: string, provider: string, model: string): Promise<SessionModel> {
-  return (await engineFetch(sessionPath(rid, sid, 'model'), { method: 'PUT', body: JSON.stringify({ provider, model }) })).json()
+/**
+ * Switches the model of this session only, for `mode` (normal when omitted),
+ * from its next turn. The configured default model is never changed.
+ */
+export async function setSessionModel(rid: string, sid: string, provider: string, model: string, mode?: string): Promise<SessionModel> {
+  const body = mode ? { mode, provider, model } : { provider, model }
+  return (await engineFetch(sessionPath(rid, sid, 'model'), { method: 'PUT', body: JSON.stringify(body) })).json()
 }
 
 export const PermissionScope = {

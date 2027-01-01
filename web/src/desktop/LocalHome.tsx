@@ -10,7 +10,7 @@ import { loadAutoApproveDefault } from './desktopPrefs'
 import { fetchConfigSummary, WorkspaceCopy, type ConfigSummary, type Repository, type WorkspaceCopyId } from './localEngine'
 import LocalModelChip from './LocalModelChip'
 import { LOCAL_AUTO_APPROVE_HINT } from './LocalSessionView'
-import { listProviderModels, listProviders, setDefaultModel } from './localSettings'
+import { listProviderModels, listProviders } from './localSettings'
 
 export const MISSING_FOLDER_TEXT = 'This folder no longer exists.'
 
@@ -22,6 +22,11 @@ export interface LocalStartRequest {
   attachments?: AttachmentPayload[]
   /** Start in a new managed workspace instead of the current branch. */
   workspace?: { copy: WorkspaceCopyId }
+  /**
+   * The model picked on the start page for the new session (its mode only).
+   * Absent: the session starts on the configured default.
+   */
+  model?: { provider: string; model: string }
 }
 
 /** Where a new session works. */
@@ -42,7 +47,10 @@ export interface LocalHomeProps {
   focusSignal?: number
   /** Opens Settings at Models & providers. */
   onManageProviders?: () => void
-  /** Called after the default model changed. */
+  /**
+   * Called after a model was picked for the session about to start (the
+   * configured default is not changed here).
+   */
   onModelChanged?: () => void
   /** The Code Cloud project matching this repository's origin (shows Open in Cloud). */
   cloudProject?: CodeProject | null
@@ -62,6 +70,8 @@ export default function LocalHome({
   const [mode, setModeState] = useState<CodeModeId>(() => loadCodeMode())
   const [autoApprove, setAutoApprove] = useState(loadAutoApproveDefault)
   const [summary, setSummary] = useState<ConfigSummary | null>(null)
+  // A model picked before the session exists applies to that session only.
+  const [pick, setPick] = useState<{ provider: string; model: string } | null>(null)
   useEffect(() => { fetchConfigSummary().then(setSummary).catch(() => { /* the chip shows Choose a model */ }) }, [])
   const [providerNames, setProviderNames] = useState<string[]>([])
   const loadProviderNames = useCallback(() => {
@@ -91,7 +101,7 @@ export default function LocalHome({
   const start = () => {
     const value = text.trim()
     if ((!value && images.length === 0) || starting) return
-    const base = { text: value, mode, autoApprove, ...(images.length ? { attachments: images } : {}) }
+    const base: LocalStartRequest = { text: value, mode, autoApprove, ...(images.length ? { attachments: images } : {}), ...(pick ? { model: pick } : {}) }
     onStart(inWorkspace ? { ...base, workspace: { copy } } : base)
     setText('')
     setImages([])
@@ -187,14 +197,14 @@ export default function LocalHome({
                 placeholder={`Describe what you want to change in ${repository.name}…`}
                 toolbarSlot={(
                   <LocalModelChip
-                    provider={summary?.defaultProvider ?? ''}
-                    model={summary?.defaultModel ?? ''}
-                    configured={!!summary?.configured}
+                    provider={pick?.provider ?? summary?.defaultProvider ?? ''}
+                    model={pick?.model ?? summary?.defaultModel ?? ''}
+                    configured={!!pick || !!summary?.configured}
                     providers={providerNames}
                     onOpen={loadProviderNames}
                     loadModels={listProviderModels}
                     onSelect={async (p, m) => {
-                      setSummary(await setDefaultModel(p, m))
+                      setPick({ provider: p, model: m })
                       onModelChanged?.()
                     }}
                     onManageProviders={onManageProviders}

@@ -451,9 +451,65 @@ func (m model) applyModelPinApplied(msg modelPinAppliedMsg) (tea.Model, tea.Cmd)
 	label := modelFooterText(m.info.Provider, m.info.Model)
 	if msg.provider == "" && msg.model == "" {
 		m.tr.Apply(events.NewSystem("Model pin cleared — using cascade default (" + label + ")."))
+	} else if _, ok := m.backend.(backend.ModeModelBackend); ok {
+		m.tr.Apply(events.NewSystem("Model set to " + label + " for this session (" + modeModelLabel(m.currentModelMode()) + ")."))
 	} else {
 		m.tr.Apply(events.NewSystem("Model set to " + label + "."))
 	}
+	m.refreshViewport()
+	return m, nil
+}
+
+// modelModeAppliedMsg reports the model of the mode just made active.
+type modelModeAppliedMsg struct {
+	provider, model string
+	err             error
+}
+
+// currentModelMode maps the TUI mode flags to the session model mode.
+func (m model) currentModelMode() backend.ModelMode {
+	if m.planMode || m.graphPlanMode {
+		return backend.ModelModePlan
+	}
+	return backend.ModelModeNormal
+}
+
+func modeModelLabel(mode backend.ModelMode) string {
+	if mode == backend.ModelModePlan {
+		return "Plan"
+	}
+	return "Normal"
+}
+
+// applyModeModelCmd switches the backend to the session's model for the
+// current mode (nil when the backend keeps one model for all modes).
+func (m model) applyModeModelCmd() tea.Cmd {
+	mb, ok := m.backend.(backend.ModeModelBackend)
+	if !ok {
+		return nil
+	}
+	ctx, mode := m.ctx, m.currentModelMode()
+	return func() tea.Msg {
+		p, mdl, err := mb.SetModelMode(ctx, mode)
+		return modelModeAppliedMsg{provider: p, model: mdl, err: err}
+	}
+}
+
+func (m model) applyModelModeApplied(msg modelModeAppliedMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.tr.Apply(events.NewSystem("Could not switch to this mode's model: " + msg.err.Error()))
+		m.refreshViewport()
+		return m, nil
+	}
+	if msg.provider != "" {
+		m.info.Provider = msg.provider
+	}
+	if msg.model != "" {
+		m.info.Model = msg.model
+	}
+	fresh := m.backend.Info()
+	m.info.ContextWindow = fresh.ContextWindow
+	m.info.ContextWindowFallback = fresh.ContextWindowFallback
 	m.refreshViewport()
 	return m, nil
 }

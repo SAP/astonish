@@ -15,6 +15,8 @@ import (
 
 	"github.com/SAP/astonish/pkg/agentteam"
 	"github.com/SAP/astonish/pkg/process"
+	providerpkg "github.com/SAP/astonish/pkg/provider"
+	"github.com/SAP/astonish/pkg/store"
 )
 
 // Bot team tools: how the Lead grows and edits its team.
@@ -27,11 +29,14 @@ import (
 
 // BotRoleArgs describes a role.
 type BotRoleArgs struct {
-	ID           string   `json:"id" jsonschema:"Short lowercase id (letters, digits, - or _), e.g. researcher."`
-	Name         string   `json:"name" jsonschema:"Display name, e.g. Researcher."`
-	Description  string   `json:"description" jsonschema:"One sentence: what this agent does."`
-	Instructions string   `json:"instructions" jsonschema:"How the agent works: its job, its standards, what it produces."`
-	ToolGroups   []string `json:"tool_groups,omitempty" jsonschema:"Optional limit on the tool groups this agent may use (browser, web, files, shell, mcp, memory). Leave empty for all tools; set it only when the user or their process asks to limit this agent."`
+	ID              string   `json:"id" jsonschema:"Short lowercase id (letters, digits, - or _), e.g. researcher."`
+	Name            string   `json:"name" jsonschema:"Display name, e.g. Researcher."`
+	Description     string   `json:"description" jsonschema:"One sentence: what this agent does."`
+	Instructions    string   `json:"instructions" jsonschema:"How the agent works: its job, its standards, what it produces."`
+	ToolGroups      []string `json:"tool_groups,omitempty" jsonschema:"Optional limit on the tool groups this agent may use (browser, web, files, shell, mcp, memory). Leave empty for all tools; set it only when the user or their process asks to limit this agent."`
+	Provider        string   `json:"provider,omitempty" jsonschema:"Optional (team_update_role only): the provider of the agent's model, set only when the user asks to change the agent's model. Leave empty to keep the current one."`
+	Model           string   `json:"model,omitempty" jsonschema:"Optional (team_update_role only): the agent's model id, set together with provider only when the user asks. Leave empty to keep the current one."`
+	UseDefaultModel bool     `json:"use_default_model,omitempty" jsonschema:"Optional (team_update_role only): true puts the agent back on the default model (provider and model must then be empty)."`
 }
 
 // BotProposalArgs answers a role proposal.
@@ -277,15 +282,30 @@ func botManageTools(t *botTeam) []tool.Tool {
 	}))
 	add(functiontool.New(functiontool.Config{
 		Name:        "team_update_role",
-		Description: "Change an existing agent's name, description, instructions or tool groups when the user asks. The id selects the role.",
+		Description: "Change an existing agent's name, description, instructions, tool groups or model (provider + model) when the user asks. The id selects the role; omit provider/model to keep the agent's current model.",
 	}, func(ctx tool.Context, args BotRoleArgs) (map[string]any, error) {
 		spec, err := args.spec()
 		if err != nil {
 			return map[string]any{"ok": false, "refused": true, "reason": err.Error()}, nil
 		}
+		// Omitted provider/model keep the current values; use_default_model
+		// resets them. A pair must be complete and name a known provider.
+		provider, model := strings.TrimSpace(args.Provider), strings.TrimSpace(args.Model)
+		if reason := botRoleModelInvalid(ctx, provider, model, args.UseDefaultModel); reason != "" {
+			return map[string]any{"ok": false, "refused": true, "reason": reason}, nil
+		}
+		setModel := func(r *process.RoleSpec) {
+			switch {
+			case args.UseDefaultModel:
+				r.Provider, r.Model = "", ""
+			case provider != "":
+				r.Provider, r.Model = provider, model
+			}
+		}
 		if _, err := botUpdatePack(ctx, t, func(p *process.Pack) (*process.Pack, error) {
 			return p.UpdateRole(spec.ID, func(r *process.RoleSpec) {
 				r.Name, r.Description, r.Instructions, r.ToolGroups = spec.Name, spec.Description, spec.Instructions, spec.ToolGroups
+				setModel(r)
 			})
 		}, false); err != nil {
 			return map[string]any{"ok": false, "refused": true, "reason": err.Error()}, nil
@@ -297,6 +317,7 @@ func botManageTools(t *botTeam) []tool.Tool {
 				return false, nil
 			}
 			r.Name, r.Description, r.Instructions, r.ToolGroups = spec.Name, spec.Description, spec.Instructions, spec.ToolGroups
+			setModel(r)
 			return true, nil
 		})
 		return map[string]any{"ok": true, "role": spec.ID}, nil
@@ -390,3 +411,38 @@ func botLibraryTools(t *botTeam) []tool.Tool {
 }
 
 func botNewID() string { return uuid.NewString()[:8] }
+
+// botRoleModelInvalid explains why a role model change is refused ("" when
+// it is valid): provider and model are set together, a reset sets neither,
+// and the provider must exist in the caller's resolved configuration.
+func botRoleModelInvalid(ctx context.Context, provider, model string, useDefault bool) string {
+	if useDefault {
+		if provider != "" || model != "" {
+			return "use_default_model takes no provider or model"
+		}
+		return ""
+	}
+	if (provider == "") != (model == "") {
+		return "set provider and model together"
+	}
+	if provider == "" {
+		return ""
+	}
+	if !botProviderKnown(ctx, provider) {
+		return "unknown provider " + provider
+	}
+	return ""
+}
+
+// botProviderKnown reports whether provider is configured for the caller
+// (platform → org → team cascade). Without a store it cannot check and
+// accepts the name.
+func botProviderKnown(ctx context.Context, provider string) bool {
+	svc := store.FromContext(ctx)
+	if svc == nil {
+		return true
+	}
+	cfg := providerpkg.ResolveEffectiveConfig(ctx, svc.PlatformSettings, svc.OrgSettings, svc.Settings)
+	_, ok := cfg.Providers[provider]
+	return ok
+}

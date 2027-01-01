@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/mux"
 	"google.golang.org/adk/session"
 
 	"github.com/SAP/astonish/pkg/agentteam"
@@ -1312,5 +1313,158 @@ func TestBotLibraryIndexEnsuredForExistingBots(t *testing.T) {
 	ws.files[BotLibraryIndex] = "# Library\n- `a.md` — kept\n"
 	if got := botEnsureLibraryIndex(context.Background(), ws, "s-old"); !strings.Contains(got, "kept") || ws.files[BotLibraryIndex] != "# Library\n- `a.md` — kept\n" {
 		t.Fatalf("existing index changed: %q", ws.files[BotLibraryIndex])
+	}
+}
+
+// botModelPut calls a Bot model route as the owner.
+func botModelPut(t *testing.T, f *botFixture, h http.HandlerFunc, vars map[string]string, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	base := f.request(f.user)
+	r := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body)).WithContext(base.Context())
+	r = mux.SetURLVars(r, vars)
+	w := httptest.NewRecorder()
+	h(w, r)
+	return w
+}
+
+// botModelProviders configures providers openai and anthropic.
+func botModelProviders(t *testing.T, f *botFixture) {
+	t.Helper()
+	if err := f.svc.PlatformSettings.Save(f.ctx, &store.PlatformSettings{
+		Providers:       map[string]store.ProviderConfig{"openai": {"type": "openai"}, "anthropic": {"type": "anthropic"}},
+		DefaultProvider: "anthropic", DefaultModel: "claude-default",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBotRoleModelRoute(t *testing.T) {
+	f := newBotFixture(t)
+	botModelProviders(t, f)
+	bt := f.newBot(store.BotScopePersonal, "Scout", false, nil)
+	vars := map[string]string{"id": bt.bot.ID, "role": "generalist"}
+	w := botModelPut(t, f, BotRoleModelHandler, vars, `{"provider":" openai ","model":" gpt-x "}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("HTTP %d %s", w.Code, w.Body)
+	}
+	stored, err := botPack(f.ctx, bt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := stored.Role("generalist"); r == nil || r.Provider != "openai" || r.Model != "gpt-x" {
+		t.Fatalf("stored role %+v", r)
+	}
+	if r := f.run(bt).Pack.Role("generalist"); r == nil || r.Provider != "openai" || r.Model != "gpt-x" {
+		t.Fatalf("open run role %+v", r)
+	}
+	var view BotTeamView
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.Run == nil {
+		t.Fatalf("view %v: %s", err, w.Body)
+	}
+	found := false
+	for _, r := range view.Run.Pack.Roles {
+		if r.ID == "generalist" {
+			found = r.Provider == "openai" && r.Model == "gpt-x"
+		}
+	}
+	if !found {
+		t.Fatalf("view does not show the role model: %+v", view.Run.Pack.Roles)
+	}
+	// An unknown provider is refused; Default clears both.
+	if w := botModelPut(t, f, BotRoleModelHandler, vars, `{"provider":"nope","model":"m"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown provider: HTTP %d", w.Code)
+	}
+	if w := botModelPut(t, f, BotRoleModelHandler, vars, `{"provider":"","model":""}`); w.Code != http.StatusOK {
+		t.Fatalf("default: HTTP %d %s", w.Code, w.Body)
+	}
+	if r := f.run(bt).Pack.Role("generalist"); r.Provider != "" || r.Model != "" {
+		t.Fatalf("cleared role %+v", r)
+	}
+}
+
+func TestBotRoleModelUnknownRole404(t *testing.T) {
+	f := newBotFixture(t)
+	botModelProviders(t, f)
+	bt := f.newBot(store.BotScopePersonal, "Scout", false, nil)
+	w := botModelPut(t, f, BotRoleModelHandler, map[string]string{"id": bt.bot.ID, "role": "ghost"}, `{"provider":"openai","model":"gpt-x"}`)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("HTTP %d %s", w.Code, w.Body)
+	}
+}
+
+func TestBotLeadModelRoute(t *testing.T) {
+	f := newBotFixture(t)
+	botModelProviders(t, f)
+	a := f.newBot(store.BotScopePersonal, "A", false, nil)
+	b := f.newBot(store.BotScopePersonal, "B", false, nil)
+	r := f.request(f.user)
+	svc := store.FromRequest(r)
+	for _, bt := range []*botTeam{a, b} {
+		if _, err := svc.PersonalSessions.Create(r.Context(), &session.CreateRequest{AppName: BotAppName, UserID: f.user, SessionID: bt.bot.SessionID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := botModelPut(t, f, BotLeadModelHandler, map[string]string{"id": a.bot.ID}, `{"provider":"openai","model":"gpt-lead"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("HTTP %d %s", w.Code, w.Body)
+	}
+	ps := f.org.ForUser(f.user)
+	if pin, err := ps.SessionPin(f.ctx, a.bot.SessionID); err != nil || pin.Provider != "openai" || pin.Model != "gpt-lead" {
+		t.Fatalf("Bot A pin %+v %v", pin, err)
+	}
+	if pin, err := ps.SessionPin(f.ctx, b.bot.SessionID); err != nil || pin.Provider != "" || pin.Model != "" {
+		t.Fatalf("Bot B pin changed: %+v %v", pin, err)
+	}
+	var view BotTeamView
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.Lead.Provider != "openai" || view.Lead.Model != "gpt-lead" || view.Lead.EffectiveProvider != "openai" || view.Lead.EffectiveModel != "gpt-lead" {
+		t.Fatalf("lead view %+v", view.Lead)
+	}
+	// Use default clears the pin; the view shows the default it resolves to.
+	w = botModelPut(t, f, BotLeadModelHandler, map[string]string{"id": a.bot.ID}, `{"provider":"","model":""}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("HTTP %d %s", w.Code, w.Body)
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &view)
+	if view.Lead.Provider != "" || view.Lead.Model != "" || view.Lead.EffectiveProvider != "anthropic" || view.Lead.EffectiveModel != "claude-default" {
+		t.Fatalf("lead view after clear %+v", view.Lead)
+	}
+	if w := botModelPut(t, f, BotLeadModelHandler, map[string]string{"id": a.bot.ID}, `{"provider":"nope","model":"x"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown provider: HTTP %d", w.Code)
+	}
+}
+
+// Role model changes need a complete pair or an explicit reset.
+func TestBotRoleModelInvalid(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		p, m  string
+		reset bool
+		ok    bool
+	}{
+		{"openai", "gpt", false, true},
+		{"", "", false, true},
+		{"", "", true, true},
+		{"openai", "", false, false},
+		{"", "gpt", false, false},
+		{"openai", "gpt", true, false},
+	} {
+		if got := botRoleModelInvalid(ctx, c.p, c.m, c.reset) == ""; got != c.ok {
+			t.Errorf("%+v: valid=%v", c, got)
+		}
+	}
+}
+
+func TestBotRoleModelHalfPair400(t *testing.T) {
+	f := newBotFixture(t)
+	botModelProviders(t, f)
+	bt := f.newBot(store.BotScopePersonal, "Scout", false, nil)
+	for _, body := range []string{`{"provider":"openai","model":""}`, `{"provider":"","model":"gpt-x"}`} {
+		w := botModelPut(t, f, BotLeadModelHandler, map[string]string{"id": bt.bot.ID}, body)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: HTTP %d", body, w.Code)
+		}
 	}
 }

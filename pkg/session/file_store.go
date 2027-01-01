@@ -699,6 +699,43 @@ func (s *FileStore) SetSessionTitle(_ context.Context, sessionID, title string) 
 	})
 }
 
+// SessionModelPins returns a copy of the session's per-mode model pins (nil
+// when none were set).
+func (s *FileStore) SessionModelPins(sessionID string) (map[string]ModelPin, error) {
+	meta, err := s.index.Get(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if meta == nil || len(meta.ModelPins) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]ModelPin, len(meta.ModelPins))
+	for k, v := range meta.ModelPins {
+		out[k] = v
+	}
+	return out, nil
+}
+
+// SetSessionModelPin sets the model of one mode of a session. An empty
+// provider and model removes the mode's pin.
+func (s *FileStore) SetSessionModelPin(sessionID, mode string, pin ModelPin) error {
+	return s.index.Update(sessionID, func(meta *SessionMeta) {
+		next := make(map[string]ModelPin, len(meta.ModelPins)+1)
+		for k, v := range meta.ModelPins {
+			next[k] = v
+		}
+		if pin.Provider == "" && pin.Model == "" {
+			delete(next, mode)
+		} else {
+			next[mode] = pin
+		}
+		if len(next) == 0 {
+			next = nil
+		}
+		meta.ModelPins = next
+	})
+}
+
 // ListChildren returns metadata for all child sessions of the given parent.
 func (s *FileStore) ListChildren(parentID string) ([]SessionMeta, error) {
 	return s.index.ListChildren(parentID)

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/desktop/sessionhost"
 )
 
@@ -55,6 +56,9 @@ type fakeAgent struct {
 	workspace       *sessionhost.WorkspaceInfo
 	provider, model string
 	allFolders      bool
+	// mode is the active mode; pins holds the per-mode models.
+	mode string
+	pins map[string]sessionhost.ModelPinInfo
 }
 
 func (a *fakeAgent) Turn(ctx context.Context, req sessionhost.TurnRequest, emit func(sessionhost.Event)) error {
@@ -85,7 +89,11 @@ func (a *fakeAgent) History(context.Context) (json.RawMessage, error) {
 	return json.RawMessage(`[{"role":"user","content":"from-child"}]`), nil
 }
 func (a *fakeAgent) Info() sessionhost.Info {
-	return sessionhost.Info{SessionID: a.id, WorkingDir: a.dir, Configured: true, Workspace: a.workspace, Provider: a.provider, Model: a.model}
+	mode := a.mode
+	if mode == "" {
+		mode = sessionhost.ModeNormal
+	}
+	return sessionhost.Info{SessionID: a.id, WorkingDir: a.dir, Configured: true, Workspace: a.workspace, Provider: a.provider, Model: a.model, Mode: mode, Modes: a.pins}
 }
 
 // Reintegrate makes the fake child a sessionhost.Reintegrator.
@@ -98,12 +106,30 @@ func (a *fakeAgent) Reintegrate(_ context.Context, step sessionhost.ReintegrateS
 func (a *fakeAgent) Close() error { return nil }
 
 // SetModel makes the fake child a sessionhost.ModelSetter: "nope" is
-// unavailable, anything else switches.
-func (a *fakeAgent) SetModel(_ context.Context, provider, model string) (sessionhost.Info, error) {
+// unavailable, anything else switches the model of mode.
+func (a *fakeAgent) SetModel(_ context.Context, mode, provider, model string) (sessionhost.Info, error) {
 	if model == "nope" {
 		return sessionhost.Info{}, fmt.Errorf("%w: no swap", sessionhost.ErrModelUnavailable)
 	}
+	if a.pins == nil {
+		a.pins = map[string]sessionhost.ModelPinInfo{}
+	}
+	a.mode = mode
+	a.pins[mode] = sessionhost.ModelPinInfo{Provider: provider, Model: model}
 	a.provider, a.model = provider, model
+	return a.Info(), nil
+}
+
+// SelectMode makes the fake child a sessionhost.ModeSelector: the mode's
+// pin applies, else normal's.
+func (a *fakeAgent) SelectMode(_ context.Context, mode string) (sessionhost.Info, error) {
+	a.mode = mode
+	for _, k := range []string{mode, sessionhost.ModeNormal} {
+		if pin, ok := a.pins[k]; ok {
+			a.provider, a.model = pin.Provider, pin.Model
+			break
+		}
+	}
 	return a.Info(), nil
 }
 
@@ -1161,19 +1187,19 @@ func TestEngineSessionModelAndPermissions(t *testing.T) {
 	if code, out := call("GET", path+"/model", ""); code != 200 || !strings.Contains(out, "fake-b") {
 		t.Fatalf("get = %d %s", code, out)
 	}
-	// The child cannot switch: the default is saved instead.
-	if code, _ := call("PUT", path+"/model", `{"provider":"fake","model":"nope"}`); code != 200 || fs.def != [2]string{"fake", "nope"} {
-		t.Fatalf("fallback default = %d %v", code, fs.def)
+	// The child cannot switch: an error, and the default is untouched.
+	if code, out := call("PUT", path+"/model", `{"provider":"fake","model":"nope"}`); code != 409 || !strings.Contains(out, "model switching is not available") || fs.def != [2]string{} {
+		t.Fatalf("unavailable = %d %s %v", code, out, fs.def)
 	}
 	if code, _ := call("PUT", path+"/model", `{"provider":"fake"}`); code != 400 {
 		t.Fatalf("missing model = %d", code)
 	}
-	// Without a child: the default is set.
-	if code, _ := call("PUT", e.sessionsPath()+"/stored-1/model", `{"provider":"fake","model":"m2"}`); code != 200 || fs.def != [2]string{"fake", "m2"} {
-		t.Fatalf("no child default = %d %v", code, fs.def)
+	if code, _ := call("PUT", path+"/model", `{"mode":"bogus","provider":"fake","model":"m"}`); code != 400 {
+		t.Fatalf("unknown mode = %d", code)
 	}
-	if code, _ := call("PUT", e.sessionsPath()+"/stored-1/model", `{"provider":"ghost","model":"m"}`); code != 400 {
-		t.Fatalf("unknown provider = %d", code)
+	// Without a child: the stored session is resumed and switched.
+	if code, out := call("PUT", e.sessionsPath()+"/stored-1/model", `{"provider":"fake","model":"m2"}`); code != 200 || !strings.Contains(out, `"model":"m2"`) || fs.def != [2]string{} {
+		t.Fatalf("no child = %d %s %v", code, out, fs.def)
 	}
 	// Busy while a turn runs.
 	resp := e.turn(t, id, "block")
@@ -1290,5 +1316,76 @@ func TestRefreshStaleChildSerializesConcurrentTurns(t *testing.T) {
 	}
 	if n := len(e.pids()); n != 2 {
 		t.Fatalf("children = %d, want 2 (one restart)", n)
+	}
+}
+
+// A session model change, through the engine's HTTP API and a real child,
+// pins the model on that session for one mode and never writes the default.
+func TestEngineSetSessionModelNeverWritesDefault(t *testing.T) {
+	fs := newFakeSettings()
+	fs.providers["fake"] = ProviderEntry{Name: "fake"}
+	e := startSessionEngine(t, sessionEngineOpts{store: &fakeStore{list: []SessionSummary{{ID: "stored-1"}}}, settings: fs})
+	dir, err := config.ConfigDirFromBase(e.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	yaml := "general:\n  default_provider: fake\n  default_model: fake-a\nproviders:\n  fake:\n    type: openai_compat\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	summary := func() ConfigSummary {
+		t.Helper()
+		var s ConfigSummary
+		if err := json.NewDecoder(e.do(t, http.MethodGet, pathConfigSummary, nil, auth()).Body).Decode(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := summary()
+	if before.DefaultProvider != "fake" || before.DefaultModel != "fake-a" {
+		t.Fatalf("summary before = %+v", before)
+	}
+	id := e.create(t)
+	path := e.sessionsPath() + "/" + id + "/model"
+	call := func(method, p, body string) (int, sessionModel) {
+		t.Helper()
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		resp := e.do(t, method, p, rd, auth())
+		var m sessionModel
+		raw, _ := io.ReadAll(resp.Body)
+		_ = json.Unmarshal(raw, &m)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s %s = %d %s", method, p, resp.StatusCode, raw)
+		}
+		return resp.StatusCode, m
+	}
+	if _, m := call("PUT", path, `{"mode":"normal","provider":"fake","model":"fake-n"}`); m.Model != "fake-n" || m.Mode != "normal" {
+		t.Fatalf("normal = %+v", m)
+	}
+	if _, m := call("PUT", path, `{"mode":"plan","provider":"fake","model":"fake-p"}`); m.Model != "fake-p" || m.Mode != "plan" {
+		t.Fatalf("plan = %+v", m)
+	}
+	if _, m := call("GET", path+"?mode=normal", ""); m.Model != "fake-n" || m.Mode != "normal" {
+		t.Fatalf("get normal = %+v", m)
+	}
+	_, m := call("GET", path+"?mode=plan", "")
+	if m.Model != "fake-p" || m.Modes["normal"].Model != "fake-n" || m.Modes["plan"].Model != "fake-p" {
+		t.Fatalf("get plan = %+v", m)
+	}
+	// A stored session without a child is resumed and switched too.
+	if _, m := call("PUT", e.sessionsPath()+"/stored-1/model", `{"mode":"plan","provider":"fake","model":"fake-s"}`); m.Model != "fake-s" {
+		t.Fatalf("stored = %+v", m)
+	}
+	if fs.def != [2]string{} {
+		t.Fatalf("SetDefault called: %v", fs.def)
+	}
+	if after := summary(); after.DefaultProvider != before.DefaultProvider || after.DefaultModel != before.DefaultModel {
+		t.Fatalf("default changed: %+v -> %+v", before, after)
 	}
 }

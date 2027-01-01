@@ -212,6 +212,12 @@ func (_c *SessionCreate) SetMetadata(v map[string]interface{}) *SessionCreate {
 	return _c
 }
 
+// SetModeModelPins sets the "mode_model_pins" field.
+func (_c *SessionCreate) SetModeModelPins(v map[string]map[string]string) *SessionCreate {
+	_c.mutation.SetModeModelPins(v)
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *SessionCreate) SetCreatedAt(v time.Time) *SessionCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -503,6 +509,10 @@ func (_c *SessionCreate) createSpec() (*Session, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Metadata(); ok {
 		_spec.SetField(session.FieldMetadata, field.TypeJSON, value)
 		_node.Metadata = value
+	}
+	if value, ok := _c.mutation.ModeModelPins(); ok {
+		_spec.SetField(session.FieldModeModelPins, field.TypeJSON, value)
+		_node.ModeModelPins = value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(session.FieldCreatedAt, field.TypeTime, value)

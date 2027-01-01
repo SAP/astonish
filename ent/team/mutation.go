@@ -25656,6 +25656,7 @@ type SessionMutation struct {
 	provider_name            *string
 	model_name               *string
 	metadata                 *map[string]interface{}
+	mode_model_pins          *map[string]map[string]string
 	last_seq                 *int64
 	addlast_seq              *int64
 	created_at               *time.Time
@@ -26401,6 +26402,55 @@ func (m *SessionMutation) ResetMetadata() {
 	delete(m.clearedFields, session.FieldMetadata)
 }
 
+// SetModeModelPins sets the "mode_model_pins" field.
+func (m *SessionMutation) SetModeModelPins(value map[string]map[string]string) {
+	m.mode_model_pins = &value
+}
+
+// ModeModelPins returns the value of the "mode_model_pins" field in the mutation.
+func (m *SessionMutation) ModeModelPins() (r map[string]map[string]string, exists bool) {
+	v := m.mode_model_pins
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldModeModelPins returns the old "mode_model_pins" field's value of the Session entity.
+// If the Session object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SessionMutation) OldModeModelPins(ctx context.Context) (v map[string]map[string]string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldModeModelPins is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldModeModelPins requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldModeModelPins: %w", err)
+	}
+	return oldValue.ModeModelPins, nil
+}
+
+// ClearModeModelPins clears the value of the "mode_model_pins" field.
+func (m *SessionMutation) ClearModeModelPins() {
+	m.mode_model_pins = nil
+	m.clearedFields[session.FieldModeModelPins] = struct{}{}
+}
+
+// ModeModelPinsCleared returns if the "mode_model_pins" field was cleared in this mutation.
+func (m *SessionMutation) ModeModelPinsCleared() bool {
+	_, ok := m.clearedFields[session.FieldModeModelPins]
+	return ok
+}
+
+// ResetModeModelPins resets all changes to the "mode_model_pins" field.
+func (m *SessionMutation) ResetModeModelPins() {
+	m.mode_model_pins = nil
+	delete(m.clearedFields, session.FieldModeModelPins)
+}
+
 // SetLastSeq sets the "last_seq" field.
 func (m *SessionMutation) SetLastSeq(i int64) {
 	m.last_seq = &i
@@ -26725,7 +26775,7 @@ func (m *SessionMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *SessionMutation) Fields() []string {
-	fields := make([]string, 0, 17)
+	fields := make([]string, 0, 18)
 	if m.user_id != nil {
 		fields = append(fields, session.FieldUserID)
 	}
@@ -26767,6 +26817,9 @@ func (m *SessionMutation) Fields() []string {
 	}
 	if m.metadata != nil {
 		fields = append(fields, session.FieldMetadata)
+	}
+	if m.mode_model_pins != nil {
+		fields = append(fields, session.FieldModeModelPins)
 	}
 	if m.last_seq != nil {
 		fields = append(fields, session.FieldLastSeq)
@@ -26813,6 +26866,8 @@ func (m *SessionMutation) Field(name string) (ent.Value, bool) {
 		return m.ModelName()
 	case session.FieldMetadata:
 		return m.Metadata()
+	case session.FieldModeModelPins:
+		return m.ModeModelPins()
 	case session.FieldLastSeq:
 		return m.LastSeq()
 	case session.FieldCreatedAt:
@@ -26856,6 +26911,8 @@ func (m *SessionMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldModelName(ctx)
 	case session.FieldMetadata:
 		return m.OldMetadata(ctx)
+	case session.FieldModeModelPins:
+		return m.OldModeModelPins(ctx)
 	case session.FieldLastSeq:
 		return m.OldLastSeq(ctx)
 	case session.FieldCreatedAt:
@@ -26969,6 +27026,13 @@ func (m *SessionMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetMetadata(v)
 		return nil
+	case session.FieldModeModelPins:
+		v, ok := value.(map[string]map[string]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetModeModelPins(v)
+		return nil
 	case session.FieldLastSeq:
 		v, ok := value.(int64)
 		if !ok {
@@ -27077,6 +27141,9 @@ func (m *SessionMutation) ClearedFields() []string {
 	if m.FieldCleared(session.FieldMetadata) {
 		fields = append(fields, session.FieldMetadata)
 	}
+	if m.FieldCleared(session.FieldModeModelPins) {
+		fields = append(fields, session.FieldModeModelPins)
+	}
 	return fields
 }
 
@@ -27108,6 +27175,9 @@ func (m *SessionMutation) ClearField(name string) error {
 		return nil
 	case session.FieldMetadata:
 		m.ClearMetadata()
+		return nil
+	case session.FieldModeModelPins:
+		m.ClearModeModelPins()
 		return nil
 	}
 	return fmt.Errorf("unknown Session nullable field %s", name)
@@ -27158,6 +27228,9 @@ func (m *SessionMutation) ResetField(name string) error {
 		return nil
 	case session.FieldMetadata:
 		m.ResetMetadata()
+		return nil
+	case session.FieldModeModelPins:
+		m.ResetModeModelPins()
 		return nil
 	case session.FieldLastSeq:
 		m.ResetLastSeq()

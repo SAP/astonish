@@ -28,6 +28,9 @@ export interface SendOptions {
   approvedPlanExecution?: boolean
   /** Images pasted into the composer (base64, no data-url prefix). */
   attachments?: AttachmentPayload[]
+  /** Explicit model for the first turn (chosen on the home before the session existed). */
+  provider?: string
+  model?: string
 }
 
 export interface CodeChat {
@@ -70,6 +73,8 @@ function codeRequestFlags(opts: SendOptions): AgentRequestFlags {
   return {
     autoApprove: opts.autoApprove,
     ...modeRequestFlags(opts.mode),
+    modelMode: opts.mode,
+    ...(opts.provider && opts.model ? { provider: opts.provider, model: opts.model } : {}),
     ...(opts.approvedPlanExecution ? { approvedPlanExecution: true } : {}),
     ...(opts.attachments?.length ? { attachments: opts.attachments } : {}),
   }
@@ -77,7 +82,17 @@ function codeRequestFlags(opts: SendOptions): AgentRequestFlags {
 
 function takeCodePendingTurn(sessionId: string) {
   const pending = takePendingTurn(sessionId)
-  return pending ? { text: pending.text, opts: { mode: pending.mode, autoApprove: pending.autoApprove, attachments: pending.attachments } } : undefined
+  return pending
+    ? {
+        text: pending.text,
+        opts: {
+          mode: pending.mode,
+          autoApprove: pending.autoApprove,
+          attachments: pending.attachments,
+          ...(pending.provider && pending.model ? { provider: pending.provider, model: pending.model } : {}),
+        },
+      }
+    : undefined
 }
 
 /** A Code Cloud session transcript: the shared agent chat with Code modes. */

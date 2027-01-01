@@ -177,6 +177,18 @@ describe('useCodeChat', () => {
     expect(fetchSessionHistory).not.toHaveBeenCalled()
   })
 
+  it('sends the mode as modelMode and the pending first-turn model', async () => {
+    setPendingTurn({ sessionId: 's7', text: 'first', mode: CodeMode.Plan, autoApprove: true, provider: 'anthropic', model: 'claude-4' })
+    const { result } = renderHook(() => useCodeChat('s7'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(connectChat.mock.calls[0][0]).toMatchObject({ message: 'first', modelMode: 'plan', provider: 'anthropic', model: 'claude-4' })
+    act(() => result.current.send('next', { mode: CodeMode.Normal, autoApprove: true }))
+    const next = connectChat.mock.calls[1][0] as ConnectChatParams
+    expect(next.modelMode).toBe('normal')
+    expect(next.provider).toBeUndefined()
+    expect(next.model).toBeUndefined()
+  })
+
   it('a late onDone from an aborted stream does not end the next stream', async () => {
     const { result } = renderHook(() => useCodeChat('s6'))
     await waitFor(() => expect(result.current.loading).toBe(false))

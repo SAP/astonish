@@ -92,6 +92,9 @@ type fakeHost struct {
 	mu      sync.Mutex
 	running int
 	maxPar  int
+	// provider/model record the last role turn's LLM choice.
+	provider string
+	model    string
 }
 
 func (h *fakeHost) EnsureRoleSession(_ context.Context, _ string, role *process.RoleSpec, work, existing string) (string, error) {
@@ -113,6 +116,7 @@ func (h *fakeHost) RunTurn(_ context.Context, spec TurnSpec) TurnResult {
 	}
 	h.mu.Lock()
 	h.running++
+	h.provider, h.model = spec.Provider, spec.Model
 	if h.running > h.maxPar {
 		h.maxPar = h.running
 	}
@@ -843,6 +847,43 @@ func TestDriverOrchFailureWhileWorkingKeepsRunRunning(t *testing.T) {
 	}
 	if got := s.run(t); got.Handoffs[0].Status == process.HandoffRunning {
 		t.Fatalf("the role's handoff was left running: %+v", got.Handoffs[0])
+	}
+}
+
+// TestRunRolePassesRoleProvider: a role's provider and model reach its turn.
+func TestRunRolePassesRoleProvider(t *testing.T) {
+	p, err := process.Builtin("assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = p.UpdateRole("generalist", func(r *process.RoleSpec) { r.Provider, r.Model = "openai", "gpt-x" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &memStore{}
+	s.put(t, process.NewRun(p, "r1", "research", "request", nil, "f", time.Now()))
+	ctx := context.Background()
+	items, err := CreateItems(ctx, s, "m", []ItemArg{{Kind: "TASK", Title: "research", Owner: "generalist"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ref, err := Assign(ctx, s, "m", "generalist", []string{items[0].ID}, "go"); err != nil || ref != nil {
+		t.Fatalf("assign: %v %v", err, ref)
+	}
+	h := &fakeHost{store: s}
+	h.role = func(spec TurnSpec) TurnResult { return doneReport(s, spec) }
+	team := newTeam(s, h)
+	done := make(chan struct{})
+	go func() { team.Drive(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("driver did not finish")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.provider != "openai" || h.model != "gpt-x" {
+		t.Fatalf("role turn got provider/model %q/%q, want openai/gpt-x", h.provider, h.model)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -33,8 +34,11 @@ type CodeProcessPackRole struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	// Instructions is the role's brief: what it does and how. Tool groups
-	// and model stay server-side (the Bot's Lead chooses them).
+	// stay server-side (the Bot's Lead chooses them).
 	Instructions string `json:"instructions,omitempty"`
+	// Provider and Model are the role's chosen LLM (empty: Default).
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
 }
 
 type CodeProcessPackKind struct {
@@ -381,7 +385,8 @@ func codeProcessViewOf(rec *store.CodeProcessRecord, run *process.Run, standalon
 			RiskAtLeast: string(g.RiskAtLeast), Approver: g.Approver, Blocks: kindStrings(run.Pack.GateBlocks(g))})
 	}
 	for _, r := range run.Pack.Roles {
-		v.Pack.Roles = append(v.Pack.Roles, CodeProcessPackRole{ID: string(r.ID), Name: r.Name, Description: r.Description, Instructions: strings.TrimSpace(r.Instructions)})
+		v.Pack.Roles = append(v.Pack.Roles, CodeProcessPackRole{ID: string(r.ID), Name: r.Name, Description: r.Description, Instructions: strings.TrimSpace(r.Instructions),
+			Provider: r.Provider, Model: r.Model})
 	}
 	for _, k := range run.Pack.Kinds {
 		v.Pack.Kinds = append(v.Pack.Kinds, CodeProcessPackKind{ID: string(k.ID), Label: k.Label, Prefix: k.Prefix, Owner: string(k.Owner),
@@ -764,6 +769,22 @@ type codeProcessStartRequest struct {
 	// FromConversation takes over the session's chat conversation ("Take
 	// it from here"); request is then optional.
 	FromConversation bool `json:"fromConversation,omitempty"`
+	// Provider and Model pin the session's Factory-mode model (the
+	// Orchestrator and roles without an explicit model use it).
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+}
+
+// codePersistFactoryPin stores the start request's provider/model as the
+// session's Factory pin. No-op when neither is set; failures are logged.
+func codePersistFactoryPin(r *http.Request, sessionID string, req codeProcessStartRequest) {
+	p, m := strings.TrimSpace(req.Provider), strings.TrimSpace(req.Model)
+	if p == "" && m == "" {
+		return
+	}
+	if err := persistSessionModePin(r, sessionID, store.ModelModeFactory, p, m); err != nil {
+		slog.Warn("code process: persist factory model pin", "session", sessionID, "provider", p, "model", m, "error", err)
+	}
 }
 
 // codeCheckGatesOption validates the test-only gates option: "off" is
@@ -897,6 +918,7 @@ func CodeProcessStartHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	codePersistFactoryPin(r, id, req)
 	rec, err := c.ps.GetProcess(r.Context(), id)
 	if err != nil || rec == nil {
 		respondError(w, http.StatusInternalServerError, fmt.Sprintf("load process: %v", err))

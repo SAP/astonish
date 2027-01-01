@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/process"
+	"github.com/SAP/astonish/pkg/store"
 )
 
 // Server-started Code Cloud turns.
@@ -75,8 +76,13 @@ type codeTurnSpec struct {
 	Role          process.RoleID
 	Handoff       string
 	Attempt       int
-	// Model overrides the session model for this turn (pack role model).
-	Model string
+	// Provider and Model override the session model for this turn (pack
+	// role model); empty Provider keeps the resolved provider.
+	Provider string
+	Model    string
+	// ModelMode selects which per-session model pin the turn uses (empty:
+	// derived from Kind, see studioRequestModelMode).
+	ModelMode store.ModelMode
 	// AppName is the session namespace (empty: codeTurnAppName).
 	AppName string
 	// ToolGroups restricts a role turn's tools (pack role tool_groups).
@@ -190,7 +196,9 @@ func codeTurnRequest(spec codeTurnSpec) StudioChatRequest {
 	case codeTurnExecute:
 		req.ApprovedPlanExecution = true
 	}
+	req.Provider = spec.Provider
 	req.Model = spec.Model
+	req.ModelMode = string(spec.ModelMode)
 	if spec.AppName != "" {
 		req.AppName = spec.AppName
 	}

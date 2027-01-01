@@ -785,7 +785,7 @@ All routes are under `/local/v1` behind the Phase 0 bearer/Origin/Host guard.
 | `GET`/`PUT settings/codeintel`, `GET repositories/{id}/codegraph`, `POST repositories/{id}/codegraph/build` | code intelligence and per-repository index (202; 409 while building) |
 | `GET`/`PUT settings/terminal-theme` | `astonish code` palette |
 | `POST settings/open {target}` | opens one fixed folder (`skills`, `config`, `logs`); caller paths are rejected |
-| `GET`/`PUT repositories/{rid}/sessions/{sid}/model`, `GET`/`POST .../permissions` | per-session model and grants |
+| `GET`/`PUT repositories/{rid}/sessions/{sid}/model`, `GET`/`POST .../permissions` | per-session model (optional `mode`: `normal`/`plan`/`factory`; `?mode=` on GET) and grants. A model change starts or resumes the session child and applies to that session and mode only; it never calls `SetDefault` or bumps the config generation. The child exposes `POST /session/v1/model` `{mode, provider, model}` and `POST /session/v1/model/mode` `{mode}` |
 
 `config/summary` gains `needsSetup` and `defaultProviderType`. The ready line
 gains `logDir`.

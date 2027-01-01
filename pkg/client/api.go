@@ -478,6 +478,28 @@ func (c *Client) PatchSessionModel(sessionID, provider, model string) (*PatchSes
 	return &resp, nil
 }
 
+// GetSessionModelStatusMode is GetSessionModelStatus for one mode ("normal",
+// "plan", "factory") of the session.
+func (c *Client) GetSessionModelStatusMode(sessionID, mode string) (*SessionModelStatusResponse, error) {
+	var resp SessionModelStatusResponse
+	path := fmt.Sprintf("/api/studio/sessions/%s/model-status?mode=%s", url.PathEscape(sessionID), url.QueryEscape(mode))
+	if err := c.DoJSON("GET", path, nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// PatchSessionModelMode sets or clears the session's model for one mode.
+func (c *Client) PatchSessionModelMode(sessionID, mode, provider, model string) (*PatchSessionModelResponse, error) {
+	body := map[string]string{"provider": provider, "model": model, "mode": mode}
+	var resp PatchSessionModelResponse
+	path := fmt.Sprintf("/api/studio/sessions/%s/model", url.PathEscape(sessionID))
+	if err := c.DoJSON("PATCH", path, body, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // StopSession stops a running session.
 func (c *Client) StopSession(sessionID string) error {
 	resp, err := c.Do("POST", fmt.Sprintf("/api/studio/sessions/%s/stop", sessionID), nil)

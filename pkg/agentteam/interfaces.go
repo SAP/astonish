@@ -64,7 +64,9 @@ type TurnSpec struct {
 	Attempt       int
 	Message       string
 	SystemContext string
-	Model         string
+	// Provider and Model choose the turn's LLM (empty: default).
+	Provider string
+	Model    string
 	// ToolGroups restricts a role turn's tools (empty: adapter defaults).
 	ToolGroups []string
 	// Admit, when set, is called by the host right after the turn's runner

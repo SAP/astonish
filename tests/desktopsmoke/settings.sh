@@ -173,11 +173,19 @@ mode_turn() {
 
   out="$(api PUT "/repositories/$rid/sessions/$sid/model" '{"provider":"fake","model":"fake-b"}')"; expect_code 200 "switch model"
   [[ "$(jq -r .model <<<"$out")" == "fake-b" ]] || fail "switch response: $out"
-  grep -q "default_model: fake-b" "$CFG/config.yaml" || fail "default not persisted: $(grep default_ "$CFG/config.yaml")"
-  pass "live session switched to fake-b; default persisted"
+  # The switch belongs to this session only: the default stays fake-a.
+  grep -q "default_model: fake-a" "$CFG/config.yaml" || fail "session switch changed the default: $(grep default_ "$CFG/config.yaml")"
+  pass "live session switched to fake-b; default unchanged (fake-a)"
   turn_text "$rid" "$sid" "ping again"
   grep -q "pong from fake-b" "$TMP/sse" || fail "turn 2 did not answer from fake-b: $(tail -c 2000 "$TMP/sse")"
   pass "next turn answered 'pong from fake-b'"
+
+  # A new session starts on the default, not on the other session's pick.
+  local sid2
+  sid2="$(api POST "/repositories/$rid/sessions" | jq -r .session.id)"; expect_code 201 "create second session"
+  turn_text "$rid" "$sid2" "ping"
+  grep -q "pong from fake-a" "$TMP/sse" || fail "new session did not start on the default fake-a: $(tail -c 2000 "$TMP/sse")"
+  pass "new session answered 'pong from fake-a' (the default)"
 
   api POST /providers "{\"name\":\"fake2\",\"type\":\"openai_compat\",\"fields\":{\"base_url\":\"$MODEL_URL\",\"api_key\":\"$KEY\"}}" >/dev/null; expect_code 201 "second provider"
   turn_text "$rid" "$sid" "after settings change"

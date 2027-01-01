@@ -498,7 +498,7 @@ func (failingGetService) Get(context.Context, *adksession.GetRequest) (*adksessi
 	return nil, errors.New("store unavailable")
 }
 
-func TestDesktopSessionSetModelReloadsConfigAndPersistsDefault(t *testing.T) {
+func TestDesktopSessionSetModelReloadsConfigKeepsDefault(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", base)
 	srv := fakeOpenAIModels(t)
@@ -507,34 +507,95 @@ func TestDesktopSessionSetModelReloadsConfigAndPersistsDefault(t *testing.T) {
 	b.result = &ChatFactoryResult{SwappableLLM: provider.NewSwappableLLM(provider.NewPlaceholderLLM())}
 	a := newDesktopAgent(b)
 	// A provider added (by Settings) after the child started.
-	added := &config.AppConfig{Providers: map[string]config.ProviderConfig{
-		"fake": {"type": "openai_compat", "base_url": srv.URL + "/v1", "api_key": desktopTestKey},
-	}}
+	added := &config.AppConfig{
+		General: config.GeneralConfig{DefaultProvider: "fake", DefaultModel: "fake-a"},
+		Providers: map[string]config.ProviderConfig{
+			"fake": {"type": "openai_compat", "base_url": srv.URL + "/v1", "api_key": desktopTestKey},
+		},
+	}
 	if err := config.SaveAppConfigTo(base, added); err != nil {
 		t.Fatal(err)
 	}
-	info, err := a.SetModel(context.Background(), "fake", "fake-b")
+	info, err := a.SetModel(context.Background(), "", "fake", "fake-b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Provider != "fake" || info.Model != "fake-b" || !info.Configured {
+	if info.Provider != "fake" || info.Model != "fake-b" || !info.Configured || info.Mode != "normal" {
 		t.Fatalf("info = %+v", info)
 	}
 	saved, err := config.LoadAppConfigFromBase(base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.General.DefaultProvider != "fake" || saved.General.DefaultModel != "fake-b" {
-		t.Fatalf("default not persisted: %+v", saved.General)
+	if saved.General.DefaultProvider != "fake" || saved.General.DefaultModel != "fake-a" {
+		t.Fatalf("default changed by a session model switch: %+v", saved.General)
 	}
-	if _, err := a.SetModel(context.Background(), "ghost", "m"); err == nil {
+	if _, err := a.SetModel(context.Background(), "", "ghost", "m"); err == nil {
 		t.Fatal("unknown provider accepted")
+	}
+}
+
+// Each mode keeps its own model in the session; the default never changes.
+func TestDesktopSessionSetModelPerMode(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", base)
+	srv := fakeOpenAIModels(t)
+	pc := config.ProviderConfig{"type": "openai_compat", "base_url": srv.URL + "/v1", "api_key": desktopTestKey}
+	cfg := &config.AppConfig{
+		General:   config.GeneralConfig{DefaultProvider: "pa", DefaultModel: "fake-a"},
+		Providers: map[string]config.ProviderConfig{"pa": pc, "pb": pc},
+	}
+	if err := config.SaveAppConfigTo(base, cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	b := newLockTestBackend(t, t.TempDir())
+	b.result = &ChatFactoryResult{SwappableLLM: provider.NewSwappableLLM(provider.NewPlaceholderLLM())}
+	a := newDesktopAgent(b)
+	id, _, err := b.ensureSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SetModel(ctx, "normal", "pb", "fake-b"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := a.SetModel(ctx, "plan", "pa", "fake-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode != "plan" || info.Provider != "pa" || info.Model != "fake-b" {
+		t.Fatalf("plan info = %+v", info)
+	}
+	if info.Modes["normal"] != (sessionhost.ModelPinInfo{Provider: "pb", Model: "fake-b"}) ||
+		info.Modes["plan"] != (sessionhost.ModelPinInfo{Provider: "pa", Model: "fake-b"}) {
+		t.Fatalf("modes = %+v", info.Modes)
+	}
+	if info, err := a.SelectMode(ctx, "normal"); err != nil || info.Mode != "normal" || info.Provider != "pb" {
+		t.Fatalf("select normal = %+v %v", info, err)
+	}
+	if info, err := a.SelectMode(ctx, "plan"); err != nil || info.Mode != "plan" || info.Provider != "pa" {
+		t.Fatalf("select plan = %+v %v", info, err)
+	}
+	// Factory without its own pin uses the Normal model.
+	if info, err := a.SelectMode(ctx, "factory"); err != nil || info.Provider != "pb" || info.Model != "fake-b" {
+		t.Fatalf("select factory = %+v %v", info, err)
+	}
+	pins, _ := b.fileStore.SessionModelPins(id)
+	if pins["normal"].Provider != "pb" || pins["plan"].Provider != "pa" {
+		t.Fatalf("stored pins = %+v", pins)
+	}
+	saved, err := config.LoadAppConfigFromBase(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.General.DefaultProvider != "pa" || saved.General.DefaultModel != "fake-a" {
+		t.Fatalf("default changed: %+v", saved.General)
 	}
 }
 
 func TestDesktopSessionSetModelUnavailable(t *testing.T) {
 	a := newDesktopAgent(newTestBackend())
-	if _, err := a.SetModel(context.Background(), "p", "m"); !errors.Is(err, sessionhost.ErrModelUnavailable) {
+	if _, err := a.SetModel(context.Background(), "", "p", "m"); !errors.Is(err, sessionhost.ErrModelUnavailable) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -655,5 +716,38 @@ func TestDesktopSessionHandoffSummaryRealWiring(t *testing.T) {
 	}
 	if !strings.HasPrefix(out, "## Goal") || strings.Contains(out, "real-wiring-secret-1234") {
 		t.Fatalf("summary = %q", out)
+	}
+}
+
+// A Plan pin naming a removed provider can be replaced from the chip.
+func TestDesktopSessionSetModelReplacesBrokenPin(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", base)
+	srv := fakeOpenAIModels(t)
+	pc := config.ProviderConfig{"type": "openai_compat", "base_url": srv.URL + "/v1", "api_key": desktopTestKey}
+	cfg := &config.AppConfig{
+		General:   config.GeneralConfig{DefaultProvider: "pa", DefaultModel: "fake-a"},
+		Providers: map[string]config.ProviderConfig{"pa": pc},
+	}
+	if err := config.SaveAppConfigTo(base, cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	b := newLockTestBackend(t, t.TempDir())
+	b.result = &ChatFactoryResult{SwappableLLM: provider.NewSwappableLLM(provider.NewPlaceholderLLM())}
+	a := newDesktopAgent(b)
+	id, _, err := b.ensureSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.fileStore.SetSessionModelPin(id, "plan", persistentsession.ModelPin{Provider: "removed", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := a.SetModel(ctx, "plan", "pa", "fake-b")
+	if err != nil {
+		t.Fatalf("SetModel over a broken pin: %v", err)
+	}
+	if info.Mode != "plan" || info.Provider != "pa" || info.Model != "fake-b" {
+		t.Fatalf("info = %+v", info)
 	}
 }

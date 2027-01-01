@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 )
@@ -54,9 +55,21 @@ type Info struct {
 	Provider   string `json:"provider"`
 	Model      string `json:"model"`
 	Configured bool   `json:"configured"`
+	// Mode is the code mode (normal, plan, factory) whose model Provider and
+	// Model report.
+	Mode string `json:"mode"`
+	// Modes holds the session's per-mode model pins. A mode without a pin
+	// uses the normal pin.
+	Modes map[string]ModelPinInfo `json:"modes,omitempty"`
 	// Workspace is set when the session works in a managed workspace (an
 	// isolated checkout on its own astonish/ws-* branch).
 	Workspace *WorkspaceInfo `json:"workspace,omitempty"`
+}
+
+// ModelPinInfo is the model a session uses for one mode.
+type ModelPinInfo struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
 }
 
 // WorkspaceInfo describes the managed workspace a session works in.
@@ -146,10 +159,18 @@ type TitleSetter interface {
 // ModelSetter is optionally implemented by an Agent that can switch the
 // session's model between turns. The model route answers 501 without it.
 type ModelSetter interface {
-	// SetModel switches to provider/model (reloading the shared config) and
-	// returns the session info. It wraps ErrModelUnavailable when the
-	// session cannot switch models.
-	SetModel(ctx context.Context, provider, model string) (Info, error)
+	// SetModel switches this session's model for mode (normal when empty)
+	// to provider/model, reloading the shared config, and returns the
+	// session info. It never changes the configured default model. It
+	// wraps ErrModelUnavailable when the session cannot switch models.
+	SetModel(ctx context.Context, mode, provider, model string) (Info, error)
+}
+
+// ModeSelector is optionally implemented by an Agent whose model depends on
+// the code mode. SelectMode makes mode active (applying that mode's model)
+// and returns the session info. The model/mode route answers 501 without it.
+type ModeSelector interface {
+	SelectMode(ctx context.Context, mode string) (Info, error)
 }
 
 // HandoffSummarizer is optionally implemented by an Agent that can write a
@@ -170,6 +191,26 @@ var ErrNothingToSummarize = errors.New("empty")
 
 // ErrModelUnavailable is wrapped by SetModel when the session cannot switch.
 var ErrModelUnavailable = errors.New("unavailable")
+
+// Code modes a session keeps a model for.
+const (
+	ModeNormal  = "normal"
+	ModePlan    = "plan"
+	ModeFactory = "factory"
+)
+
+// normalizeMode maps an empty mode to ModeNormal and reports whether mode is
+// one of the known modes.
+func normalizeMode(mode string) (string, bool) {
+	switch m := strings.ToLower(strings.TrimSpace(mode)); m {
+	case "":
+		return ModeNormal, true
+	case ModeNormal, ModePlan, ModeFactory:
+		return m, true
+	default:
+		return "", false
+	}
+}
 
 // PermissionScope is one session permission the app can change.
 type PermissionScope string

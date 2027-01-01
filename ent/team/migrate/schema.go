@@ -891,6 +891,7 @@ var (
 		{Name: "provider_name", Type: field.TypeString, Nullable: true},
 		{Name: "model_name", Type: field.TypeString, Nullable: true},
 		{Name: "metadata", Type: field.TypeJSON, Nullable: true},
+		{Name: "mode_model_pins", Type: field.TypeJSON, Nullable: true},
 		{Name: "last_seq", Type: field.TypeInt64, Default: 0},
 		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
 		{Name: "updated_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
@@ -914,7 +915,7 @@ var (
 			{
 				Name:    "session_updated_at",
 				Unique:  false,
-				Columns: []*schema.Column{SessionsColumns[17]},
+				Columns: []*schema.Column{SessionsColumns[18]},
 			},
 		},
 	}

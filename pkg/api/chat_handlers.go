@@ -63,6 +63,16 @@ type StudioChatRequest struct {
 	Model                 string                             `json:"model,omitempty"`            // per-request model override (pre-chat picker)
 	MemoryScope           string                             `json:"memoryScope,omitempty"`      // per-session memory scope: "team" (default) or "personal"
 	AppName               string                             `json:"appName,omitempty"`          // optional app name for session categorization (e.g. "astonish-extension")
+	ModelMode             string                             `json:"modelMode,omitempty"`        // per-session model pin mode: "normal" (default), "plan", "factory"
+}
+
+// studioRequestModelMode returns the model-pin mode of a chat request. An
+// explicit modelMode wins; otherwise plan-mode turns use the Plan pin.
+func studioRequestModelMode(req StudioChatRequest) store.ModelMode {
+	if strings.TrimSpace(req.ModelMode) == "" && (req.GraphPlanMode || req.PlanMode) {
+		return store.ModelModePlan
+	}
+	return store.ParseModelMode(strings.TrimSpace(req.ModelMode))
 }
 
 // StudioSessionResponse is a single session in list responses.
@@ -818,16 +828,72 @@ func resolveStudioRequestConfig(r *http.Request, req StudioChatRequest, sessionI
 	}
 	appCfg = provider.ApplyUserDefault(appCfg, userDefault)
 
+	mode := studioRequestModelMode(req)
 	pinProvider, pinModel := strings.TrimSpace(req.Provider), strings.TrimSpace(req.Model)
-	if isNew && (pinProvider != "" || pinModel != "") {
-		if err := persistSessionPin(r, sessionID, pinProvider, pinModel); err != nil {
+	explicit := pinProvider != "" || pinModel != ""
+	switch {
+	case isNew && explicit:
+		if err := persistSessionModePin(r, sessionID, mode, pinProvider, pinModel); err != nil {
 			slog.Warn("failed to persist pre-chat session pin",
-				"session", sessionID, "provider", pinProvider, "model", pinModel, "error", err)
+				"session", sessionID, "mode", mode, "provider", pinProvider, "model", pinModel, "error", err)
 		}
-	} else if pinProvider == "" && pinModel == "" && !isNew {
-		pinProvider, pinModel = readSessionPin(r, sessionID)
+		if mode != store.ModelModeNormal {
+			// The explicit pick belongs to this mode; Normal still starts
+			// on the current default.
+			snapshotSessionDefaultModel(r, sessionID)
+		}
+	case isNew:
+		// Sticky start: snapshot the current cascade default as the session's
+		// Normal model so later default changes never move this session.
+		snapshotSessionDefaultModel(r, sessionID)
+	case !explicit:
+		pinSession := sessionID
+		if mode == store.ModelModeFactory {
+			// Process role turns run in hidden role sessions; the Factory
+			// pin lives on the main session.
+			if tr, ok := codeTurnRoleFrom(r.Context()); ok && tr.Main != "" {
+				pinSession = tr.Main
+			}
+		}
+		pinProvider, pinModel = readSessionModePin(r, pinSession, mode)
+		if pinProvider != "" {
+			if _, ok := appCfg.Providers[pinProvider]; !ok {
+				// The pinned provider was removed or renamed: run on the
+				// current default instead of failing every turn. The pin
+				// stays, so restoring the provider restores the model.
+				slog.Warn("session model pin names an unknown provider; using the default",
+					"session", pinSession, "mode", mode, "provider", pinProvider, "model", pinModel)
+				pinProvider, pinModel = "", ""
+			}
+		}
 	}
 	return provider.ApplyProviderOverride(appCfg, pinProvider, pinModel)
+}
+
+// snapshotSessionDefaultModel stores the caller's current cascade default
+// (platform → org → team → user default) as the session's Normal pin, so the
+// session keeps the model it started with. Best-effort: failures are logged.
+func snapshotSessionDefaultModel(r *http.Request, sessionID string) {
+	svc := store.FromRequest(r)
+	if svc == nil {
+		return
+	}
+	appCfg := provider.ResolveEffectiveConfig(r.Context(), svc.PlatformSettings, svc.OrgSettings, svc.Settings)
+	var userDefault provider.UserDefaultSettings
+	if svc.PersonalSettings != nil {
+		if ps, err := svc.PersonalSettings.Get(r.Context()); err == nil {
+			userDefault = ps
+		}
+	}
+	appCfg = provider.ApplyUserDefault(appCfg, userDefault)
+	p, m := appCfg.General.DefaultProvider, appCfg.General.DefaultModel
+	if p == "" && m == "" {
+		return
+	}
+	if err := persistSessionModePin(r, sessionID, store.ModelModeNormal, p, m); err != nil {
+		slog.Warn("failed to snapshot default model for new session",
+			"session", sessionID, "provider", p, "model", m, "error", err)
+	}
 }
 
 // StudioChatHandler handles POST /api/studio/chat with SSE streaming.
@@ -845,6 +911,10 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 
 	if err := validatePlanChatRequest(req); err != nil {
 		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, ok := store.LookupModelMode(strings.TrimSpace(req.ModelMode)); !ok {
+		respondError(w, http.StatusBadRequest, "invalid modelMode: use normal, plan or factory")
 		return
 	}
 
@@ -2075,7 +2145,7 @@ func handleSlashCommand(r *http.Request, w io.Writer, flusher http.Flusher, cm *
 		// Per-session effective model (same cascade as GET .../model-status).
 		// Never read cm.components.ProviderName/ModelName — those are process-global
 		// and can reflect another user's last HotSwapLLM.
-		effProvider, effModel, pinnedProvider, _, _ := resolveSessionEffectiveModel(r, sessionID)
+		effProvider, effModel, pinnedProvider, _, _ := resolveSessionEffectiveModel(r, sessionID, store.ModelModeNormal)
 		if effProvider == "" {
 			effProvider = comp.ProviderName
 		}
@@ -2312,11 +2382,60 @@ func readSessionPin(r *http.Request, sessionID string) (pinnedProvider, pinnedMo
 	return "", ""
 }
 
-// persistSessionPin writes a provider/model pin to the store that owns the
-// session (personal-first via PersonalSessions meta, then team Sessions,
-// then probe SessionPin). Returns nil when persistence is skipped (no tenant
-// context). Returns an error when the session cannot be found or the write fails.
-func persistSessionPin(r *http.Request, sessionID, provider, model string) error {
+// readSessionModePin returns the pin for mode, falling back to the Normal pin
+// when the mode has none. Same scope order as readSessionPin.
+func readSessionModePin(r *http.Request, sessionID string, mode store.ModelMode) (pinnedProvider, pinnedModel string) {
+	mode = store.ParseModelMode(string(mode))
+	if mode == store.ModelModeNormal {
+		return readSessionPin(r, sessionID)
+	}
+	if pins := readSessionModePins(r, sessionID); pins != nil {
+		if pin, ok := pins[mode]; ok && (pin.Provider != "" || pin.Model != "") {
+			return pin.Provider, pin.Model
+		}
+	}
+	return readSessionPin(r, sessionID)
+}
+
+// readSessionModePins returns every per-mode pin of the session from the
+// owning store (personal-first, team fallback), or nil when unavailable.
+func readSessionModePins(r *http.Request, sessionID string) map[store.ModelMode]store.SessionPin {
+	svc := store.FromRequest(r)
+	if svc == nil || svc.TenantRouter == nil {
+		return nil
+	}
+	pu := GetPlatformUser(r)
+	if pu == nil || pu.OrgSlug == "" {
+		return nil
+	}
+	orgStore, err := svc.TenantRouter.ForOrg(pu.OrgSlug)
+	if err != nil || orgStore == nil {
+		return nil
+	}
+	if pu.ID != "" {
+		if personalStore := orgStore.ForUser(pu.ID); personalStore != nil {
+			if pins, perr := personalStore.SessionModePins(r.Context(), sessionID); perr == nil && pins != nil {
+				return pins
+			}
+		}
+	}
+	if pu.TeamSlug != "" {
+		if teamStore := orgStore.ForTeam(pu.TeamSlug); teamStore != nil {
+			if pins, terr := teamStore.SessionModePins(r.Context(), sessionID); terr == nil && pins != nil {
+				return pins
+			}
+		}
+	}
+	return nil
+}
+
+// persistSessionModePin writes a provider/model pin for one mode to the store
+// that owns the session (personal-first via PersonalSessions meta, then team
+// Sessions, then probe SessionPin). Returns nil when persistence is skipped (no
+// tenant context). Returns an error when the session cannot be found or the
+// write fails.
+func persistSessionModePin(r *http.Request, sessionID string, mode store.ModelMode, provider, model string) error {
+	mode = store.ParseModelMode(string(mode))
 	svc := store.FromRequest(r)
 	if svc == nil || svc.TenantRouter == nil {
 		return nil
@@ -2369,9 +2488,9 @@ func persistSessionPin(r *http.Request, sessionID, provider, model string) error
 	var setErr error
 	switch scope {
 	case "personal":
-		setErr = orgStore.ForUser(pu.ID).SetSessionPin(r.Context(), sessionID, provider, model)
+		setErr = orgStore.ForUser(pu.ID).SetSessionModePin(r.Context(), sessionID, mode, provider, model)
 	case "team":
-		setErr = orgStore.ForTeam(pu.TeamSlug).SetSessionPin(r.Context(), sessionID, provider, model)
+		setErr = orgStore.ForTeam(pu.TeamSlug).SetSessionModePin(r.Context(), sessionID, mode, provider, model)
 	default:
 		return fmt.Errorf("session %q not found", sessionID)
 	}
@@ -2407,12 +2526,13 @@ func sessionProviderHasCredential(ctx context.Context, svc *store.Services, name
 // studio chat session after the full cascade (platform → org → team →
 // user-default → session-pin). Empty sessionID skips the pin lookup.
 // Shared by GET .../model-status and the /status slash command so both
-// surfaces agree with the per-request InjectLLM path.
-func resolveSessionEffectiveModel(r *http.Request, sessionID string) (effectiveProvider, effectiveModel, pinnedProvider, pinnedModel string, providers map[string]config.ProviderConfig) {
+// surfaces agree with the per-request InjectLLM path. The pin is the one of
+// mode, falling back to the Normal pin.
+func resolveSessionEffectiveModel(r *http.Request, sessionID string, mode store.ModelMode) (effectiveProvider, effectiveModel, pinnedProvider, pinnedModel string, providers map[string]config.ProviderConfig) {
 	svc := store.FromRequest(r)
 	ctx := r.Context()
 	if sessionID != "" {
-		pinnedProvider, pinnedModel = readSessionPin(r, sessionID)
+		pinnedProvider, pinnedModel = readSessionModePin(r, sessionID, mode)
 	}
 	var resolved = &config.AppConfig{}
 	if svc != nil {
@@ -2443,6 +2563,15 @@ type SessionModelStatusResponse struct {
 	EffectiveModel       string   `json:"effectiveModel"`
 	CredentialsAvailable bool     `json:"credentialsAvailable"`
 	AvailableProviders   []string `json:"availableProviders"`
+	// Modes lists the session's explicit per-mode pins (keys "normal",
+	// "plan", "factory"); a missing mode inherits the Normal pin.
+	Modes map[string]SessionModePinView `json:"modes,omitempty"`
+}
+
+// SessionModePinView is one per-mode pin in SessionModelStatusResponse.Modes.
+type SessionModePinView struct {
+	PinnedProvider string `json:"pinnedProvider"`
+	PinnedModel    string `json:"pinnedModel"`
 }
 
 // GetSessionModelStatusHandler handles GET /api/studio/sessions/{id}/model-status.
@@ -2469,7 +2598,19 @@ func GetSessionModelStatusHandler(w http.ResponseWriter, r *http.Request) {
 
 	svc := store.FromRequest(r)
 
-	effectiveProvider, effectiveModel, pinnedProvider, pinnedModel, resolvedProviders := resolveSessionEffectiveModel(r, sessionID)
+	mode, ok := store.LookupModelMode(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if !ok {
+		respondError(w, http.StatusBadRequest, "invalid mode: use normal, plan or factory")
+		return
+	}
+	effectiveProvider, effectiveModel, pinnedProvider, pinnedModel, resolvedProviders := resolveSessionEffectiveModel(r, sessionID, mode)
+	var modes map[string]SessionModePinView
+	if pins := readSessionModePins(r, sessionID); len(pins) > 0 {
+		modes = make(map[string]SessionModePinView, len(pins))
+		for m, pin := range pins {
+			modes[string(m)] = SessionModePinView{PinnedProvider: pin.Provider, PinnedModel: pin.Model}
+		}
+	}
 
 	// Credential check: soft fallback. Unpinned = healthy (true). Pinned = true
 	// only when a credential (team, personal, or embedded) exists for the pin.
@@ -2495,6 +2636,7 @@ func GetSessionModelStatusHandler(w http.ResponseWriter, r *http.Request) {
 		EffectiveModel:       effectiveModel,
 		CredentialsAvailable: credentialsAvailable,
 		AvailableProviders:   names,
+		Modes:                modes,
 	})
 }
 
@@ -2505,6 +2647,9 @@ func GetSessionModelStatusHandler(w http.ResponseWriter, r *http.Request) {
 type PatchSessionModelRequest struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
+	// Mode selects the per-mode pin ("normal", "plan", "factory"); empty
+	// means normal.
+	Mode string `json:"mode,omitempty"`
 }
 
 // PatchSessionModelResponse mirrors SessionModelStatusResponse minus the
@@ -2515,6 +2660,11 @@ type PatchSessionModelResponse struct {
 	EffectiveProvider    string `json:"effectiveProvider"`
 	EffectiveModel       string `json:"effectiveModel"`
 	CredentialsAvailable bool   `json:"credentialsAvailable"`
+}
+
+// chatManagerHotSwap swaps the shared ChatManager LLM (a test seam).
+var chatManagerHotSwap = func(cm *ChatManager, ctx context.Context, providerName, modelName string) error {
+	return cm.HotSwapLLM(ctx, providerName, modelName)
 }
 
 // PatchSessionModelHandler handles PATCH /api/studio/sessions/{id}/model.
@@ -2556,6 +2706,15 @@ func PatchSessionModelHandler(w http.ResponseWriter, r *http.Request) {
 	// Normalize (defense-in-depth against accidental whitespace).
 	req.Provider = strings.TrimSpace(req.Provider)
 	req.Model = strings.TrimSpace(req.Model)
+	mode, ok := store.LookupModelMode(strings.TrimSpace(req.Mode))
+	if !ok {
+		respondError(w, http.StatusBadRequest, "invalid mode: use normal, plan or factory")
+		return
+	}
+	if (req.Provider == "") != (req.Model == "") {
+		respondError(w, http.StatusBadRequest, "provider and model must both be set, or both be empty to clear")
+		return
+	}
 
 	svc := store.FromRequest(r)
 	ctx := r.Context()
@@ -2563,7 +2722,7 @@ func PatchSessionModelHandler(w http.ResponseWriter, r *http.Request) {
 	// Persist the pin on the store that owns the session (personal-first for
 	// studio chat, team for fleet). Personal mode (no tenant context) skips
 	// silently — the hot-swap below still runs.
-	if err := persistSessionPin(r, sessionID, req.Provider, req.Model); err != nil {
+	if err := persistSessionModePin(r, sessionID, mode, req.Provider, req.Model); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "not found") {
 			respondError(w, http.StatusNotFound, "session not found")
 			return
@@ -2580,9 +2739,13 @@ func PatchSessionModelHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Attempt live hot-swap. DECISION-4 says Studio does true swap; a missing
 	// credential is a soft error (pin persisted, swap skipped, HTTP 200).
+	// With an LLM pool every turn resolves its model per request, so a swap
+	// of the shared LLM would only move other sessions; skip it. Non-normal
+	// modes never swap the shared LLM either.
 	credentialsAvailable := true
-	if req.Provider != "" || req.Model != "" {
-		if err := GetChatManager().HotSwapLLM(ctx, req.Provider, req.Model); err != nil {
+	cm := GetChatManager()
+	if (req.Provider != "" || req.Model != "") && mode == store.ModelModeNormal && cm.llmPool == nil {
+		if err := chatManagerHotSwap(cm, ctx, req.Provider, req.Model); err != nil {
 			if strings.Contains(err.Error(), "credential") {
 				credentialsAvailable = false
 				slog.Info("[patch-model] pin persisted, swap skipped (no credential)",
@@ -2606,7 +2769,12 @@ func PatchSessionModelHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resolved = provider.ApplyUserDefault(resolved, patchUserDefault)
-	resolved = provider.ApplyProviderOverride(resolved, req.Provider, req.Model)
+	effPinProvider, effPinModel := req.Provider, req.Model
+	if effPinProvider == "" && effPinModel == "" && mode != store.ModelModeNormal {
+		// A cleared Plan/Factory pin inherits the session's Normal pin.
+		effPinProvider, effPinModel = readSessionPin(r, sessionID)
+	}
+	resolved = provider.ApplyProviderOverride(resolved, effPinProvider, effPinModel)
 	effectiveProvider := resolved.General.DefaultProvider
 	effectiveModel := resolved.General.DefaultModel
 
@@ -2624,6 +2792,7 @@ func PatchSessionModelHandler(w http.ResponseWriter, r *http.Request) {
 	if runner := getChatRunnerRegistry().Get(sessionID); runner != nil {
 		runner.emitEvent("model_changed", map[string]any{
 			"sessionId":            sessionID,
+			"mode":                 string(mode),
 			"pinnedProvider":       req.Provider,
 			"pinnedModel":          req.Model,
 			"effectiveProvider":    effectiveProvider,

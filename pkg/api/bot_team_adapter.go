@@ -196,6 +196,8 @@ func botEnvFor(tc codeTurnContext, sessionID string) (*codeProcessEnv, error) {
 	env.activity = func() { codeTouchActivity(r, sessionID) }
 	env.turn = func(spec codeTurnSpec) codeTurnResult {
 		spec.AppName = BotAppName
+		// Bot turns never use the Factory pin.
+		spec.ModelMode = store.ModelModeNormal
 		res := codeRunTurn(codeTurnContext{ctx: withBotTurn(tc.ctx), set: tc.set}, spec)
 		if spec.Role == "" && res.Err == nil {
 			// An Lead turn that answered a routine without handing work

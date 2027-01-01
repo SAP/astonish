@@ -1639,9 +1639,12 @@ offer Code Cloud to the desktop app yet". No list is requested in those states.
 
 **Permission.** Code Cloud has its own OAuth scope, `code`
 (`docs/architecture/oauth-authorization.md`, "OAuth route table";
-`docs/architecture/code-cloud.md`, "OAuth clients (desktop/CLI)"). The engine
-requests `chat chat:tools apps bots code` when the platform lists them in
-`astonish_cli_scopes`. The platform also refuses Code Cloud sessions
+`docs/architecture/code-cloud.md`, "OAuth clients (desktop/CLI)"). Its
+catalog description says what it grants: "Lets the client use your Code Cloud projects and sessions, including a shell in their containers where the project's secrets are available. GitHub connections and secrets are managed in the browser only." The engine requests
+`chat chat:tools apps bots code` (`client.DesktopOptionalScopes`) when the
+platform lists them in `astonish_cli_scopes`; `astonish login` requests the
+same set without `code` (`client.CLIOptionalScopes`), since the CLI does not
+use Code Cloud. The platform also refuses Code Cloud sessions
 (`astonish_cloud`) on the generic Studio session routes and Code Cloud chat
 turns to OAuth tokens without `code`. **Breaking change:** a sign-in made
 before the platform offered `code` must sign in again for Code Cloud.
@@ -1664,17 +1667,23 @@ need ticketed engine paths (P6b). The host seam `web/src/code/codeHost.ts`
 (`setCodeHost`, installed by `installDesktopStudio`) turns them off on the
 desktop: the panes show "Open in browser" (`BrowserOnlyNotice`), linking to the
 same page on the signed-in platform (`desktopBrowserUrl`). GitHub sign-in,
-token connect and disconnect, and secret values show "Manage in browser"; the
-platform refuses those routes to OAuth bearers anyway. The web keeps every
+token connect and disconnect, secret values and the secret declarations (Add,
+Edit, Remove; the statuses stay visible read-only) show "Manage in browser";
+the platform refuses those routes to OAuth bearers anyway. `desktopBrowserUrl`
+links only to an `http:` or `https:` platform URL; any other scheme renders no
+link. A deep-linked session whose lookup fails with anything but 404 shows
+"Couldn't load the session: <error>" with Retry instead of "Session not
+found". The web keeps every
 pane (`WEB_CODE_HOST`).
 
 **Smoke.** `connect.sh code` covers the engine against the fake platform
 (`tests/desktopsmoke/fakeplatform/code.go`): the sign-in holds `code`;
 sessions, projects, files and git through `/remote-code`; the credential
-routes refused; `missing_scope` locally when the platform does not offer
+routes refused, including `PUT projects/{id}/secrets` (declarations); `missing_scope` locally when the platform does not offer
 `code`. `connect-live.sh` creates a real Code Cloud session on k8s-local, waits
 until it runs, lists its files and git status, runs one chat turn through
-`/remote/chat`, checks that GitHub sign-in is refused and deletes the session.
+`/remote/chat`, checks that GitHub sign-in and secret declarations are refused
+and deletes the session.
 
 **Known gaps (not verified).** The click-through in the real Tauri window.
 The "Open in browser" / "Manage in browser" links are plain `target="_blank"`
@@ -1746,7 +1755,8 @@ Not verified in Phase 0:
    where the work runs. In sub-phases:
    - P6a: the Cloud group next to the Local repositories, the web's Code
      Cloud pages in the main area, a dedicated `code` OAuth scope (the server
-     accepts OAuth bearers on `/api/code`) and the `/local/v1/remote-code/*`
+     accepts OAuth bearers on `/api/code`; GitHub connections and secrets,
+     declarations included, stay browser-only; the CLI does not request it) and the `/local/v1/remote-code/*`
      gateway family — done, see "Code Cloud in the Code tab (Phase 6a)".
    - P6b (next): ticketed Terminal, Preview and Computer through the engine.
    - P6c: repositories matched between Local and Cloud by git remote (D9).

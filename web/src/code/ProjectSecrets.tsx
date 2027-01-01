@@ -180,7 +180,7 @@ export default function ProjectSecrets({ projectId, onChange, api = DEFAULT_API 
     <section id={PROJECT_SECRETS_ANCHOR} className="space-y-3 rounded-xl border border-border px-4 py-3" aria-labelledby="project-secrets-heading" data-testid="project-secrets">
       <div className="flex items-center justify-between gap-2">
         <h2 id="project-secrets-heading" className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Required secrets</h2>
-        {load.kind === 'ready' && editing === null && (
+        {credentials && load.kind === 'ready' && editing === null && (
           <Button size="sm" variant="outline" onClick={() => { setEditing('new'); setMessage(null) }}><Plus aria-hidden /> Add secret</Button>
         )}
       </div>
@@ -206,7 +206,7 @@ export default function ProjectSecrets({ projectId, onChange, api = DEFAULT_API 
 
       {load.kind === 'ready' && reqs.length > 0 && (
         <ul className="divide-y divide-border rounded-lg border border-border">
-          {reqs.map(r => editing === r.name ? (
+          {reqs.map(r => credentials && editing === r.name ? (
             <li key={r.name} className="px-3 py-2">
               <ProjectSecretEditor initial={toRequirement(r)} onSave={req => saveDecl(req, r.name)} onCancel={() => setEditing(null)} />
             </li>
@@ -224,10 +224,14 @@ export default function ProjectSecrets({ projectId, onChange, api = DEFAULT_API 
                       {r.status === 'missing' ? 'Provide' : r.status === 'team' ? 'Use my own' : 'Replace'}
                     </Button>
                   )}
-                  <Button size="sm" variant="ghost" aria-label={`Edit ${r.name}`} onClick={() => setEditing(r.name)}><Pencil aria-hidden /></Button>
-                  <Button size="sm" variant="ghost" aria-label={`Remove ${r.name}`} onClick={() => { void remove(r.name) }} disabled={removing !== null}>
-                    {removing === r.name ? <Loader2 className="animate-spin" aria-hidden /> : <Trash2 aria-hidden />}
-                  </Button>
+                  {credentials && (
+                    <>
+                      <Button size="sm" variant="ghost" aria-label={`Edit ${r.name}`} onClick={() => setEditing(r.name)}><Pencil aria-hidden /></Button>
+                      <Button size="sm" variant="ghost" aria-label={`Remove ${r.name}`} onClick={() => { void remove(r.name) }} disabled={removing !== null}>
+                        {removing === r.name ? <Loader2 className="animate-spin" aria-hidden /> : <Trash2 aria-hidden />}
+                      </Button>
+                    </>
+                  )}
                 </span>
               </div>
               {r.description && <p className="mt-1 text-muted-foreground">{r.description}</p>}
@@ -240,10 +244,14 @@ export default function ProjectSecrets({ projectId, onChange, api = DEFAULT_API 
         </ul>
       )}
 
-      {!credentials && load.kind === 'ready' && reqs.length > 0 && (
-        <BrowserOnlyNotice inline action="Manage in browser" what="secret values" message="Enter secret values in the browser." route={buildPath('code', { projectId })} />
+      {/* A restricted host (the desktop app) shows statuses only: declaring
+          which stored credentials the project's containers receive, and
+          entering values, happen in the browser (the server refuses both to
+          OAuth tokens). */}
+      {!credentials && load.kind === 'ready' && (
+        <BrowserOnlyNotice inline action="Manage in browser" what="secrets" message="Add, edit and enter secrets in the browser." route={buildPath('code', { projectId })} />
       )}
-      {editing === 'new' && <ProjectSecretEditor onSave={req => saveDecl(req)} onCancel={() => setEditing(null)} />}
+      {credentials && editing === 'new' && <ProjectSecretEditor onSave={req => saveDecl(req)} onCancel={() => setEditing(null)} />}
       {message && <p className="text-xs text-muted-foreground" role="status" data-testid="project-secrets-message">{message}</p>}
       {actionError && <p role="alert" className="text-xs text-destructive">{actionError}</p>}
     </section>

@@ -15,6 +15,7 @@ package main
 //   - GET /api/code/projects ([p1 "astonish", ready, currentEnv 1]); POST
 //     /api/code/projects/p1/sessions creates a session in p1;
 //   - the credential routes (POST /api/code/github/oauth/start, PUT
+//     /api/code/projects/{id}/secrets (declarations) and PUT
 //     /api/code/projects/{id}/secrets/{name}/value) refuse OAuth bearers
 //     with 403 {"error":"this route needs a Studio session"} (no
 //     insufficient_scope: the scope does not help).
@@ -179,5 +180,6 @@ func registerCodeRoutes(mux *http.ServeMux, s *codeStore, studio func(http.Handl
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "this route needs a Studio session"})
 	})
 	mux.HandleFunc("POST /api/code/github/oauth/start", browserOnly)
+	mux.HandleFunc("PUT /api/code/projects/{pid}/secrets", browserOnly)
 	mux.HandleFunc("PUT /api/code/projects/{pid}/secrets/{name}/value", browserOnly)
 }

@@ -69,13 +69,17 @@ func (m routeMethod) matches(method string, segs []string) bool {
 }
 
 // codeBrowserOnly are the Code Cloud credential routes: GitHub sign-in,
-// token connect and disconnect, and secret value writes. A token held by a
-// desktop or CLI client must not grant itself repository credentials or
-// write secret values, so they need a Studio session.
+// token connect and disconnect, secret requirement declarations and secret
+// value writes. A token held by a desktop or CLI client must not grant
+// itself repository credentials, write secret values, or declare which
+// stored credentials a project's containers receive (a declaration can name
+// any credential the user already stored), so they need a Studio session.
+// Reading secret statuses (GET, no values) stays allowed.
 var codeBrowserOnly = []routeMethod{
 	{method: http.MethodPost, segs: []string{"api", "code", "github", "oauth"}, prefix: true},
 	{method: http.MethodPost, segs: []string{"api", "code", "github", "connections"}},
 	{method: http.MethodDelete, segs: []string{"api", "code", "github"}},
+	{method: http.MethodPut, segs: []string{"api", "code", "projects", "*", "secrets"}},
 	{method: http.MethodPut, segs: []string{"api", "code", "projects", "*", "secrets", "*", "value"}},
 }
 

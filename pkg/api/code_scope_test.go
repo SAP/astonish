@@ -86,6 +86,7 @@ func TestOAuthCodeBearerLegacyFallsThrough(t *testing.T) {
 		{http.MethodPost, "/api/code/github/connections"},
 		{http.MethodDelete, "/api/code/github"},
 		{http.MethodPut, "/api/code/projects/p1/secrets/API_KEY/value"},
+		{http.MethodPut, "/api/code/projects/p1/secrets"},
 	} {
 		called := false
 		rec := serveApps(t, codeValidator(), nil, tc.method, tc.path, "legacy-platform-jwt", "", func(w http.ResponseWriter, r *http.Request) {
@@ -127,8 +128,11 @@ func TestOAuthCodeCredentialRoutesRefused(t *testing.T) {
 		{http.MethodGet, "/api/code/github/owners", false},
 		{http.MethodGet, "/api/code/github/repos", false},
 		{http.MethodGet, "/api/code/github/connections", false},
-		{http.MethodPut, "/api/code/projects/p1/secrets", false},
+		// Declarations name which stored credentials the project's
+		// containers receive, so they are browser-only too.
+		{http.MethodPut, "/api/code/projects/p1/secrets", true},
 		{http.MethodGet, "/api/code/projects/p1/secrets", false},
+		{http.MethodGet, "/api/code/projects/p1/secrets/API_KEY/value", false},
 		{http.MethodPost, "/api/code/sessions/s1/publish", false},
 		{http.MethodPost, "/api/code/projects/import", false},
 	} {
@@ -165,6 +169,9 @@ func TestOAuthCodePathVariants(t *testing.T) {
 		{http.MethodDelete, "/api/code//github"},
 		{http.MethodPut, "/api/code/projects/p1//secrets/API_KEY/value"},
 		{http.MethodPut, "/api/code/projects/p1/secrets/API_KEY/value/"},
+		{http.MethodPut, "/api/code/projects/p1/secrets/"},
+		{http.MethodPut, "/api/code/projects//p1/secrets"},
+		{http.MethodPut, "/api/code/projects/x/../p1/secrets"},
 	} {
 		if route, ok := oauthRouteFor(tc.path); !ok || route.capability != execution.CapabilityCode {
 			t.Fatalf("%s: route = %+v %v", tc.path, route, ok)

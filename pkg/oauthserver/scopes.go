@@ -19,7 +19,9 @@ const (
 	// computer (/api/browser/vnc) and Bot chat turns.
 	ScopeBots = "bots"
 	// ScopeCode grants access to Code Cloud (/api/code) and Code Cloud
-	// sessions. GitHub connections and secret values stay browser-only.
+	// sessions, including a shell in their containers where the project's
+	// secrets are available. GitHub connections and secrets (declarations
+	// and values) are managed in the browser only.
 	ScopeCode = "code"
 )
 
@@ -37,7 +39,7 @@ var capabilityScopes = []ScopeDefinition{
 	{Value: ScopeChatTools, Label: "Chat tools", Description: "Allows the agent to use tools in chat turns. Does not grant MCP access."},
 	{Value: ScopeApps, Label: "Apps access", Description: "Lets the client list, run, edit and share your Apps, including app data sources that call public HTTP APIs. Data sources that run tools or use stored credentials also need Chat tools."},
 	{Value: ScopeBots, Label: "Bots access", Description: "Lets the client create and run your Bots, their computer and routines. Bot tools also need Chat tools."},
-	{Value: ScopeCode, Label: "Code Cloud access", Description: "Lets the client use your Code Cloud projects and sessions. GitHub connections and secret values stay in the browser."},
+	{Value: ScopeCode, Label: "Code Cloud access", Description: "Lets the client use your Code Cloud projects and sessions, including a shell in their containers where the project's secrets are available. GitHub connections and secrets are managed in the browser only."},
 }
 
 // ScopeDefinitions returns the supported client-grant catalog in display and

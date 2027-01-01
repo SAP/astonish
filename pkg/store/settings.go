@@ -256,6 +256,30 @@ type SessionPin struct {
 	Model    string `json:"model,omitempty"`
 }
 
+// ModelMode names the agent mode a per-session model pin applies to.
+// Normal uses the session's provider_name/model_name columns; Plan and
+// Factory are stored separately and fall back to Normal when unset.
+type ModelMode string
+
+const (
+	ModelModeNormal  ModelMode = "normal"
+	ModelModePlan    ModelMode = "plan"
+	ModelModeFactory ModelMode = "factory"
+)
+
+// ParseModelMode maps a wire value to a ModelMode. Empty or unknown values
+// resolve to ModelModeNormal.
+func ParseModelMode(s string) ModelMode {
+	switch ModelMode(s) {
+	case ModelModePlan:
+		return ModelModePlan
+	case ModelModeFactory:
+		return ModelModeFactory
+	default:
+		return ModelModeNormal
+	}
+}
+
 // AppPin holds a per-app provider/model override — sits above session-pin in
 // the cascading chain. Empty strings mean "not pinned, inherit".
 type AppPin struct {

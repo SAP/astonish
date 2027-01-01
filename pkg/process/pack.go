@@ -97,10 +97,12 @@ func KnownToolGroups() []ToolGroup {
 
 // RoleSpec is one agent of the team.
 type RoleSpec struct {
-	ID           RoleID   `yaml:"id" json:"id"`
-	Name         string   `yaml:"name" json:"name"`
-	Description  string   `yaml:"description,omitempty" json:"description,omitempty"`
-	Instructions string   `yaml:"instructions" json:"instructions"`
+	ID           RoleID `yaml:"id" json:"id"`
+	Name         string `yaml:"name" json:"name"`
+	Description  string `yaml:"description,omitempty" json:"description,omitempty"`
+	Instructions string `yaml:"instructions" json:"instructions"`
+	// Provider and Model choose the role's LLM; empty means the default.
+	Provider     string   `yaml:"provider,omitempty" json:"provider,omitempty"`
 	Model        string   `yaml:"model,omitempty" json:"model,omitempty"`
 	Capabilities []string `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
 	OwnsDocs     []string `yaml:"owns_docs,omitempty" json:"ownsDocs,omitempty"`

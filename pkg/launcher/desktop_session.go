@@ -366,6 +366,21 @@ func (b *localAgentBackend) publicSessionID() string {
 func (a *desktopAgent) Info() sessionhost.Info {
 	b := a.b
 	b.mu.Lock()
+	sid, fs := b.sessionID, b.fileStore
+	b.mu.Unlock()
+	var modes map[string]sessionhost.ModelPinInfo
+	if fs != nil && sid != "" {
+		for k, v := range chainModelPins(fs, sid) {
+			if v.Provider == "" || v.Model == "" {
+				continue
+			}
+			if modes == nil {
+				modes = map[string]sessionhost.ModelPinInfo{}
+			}
+			modes[k] = sessionhost.ModelPinInfo{Provider: v.Provider, Model: v.Model}
+		}
+	}
+	b.mu.Lock()
 	defer b.mu.Unlock()
 	info := sessionhost.Info{
 		SessionID:  b.publicSessionID(),
@@ -375,6 +390,8 @@ func (a *desktopAgent) Info() sessionhost.Info {
 		Provider:   b.provider,
 		Model:      b.model,
 		Configured: b.configured,
+		Mode:       string(b.activeModeLocked()),
+		Modes:      modes,
 	}
 	if w := b.workspace; w != nil && w.record != nil {
 		info.Workspace = &sessionhost.WorkspaceInfo{
@@ -509,11 +526,12 @@ func reintegrateStateError(err error) bool {
 	return err.Error() == reintegrateUnavailable
 }
 
-// SetModel switches the session's model (sessionhost.ModelSetter). It reloads
-// the shared config and stored secrets first, so providers added in Settings
-// after the child started are usable, then runs the TUI's /model path, which
-// also persists the choice as the default.
-func (a *desktopAgent) SetModel(ctx context.Context, providerName, modelName string) (sessionhost.Info, error) {
+// SetModel switches the session's model for mode (sessionhost.ModelSetter).
+// It reloads the shared config and stored secrets first, so providers added
+// in Settings after the child started are usable, makes mode active and runs
+// the TUI's /model path, which pins the choice on this session for that mode
+// only. The configured default model is never changed.
+func (a *desktopAgent) SetModel(ctx context.Context, mode, providerName, modelName string) (sessionhost.Info, error) {
 	b := a.b
 	if b.result == nil || b.result.SwappableLLM == nil {
 		return sessionhost.Info{}, fmt.Errorf("%w: model switching is not available in this session", sessionhost.ErrModelUnavailable)
@@ -536,6 +554,9 @@ func (a *desktopAgent) SetModel(ctx context.Context, providerName, modelName str
 	forceHostExecution(cfg)
 	b.appConfig = cfg
 	b.mu.Unlock()
+	if _, _, err := b.SetModelMode(ctx, desktopModelMode(mode)); err != nil {
+		return sessionhost.Info{}, err
+	}
 	if _, _, err := b.SetModelPin(ctx, providerName, modelName); err != nil {
 		if strings.Contains(err.Error(), "not available") {
 			return sessionhost.Info{}, fmt.Errorf("%w: %v", sessionhost.ErrModelUnavailable, err)
@@ -545,7 +566,25 @@ func (a *desktopAgent) SetModel(ctx context.Context, providerName, modelName str
 	return a.Info(), nil
 }
 
+// SelectMode makes mode active and switches to this session's model for it
+// (sessionhost.ModeSelector).
+func (a *desktopAgent) SelectMode(ctx context.Context, mode string) (sessionhost.Info, error) {
+	if _, _, err := a.b.SetModelMode(ctx, desktopModelMode(mode)); err != nil {
+		return sessionhost.Info{}, err
+	}
+	return a.Info(), nil
+}
+
+// desktopModelMode maps a wire mode to a backend.ModelMode (normal when empty).
+func desktopModelMode(mode string) backend.ModelMode {
+	if mode == "" {
+		return backend.ModelModeNormal
+	}
+	return backend.ModelMode(mode)
+}
+
 var _ sessionhost.ModelSetter = (*desktopAgent)(nil)
+var _ sessionhost.ModeSelector = (*desktopAgent)(nil)
 
 // desktopHandoffTimeout bounds the model call of a handoff summary.
 const desktopHandoffTimeout = 120 * time.Second

@@ -120,7 +120,7 @@ export function historyToAgentMessages(history: Array<Record<string, unknown>>):
 export const AGENT_WATCH_POLL_MS = 2000
 
 /** Request fields a mode hook may add to a turn. */
-export type AgentRequestFlags = Pick<ConnectChatParams, 'planMode' | 'graphPlanMode' | 'approvedPlanExecution' | 'autoApprove' | 'systemContext' | 'pinnedToolGroups' | 'attachments'>
+export type AgentRequestFlags = Pick<ConnectChatParams, 'planMode' | 'graphPlanMode' | 'approvedPlanExecution' | 'autoApprove' | 'systemContext' | 'pinnedToolGroups' | 'attachments' | 'modelMode' | 'provider' | 'model'>
 
 export interface AgentPendingTurn<O> {
   text: string

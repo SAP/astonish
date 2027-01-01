@@ -11,6 +11,7 @@ import (
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/provider"
 	copilot_oauth "github.com/SAP/astonish/pkg/provider/copilot_oauth"
+	persistentsession "github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/tui/backend"
 )
 
@@ -436,4 +437,143 @@ func fieldMap(ti backend.ProviderTypeInfo) map[string]backend.ProviderField {
 		m[f.Key] = f
 	}
 	return m
+}
+
+// newPinTestBackend is a code backend with a file store, two fixture
+// providers and a swappable LLM, without starting the agent.
+func newPinTestBackend(t *testing.T) (*localAgentBackend, *persistentsession.FileStore) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	t.Cleanup(server.Close)
+	fs, err := persistentsession.NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := config.ProviderConfig{"type": "openai_compat", "base_url": server.URL, "api_key": "fixture"}
+	cfg := &config.AppConfig{
+		General:   config.GeneralConfig{DefaultProvider: "pa", DefaultModel: "model-a"},
+		Providers: map[string]config.ProviderConfig{"pa": pc, "pb": pc},
+	}
+	llm, err := provider.GetProvider(context.Background(), "pa", "model-a", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &localAgentBackend{
+		appConfig: cfg, fileStore: fs, sessionSvc: fs, userID: "u",
+		provider: "pa", model: "model-a", configured: true,
+		result: &ChatFactoryResult{SwappableLLM: provider.NewSwappableLLM(llm)},
+	}
+	return b, fs
+}
+
+func newPinTestSession(t *testing.T, b *localAgentBackend) string {
+	t.Helper()
+	id, _, err := b.ensureSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestCodeSessionModelPinDoesNotWriteDefault(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	b, fs := newPinTestBackend(t)
+	id := newPinTestSession(t, b)
+	if p, m, err := b.SetModelPin(context.Background(), "pb", "model-b"); err != nil || p != "pb" || m != "model-b" {
+		t.Fatalf("SetModelPin = %s/%s %v", p, m, err)
+	}
+	if g := b.appConfig.General; g.DefaultProvider != "pa" || g.DefaultModel != "model-a" {
+		t.Fatalf("default changed: %+v", g)
+	}
+	pins, _ := fs.SessionModelPins(id)
+	if pins["normal"] != (persistentsession.ModelPin{Provider: "pb", Model: "model-b"}) {
+		t.Fatalf("session pin: %v", pins)
+	}
+	if info := b.Info(); info.Model != "model-b" {
+		t.Fatalf("info model %q", info.Model)
+	}
+}
+
+func TestCodeSessionModelPinPerMode(t *testing.T) {
+	b, fs := newPinTestBackend(t)
+	ctx := context.Background()
+	id := newPinTestSession(t, b)
+	if _, _, err := b.SetModelPin(ctx, "pb", "model-b"); err != nil {
+		t.Fatal(err)
+	}
+	// Plan without its own model uses Normal's.
+	if _, m, err := b.SetModelMode(ctx, backend.ModelModePlan); err != nil || m != "model-b" {
+		t.Fatalf("plan before pick = %s %v", m, err)
+	}
+	if _, _, err := b.SetModelPin(ctx, "pa", "model-c"); err != nil {
+		t.Fatal(err)
+	}
+	if _, m, _ := b.SetModelMode(ctx, backend.ModelModeNormal); m != "model-b" {
+		t.Fatalf("normal = %s", m)
+	}
+	if _, m, _ := b.SetModelMode(ctx, backend.ModelModePlan); m != "model-c" {
+		t.Fatalf("plan = %s", m)
+	}
+	pins, _ := fs.SessionModelPins(id)
+	if pins["normal"].Model != "model-b" || pins["plan"].Model != "model-c" {
+		t.Fatalf("pins %v", pins)
+	}
+}
+
+func TestCodeResumeRestoresModelPins(t *testing.T) {
+	b, fs := newPinTestBackend(t)
+	ctx := context.Background()
+	id := newPinTestSession(t, b)
+	if _, _, err := b.SetModelPin(ctx, "pb", "model-b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.SetSessionModelPin(id, "plan", persistentsession.ModelPin{Provider: "pa", Model: "model-c"}); err != nil {
+		t.Fatal(err)
+	}
+	b.NewSession()
+	if info := b.Info(); info.Model != "model-a" {
+		t.Fatalf("new session model %q", info.Model)
+	}
+	if _, err := b.ResumeSession(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if info := b.Info(); info.Model != "model-b" {
+		t.Fatalf("resumed normal model %q", info.Model)
+	}
+	if _, m, _ := b.SetModelMode(ctx, backend.ModelModePlan); m != "model-c" {
+		t.Fatalf("resumed plan model %q", m)
+	}
+}
+
+func TestCodeNewSessionStartsFromDefault(t *testing.T) {
+	b, fs := newPinTestBackend(t)
+	ctx := context.Background()
+	first := newPinTestSession(t, b)
+	if _, _, err := b.SetModelPin(ctx, "pb", "model-b"); err != nil {
+		t.Fatal(err)
+	}
+	b.NewSession()
+	// The default changes after the first session started: it keeps its model.
+	b.appConfig.General.DefaultModel = "model-d"
+	b.NewSession()
+	second := newPinTestSession(t, b)
+	if info := b.Info(); info.Model != "model-d" {
+		t.Fatalf("new session model %q", info.Model)
+	}
+	p1, _ := fs.SessionModelPins(first)
+	p2, _ := fs.SessionModelPins(second)
+	if p1["normal"].Model != "model-b" || p2["normal"].Model != "model-d" {
+		t.Fatalf("pins first=%v second=%v", p1, p2)
+	}
+	// A pick before the next session exists applies to that session only.
+	b.NewSession()
+	if _, _, err := b.SetModelPin(ctx, "pb", "model-e"); err != nil {
+		t.Fatal(err)
+	}
+	third := newPinTestSession(t, b)
+	p3, _ := fs.SessionModelPins(third)
+	if p3["normal"].Model != "model-e" || b.appConfig.General.DefaultModel != "model-d" {
+		t.Fatalf("pending pick: %v default %s", p3, b.appConfig.General.DefaultModel)
+	}
 }

@@ -47,6 +47,8 @@ type Session struct {
 	ModelName *string `json:"model_name,omitempty"`
 	// Metadata holds the value of the "metadata" field.
 	Metadata map[string]interface{} `json:"metadata,omitempty"`
+	// ModeModelPins holds the value of the "mode_model_pins" field.
+	ModeModelPins map[string]map[string]string `json:"mode_model_pins,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// UpdatedAt holds the value of the "updated_at" field.
@@ -93,7 +95,7 @@ func (*Session) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case session.FieldUserID:
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
-		case session.FieldMetadata:
+		case session.FieldMetadata, session.FieldModeModelPins:
 			values[i] = new([]byte)
 		case session.FieldMessageCount, session.FieldIssueNumber:
 			values[i] = new(sql.NullInt64)
@@ -212,6 +214,14 @@ func (_m *Session) assignValues(columns []string, values []any) error {
 					return fmt.Errorf("unmarshal field metadata: %w", err)
 				}
 			}
+		case session.FieldModeModelPins:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field mode_model_pins", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.ModeModelPins); err != nil {
+					return fmt.Errorf("unmarshal field mode_model_pins: %w", err)
+				}
+			}
 		case session.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created_at", values[i])
@@ -319,6 +329,9 @@ func (_m *Session) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("metadata=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Metadata))
+	builder.WriteString(", ")
+	builder.WriteString("mode_model_pins=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ModeModelPins))
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

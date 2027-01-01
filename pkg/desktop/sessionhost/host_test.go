@@ -650,20 +650,32 @@ func TestHostExclusiveBlocksTurnStart(t *testing.T) {
 // modelAgent implements ModelSetter and PermissionsController.
 type modelAgent struct {
 	fakeAgent
-	model  string
-	err    error
-	perms  Permissions
-	setErr error
+	model    string
+	lastMode string
+	err      error
+	perms    Permissions
+	setErr   error
 }
 
-func (a *modelAgent) SetModel(_ context.Context, provider, model string) (Info, error) {
+func (a *modelAgent) SetModel(_ context.Context, mode, provider, model string) (Info, error) {
 	if a.err != nil {
 		return Info{}, a.err
 	}
 	a.mu.Lock()
 	a.model = provider + "/" + model
+	a.lastMode = mode
 	a.mu.Unlock()
-	return Info{SessionID: "sess-1", Provider: provider, Model: model, Configured: true}, nil
+	return Info{SessionID: "sess-1", Provider: provider, Model: model, Mode: mode, Configured: true}, nil
+}
+
+func (a *modelAgent) SelectMode(_ context.Context, mode string) (Info, error) {
+	if a.err != nil {
+		return Info{}, a.err
+	}
+	a.mu.Lock()
+	a.lastMode = mode
+	a.mu.Unlock()
+	return Info{SessionID: "sess-1", Provider: "p", Model: mode + "-model", Mode: mode, Configured: true}, nil
 }
 
 func (a *modelAgent) Permissions(context.Context) (Permissions, error) {
@@ -696,8 +708,15 @@ func TestServeModelRoute(t *testing.T) {
 	a := &modelAgent{}
 	s := startServe(t, a)
 	resp, body := s.do(t, "POST", pathModel, `{"provider":"p","model":"m"}`, nil)
-	if resp.StatusCode != 200 || !strings.Contains(body, `"model":"m"`) || a.model != "p/m" {
-		t.Fatalf("set model: %d %s", resp.StatusCode, body)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"model":"m"`) || a.model != "p/m" || a.lastMode != ModeNormal {
+		t.Fatalf("set model: %d %s mode=%q", resp.StatusCode, body, a.lastMode)
+	}
+	resp, body = s.do(t, "POST", pathModel, `{"mode":"plan","provider":"p","model":"pm"}`, nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"mode":"plan"`) || a.model != "p/pm" || a.lastMode != ModePlan {
+		t.Fatalf("set plan model: %d %s mode=%q", resp.StatusCode, body, a.lastMode)
+	}
+	if resp, _ := s.do(t, "POST", pathModel, `{"mode":"bogus","provider":"p","model":"m"}`, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown mode: %d", resp.StatusCode)
 	}
 	if resp, _ := s.do(t, "POST", pathModel, `{"provider":"p"}`, nil); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("missing model: %d", resp.StatusCode)
@@ -722,6 +741,36 @@ func TestServeModelBusyDuringTurn(t *testing.T) {
 	<-started
 	if resp, _ := s.do(t, "POST", pathModel, `{"provider":"p","model":"m"}`, nil); resp.StatusCode != http.StatusConflict {
 		t.Fatalf("model during turn: %d", resp.StatusCode)
+	}
+	close(release)
+}
+
+func TestServeModelModeRoute(t *testing.T) {
+	if resp, _ := startServe(t, &fakeAgent{}).do(t, "POST", pathModelMode, `{"mode":"plan"}`, nil); resp.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("without ModeSelector: %d", resp.StatusCode)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	a := &modelAgent{}
+	s := startServe(t, a)
+	resp, body := s.do(t, "POST", pathModelMode, `{"mode":"plan"}`, nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"mode":"plan"`) || !strings.Contains(body, `"model":"plan-model"`) || a.lastMode != ModePlan {
+		t.Fatalf("select plan: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := s.do(t, "POST", pathModelMode, `{"mode":"bogus"}`, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown mode: %d", resp.StatusCode)
+	}
+	a.mu.Lock()
+	a.turn = func(ctx context.Context, _ TurnRequest, emit func(Event)) error {
+		close(started)
+		<-release
+		return nil
+	}
+	a.mu.Unlock()
+	go func() { _, _ = s.do(t, "POST", pathTurn, `{"message":"go"}`, nil) }()
+	<-started
+	if resp, body := s.do(t, "POST", pathModelMode, `{"mode":"normal"}`, nil); resp.StatusCode != http.StatusConflict || !strings.Contains(body, "busy") {
+		t.Fatalf("mode during turn: %d %s", resp.StatusCode, body)
 	}
 	close(release)
 }

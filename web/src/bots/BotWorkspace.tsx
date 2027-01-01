@@ -165,7 +165,7 @@ export default function BotWorkspace({ bot: initial, onChanged, onDeleted }: Bot
       <BotActivityPanel botId={bot.id} botName={bot.name} run={run} loading={live.teamLoading} error={live.teamError} onRetry={live.reloadTeam} onTeamView={live.setTeam} onOpenRole={setTab} onOpenWorkRole={openWorkRole} />
     ) },
     { id: BotPanelTab.Team, label: 'Team', render: () => (
-      <BotTeamPanel botId={bot.id} run={run} proposals={team?.proposals ?? []} onOpenRole={setTab} onEditInChat={prefill} onTeamView={live.setTeam} />
+      <BotTeamPanel botId={bot.id} run={run} proposals={team?.proposals ?? []} onOpenRole={setTab} onEditInChat={prefill} onTeamView={live.setTeam} lead={team?.lead} />
     ) },
     { id: BotPanelTab.Files, label: 'Files', render: () => (
       <FilesPane sessionId={bot.id} visible={panelTab === BotPanelTab.Files} refreshSignal={filesRefresh} list={listBotFiles} read={readBotFileContent} download={downloadBotFile} />

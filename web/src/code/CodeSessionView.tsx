@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { buildPath } from '@/hooks/useHashRouter'
 import { cn } from '@/lib/utils'
 import CodeComposer from './CodeComposer'
+import CodeModelChip from './CodeModelChip'
 import CodeTranscript from './CodeTranscript'
 import PinnedTargets from './PinnedTargets'
 import EscalateFactory from './EscalateFactory'
@@ -204,7 +205,12 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
     setProcessStarting(true)
     setProcessStartError(null)
     try {
-      await startCodeProcess(pending.sessionId, { request: pending.request, ...(pending.track ? { track: pending.track } : {}), ...(pending.packId ? { packId: pending.packId } : {}) })
+      await startCodeProcess(pending.sessionId, {
+        request: pending.request,
+        ...(pending.track ? { track: pending.track } : {}),
+        ...(pending.packId ? { packId: pending.packId } : {}),
+        ...(pending.provider && pending.model ? { provider: pending.provider, model: pending.model } : {}),
+      })
       onProcessStarted()
     } catch (err) {
       setProcessStartError({ pending, message: err instanceof Error ? err.message : String(err) })
@@ -483,6 +489,9 @@ export default function CodeSessionView({ session: initial, theme, onChanged, on
                   <Workflow className="size-3.5" aria-hidden /> Factory run · {openItems} open item{openItems === 1 ? '' : 's'}
                 </span>
               ) : undefined}
+              toolbarSlot={viewingRole ? undefined : (
+                <CodeModelChip sessionId={session.id} mode={mode} disabled={chat.isStreaming || !running} />
+              )}
             />
           </div>
         </section>

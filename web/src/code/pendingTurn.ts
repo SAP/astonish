@@ -15,6 +15,9 @@ export interface PendingTurn {
   autoApprove: boolean
   /** Images pasted on the start page (the desktop app). */
   attachments?: AttachmentPayload[]
+  /** Model chosen on the home for the new session (persisted as that mode's pin). */
+  provider?: string
+  model?: string
 }
 
 const pending = new Map<string, PendingTurn>()
@@ -69,6 +72,9 @@ export interface PendingProcess {
   track?: CodeProcessTrack
   /** Process pack chosen on the home ('' / absent = the project's default). */
   packId?: string
+  /** Model chosen on the home for the Factory run. */
+  provider?: string
+  model?: string
 }
 
 const pendingProcesses = new Map<string, PendingProcess>()

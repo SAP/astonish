@@ -52,6 +52,10 @@ func (Session) Fields() []ent.Field {
 			Nillable(),
 		field.JSON("metadata", map[string]any{}).
 			Optional(),
+		// mode_model_pins holds per-mode (plan, factory) provider/model pins.
+		// The normal mode keeps using provider_name/model_name.
+		field.JSON("mode_model_pins", map[string]map[string]string{}).
+			Optional(),
 		field.Time("created_at").
 			Default(time.Now).
 			Immutable().

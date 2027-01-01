@@ -22,6 +22,10 @@ make ent-generate
 go test ./pkg/store/... ./pkg/memory/... -count=1
 ```
 
+Sessions (personal and team) also carry the optional JSON column
+`mode_model_pins` (per-mode Plan/Factory model pins; Normal stays in
+`provider_name` / `model_name`). It is additive and needs no data migration.
+
 ## Agent-team Bot tables
 
 The engine-based Bots add three additive tables to the personal and team scopes: `agent_bots`, `agent_runs` and `agent_packs` (see `agent-teams.md`). They are created by Ent's automatic schema update and need no data migration. The table names differ from the legacy `bots`/`bot_*` tables, so old rows are never read as new Bots.

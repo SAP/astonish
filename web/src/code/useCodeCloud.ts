@@ -169,10 +169,11 @@ export default function useCodeCloud({ sessionId, projectId = '', onNavigate, en
         : await createCodeSession(title)
       if (!mounted.current) return
       if (request.projectId) void refreshProjects()
+      const picked = request.provider && request.model ? { provider: request.provider, model: request.model } : {}
       if (request.mode === CodeMode.Factory) {
-        setPendingProcess({ sessionId: created.id, request: request.text, ...(request.track ? { track: request.track } : {}), ...(request.packId ? { packId: request.packId } : {}) })
+        setPendingProcess({ sessionId: created.id, request: request.text, ...(request.track ? { track: request.track } : {}), ...(request.packId ? { packId: request.packId } : {}), ...picked })
       } else {
-        setPendingTurn({ sessionId: created.id, text: request.text, mode: request.mode, autoApprove: request.autoApprove })
+        setPendingTurn({ sessionId: created.id, text: request.text, mode: request.mode, autoApprove: request.autoApprove, ...picked })
       }
       setSessions(prev => [created, ...prev.filter(s => s.id !== optimisticId && s.id !== created.id)])
       onNavigate(buildPath('code', { sessionId: created.id }))

@@ -491,6 +491,8 @@ Typing `@` plus part of a local relative path opens a fuzzy file picker above th
 
 ↑↓ move, type to filter, Enter selects, Esc goes back/closes. Applying a model calls `PATCH /api/studio/sessions/{id}/model` when a session exists, or stores a pending pin applied on the first chat turn (via `provider`/`model` on the Studio chat request) when the session has not been created yet. The footer updates to the effective provider/model after the pin is applied.
 
+**Session- and mode-scoped models.** A model choice belongs to the current session and the current mode only; `/model` never writes `general.default_provider`/`default_model` (only Settings and `astonish setup` change the default). Each session keeps one model per mode (`normal`, `plan`, `factory`, `backend.ModelMode`). A new session snapshots the current default as its Normal model, so later default changes never move it. A mode without its own model uses the session's Normal model. Backends that implement `backend.ModeModelBackend` get `SetModelMode` on every Shift+Tab / `/plan` toggle, so the header shows that mode's model, and `RunTurn` switches to the turn's mode model before it runs. In code mode the pins live in the local session index (`SessionMeta.ModelPins`) and are restored on resume; in platform mode they are the server's per-mode session pins (`PATCH .../model` with `mode`, `GET .../model-status?mode=`).
+
 Starting a new chat (`/new`, `ctrl+n`, or deleting the active session) clears any session/pending pin display and reloads cascade defaults into the footer. Resuming a session always reloads that session's model-status so switching between pinned and default sessions keeps the footer accurate.
 
 ### Plan mode

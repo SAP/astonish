@@ -43,6 +43,8 @@ const (
 	FieldModelName = "model_name"
 	// FieldMetadata holds the string denoting the metadata field in the database.
 	FieldMetadata = "metadata"
+	// FieldModeModelPins holds the string denoting the mode_model_pins field in the database.
+	FieldModeModelPins = "mode_model_pins"
 	// FieldLastSeq holds the string denoting the last_seq field in the database.
 	FieldLastSeq = "last_seq"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
@@ -97,6 +99,7 @@ var Columns = []string{
 	FieldProviderName,
 	FieldModelName,
 	FieldMetadata,
+	FieldModeModelPins,
 	FieldLastSeq,
 	FieldCreatedAt,
 	FieldUpdatedAt,

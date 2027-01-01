@@ -60,6 +60,8 @@ export interface SessionModelStatus {
   effectiveModel: string
   credentialsAvailable: boolean
   availableProviders: string[]
+  /** Per-mode pins (plan/factory; normal mirrors pinnedProvider/pinnedModel). */
+  modes?: Record<string, { pinnedProvider: string; pinnedModel: string }>
 }
 
 export interface ConnectChatParams {
@@ -77,6 +79,8 @@ export interface ConnectChatParams {
   autoApprove?: boolean
   provider?: string
   model?: string
+  /** Code mode the turn runs in (normal|plan|factory); selects that mode's model pin. */
+  modelMode?: string
   memoryScope?: 'personal' | 'team'
   debug?: boolean
   onEvent: SSEEventCallback
@@ -332,7 +336,7 @@ function dispatchChatFrame(frame: SSEFrame, onEvent: SSEEventCallback): void {
   onEvent(frame.event, data)
 }
 
-export function connectChat({ sessionId, message, approvedPlanExecution, attachments, systemContext, planMode, graphPlanMode, appName, pinnedToolGroups, autoApprove, provider, model, memoryScope, debug, onEvent, onError, onDone }: ConnectChatParams): AbortController {
+export function connectChat({ sessionId, message, approvedPlanExecution, attachments, systemContext, planMode, graphPlanMode, appName, pinnedToolGroups, autoApprove, provider, model, modelMode, memoryScope, debug, onEvent, onError, onDone }: ConnectChatParams): AbortController {
   const controller = new AbortController()
 
   const run = async () => {
@@ -344,6 +348,7 @@ export function connectChat({ sessionId, message, approvedPlanExecution, attachm
         ...(approvedPlanExecution ? { approvedPlanExecution: true } : {}),
         ...(provider ? { provider } : {}),
         ...(model ? { model } : {}),
+        ...(modelMode ? { modelMode } : {}),
         ...(memoryScope ? { memoryScope } : {}),
         ...(debug ? { debug: true } : {}),
       }
@@ -556,8 +561,9 @@ export async function denyNetworkGrant(sessionId: string, chunkId: string, sandb
 }
 
 /** Fetch the model status for a session. */
-export async function fetchSessionModelStatus(sessionId: string): Promise<SessionModelStatus> {
-  const response = await teamFetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/model-status`)
+export async function fetchSessionModelStatus(sessionId: string, mode?: string): Promise<SessionModelStatus> {
+  const query = mode ? `?mode=${encodeURIComponent(mode)}` : ''
+  const response = await teamFetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/model-status${query}`)
   if (!response.ok) {
     throw new Error(`Failed to fetch session model status: ${response.statusText}`)
   }
@@ -565,11 +571,11 @@ export async function fetchSessionModelStatus(sessionId: string): Promise<Sessio
 }
 
 /** Update the pinned model for a session. */
-export async function patchSessionModel(sessionId: string, provider: string, model: string): Promise<SessionModelStatus> {
+export async function patchSessionModel(sessionId: string, provider: string, model: string, mode?: string): Promise<SessionModelStatus> {
   const response = await teamFetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/model`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ provider, model }),
+    body: JSON.stringify(mode ? { provider, model, mode } : { provider, model }),
   })
   if (!response.ok) {
     throw new Error(`Failed to patch session model: ${response.statusText}`)

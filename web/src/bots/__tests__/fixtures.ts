@@ -26,7 +26,7 @@ export function makeRun(over: Partial<CodeProcessRun> = {}): CodeProcessRun {
 }
 
 export function makeTeam(over: Partial<BotTeamView> = {}): BotTeamView {
-  return { run: null, history: [], proposals: [], events: [], ...over }
+  return { run: null, history: [], proposals: [], events: [], lead: { provider: '', model: '', effectiveProvider: '', effectiveModel: '' }, ...over }
 }
 
 type Item = CodeProcessRun['items'][number]

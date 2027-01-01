@@ -876,6 +876,16 @@ func MetadataNotNil() predicate.Session {
 	return predicate.Session(sql.FieldNotNull(FieldMetadata))
 }
 
+// ModeModelPinsIsNil applies the IsNil predicate on the "mode_model_pins" field.
+func ModeModelPinsIsNil() predicate.Session {
+	return predicate.Session(sql.FieldIsNull(FieldModeModelPins))
+}
+
+// ModeModelPinsNotNil applies the NotNil predicate on the "mode_model_pins" field.
+func ModeModelPinsNotNil() predicate.Session {
+	return predicate.Session(sql.FieldNotNull(FieldModeModelPins))
+}
+
 // LastSeqEQ applies the EQ predicate on the "last_seq" field.
 func LastSeqEQ(v int64) predicate.Session {
 	return predicate.Session(sql.FieldEQ(FieldLastSeq, v))

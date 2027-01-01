@@ -1365,6 +1365,12 @@ func (t *teamDataStore) SessionPin(ctx context.Context, sessionID string) (*stor
 func (t *teamDataStore) SetSessionPin(ctx context.Context, sessionID, provider, model string) error {
 	return setSessionPinTeam(ctx, t.client, sessionID, provider, model)
 }
+func (t *teamDataStore) SessionModePins(ctx context.Context, sessionID string) (map[store.ModelMode]store.SessionPin, error) {
+	return getSessionModePinsTeam(ctx, t.client, sessionID)
+}
+func (t *teamDataStore) SetSessionModePin(ctx context.Context, sessionID string, mode store.ModelMode, provider, model string) error {
+	return setSessionModePinTeam(ctx, t.client, sessionID, mode, provider, model)
+}
 func (t *teamDataStore) AppPin(ctx context.Context, appSlug string) (*store.AppPin, error) {
 	return getAppPinTeam(ctx, t.client, appSlug)
 }
@@ -1444,6 +1450,12 @@ func (p *personalDataStore) SessionPin(ctx context.Context, sessionID string) (*
 }
 func (p *personalDataStore) SetSessionPin(ctx context.Context, sessionID, provider, model string) error {
 	return setSessionPinPersonal(ctx, p.client, sessionID, provider, model)
+}
+func (p *personalDataStore) SessionModePins(ctx context.Context, sessionID string) (map[store.ModelMode]store.SessionPin, error) {
+	return getSessionModePinsPersonal(ctx, p.client, sessionID)
+}
+func (p *personalDataStore) SetSessionModePin(ctx context.Context, sessionID string, mode store.ModelMode, provider, model string) error {
+	return setSessionModePinPersonal(ctx, p.client, sessionID, mode, provider, model)
 }
 func (p *personalDataStore) AppPin(ctx context.Context, appSlug string) (*store.AppPin, error) {
 	return getAppPinPersonal(ctx, p.client, appSlug)

@@ -38,6 +38,16 @@ type SessionMeta struct {
 	IssueNumber             int                       `json:"issueNumber,omitempty"`      // GitHub issue number (if triggered by issue)
 	Repo                    string                    `json:"repo,omitempty"`             // GitHub repo "owner/repo" (if triggered by issue)
 	WorkspaceDir            string                    `json:"workspaceDir,omitempty"`     // Per-session workspace directory (for cleanup on delete)
+	// ModelPins is the session's model per mode ("normal", "plan",
+	// "factory"). A mode without an entry uses the "normal" entry. Old
+	// sessions have none and use the configured default.
+	ModelPins map[string]ModelPin `json:"modelPins,omitempty"`
+}
+
+// ModelPin is a provider/model chosen for one mode of a session.
+type ModelPin struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
 }
 
 // IndexData is the top-level structure of the index file.

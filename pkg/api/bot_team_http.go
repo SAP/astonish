@@ -23,6 +23,23 @@ type BotTeamView struct {
 	CodeProcessView
 	Proposals []process.RoleProposal `json:"proposals"`
 	Events    []process.RunEvent     `json:"events"`
+	// Lead is the model of the Lead (the Bot session's Normal pin).
+	Lead BotLeadModel `json:"lead"`
+}
+
+// BotLeadModel is the Lead's chosen model (empty: Default) and the model it
+// resolves to.
+type BotLeadModel struct {
+	Provider          string `json:"provider"`
+	Model             string `json:"model"`
+	EffectiveProvider string `json:"effectiveProvider"`
+	EffectiveModel    string `json:"effectiveModel"`
+}
+
+// botModelBody is the body of the Lead and role model routes.
+type botModelBody struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
 }
 
 func registerBotTeamRoutes(router *mux.Router) {
@@ -31,6 +48,8 @@ func registerBotTeamRoutes(router *mux.Router) {
 	router.HandleFunc("/api/studio/bots/{id}/team/continue", BotTeamContinueHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/team/cancel", BotTeamCancelHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/team/roles/{role}/history", BotRoleHistoryHandler).Methods(http.MethodGet)
+	router.HandleFunc("/api/studio/bots/{id}/team/lead/model", BotLeadModelHandler).Methods(http.MethodPut)
+	router.HandleFunc("/api/studio/bots/{id}/team/roles/{role}/model", BotRoleModelHandler).Methods(http.MethodPut)
 	router.HandleFunc("/api/studio/bots/{id}/team/proposals/{pid}/{decision:approve|reject}", BotProposalDecisionHandler).Methods(http.MethodPost)
 	router.HandleFunc("/api/studio/bots/{id}/works/{work}", BotWorkDeleteHandler).Methods(http.MethodDelete)
 	router.HandleFunc("/api/studio/bots/{id}/works/{work}/cleanup", BotWorkCleanupDismissHandler).Methods(http.MethodDelete)
@@ -80,12 +99,7 @@ func BotTeamGetHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	view, err := botTeamView(r.Context(), t)
-	if err != nil {
-		botInternalError(w, "bot request", err)
-		return
-	}
-	respondJSON(w, http.StatusOK, view)
+	botRespondTeam(w, r, t)
 }
 
 func botRespondTeam(w http.ResponseWriter, r *http.Request, t *botTeam) {
@@ -94,7 +108,106 @@ func botRespondTeam(w http.ResponseWriter, r *http.Request, t *botTeam) {
 		botInternalError(w, "bot request", err)
 		return
 	}
+	view.Lead = botLeadModel(r, t)
 	respondJSON(w, http.StatusOK, view)
+}
+
+// botLeadModel reports the Lead's model: the Bot session's Normal pin and
+// what it resolves to. Best effort: empty when unavailable.
+func botLeadModel(r *http.Request, t *botTeam) BotLeadModel {
+	if t == nil || t.bot == nil || t.bot.SessionID == "" {
+		return BotLeadModel{}
+	}
+	ep, em, pp, pm, _ := resolveSessionEffectiveModel(r, t.bot.SessionID, store.ModelModeNormal)
+	return BotLeadModel{Provider: pp, Model: pm, EffectiveProvider: ep, EffectiveModel: em}
+}
+
+// botDecodeModelBody decodes {provider, model} and checks a named provider
+// exists in the resolved config; it writes the error response itself.
+func botDecodeModelBody(w http.ResponseWriter, r *http.Request, t *botTeam) (string, string, bool) {
+	var body botModelBody
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return "", "", false
+	}
+	p, m := strings.TrimSpace(body.Provider), strings.TrimSpace(body.Model)
+	if p == "" && m != "" {
+		respondError(w, http.StatusBadRequest, "a model needs a provider")
+		return "", "", false
+	}
+	if p != "" {
+		_, _, _, _, providers := resolveSessionEffectiveModel(r, t.bot.SessionID, store.ModelModeNormal)
+		if _, ok := providers[p]; !ok {
+			respondError(w, http.StatusBadRequest, "unknown provider "+p)
+			return "", "", false
+		}
+	}
+	return p, m, true
+}
+
+// BotLeadModelHandler handles PUT .../team/lead/model: the Lead's model (the
+// Bot session's Normal pin; empty clears to Default). It applies from the
+// Lead's next turn.
+func BotLeadModelHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	p, m, ok := botDecodeModelBody(w, r, t)
+	if !ok {
+		return
+	}
+	if err := persistSessionModePin(r, t.bot.SessionID, store.ModelModeNormal, p, m); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			respondError(w, http.StatusNotFound, "the Bot's session was not found")
+			return
+		}
+		botInternalError(w, "bot lead model", err)
+		return
+	}
+	botRespondTeam(w, r, t)
+}
+
+// BotRoleModelHandler handles PUT .../team/roles/{role}/model: an agent's
+// model (empty: Default). The stored pack and the open run's frozen copy
+// change, so the agent's next turn uses it.
+func BotRoleModelHandler(w http.ResponseWriter, r *http.Request) {
+	t, ok := botFromRequest(w, r)
+	if !ok {
+		return
+	}
+	id := process.RoleID(mux.Vars(r)["role"])
+	cur, err := botPack(r.Context(), t)
+	if err != nil {
+		botInternalError(w, "bot role model", err)
+		return
+	}
+	if cur.Role(id) == nil {
+		respondError(w, http.StatusNotFound, "no such agent")
+		return
+	}
+	p, m, ok := botDecodeModelBody(w, r, t)
+	if !ok {
+		return
+	}
+	if _, err := botUpdatePack(r.Context(), t, func(pk *process.Pack) (*process.Pack, error) {
+		return pk.UpdateRole(id, func(rs *process.RoleSpec) { rs.Provider, rs.Model = p, m })
+	}, false); err != nil {
+		botInternalError(w, "bot role model", err)
+		return
+	}
+	// The open run keeps its frozen copy; refresh that role's model too.
+	if _, err := agentteam.Update(r.Context(), t.runStore(), t.bot.SessionID, func(run *process.Run) (bool, error) {
+		rs := run.Pack.Role(id)
+		if rs == nil {
+			return false, nil
+		}
+		rs.Provider, rs.Model = p, m
+		return true, nil
+	}); err != nil {
+		botInternalError(w, "bot role model", err)
+		return
+	}
+	botRespondTeam(w, r, t)
 }
 
 // BotTeamPauseHandler handles POST .../team/pause.

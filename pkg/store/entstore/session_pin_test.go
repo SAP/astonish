@@ -11,6 +11,7 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 
 	teament "github.com/SAP/astonish/ent/team"
+	"github.com/SAP/astonish/pkg/store"
 
 	_ "modernc.org/sqlite"
 )
@@ -314,5 +315,101 @@ func TestAppPin_Team_NotFound(t *testing.T) {
 	}
 	if err := tds.SetAppPin(ctx, "missing", "x", "y"); err == nil {
 		t.Error("SetAppPin missing: want error")
+	}
+}
+
+// modePinStore is the per-mode pin surface shared by the team and personal
+// data stores.
+type modePinStore interface {
+	SessionPin(ctx context.Context, sessionID string) (*store.SessionPin, error)
+	SessionModePins(ctx context.Context, sessionID string) (map[store.ModelMode]store.SessionPin, error)
+	SetSessionModePin(ctx context.Context, sessionID string, mode store.ModelMode, provider, model string) error
+}
+
+func TestModeModelPinRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	const sessionID = "sess-mode-001"
+
+	personal := newPersonalClient(t)
+	if _, err := personal.Session.Create().SetID(sessionID).SetCreatedAt(now).SetUpdatedAt(now).Save(ctx); err != nil {
+		t.Fatalf("seed personal session: %v", err)
+	}
+	team := newTeamClient(t)
+	if _, err := team.Session.Create().SetID(sessionID).SetCreatedAt(now).SetUpdatedAt(now).Save(ctx); err != nil {
+		t.Fatalf("seed team session: %v", err)
+	}
+
+	for name, s := range map[string]modePinStore{
+		"personal": &personalDataStore{client: personal},
+		"team":     &teamDataStore{client: team},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Given a session pinned to A in Normal mode
+			if err := s.SetSessionModePin(ctx, sessionID, store.ModelModeNormal, "anthropic", "claude-a"); err != nil {
+				t.Fatalf("set normal: %v", err)
+			}
+			// When Plan and Factory get their own models
+			if err := s.SetSessionModePin(ctx, sessionID, store.ModelModePlan, "openai", "gpt-plan"); err != nil {
+				t.Fatalf("set plan: %v", err)
+			}
+			if err := s.SetSessionModePin(ctx, sessionID, store.ModelModeFactory, "openai", "gpt-factory"); err != nil {
+				t.Fatalf("set factory: %v", err)
+			}
+			// Then every mode reads back and Normal is unaffected
+			pins, err := s.SessionModePins(ctx, sessionID)
+			if err != nil {
+				t.Fatalf("SessionModePins: %v", err)
+			}
+			want := map[store.ModelMode]store.SessionPin{
+				store.ModelModeNormal:  {Provider: "anthropic", Model: "claude-a"},
+				store.ModelModePlan:    {Provider: "openai", Model: "gpt-plan"},
+				store.ModelModeFactory: {Provider: "openai", Model: "gpt-factory"},
+			}
+			if len(pins) != len(want) {
+				t.Fatalf("pins = %+v, want %+v", pins, want)
+			}
+			for m, p := range want {
+				if pins[m] != p {
+					t.Errorf("pins[%s] = %+v, want %+v", m, pins[m], p)
+				}
+			}
+			if pin, err := s.SessionPin(ctx, sessionID); err != nil || pin.Provider != "anthropic" || pin.Model != "claude-a" {
+				t.Errorf("SessionPin = %+v, %v; want anthropic/claude-a", pin, err)
+			}
+
+			// When Plan is cleared
+			if err := s.SetSessionModePin(ctx, sessionID, store.ModelModePlan, "", ""); err != nil {
+				t.Fatalf("clear plan: %v", err)
+			}
+			pins, _ = s.SessionModePins(ctx, sessionID)
+			if _, ok := pins[store.ModelModePlan]; ok {
+				t.Errorf("plan still pinned after clear: %+v", pins)
+			}
+			if pins[store.ModelModeFactory].Model != "gpt-factory" || pins[store.ModelModeNormal].Model != "claude-a" {
+				t.Errorf("clearing plan changed other modes: %+v", pins)
+			}
+
+			// When everything is cleared the map is empty
+			for _, m := range []store.ModelMode{store.ModelModeNormal, store.ModelModeFactory} {
+				if err := s.SetSessionModePin(ctx, sessionID, m, "", ""); err != nil {
+					t.Fatalf("clear %s: %v", m, err)
+				}
+			}
+			if pins, _ = s.SessionModePins(ctx, sessionID); len(pins) != 0 {
+				t.Errorf("pins after full clear = %+v, want empty", pins)
+			}
+			if err := s.SetSessionModePin(ctx, "missing", store.ModelModePlan, "openai", "x"); err == nil {
+				t.Error("SetSessionModePin on a missing session: want error")
+			}
+		})
+	}
+}
+
+func TestParseModelMode(t *testing.T) {
+	for in, want := range map[string]store.ModelMode{"": store.ModelModeNormal, "normal": store.ModelModeNormal, "plan": store.ModelModePlan, "factory": store.ModelModeFactory, "bogus": store.ModelModeNormal} {
+		if got := store.ParseModelMode(in); got != want {
+			t.Errorf("ParseModelMode(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

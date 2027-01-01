@@ -45,7 +45,7 @@ export interface LocalSessionViewProps {
   onStreamingChange?: (streaming: boolean) => void
   /** Opens Settings at Models & providers. */
   onManageProviders?: () => void
-  /** Called after the model changed (it is also the new default). */
+  /** Called after the session's model changed (this session only). */
   onModelChanged?: () => void
   /** The Code Cloud project matching this repository's origin (shows Continue in Cloud). */
   cloudProject?: CodeProject | null
@@ -96,9 +96,11 @@ export default function LocalSessionView({
   const [refreshSignal, setRefreshSignal] = useState(0)
   const turnDoneRef = useRef<() => void>(() => {})
   const [sessionModel, setSessionModelState] = useState<SessionModel | null>(null)
+  // The composer mode; each mode of a session can have its own model.
+  const [mode, setModeState] = useState<CodeModeId>(() => loadCodeMode())
   const loadSessionModel = useCallback(() => {
-    getSessionModel(repository.id, session.id).then(setSessionModelState).catch(() => { /* keep the last known model */ })
-  }, [repository.id, session.id])
+    getSessionModel(repository.id, session.id, mode).then(setSessionModelState).catch(() => { /* keep the last known model */ })
+  }, [repository.id, session.id, mode])
   useEffect(() => { loadSessionModel() }, [loadSessionModel])
   const [providerNames, setProviderNames] = useState<string[]>([])
   const loadProviderNames = useCallback(() => {
@@ -115,7 +117,6 @@ export default function LocalSessionView({
   useEffect(() => { onStreamingChange?.(chat.isStreaming) }, [chat.isStreaming, onStreamingChange])
 
   const [input, setInput] = useState('')
-  const [mode, setModeState] = useState<CodeModeId>(() => loadCodeMode())
   const [autoApprove, setAutoApprove] = useState(loadAutoApproveDefault)
   const setMode = useCallback((m: CodeModeId) => { setModeState(m); saveCodeMode(m) }, [])
 
@@ -294,7 +295,7 @@ export default function LocalSessionView({
                   disabledReason={readOnly ? READ_ONLY_TEXT : AFTER_TURN_TEXT}
                   loadModels={listProviderModels}
                   onSelect={async (p, m) => {
-                    setSessionModelState(await setSessionModel(repository.id, session.id, p, m))
+                    setSessionModelState(await setSessionModel(repository.id, session.id, p, m, mode))
                     onModelChanged?.()
                   }}
                   onManageProviders={onManageProviders}

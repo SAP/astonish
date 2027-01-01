@@ -4,6 +4,7 @@ import { AlertCircle, Cloud, Download, Loader2, RotateCcw, Sparkles } from 'luci
 import type { CodeProcessTrack, CodeProject } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import CodeComposer from './CodeComposer'
+import CodeModelChip from './CodeModelChip'
 import { CODE_SUGGESTIONS, CodeMode, loadCodeMode, saveCodeMode, type CodeModeId } from './codeModes'
 
 export interface StartRequest {
@@ -16,6 +17,9 @@ export interface StartRequest {
   track?: CodeProcessTrack
   /** Factory: the process to run (absent = the project's default). */
   packId?: string
+  /** Model picked on the home for the new session / Factory run (absent = default). */
+  provider?: string
+  model?: string
 }
 
 export interface CodeHomeProps {
@@ -52,6 +56,7 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
     setTrack('')
   }
   const [autoApprove, setAutoApprove] = useState(true)
+  const [preModel, setPreModel] = useState<{ provider: string; model: string } | null>(null)
 
   const setMode = (next: CodeModeId) => {
     setModeState(next)
@@ -65,6 +70,10 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
     if (target) req.projectId = target
     if (mode === CodeMode.Factory && track) req.track = track
     if (mode === CodeMode.Factory && pack) req.packId = pack
+    if (preModel?.provider && preModel.model) {
+      req.provider = preModel.provider
+      req.model = preModel.model
+    }
     onStart(req)
     setText('')
   }
@@ -106,6 +115,14 @@ export default function CodeHome({ onStart, starting, error, onRetry, onDismissE
             onTrackChange={setTrack}
             pack={pack}
             onPackChange={setPack}
+            toolbarSlot={
+              <CodeModelChip
+                mode={mode}
+                disabled={starting}
+                value={preModel}
+                onChange={(provider, model) => setPreModel(provider && model ? { provider, model } : null)}
+              />
+            }
           />
         </div>
 

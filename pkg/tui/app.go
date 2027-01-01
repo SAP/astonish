@@ -853,7 +853,7 @@ func (m model) Update(msg tea.Msg) (next tea.Model, command tea.Cmd) {
 		if msg.String() == "shift+tab" {
 			m.togglePlanMode()
 			m.refreshViewport()
-			return m, nil
+			return m, m.applyModeModelCmd()
 		}
 
 		// Enter sends; Shift+Enter / Alt+Enter / Ctrl+J insert a newline.
@@ -941,6 +941,9 @@ func (m model) Update(msg tea.Msg) (next tea.Model, command tea.Cmd) {
 
 	case modelPinAppliedMsg:
 		return m.applyModelPinApplied(msg)
+
+	case modelModeAppliedMsg:
+		return m.applyModelModeApplied(msg)
 
 	case providerInstancesLoadedMsg:
 		return m.applyProviderInstancesLoaded(msg)
@@ -2398,6 +2401,10 @@ func (m model) handleSlash(text string) (tea.Model, tea.Cmd) {
 		m.tr.Apply(events.NewSystem("Type `@` plus part of a local path to attach file context from " + cwd + "."))
 	case text == "/plan":
 		m.togglePlanMode()
+		if cmd := m.applyModeModelCmd(); cmd != nil {
+			m.refreshViewport()
+			return m, cmd
+		}
 	case text == "/status":
 		m.tr.Apply(events.NewSystem(m.statusText()))
 	case text == "/exit" || text == "/quit" || text == "/q":

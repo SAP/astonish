@@ -69,6 +69,9 @@ export interface AgentPackRole {
   description?: string
   /** The agent's brief: what it does and how (Markdown). */
   instructions?: string
+  /** The agent's chosen model ('' / absent = Default). */
+  provider?: string
+  model?: string
 }
 
 export interface AgentPackKind {

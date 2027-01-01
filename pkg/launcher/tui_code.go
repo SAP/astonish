@@ -305,6 +305,10 @@ func buildCodeBackend(ctx context.Context, cfg *CodeConfig) (_ backend.Backend, 
 		subAgentAuthReqCh:      make(chan agent.SubAgentAuthRequest, 1),
 		subAgentAuthRespCh:     make(chan agent.SubAgentAuthResponse, 1),
 	}
+	// An explicit --provider/--model is this run's default for new sessions.
+	if strings.TrimSpace(cfg.Provider) != "" || strings.TrimSpace(cfg.Model) != "" {
+		b.launchProvider, b.launchModel = result.ProviderName, result.ModelName
+	}
 
 	// Restore Auto routing from config if previously configured.
 	if isAutoRestore {
@@ -518,6 +522,30 @@ type localAgentBackend struct {
 	// task, so routing stats should NOT be reset — they accumulate across all
 	// approval cycles and the final summary reflects the full task's routing.
 	routingApprovalContinuation bool
+
+	// activeMode is the composer mode whose session model is in use;
+	// pendingPins holds model picks made before the session exists. Both
+	// guarded by mu.
+	activeMode  backend.ModelMode
+	pendingPins map[string]persistentsession.ModelPin
+	// launchProvider/launchModel are an explicit --provider/--model given at
+	// launch: they replace the configured default for this process.
+	launchProvider, launchModel string
+}
+
+// defaultModel is the model a new session starts on: the launch override,
+// else the configured default.
+func (b *localAgentBackend) defaultModel() (string, string) {
+	b.mu.Lock()
+	lp, lm := b.launchProvider, b.launchModel
+	b.mu.Unlock()
+	if lp != "" && lm != "" {
+		return lp, lm
+	}
+	if b.appConfig != nil {
+		return b.appConfig.General.DefaultProvider, b.appConfig.General.DefaultModel
+	}
+	return "", ""
 }
 
 func (b *localAgentBackend) ListLocalSkills(ctx context.Context) ([]backend.SkillSummary, error) {
@@ -1461,6 +1489,7 @@ func (b *localAgentBackend) ensureSession(ctx context.Context) (string, bool, er
 	b.mu.Lock()
 	b.sessionID = newID
 	b.mu.Unlock()
+	b.snapshotSessionPins(newID)
 	return newID, true, nil
 }
 
@@ -1533,6 +1562,18 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 		out <- events.NewSystem("No AI model is configured. Type /model to choose a provider and model, then try again.")
 		close(out)
 		return out, nil
+	}
+
+	// Each turn runs on this session's model for the turn's mode.
+	turnMode := backend.ModelModeNormal
+	if opts.GraphPlanMode || opts.PlanMode {
+		turnMode = backend.ModelModePlan
+	}
+	b.mu.Lock()
+	b.activeMode = turnMode
+	b.mu.Unlock()
+	if err := b.applyModePin(ctx, turnMode); err != nil {
+		return nil, err
 	}
 
 	sessionID, isNew, err := b.ensureSession(ctx)
@@ -3573,7 +3614,14 @@ func (b *localAgentBackend) ResumeSession(ctx context.Context, sessionID string)
 	b.contextTokens = ctxTokens
 	b.title = title
 	b.manualTitle = false
+	b.pendingPins = nil
+	mode := b.activeModeLocked()
 	b.mu.Unlock()
+	// Reopen on this session's own model for the active mode (old sessions
+	// without stored models use the configured default).
+	if err := b.applyModePin(ctx, mode); err != nil && b.debug {
+		slog.Warn("failed to restore session model", "component", "code-mode", "error", err)
+	}
 	return hist, nil
 }
 
@@ -4161,6 +4209,8 @@ func (b *localAgentBackend) NewSession() {
 	b.resumed = false
 	rebuild := b.needsRebuild
 	b.needsRebuild = false
+	b.pendingPins = nil
+	mode := b.activeModeLocked()
 	b.mu.Unlock()
 	b.releaseSessionLock()
 
@@ -4169,6 +4219,10 @@ func (b *localAgentBackend) NewSession() {
 
 	if rebuild {
 		b.rebuildAgent()
+	}
+	// A new session starts on the default model.
+	if err := b.applyModePin(context.Background(), mode); err != nil && b.debug {
+		slog.Warn("failed to reset session model", "component", "code-mode", "error", err)
 	}
 }
 
@@ -4289,19 +4343,187 @@ func (b *localAgentBackend) SetModelPin(ctx context.Context, providerName, model
 	providerName = strings.TrimSpace(providerName)
 	modelName = strings.TrimSpace(modelName)
 
-	if b.result.SwappableLLM == nil {
+	if b.result == nil || b.result.SwappableLLM == nil {
 		return "", "", fmt.Errorf("model switching is not available in this session")
 	}
+	b.mu.Lock()
+	mode := b.activeModeLocked()
+	b.mu.Unlock()
 	if providerName == "" || modelName == "" {
-		// Clearing the pin: keep the current effective model (there is no
-		// separate cascade in code mode — the configured default is the
-		// effective model).
+		// Clearing the pin of the active mode: it then follows Normal (or,
+		// for Normal, the configured default).
+		b.writeSessionPin(mode, persistentsession.ModelPin{})
+		p, m := b.sessionPin(mode)
+		if p != "" && m != "" {
+			if err := b.applyPin(ctx, p, m); err != nil {
+				return "", "", err
+			}
+		}
 		info := b.Info()
 		return info.Provider, info.Model, nil
 	}
+	if err := b.applyPin(ctx, providerName, modelName); err != nil {
+		return "", "", err
+	}
+	// The choice belongs to this session (and this mode) only; the
+	// configured default is never changed here.
+	b.writeSessionPin(mode, persistentsession.ModelPin{Provider: providerName, Model: modelName})
+	return providerName, modelName, nil
+}
+
+// activeModeLocked returns the active model mode (normal when unset). b.mu held.
+func (b *localAgentBackend) activeModeLocked() backend.ModelMode {
+	if b.activeMode == "" {
+		return backend.ModelModeNormal
+	}
+	return b.activeMode
+}
+
+// SetModelMode makes mode active and switches to that mode's model of the
+// session (backend.ModeModelBackend).
+func (b *localAgentBackend) SetModelMode(ctx context.Context, mode backend.ModelMode) (string, string, error) {
+	if mode == "" {
+		mode = backend.ModelModeNormal
+	}
+	b.mu.Lock()
+	b.activeMode = mode
+	b.mu.Unlock()
+	if err := b.applyModePin(ctx, mode); err != nil {
+		return "", "", err
+	}
+	info := b.Info()
+	return info.Provider, info.Model, nil
+}
+
+// applyModePin switches to the session's model for mode when it differs from
+// the current one. Auto routing is left alone.
+func (b *localAgentBackend) applyModePin(ctx context.Context, mode backend.ModelMode) error {
+	if b.result == nil || b.result.SwappableLLM == nil {
+		return nil
+	}
+	p, m := b.sessionPin(mode)
+	b.mu.Lock()
+	same := p == b.provider && m == b.model && b.configured
+	auto := b.routingLLM != nil
+	b.mu.Unlock()
+	if p == "" || m == "" || same || auto || config.IsAutoModel(m) {
+		return nil
+	}
+	return b.applyPin(ctx, p, m)
+}
+
+// sessionPin resolves the model of mode: the session's pin for mode, then
+// its Normal pin, then a pick made before the session existed, then the
+// configured default.
+func (b *localAgentBackend) sessionPin(mode backend.ModelMode) (string, string) {
+	b.mu.Lock()
+	sid := b.sessionID
+	pending := b.pendingPins
+	fs := b.fileStore
+	b.mu.Unlock()
+	var pins map[string]persistentsession.ModelPin
+	if sid != "" && fs != nil {
+		pins = chainModelPins(fs, sid)
+	}
+	if sid == "" {
+		pins = pending
+	}
+	for _, k := range []string{string(mode), string(backend.ModelModeNormal)} {
+		if pin, ok := pins[k]; ok && pin.Provider != "" && pin.Model != "" {
+			return pin.Provider, pin.Model
+		}
+	}
+	return b.defaultModel()
+}
+
+// chainModelPins merges the model pins of sid and its ancestors (compaction
+// continues a session in a child): the nearest session's pin wins per mode.
+func chainModelPins(fs *persistentsession.FileStore, sid string) map[string]persistentsession.ModelPin {
+	out := map[string]persistentsession.ModelPin{}
+	seen := map[string]bool{}
+	for cur := sid; cur != "" && !seen[cur] && len(seen) < 64; {
+		seen[cur] = true
+		pins, _ := fs.SessionModelPins(cur)
+		for k, v := range pins {
+			if _, ok := out[k]; !ok {
+				out[k] = v
+			}
+		}
+		meta, err := fs.GetSessionMeta(cur)
+		if err != nil || meta == nil {
+			break
+		}
+		cur = meta.ParentID
+	}
+	return out
+}
+
+// writeSessionPin stores pin for mode on the active session, or keeps it
+// for the session about to be created.
+func (b *localAgentBackend) writeSessionPin(mode backend.ModelMode, pin persistentsession.ModelPin) {
+	b.mu.Lock()
+	sid := b.sessionID
+	fs := b.fileStore
+	if sid == "" || fs == nil {
+		if sid == "" {
+			if b.pendingPins == nil {
+				b.pendingPins = map[string]persistentsession.ModelPin{}
+			}
+			if pin.Provider == "" && pin.Model == "" {
+				delete(b.pendingPins, string(mode))
+			} else {
+				b.pendingPins[string(mode)] = pin
+			}
+		}
+		b.mu.Unlock()
+		return
+	}
+	b.mu.Unlock()
+	if err := fs.SetSessionModelPin(sid, string(mode), pin); err != nil && b.debug {
+		slog.Warn("failed to store session model", "component", "code-mode", "error", err)
+	}
+}
+
+// snapshotSessionPins records the models of a session that just started:
+// picks made before it existed, or else the configured default as its
+// Normal model, so a later default change never moves this session.
+func (b *localAgentBackend) snapshotSessionPins(sessionID string) {
+	b.mu.Lock()
+	pending := b.pendingPins
+	b.pendingPins = nil
+	fs := b.fileStore
+	b.mu.Unlock()
+	if fs == nil || sessionID == "" {
+		return
+	}
+	existing, _ := fs.SessionModelPins(sessionID)
+	if _, ok := pending[string(backend.ModelModeNormal)]; !ok {
+		if _, had := existing[string(backend.ModelModeNormal)]; !had {
+			p, m := b.defaultModel()
+			if p != "" && m != "" && !config.IsAutoModel(m) {
+				if pending == nil {
+					pending = map[string]persistentsession.ModelPin{}
+				}
+				pending[string(backend.ModelModeNormal)] = persistentsession.ModelPin{Provider: p, Model: m}
+			}
+		}
+	}
+	for mode, pin := range pending {
+		if err := fs.SetSessionModelPin(sessionID, mode, pin); err != nil && b.debug {
+			slog.Warn("failed to store session model", "component", "code-mode", "error", err)
+		}
+	}
+}
+
+// applyPin swaps the session's LLM to provider/model. It never changes the
+// configured default.
+func (b *localAgentBackend) applyPin(ctx context.Context, providerName, modelName string) error {
+	if b.result == nil || b.result.SwappableLLM == nil {
+		return fmt.Errorf("model switching is not available in this session")
+	}
 	newLLM, err := provider.GetProvider(ctx, providerName, modelName, b.appConfig)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to switch to %s/%s: %w", providerName, modelName, err)
+		return fmt.Errorf("failed to switch to %s/%s: %w", providerName, modelName, err)
 	}
 	b.result.SwappableLLM.Swap(newLLM)
 
@@ -4324,19 +4546,7 @@ func (b *localAgentBackend) SetModelPin(ctx context.Context, providerName, model
 	if b.result.ChatAgent != nil && b.result.ChatAgent.SubAgentManager != nil && b.result.ChatAgent.SubAgentManager.Compactor != nil {
 		b.result.ChatAgent.SubAgentManager.Compactor.SetContextWindow(cw)
 	}
-
-	// Persist the choice as the Astonish default so it survives across runs
-	// (general.default_provider / default_model in ~/.config/astonish/config.yaml).
-	// A save failure is non-fatal — the in-memory swap already took effect.
-	if b.appConfig != nil {
-		b.appConfig.General.DefaultProvider = providerName
-		b.appConfig.General.DefaultModel = modelName
-		if saveErr := b.saveAppConfig(); saveErr != nil && b.debug {
-			slog.Warn("failed to persist model selection to config", "component", "code-mode", "error", saveErr)
-		}
-	}
-
-	return providerName, modelName, nil
+	return nil
 }
 
 func (b *localAgentBackend) ReadArtifactContent(ctx context.Context, sessionID, path string) (backend.ArtifactContent, error) {

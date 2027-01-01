@@ -33,6 +33,13 @@ vi.mock('@/api/code', async (orig) => ({
   startCodeProcess: (...a: unknown[]) => startCodeProcess(...a),
   getCodeProcess: (...a: unknown[]) => getCodeProcess(...a),
 }))
+const fetchSessionModelStatus = vi.fn()
+vi.mock('@/api/studioChat', async (orig) => ({
+  ...(await orig<typeof import('@/api/studioChat')>()),
+  fetchSessionModelStatus: (...a: unknown[]) => fetchSessionModelStatus(...a),
+  patchSessionModel: vi.fn(),
+  fetchAvailableProviders: vi.fn().mockResolvedValue(['anthropic']),
+}))
 const startCodeProcess = vi.fn()
 const getCodeProcess = vi.fn().mockResolvedValue({ run: null, history: [] })
 const getCodeSession = vi.fn()
@@ -56,6 +63,21 @@ describe('CodeSessionView', () => {
     saveEnvironment.mockReset()
     getEnvironmentPreview.mockReset().mockResolvedValue({ supported: true, sizeBytes: 2 * 1024 * 1024 * 1024, excludes: ['tmp'], trackedChanges: [], totalTrackedChanges: 0, services: [], branch: 'main' })
     completeSetupStep.mockReset()
+    fetchSessionModelStatus.mockReset().mockResolvedValue({ pinnedProvider: 'anthropic', pinnedModel: 'claude-4', effectiveProvider: 'anthropic', effectiveModel: 'claude-4', credentialsAvailable: true, availableProviders: ['anthropic'] })
+  })
+
+  it('shows the session model chip in the composer toolbar for the current mode', async () => {
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    expect(await screen.findByTestId('code-model-chip')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('code-model-chip-label')).toHaveTextContent('anthropic · claude-4'))
+    expect(fetchSessionModelStatus).toHaveBeenCalledWith('s1', expect.stringMatching(/^(normal|plan)$/))
+  })
+
+  it('forwards the home model pick to the pending Factory run', async () => {
+    startCodeProcess.mockReset().mockResolvedValue({ run: null, history: [] })
+    setPendingProcess({ sessionId: 's1', request: 'Add a coupon field', provider: 'openai', model: 'gpt-5' })
+    render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
+    await waitFor(() => expect(startCodeProcess).toHaveBeenCalledWith('s1', { request: 'Add a coupon field', provider: 'openai', model: 'gpt-5' }))
   })
 
   it('shows the startup overlay and disables the composer until the session is ready', async () => {

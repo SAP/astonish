@@ -463,6 +463,24 @@ func (c *AutoRoutingConfig) HasMedium() bool {
 	return c != nil && c.MediumProvider != "" && c.MediumModel != ""
 }
 
+// ModelMode is the composer mode a session model belongs to. Each session
+// keeps one model per mode; a mode without its own model uses Normal's.
+type ModelMode string
+
+const (
+	ModelModeNormal  ModelMode = "normal"
+	ModelModePlan    ModelMode = "plan"
+	ModelModeFactory ModelMode = "factory"
+)
+
+// ModeModelBackend is optionally implemented by backends whose sessions keep
+// a model per mode. SetModelMode makes mode active: Info reports that mode's
+// model and later SetModelPin calls change that mode only. It returns the
+// mode's effective provider/model.
+type ModeModelBackend interface {
+	SetModelMode(ctx context.Context, mode ModelMode) (provider, model string, err error)
+}
+
 // AutoRoutingBackend is an optional capability for backends that support
 // automatic model routing between a strong and weak model.
 type AutoRoutingBackend interface {

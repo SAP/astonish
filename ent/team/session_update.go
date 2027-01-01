@@ -270,6 +270,18 @@ func (_u *SessionUpdate) ClearMetadata() *SessionUpdate {
 	return _u
 }
 
+// SetModeModelPins sets the "mode_model_pins" field.
+func (_u *SessionUpdate) SetModeModelPins(v map[string]map[string]string) *SessionUpdate {
+	_u.mutation.SetModeModelPins(v)
+	return _u
+}
+
+// ClearModeModelPins clears the value of the "mode_model_pins" field.
+func (_u *SessionUpdate) ClearModeModelPins() *SessionUpdate {
+	_u.mutation.ClearModeModelPins()
+	return _u
+}
+
 // SetLastSeq sets the "last_seq" field.
 func (_u *SessionUpdate) SetLastSeq(v int64) *SessionUpdate {
 	_u.mutation.ResetLastSeq()
@@ -538,6 +550,12 @@ func (_u *SessionUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.MetadataCleared() {
 		_spec.ClearField(session.FieldMetadata, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.ModeModelPins(); ok {
+		_spec.SetField(session.FieldModeModelPins, field.TypeJSON, value)
+	}
+	if _u.mutation.ModeModelPinsCleared() {
+		_spec.ClearField(session.FieldModeModelPins, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.LastSeq(); ok {
 		_spec.SetField(session.FieldLastSeq, field.TypeInt64, value)
@@ -941,6 +959,18 @@ func (_u *SessionUpdateOne) ClearMetadata() *SessionUpdateOne {
 	return _u
 }
 
+// SetModeModelPins sets the "mode_model_pins" field.
+func (_u *SessionUpdateOne) SetModeModelPins(v map[string]map[string]string) *SessionUpdateOne {
+	_u.mutation.SetModeModelPins(v)
+	return _u
+}
+
+// ClearModeModelPins clears the value of the "mode_model_pins" field.
+func (_u *SessionUpdateOne) ClearModeModelPins() *SessionUpdateOne {
+	_u.mutation.ClearModeModelPins()
+	return _u
+}
+
 // SetLastSeq sets the "last_seq" field.
 func (_u *SessionUpdateOne) SetLastSeq(v int64) *SessionUpdateOne {
 	_u.mutation.ResetLastSeq()
@@ -1239,6 +1269,12 @@ func (_u *SessionUpdateOne) sqlSave(ctx context.Context) (_node *Session, err er
 	}
 	if _u.mutation.MetadataCleared() {
 		_spec.ClearField(session.FieldMetadata, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.ModeModelPins(); ok {
+		_spec.SetField(session.FieldModeModelPins, field.TypeJSON, value)
+	}
+	if _u.mutation.ModeModelPinsCleared() {
+		_spec.ClearField(session.FieldModeModelPins, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.LastSeq(); ok {
 		_spec.SetField(session.FieldLastSeq, field.TypeInt64, value)

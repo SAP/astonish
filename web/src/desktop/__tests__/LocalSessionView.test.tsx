@@ -20,6 +20,19 @@ vi.mock('../localWorkbench', async orig => ({
   openInEngine: (...a: unknown[]) => wb.open(...a),
 }))
 
+const eng = vi.hoisted(() => ({ getSessionModel: vi.fn(), setSessionModel: vi.fn() }))
+vi.mock('../localEngine', async orig => ({
+  ...(await orig<typeof import('../localEngine')>()),
+  getSessionModel: (...a: unknown[]) => eng.getSessionModel(...a),
+  setSessionModel: (...a: unknown[]) => eng.setSessionModel(...a),
+}))
+const settings = vi.hoisted(() => ({ listProviders: vi.fn(), listProviderModels: vi.fn() }))
+vi.mock('../localSettings', async orig => ({
+  ...(await orig<typeof import('../localSettings')>()),
+  listProviders: (...a: unknown[]) => settings.listProviders(...a),
+  listProviderModels: (...a: unknown[]) => settings.listProviderModels(...a),
+}))
+
 import type { AgentChatAttachParams, AgentChatTransport } from '@/agents/useAgentChat'
 import type { CodeProject } from '@/api/code'
 import type { ConnectChatParams } from '@/api/studioChat'
@@ -67,6 +80,13 @@ beforeEach(() => {
   notification.isPermissionGranted.mockResolvedValue(true)
   wb.changes.mockReset()
   wb.changes.mockResolvedValue({ repo: true, branch: 'main', changes: [] })
+  eng.getSessionModel.mockReset()
+  eng.getSessionModel.mockRejectedValue(new Error('no engine'))
+  eng.setSessionModel.mockReset()
+  settings.listProviders.mockReset()
+  settings.listProviders.mockResolvedValue([])
+  settings.listProviderModels.mockReset()
+  settings.listProviderModels.mockResolvedValue([])
 })
 afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
@@ -286,5 +306,25 @@ describe('LocalSessionView', () => {
     expect(screen.getByRole('button', { name: 'Model' })).toHaveAttribute('title', AFTER_TURN_TEXT)
     t.done()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Model' })).toBeEnabled())
+  })
+
+  it('shows and sets the model of the selected mode for this session only', async () => {
+    eng.getSessionModel.mockImplementation(async (_r: string, _s: string, mode?: string) => (
+      mode === 'plan'
+        ? { provider: 'fake', model: 'fake-plan', configured: true, mode: 'plan' }
+        : { provider: 'fake', model: 'fake-normal', configured: true, mode: 'normal' }))
+    eng.setSessionModel.mockResolvedValue({ provider: 'fake', model: 'fake-b', configured: true, mode: 'plan' })
+    settings.listProviders.mockResolvedValue([{ name: 'fake' }])
+    settings.listProviderModels.mockResolvedValue([{ id: 'fake-b' }])
+    render(<LocalSessionView repository={repo} session={sess()} transport={fakeTransport()} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Model' })).toHaveTextContent('fake-normal'))
+    expect(eng.getSessionModel).toHaveBeenCalledWith('r1', 's1', 'normal')
+    await userEvent.click(screen.getByRole('radio', { name: /Plan/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Model' })).toHaveTextContent('fake-plan'))
+    expect(eng.getSessionModel).toHaveBeenLastCalledWith('r1', 's1', 'plan')
+    await userEvent.click(screen.getByRole('button', { name: 'Model' }))
+    await userEvent.click(await screen.findByRole('button', { name: /Browse models/ }))
+    await userEvent.click((await screen.findAllByText('fake-b'))[0])
+    await waitFor(() => expect(eng.setSessionModel).toHaveBeenCalledWith('r1', 's1', 'fake', 'fake-b', 'plan'))
   })
 })

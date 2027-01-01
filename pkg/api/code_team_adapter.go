@@ -90,7 +90,11 @@ func (c codeTeam) RunTurn(ctx context.Context, spec agentteam.TurnSpec) agenttea
 		SessionID: spec.SessionID, MainSessionID: spec.MainSessionID, Role: spec.Role,
 		Handoff: spec.Handoff, Attempt: spec.Attempt, Message: spec.Message,
 		Kind: codeTurnNormal, SystemContext: spec.SystemContext, Model: spec.Model,
+		Provider:   spec.Provider,
 		ToolGroups: spec.ToolGroups, Admit: spec.Admit,
+		// Code Cloud process turns (Orchestrator and roles) use the
+		// session's Factory model; an explicit role model still wins.
+		ModelMode: store.ModelModeFactory,
 	}
 	// Every server-started turn is bound to the context the engine runs it
 	// with: a role's attempt context, or the driver pass's context for an

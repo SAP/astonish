@@ -69,11 +69,21 @@ export interface BotTeamEvent {
   text?: string
 }
 
+export interface BotLeadModel {
+  /** The Lead's chosen model ('' = Default). */
+  provider: string
+  model: string
+  /** What the Lead's model resolves to. */
+  effectiveProvider: string
+  effectiveModel: string
+}
+
 export interface BotTeamView {
   run: CodeProcessRun | null
   history: unknown[]
   proposals: BotProposal[]
   events: BotTeamEvent[]
+  lead: BotLeadModel
 }
 
 export interface BotRoutineRun {
@@ -177,6 +187,12 @@ function normalizeTeam(view: Partial<BotTeamView> | null | undefined): BotTeamVi
     history: Array.isArray(view?.history) ? view.history : [],
     proposals: Array.isArray(view?.proposals) ? view.proposals : [],
     events: Array.isArray(view?.events) ? view.events : [],
+    lead: {
+      provider: view?.lead?.provider ?? '',
+      model: view?.lead?.model ?? '',
+      effectiveProvider: view?.lead?.effectiveProvider ?? '',
+      effectiveModel: view?.lead?.effectiveModel ?? '',
+    },
   }
 }
 
@@ -238,6 +254,16 @@ async function teamAction(id: string, action: 'pause' | 'continue' | 'cancel'): 
 export const pauseBotTeam = (id: string) => teamAction(id, 'pause')
 export const continueBotTeam = (id: string) => teamAction(id, 'continue')
 export const cancelBotTeam = (id: string) => teamAction(id, 'cancel')
+
+/** Sets the Lead's model ('' / '' = Default); applies from its next turn. */
+export async function setBotLeadModel(id: string, provider: string, model: string): Promise<BotTeamView> {
+  return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, '/team/lead/model'), jsonBody('PUT', { provider, model }))))
+}
+
+/** Sets an agent's model ('' / '' = Default); applies from its next turn. */
+export async function setBotRoleModel(id: string, roleId: string, provider: string, model: string): Promise<BotTeamView> {
+  return normalizeTeam(await json<BotTeamView>(await teamFetch(botPath(id, `/team/roles/${encodeURIComponent(roleId)}/model`), jsonBody('PUT', { provider, model }))))
+}
 
 export async function decideBotProposal(id: string, pid: string, decision: 'approve' | 'reject'): Promise<BotTeamView> {
   const path = botPath(id, `/team/proposals/${encodeURIComponent(pid)}/${decision}`)

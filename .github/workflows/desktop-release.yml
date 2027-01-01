@@ -221,7 +221,7 @@ jobs:
           "$RUNNER_TEMP/signer/node_modules/.bin/tauri" --version
 
       - name: Download the unsigned updater archive
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: desktop-updater-unsigned
           path: dist-updater
@@ -275,14 +275,14 @@ jobs:
       feed: ${{ steps.upload.outputs.feed }}
     steps:
       - name: Download the dmg
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: desktop-dmg
           path: dist-desktop
 
       - name: Download the signed updater files
         if: needs.sign.result == 'success'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: desktop-updater-signed
           path: dist-desktop

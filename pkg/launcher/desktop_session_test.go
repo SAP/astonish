@@ -718,3 +718,36 @@ func TestDesktopSessionHandoffSummaryRealWiring(t *testing.T) {
 		t.Fatalf("summary = %q", out)
 	}
 }
+
+// A Plan pin naming a removed provider can be replaced from the chip.
+func TestDesktopSessionSetModelReplacesBrokenPin(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", base)
+	srv := fakeOpenAIModels(t)
+	pc := config.ProviderConfig{"type": "openai_compat", "base_url": srv.URL + "/v1", "api_key": desktopTestKey}
+	cfg := &config.AppConfig{
+		General:   config.GeneralConfig{DefaultProvider: "pa", DefaultModel: "fake-a"},
+		Providers: map[string]config.ProviderConfig{"pa": pc},
+	}
+	if err := config.SaveAppConfigTo(base, cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	b := newLockTestBackend(t, t.TempDir())
+	b.result = &ChatFactoryResult{SwappableLLM: provider.NewSwappableLLM(provider.NewPlaceholderLLM())}
+	a := newDesktopAgent(b)
+	id, _, err := b.ensureSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.fileStore.SetSessionModelPin(id, "plan", persistentsession.ModelPin{Provider: "removed", Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := a.SetModel(ctx, "plan", "pa", "fake-b")
+	if err != nil {
+		t.Fatalf("SetModel over a broken pin: %v", err)
+	}
+	if info.Mode != "plan" || info.Provider != "pa" || info.Model != "fake-b" {
+		t.Fatalf("info = %+v", info)
+	}
+}

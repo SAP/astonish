@@ -1435,3 +1435,36 @@ func TestBotLeadModelRoute(t *testing.T) {
 		t.Fatalf("unknown provider: HTTP %d", w.Code)
 	}
 }
+
+// Role model changes need a complete pair or an explicit reset.
+func TestBotRoleModelInvalid(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		p, m  string
+		reset bool
+		ok    bool
+	}{
+		{"openai", "gpt", false, true},
+		{"", "", false, true},
+		{"", "", true, true},
+		{"openai", "", false, false},
+		{"", "gpt", false, false},
+		{"openai", "gpt", true, false},
+	} {
+		if got := botRoleModelInvalid(ctx, c.p, c.m, c.reset) == ""; got != c.ok {
+			t.Errorf("%+v: valid=%v", c, got)
+		}
+	}
+}
+
+func TestBotRoleModelHalfPair400(t *testing.T) {
+	f := newBotFixture(t)
+	botModelProviders(t, f)
+	bt := f.newBot(store.BotScopePersonal, "Scout", false, nil)
+	for _, body := range []string{`{"provider":"openai","model":""}`, `{"provider":"","model":"gpt-x"}`} {
+		w := botModelPut(t, f, BotLeadModelHandler, map[string]string{"id": bt.bot.ID}, body)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: HTTP %d", body, w.Code)
+		}
+	}
+}

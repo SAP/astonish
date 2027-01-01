@@ -856,6 +856,16 @@ func resolveStudioRequestConfig(r *http.Request, req StudioChatRequest, sessionI
 			}
 		}
 		pinProvider, pinModel = readSessionModePin(r, pinSession, mode)
+		if pinProvider != "" {
+			if _, ok := appCfg.Providers[pinProvider]; !ok {
+				// The pinned provider was removed or renamed: run on the
+				// current default instead of failing every turn. The pin
+				// stays, so restoring the provider restores the model.
+				slog.Warn("session model pin names an unknown provider; using the default",
+					"session", pinSession, "mode", mode, "provider", pinProvider, "model", pinModel)
+				pinProvider, pinModel = "", ""
+			}
+		}
 	}
 	return provider.ApplyProviderOverride(appCfg, pinProvider, pinModel)
 }
@@ -901,6 +911,10 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 
 	if err := validatePlanChatRequest(req); err != nil {
 		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, ok := store.LookupModelMode(strings.TrimSpace(req.ModelMode)); !ok {
+		respondError(w, http.StatusBadRequest, "invalid modelMode: use normal, plan or factory")
 		return
 	}
 
@@ -2584,7 +2598,11 @@ func GetSessionModelStatusHandler(w http.ResponseWriter, r *http.Request) {
 
 	svc := store.FromRequest(r)
 
-	mode := store.ParseModelMode(strings.TrimSpace(r.URL.Query().Get("mode")))
+	mode, ok := store.LookupModelMode(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if !ok {
+		respondError(w, http.StatusBadRequest, "invalid mode: use normal, plan or factory")
+		return
+	}
 	effectiveProvider, effectiveModel, pinnedProvider, pinnedModel, resolvedProviders := resolveSessionEffectiveModel(r, sessionID, mode)
 	var modes map[string]SessionModePinView
 	if pins := readSessionModePins(r, sessionID); len(pins) > 0 {
@@ -2688,7 +2706,15 @@ func PatchSessionModelHandler(w http.ResponseWriter, r *http.Request) {
 	// Normalize (defense-in-depth against accidental whitespace).
 	req.Provider = strings.TrimSpace(req.Provider)
 	req.Model = strings.TrimSpace(req.Model)
-	mode := store.ParseModelMode(strings.TrimSpace(req.Mode))
+	mode, ok := store.LookupModelMode(strings.TrimSpace(req.Mode))
+	if !ok {
+		respondError(w, http.StatusBadRequest, "invalid mode: use normal, plan or factory")
+		return
+	}
+	if (req.Provider == "") != (req.Model == "") {
+		respondError(w, http.StatusBadRequest, "provider and model must both be set, or both be empty to clear")
+		return
+	}
 
 	svc := store.FromRequest(r)
 	ctx := r.Context()

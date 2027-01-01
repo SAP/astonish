@@ -4,6 +4,7 @@ import {
   CodeApiError, createCodeSession, createProjectSession, getCodeSession, listCodeProjects, listCodeSessions,
   type CodeProject, type CodeSession,
 } from '@/api/code'
+import { patchSessionModel } from '@/api/studioChat'
 import { buildPath } from '@/hooks/useHashRouter'
 import type { StartRequest } from './CodeHome'
 import { setPendingProcess, setPendingTurn } from './pendingTurn'
@@ -173,6 +174,17 @@ export default function useCodeCloud({ sessionId, projectId = '', onNavigate, en
       if (request.mode === CodeMode.Factory) {
         setPendingProcess({ sessionId: created.id, request: request.text, ...(request.track ? { track: request.track } : {}), ...(request.packId ? { packId: request.packId } : {}), ...picked })
       } else {
+        if (request.provider && request.model) {
+          // Pin the pick on the new session for the chosen mode, so every
+          // later turn keeps it (the first turn also carries it). On failure
+          // the first turn still uses the pick and the chip shows the pin.
+          try {
+            await patchSessionModel(created.id, request.provider, request.model, request.mode)
+          } catch (err) {
+            console.warn('pin the model picked on the home', err)
+          }
+          if (!mounted.current) return
+        }
         setPendingTurn({ sessionId: created.id, text: request.text, mode: request.mode, autoApprove: request.autoApprove, ...picked })
       }
       setSessions(prev => [created, ...prev.filter(s => s.id !== optimisticId && s.id !== created.id)])

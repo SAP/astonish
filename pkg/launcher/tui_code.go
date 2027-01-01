@@ -1565,16 +1565,21 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 	}
 
 	// Each turn runs on this session's model for the turn's mode.
-	turnMode := backend.ModelModeNormal
-	if opts.GraphPlanMode || opts.PlanMode {
-		turnMode = backend.ModelModePlan
-	}
+	// Continuations (approval replies, retries) carry no mode and keep the
+	// active one, so a Plan turn resumed after an approval stays on Plan.
 	b.mu.Lock()
+	turnMode := turnModelMode(opts, b.activeModeLocked())
 	b.activeMode = turnMode
+	prevProvider, prevModel := b.provider, b.model
 	b.mu.Unlock()
-	if err := b.applyModePin(ctx, turnMode); err != nil {
+	modelNotice, err := b.applyModePin(ctx, turnMode)
+	if err != nil {
 		return nil, err
 	}
+	b.mu.Lock()
+	swapped := b.provider != prevProvider || b.model != prevModel
+	curProvider, curModel := b.provider, b.model
+	b.mu.Unlock()
 
 	sessionID, isNew, err := b.ensureSession(ctx)
 	if err != nil {
@@ -1583,6 +1588,13 @@ func (b *localAgentBackend) RunTurn(ctx context.Context, message string, opts ba
 
 	out := make(chan events.Event, 64)
 	var outClosed atomic.Bool
+	if swapped {
+		// The header follows the model this turn runs on.
+		out <- events.Event{Kind: events.KindModelChanged, Provider: curProvider, Model: curModel}
+	}
+	if modelNotice != "" {
+		out <- events.NewSystem(modelNotice)
+	}
 
 	// emit converts one (type, data) payload — exactly the shape ChatRunner
 	// produces — into TUI events and pushes them onto out. This is the Option B
@@ -3619,7 +3631,7 @@ func (b *localAgentBackend) ResumeSession(ctx context.Context, sessionID string)
 	b.mu.Unlock()
 	// Reopen on this session's own model for the active mode (old sessions
 	// without stored models use the configured default).
-	if err := b.applyModePin(ctx, mode); err != nil && b.debug {
+	if _, err := b.applyModePin(ctx, mode); err != nil && b.debug {
 		slog.Warn("failed to restore session model", "component", "code-mode", "error", err)
 	}
 	return hist, nil
@@ -4221,7 +4233,7 @@ func (b *localAgentBackend) NewSession() {
 		b.rebuildAgent()
 	}
 	// A new session starts on the default model.
-	if err := b.applyModePin(context.Background(), mode); err != nil && b.debug {
+	if _, err := b.applyModePin(context.Background(), mode); err != nil && b.debug {
 		slog.Warn("failed to reset session model", "component", "code-mode", "error", err)
 	}
 }
@@ -4388,7 +4400,7 @@ func (b *localAgentBackend) SetModelMode(ctx context.Context, mode backend.Model
 	b.mu.Lock()
 	b.activeMode = mode
 	b.mu.Unlock()
-	if err := b.applyModePin(ctx, mode); err != nil {
+	if _, err := b.applyModePin(ctx, mode); err != nil {
 		return "", "", err
 	}
 	info := b.Info()
@@ -4396,10 +4408,13 @@ func (b *localAgentBackend) SetModelMode(ctx context.Context, mode backend.Model
 }
 
 // applyModePin switches to the session's model for mode when it differs from
-// the current one. Auto routing is left alone.
-func (b *localAgentBackend) applyModePin(ctx context.Context, mode backend.ModelMode) error {
+// the current one. Auto routing is left alone. When the stored model cannot
+// be built (its provider was removed or lost its credential), it falls back
+// to the session's Normal model, then to the configured default, and returns
+// a notice saying so; it fails only when none of them works.
+func (b *localAgentBackend) applyModePin(ctx context.Context, mode backend.ModelMode) (string, error) {
 	if b.result == nil || b.result.SwappableLLM == nil {
-		return nil
+		return "", nil
 	}
 	p, m := b.sessionPin(mode)
 	b.mu.Lock()
@@ -4407,9 +4422,62 @@ func (b *localAgentBackend) applyModePin(ctx context.Context, mode backend.Model
 	auto := b.routingLLM != nil
 	b.mu.Unlock()
 	if p == "" || m == "" || same || auto || config.IsAutoModel(m) {
-		return nil
+		return "", nil
 	}
-	return b.applyPin(ctx, p, m)
+	firstErr := b.applyPin(ctx, p, m)
+	if firstErr == nil {
+		return "", nil
+	}
+	var fallbacks [][2]string
+	if mode != backend.ModelModeNormal {
+		if np, nm := b.sessionPin(backend.ModelModeNormal); np != "" && nm != "" {
+			fallbacks = append(fallbacks, [2]string{np, nm})
+		}
+	}
+	if dp, dm := b.defaultModel(); dp != "" && dm != "" && !config.IsAutoModel(dm) {
+		fallbacks = append(fallbacks, [2]string{dp, dm})
+	}
+	for _, fb := range fallbacks {
+		if fb[0] == p && fb[1] == m {
+			continue
+		}
+		b.mu.Lock()
+		already := fb[0] == b.provider && fb[1] == b.model && b.configured
+		b.mu.Unlock()
+		if already || b.applyPin(ctx, fb[0], fb[1]) == nil {
+			return fmt.Sprintf("The session model %s/%s is not available (%v); using %s/%s. Pick another with /model.", p, m, firstErr, fb[0], fb[1]), nil
+		}
+	}
+	return "", firstErr
+}
+
+// turnModelMode resolves the model mode of a turn: an explicit ModelMode,
+// then plan for plan turns, normal for an approved plan execution, else the
+// active mode (continuations resume the mode of the turn they continue).
+func turnModelMode(opts backend.TurnOptions, active backend.ModelMode) backend.ModelMode {
+	switch {
+	case opts.ModelMode != "":
+		return opts.ModelMode
+	case opts.GraphPlanMode || opts.PlanMode:
+		return backend.ModelModePlan
+	case opts.ApprovedPlanExecution:
+		return backend.ModelModeNormal
+	case active == "":
+		return backend.ModelModeNormal
+	default:
+		return active
+	}
+}
+
+// setActiveModelMode makes mode active without switching models (the next
+// SetModelPin writes this mode's pin).
+func (b *localAgentBackend) setActiveModelMode(mode backend.ModelMode) {
+	if mode == "" {
+		mode = backend.ModelModeNormal
+	}
+	b.mu.Lock()
+	b.activeMode = mode
+	b.mu.Unlock()
 }
 
 // sessionPin resolves the model of mode: the session's pin for mode, then

@@ -2205,3 +2205,50 @@ func TestCodeProcessStartModelPinsFactory(t *testing.T) {
 		t.Errorf("explicit role model = %s/%s", cfg.General.DefaultProvider, cfg.General.DefaultModel)
 	}
 }
+
+// An unknown mode (or a half-set pair) is rejected and never writes the
+// Normal pin.
+func TestPatchSessionModelRejectsBadInput(t *testing.T) {
+	t.Parallel()
+	svc, recorder, _, pu := newModeModelServices(t)
+	_ = recorder.SetSessionModePin(context.Background(), "sess-m", store.ModelModeNormal, "anthropic", "claude-n")
+	recorder.setCalls, recorder.modeCalls = nil, nil
+	for _, body := range []PatchSessionModelRequest{
+		{Provider: "openai", Model: "gpt", Mode: "Plan"},
+		{Provider: "openai", Model: "gpt", Mode: "factroy"},
+		{Provider: "openai", Model: ""},
+		{Provider: "", Model: "gpt"},
+	} {
+		raw, _ := json.Marshal(body)
+		w := httptest.NewRecorder()
+		PatchSessionModelHandler(w, modeModelRequest(svc, pu, http.MethodPatch, "/api/studio/sessions/sess-m/model", raw))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%+v: HTTP %d, want 400", body, w.Code)
+		}
+	}
+	if len(recorder.setCalls) != 0 || len(recorder.modeCalls) != 0 {
+		t.Errorf("bad input wrote pins: normal=%v modes=%v", recorder.setCalls, recorder.modeCalls)
+	}
+	w := httptest.NewRecorder()
+	GetSessionModelStatusHandler(w, modeModelRequest(svc, pu, http.MethodGet, "/api/studio/sessions/sess-m/model-status?mode=nope", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("GET unknown mode: HTTP %d, want 400", w.Code)
+	}
+}
+
+// A pin naming a provider that is no longer configured falls back to the
+// current default instead of failing every turn; the pin itself stays.
+func TestSessionModelPinUnknownProviderFallsBack(t *testing.T) {
+	t.Parallel()
+	svc, recorder, _, pu := newModeModelServices(t)
+	ctx := context.Background()
+	_ = recorder.SetSessionModePin(ctx, "sess-m", store.ModelModeNormal, "removed-provider", "m")
+	r := modeModelRequest(svc, pu, http.MethodPost, "/api/studio/chat", nil)
+	cfg := resolveStudioRequestConfig(r, StudioChatRequest{SessionID: "sess-m"}, "sess-m", false)
+	if cfg.General.DefaultProvider == "removed-provider" {
+		t.Fatalf("turn resolved to the removed provider: %+v", cfg.General)
+	}
+	if pins := recorder.modePins["sess-m"]; pins[store.ModelModeNormal].Provider != "removed-provider" {
+		t.Fatalf("pin changed: %+v", pins)
+	}
+}

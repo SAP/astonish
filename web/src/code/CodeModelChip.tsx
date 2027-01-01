@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ChevronDown, Cpu, Loader2, RotateCcw, Search } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -54,18 +54,33 @@ export default function CodeModelChip({ sessionId, mode, disabled, value, onChan
   const [browse, setBrowse] = useState(false)
   const [saving, setSaving] = useState(false)
 
+  // The latest status request wins: a response for an older request (an
+  // earlier mode, or a load racing a save) is dropped.
+  const seq = useRef(0)
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const loadStatus = useCallback((sid: string, m: CodeModeId) => {
+    const my = ++seq.current
+    setLoading(true)
+    return fetchSessionModelStatus(sid, m)
+      .then(s => { if (seq.current === my) { setStatus(s); setError(null) } })
+      .catch(e => { if (seq.current === my) setError(e instanceof Error ? e.message : 'Failed to load model') })
+      .finally(() => { if (seq.current === my) setLoading(false) })
+  }, [])
+
   // Session: load the status for this mode (reload when the mode changes).
   useEffect(() => {
     if (!sessionId) return
-    let cancelled = false
-    setLoading(true)
     setError(null)
-    fetchSessionModelStatus(sessionId, mode)
-      .then(s => { if (!cancelled) setStatus(s) })
-      .catch(e => { if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load model') })
-      .finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
-  }, [sessionId, mode])
+    void loadStatus(sessionId, mode)
+    return () => { seq.current++ }
+  }, [sessionId, mode, loadStatus])
+
+  // A mode switch closes the popover: its draft belonged to the old mode.
+  useEffect(() => {
+    setOpen(false)
+    setBrowse(false)
+  }, [mode])
 
   // Home: load the provider list once.
   useEffect(() => {
@@ -124,26 +139,11 @@ export default function CodeModelChip({ sessionId, mode, disabled, value, onChan
     }
     setSaving(true)
     try {
-      const patched = await patchSessionModel(sessionId, p, m, mode)
-      setStatus(prev => {
-        const base = prev ?? { ...patched, availableProviders: [] }
-        const next: SessionModelStatus = {
-          ...base,
-          effectiveProvider: patched.effectiveProvider,
-          effectiveModel: patched.effectiveModel,
-          credentialsAvailable: patched.credentialsAvailable,
-          availableProviders: base.availableProviders,
-        }
-        if (mode === CodeMode.Normal) {
-          next.pinnedProvider = patched.pinnedProvider
-          next.pinnedModel = patched.pinnedModel
-        }
-        next.modes = { ...(base.modes ?? {}) }
-        if (patched.pinnedProvider) next.modes[mode] = { pinnedProvider: patched.pinnedProvider, pinnedModel: patched.pinnedModel }
-        else delete next.modes[mode]
-        return next
-      })
+      await patchSessionModel(sessionId, p, m, mode)
       setOpen(false)
+      // Read back the status of the mode shown now (it may have changed
+      // while the save ran).
+      await loadStatus(sessionId, modeRef.current)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to save model')
     } finally {

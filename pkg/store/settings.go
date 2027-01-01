@@ -280,6 +280,22 @@ func ParseModelMode(s string) ModelMode {
 	}
 }
 
+// LookupModelMode maps a wire value to a ModelMode. Empty is Normal; any
+// value other than "normal", "plan" or "factory" is rejected (ok=false), so a
+// typo never writes the Normal pin.
+func LookupModelMode(s string) (ModelMode, bool) {
+	switch ModelMode(s) {
+	case "", ModelModeNormal:
+		return ModelModeNormal, true
+	case ModelModePlan:
+		return ModelModePlan, true
+	case ModelModeFactory:
+		return ModelModeFactory, true
+	default:
+		return ModelModeNormal, false
+	}
+}
+
 // AppPin holds a per-app provider/model override — sits above session-pin in
 // the cascading chain. Empty strings mean "not pinned, inherit".
 type AppPin struct {

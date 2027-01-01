@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -575,5 +576,56 @@ func TestCodeNewSessionStartsFromDefault(t *testing.T) {
 	p3, _ := fs.SessionModelPins(third)
 	if p3["normal"].Model != "model-e" || b.appConfig.General.DefaultModel != "model-d" {
 		t.Fatalf("pending pick: %v default %s", p3, b.appConfig.General.DefaultModel)
+	}
+}
+
+// A stored pin whose provider was removed never blocks the session: the mode
+// falls back to Normal (then the default) with a notice, and a new pick
+// replaces the broken pin directly.
+func TestCodeBrokenPinFallsBackAndCanBeReplaced(t *testing.T) {
+	b, fs := newPinTestBackend(t)
+	ctx := context.Background()
+	id := newPinTestSession(t, b)
+	if err := fs.SetSessionModelPin(id, "plan", persistentsession.ModelPin{Provider: "gone", Model: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	notice, err := b.applyModePin(ctx, backend.ModelModePlan)
+	if err != nil || !strings.Contains(notice, "gone/x is not available") {
+		t.Fatalf("applyModePin = %q %v", notice, err)
+	}
+	if info := b.Info(); info.Provider != "pa" || info.Model != "model-a" {
+		t.Fatalf("fallback model %s/%s", info.Provider, info.Model)
+	}
+	b.setActiveModelMode(backend.ModelModePlan)
+	if _, _, err := b.SetModelPin(ctx, "pb", "model-b"); err != nil {
+		t.Fatal(err)
+	}
+	if pins, _ := fs.SessionModelPins(id); pins["plan"] != (persistentsession.ModelPin{Provider: "pb", Model: "model-b"}) {
+		t.Fatalf("plan pin %v", pins)
+	}
+	if _, m, err := b.SetModelMode(ctx, backend.ModelModePlan); err != nil || m != "model-b" {
+		t.Fatalf("plan after fix = %s %v", m, err)
+	}
+}
+
+// Continuations (approval replies) carry no mode and keep the active one;
+// an approved plan execution runs on Normal.
+func TestTurnModelModeContinuationKeepsActive(t *testing.T) {
+	cases := []struct {
+		opts   backend.TurnOptions
+		active backend.ModelMode
+		want   backend.ModelMode
+	}{
+		{backend.TurnOptions{}, backend.ModelModePlan, backend.ModelModePlan},
+		{backend.TurnOptions{}, "", backend.ModelModeNormal},
+		{backend.TurnOptions{PlanMode: true}, backend.ModelModeNormal, backend.ModelModePlan},
+		{backend.TurnOptions{GraphPlanMode: true}, backend.ModelModeNormal, backend.ModelModePlan},
+		{backend.TurnOptions{ApprovedPlanExecution: true}, backend.ModelModePlan, backend.ModelModeNormal},
+		{backend.TurnOptions{ModelMode: backend.ModelModeNormal}, backend.ModelModePlan, backend.ModelModeNormal},
+	}
+	for i, c := range cases {
+		if got := turnModelMode(c.opts, c.active); got != c.want {
+			t.Errorf("case %d: got %s want %s", i, got, c.want)
+		}
 	}
 }

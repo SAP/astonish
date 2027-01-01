@@ -3,6 +3,7 @@ package entstore
 import (
 	"context"
 	"fmt"
+	"time"
 
 	personalent "github.com/SAP/astonish/ent/personal"
 	personalapp "github.com/SAP/astonish/ent/personal/app"
@@ -216,19 +217,35 @@ func getSessionModePinsPersonal(ctx context.Context, client *personalent.Client,
 	return modePinsFromColumns(ent.ProviderName, ent.ModelName, ent.ModeModelPins), nil
 }
 
-func setSessionModePinPersonal(ctx context.Context, client *personalent.Client, sessionID string, mode store.ModelMode, provider, model string) error {
+func setSessionModePinPersonal(ctx context.Context, client *personalent.Client, sessionID string, mode store.ModelMode, provider, model string) (err error) {
 	mode = store.ParseModelMode(string(mode))
 	if mode == store.ModelModeNormal {
 		return setSessionPinPersonal(ctx, client, sessionID, provider, model)
 	}
-	ent, err := client.Session.Get(ctx, sessionID)
+	// Plan and Factory share one JSON column. Read and write it in one
+	// transaction that first touches the row: the write takes the row lock
+	// (PostgreSQL) or the database write lock (SQLite) before the read, so a
+	// concurrent write of another mode waits instead of being lost.
+	tx, err := client.Tx(ctx)
 	if err != nil {
+		return fmt.Errorf("set session mode pin: begin: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if err := tx.Session.UpdateOneID(sessionID).SetUpdatedAt(time.Now()).Exec(ctx); err != nil {
 		if personalent.IsNotFound(err) {
 			return fmt.Errorf("set session mode pin: session %q not found: %w", sessionID, err)
 		}
 		return fmt.Errorf("set session mode pin: %w", err)
 	}
-	upd := client.Session.UpdateOneID(sessionID)
+	ent, err := tx.Session.Get(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("set session mode pin: %w", err)
+	}
+	upd := tx.Session.UpdateOneID(sessionID)
 	if next := withModePin(ent.ModeModelPins, mode, provider, model); next == nil {
 		upd = upd.ClearModeModelPins()
 	} else {
@@ -236,6 +253,9 @@ func setSessionModePinPersonal(ctx context.Context, client *personalent.Client, 
 	}
 	if err := upd.Exec(ctx); err != nil {
 		return fmt.Errorf("set session mode pin: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("set session mode pin: commit: %w", err)
 	}
 	return nil
 }
@@ -251,19 +271,35 @@ func getSessionModePinsTeam(ctx context.Context, client *teament.Client, session
 	return modePinsFromColumns(ent.ProviderName, ent.ModelName, ent.ModeModelPins), nil
 }
 
-func setSessionModePinTeam(ctx context.Context, client *teament.Client, sessionID string, mode store.ModelMode, provider, model string) error {
+func setSessionModePinTeam(ctx context.Context, client *teament.Client, sessionID string, mode store.ModelMode, provider, model string) (err error) {
 	mode = store.ParseModelMode(string(mode))
 	if mode == store.ModelModeNormal {
 		return setSessionPinTeam(ctx, client, sessionID, provider, model)
 	}
-	ent, err := client.Session.Get(ctx, sessionID)
+	// Plan and Factory share one JSON column. Read and write it in one
+	// transaction that first touches the row: the write takes the row lock
+	// (PostgreSQL) or the database write lock (SQLite) before the read, so a
+	// concurrent write of another mode waits instead of being lost.
+	tx, err := client.Tx(ctx)
 	if err != nil {
+		return fmt.Errorf("set session mode pin: begin: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if err := tx.Session.UpdateOneID(sessionID).SetUpdatedAt(time.Now()).Exec(ctx); err != nil {
 		if teament.IsNotFound(err) {
 			return fmt.Errorf("set session mode pin: session %q not found: %w", sessionID, err)
 		}
 		return fmt.Errorf("set session mode pin: %w", err)
 	}
-	upd := client.Session.UpdateOneID(sessionID)
+	ent, err := tx.Session.Get(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("set session mode pin: %w", err)
+	}
+	upd := tx.Session.UpdateOneID(sessionID)
 	if next := withModePin(ent.ModeModelPins, mode, provider, model); next == nil {
 		upd = upd.ClearModeModelPins()
 	} else {
@@ -271,6 +307,9 @@ func setSessionModePinTeam(ctx context.Context, client *teament.Client, sessionI
 	}
 	if err := upd.Exec(ctx); err != nil {
 		return fmt.Errorf("set session mode pin: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("set session mode pin: commit: %w", err)
 	}
 	return nil
 }

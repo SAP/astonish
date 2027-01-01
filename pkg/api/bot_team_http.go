@@ -130,8 +130,8 @@ func botDecodeModelBody(w http.ResponseWriter, r *http.Request, t *botTeam) (str
 		return "", "", false
 	}
 	p, m := strings.TrimSpace(body.Provider), strings.TrimSpace(body.Model)
-	if p == "" && m != "" {
-		respondError(w, http.StatusBadRequest, "a model needs a provider")
+	if (p == "") != (m == "") {
+		respondError(w, http.StatusBadRequest, "set provider and model together, or both empty for the default")
 		return "", "", false
 	}
 	if p != "" {
@@ -189,13 +189,9 @@ func BotRoleModelHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := botUpdatePack(r.Context(), t, func(pk *process.Pack) (*process.Pack, error) {
-		return pk.UpdateRole(id, func(rs *process.RoleSpec) { rs.Provider, rs.Model = p, m })
-	}, false); err != nil {
-		botInternalError(w, "bot role model", err)
-		return
-	}
-	// The open run keeps its frozen copy; refresh that role's model too.
+	// The open run keeps a frozen copy of the pack: update it first, so a
+	// failure here leaves both copies unchanged (a failed pack write after
+	// it only lasts until the next run, which copies the stored pack).
 	if _, err := agentteam.Update(r.Context(), t.runStore(), t.bot.SessionID, func(run *process.Run) (bool, error) {
 		rs := run.Pack.Role(id)
 		if rs == nil {
@@ -204,6 +200,12 @@ func BotRoleModelHandler(w http.ResponseWriter, r *http.Request) {
 		rs.Provider, rs.Model = p, m
 		return true, nil
 	}); err != nil {
+		botInternalError(w, "bot role model", err)
+		return
+	}
+	if _, err := botUpdatePack(r.Context(), t, func(pk *process.Pack) (*process.Pack, error) {
+		return pk.UpdateRole(id, func(rs *process.RoleSpec) { rs.Provider, rs.Model = p, m })
+	}, false); err != nil {
 		botInternalError(w, "bot role model", err)
 		return
 	}

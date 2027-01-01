@@ -205,6 +205,11 @@ type TurnOptions struct {
 	CodePlanApprovalRevision int64                        `json:"-"`
 	// Attachments are optional multimodal file/image payloads for this turn.
 	Attachments []Attachment
+	// ModelMode names the composer mode whose session model runs this turn.
+	// Empty means: plan for PlanMode/GraphPlanMode, normal for an approved
+	// plan execution, otherwise the backend's active mode (approval replies
+	// and retries continue on the mode of the turn they resume).
+	ModelMode ModelMode `json:"-"`
 }
 
 // NetworkGrantBackend is implemented by platform backends that can resolve

@@ -158,9 +158,9 @@ func (a *desktopAgent) turnPlan(req sessionhost.TurnRequest, sessionID string) d
 		}
 	}
 	if req.GraphPlanMode {
-		return desktopTurnPlan{message: req.Message, opts: backend.TurnOptions{SystemContext: tui.GraphPlanModeSystemContext(), GraphPlanMode: true}}
+		return desktopTurnPlan{message: req.Message, opts: backend.TurnOptions{SystemContext: tui.GraphPlanModeSystemContext(), GraphPlanMode: true, ModelMode: backend.ModelModePlan}}
 	}
-	return desktopTurnPlan{message: req.Message}
+	return desktopTurnPlan{message: req.Message, opts: backend.TurnOptions{ModelMode: backend.ModelModeNormal}}
 }
 
 // observePlan records the last plan snapshot identity seen in a payload.
@@ -554,9 +554,9 @@ func (a *desktopAgent) SetModel(ctx context.Context, mode, providerName, modelNa
 	forceHostExecution(cfg)
 	b.appConfig = cfg
 	b.mu.Unlock()
-	if _, _, err := b.SetModelMode(ctx, desktopModelMode(mode)); err != nil {
-		return sessionhost.Info{}, err
-	}
+	// Select the mode without rebuilding its current model: the stored pin
+	// may name a provider that no longer works, and this pick replaces it.
+	b.setActiveModelMode(desktopModelMode(mode))
 	if _, _, err := b.SetModelPin(ctx, providerName, modelName); err != nil {
 		if strings.Contains(err.Error(), "not available") {
 			return sessionhost.Info{}, fmt.Errorf("%w: %v", sessionhost.ErrModelUnavailable, err)

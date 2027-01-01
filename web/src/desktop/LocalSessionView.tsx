@@ -98,8 +98,13 @@ export default function LocalSessionView({
   const [sessionModel, setSessionModelState] = useState<SessionModel | null>(null)
   // The composer mode; each mode of a session can have its own model.
   const [mode, setModeState] = useState<CodeModeId>(() => loadCodeMode())
+  // The latest request wins: a response for an earlier mode is dropped.
+  const modelSeq = useRef(0)
   const loadSessionModel = useCallback(() => {
-    getSessionModel(repository.id, session.id, mode).then(setSessionModelState).catch(() => { /* keep the last known model */ })
+    const my = ++modelSeq.current
+    getSessionModel(repository.id, session.id, mode)
+      .then(m => { if (modelSeq.current === my) setSessionModelState(m) })
+      .catch(() => { /* keep the last known model */ })
   }, [repository.id, session.id, mode])
   useEffect(() => { loadSessionModel() }, [loadSessionModel])
   const [providerNames, setProviderNames] = useState<string[]>([])

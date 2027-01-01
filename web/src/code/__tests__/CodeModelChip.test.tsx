@@ -71,9 +71,10 @@ describe('CodeModelChip', () => {
     expect(screen.getByTestId('code-model-chip-label')).not.toHaveTextContent('(from Normal)')
   })
 
-  it('patches the selected mode and updates the label from the response', async () => {
+  it('patches the selected mode and reloads its status', async () => {
     const user = userEvent.setup()
-    fetchSessionModelStatus.mockResolvedValue(status({ modes: {} }))
+    fetchSessionModelStatus.mockResolvedValueOnce(status({ modes: {} }))
+      .mockResolvedValue(status({ effectiveProvider: 'anthropic', effectiveModel: 'claude-4', modes: { plan: { pinnedProvider: 'anthropic', pinnedModel: 'claude-4' } } }))
     patchSessionModel.mockResolvedValue({ pinnedProvider: 'anthropic', pinnedModel: 'claude-4', effectiveProvider: 'anthropic', effectiveModel: 'claude-4', credentialsAvailable: true })
     render(<CodeModelChip sessionId="s1" mode={CodeMode.Plan} />)
     await waitFor(() => expect(screen.getByTestId('code-model-chip-label')).toHaveTextContent('(from Normal)'))
@@ -81,6 +82,19 @@ describe('CodeModelChip', () => {
     expect(patchSessionModel).toHaveBeenCalledWith('s1', 'anthropic', 'claude-4', 'plan')
     await waitFor(() => expect(screen.getByTestId('code-model-chip-label')).toHaveTextContent('anthropic · claude-4'))
     expect(screen.getByTestId('code-model-chip-label')).not.toHaveTextContent('(from Normal)')
+  })
+
+  it('drops a status response for a mode that is no longer shown', async () => {
+    let resolveNormal!: (v: unknown) => void
+    fetchSessionModelStatus.mockImplementation((_sid: string, m: string) => (m === 'normal'
+      ? new Promise(r => { resolveNormal = r })
+      : Promise.resolve(status({ effectiveProvider: 'openai', effectiveModel: 'gpt-plan', modes: { plan: { pinnedProvider: 'openai', pinnedModel: 'gpt-plan' } } }))))
+    const { rerender } = render(<CodeModelChip sessionId="s1" mode={CodeMode.Normal} />)
+    rerender(<CodeModelChip sessionId="s1" mode={CodeMode.Plan} />)
+    await waitFor(() => expect(screen.getByTestId('code-model-chip-label')).toHaveTextContent('openai · gpt-plan'))
+    resolveNormal(status({ effectiveProvider: 'anthropic', effectiveModel: 'claude-normal' }))
+    await new Promise(r => setTimeout(r, 20))
+    expect(screen.getByTestId('code-model-chip-label')).toHaveTextContent('openai · gpt-plan')
   })
 
   it('shows a load error inline', async () => {

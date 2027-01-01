@@ -1638,15 +1638,15 @@ func (m *model) restoreComposerPlaceholder() {
 
 func (m model) turnOptions() backend.TurnOptions {
 	if m.graphPlanMode {
-		return backend.TurnOptions{SystemContext: graphPlanModeSystemContext, GraphPlanMode: true}
+		return backend.TurnOptions{SystemContext: graphPlanModeSystemContext, GraphPlanMode: true, ModelMode: backend.ModelModePlan}
 	}
 	if m.planMode {
-		return backend.TurnOptions{SystemContext: planModeSystemContext, PlanMode: true}
+		return backend.TurnOptions{SystemContext: planModeSystemContext, PlanMode: true, ModelMode: backend.ModelModePlan}
 	}
 	if m.askMode {
-		return backend.TurnOptions{SystemContext: askModeSystemContext, AskMode: true}
+		return backend.TurnOptions{SystemContext: askModeSystemContext, AskMode: true, ModelMode: backend.ModelModeNormal}
 	}
-	return backend.TurnOptions{}
+	return backend.TurnOptions{ModelMode: backend.ModelModeNormal}
 }
 
 func isClipboardPasteKey(msg tea.KeyMsg) bool {

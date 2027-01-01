@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -411,5 +412,41 @@ func TestParseModelMode(t *testing.T) {
 		if got := store.ParseModelMode(in); got != want {
 			t.Errorf("ParseModelMode(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Concurrent Plan and Factory writes on one session both survive (the JSON
+// column is read and written in one locking transaction).
+func TestModeModelPinConcurrentWrites(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	const sessionID = "sess-mode-race"
+	team := newTeamClient(t)
+	if _, err := team.Session.Create().SetID(sessionID).SetCreatedAt(now).SetUpdatedAt(now).Save(ctx); err != nil {
+		t.Fatalf("seed team session: %v", err)
+	}
+	s := &teamDataStore{client: team}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, m := range []store.ModelMode{store.ModelModePlan, store.ModelModeFactory} {
+		wg.Add(1)
+		go func(m store.ModelMode) {
+			defer wg.Done()
+			errs <- s.SetSessionModePin(ctx, sessionID, m, "openai", "gpt-"+string(m))
+		}(m)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	pins, err := s.SessionModePins(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pins[store.ModelModePlan].Model != "gpt-plan" || pins[store.ModelModeFactory].Model != "gpt-factory" {
+		t.Fatalf("pins = %+v", pins)
 	}
 }

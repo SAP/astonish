@@ -457,6 +457,21 @@ No Go files, tests, assertions or helpers are tagged/rewritten. Mixed files reta
   - Per-message timestamps exist only in the live SSE stream.
 - **Examples:** `make model-eval MODELS=qwen-3.8-27b SCENARIOS=chat-apple-news REPS=1`; `make model-eval MODELS=all SCENARIOS=chat-apple-news VARIANT=slim-prompt BASELINE=.model-eval/<run-id>`.
 
+#### Run health and the health check
+
+`make model-eval-health` runs the agreed models on the complex Chat, Bot and Code Cloud scenarios with `REPS=3` and compares them with the accepted baseline when one exists. The manual procedure, including the investigation rules, is `tests/modeleval/HEALTH-CHECK.md`.
+
+- **Build check (before any paid call).** `CheckBuild` finds the process listening on the `-base` port (`lsof`/`ps`) and reads the Go VCS stamps of its executable. It also resolves the sandbox image the way the Docker backend does (`ASTONISH_SANDBOX_IMAGE`, else `:<version>` for a release daemon from `/api/version`, else `:latest`) and reads the stamps of its `/usr/local/bin/astonish-host`. The run stops (invalid) when:
+  - the image and the binary come from different commits;
+  - only one of them was built from a modified worktree;
+  - the running daemon started before its executable was rebuilt, so it runs older code than the stamp;
+  - a stamp cannot be read, so the code is unverified.
+
+  A binary that differs from HEAD in non-harness files, or that was built from a modified tree, is a warning. Two dirty builds from the same base commit count as a match. `-skip-build-check` runs anyway, but the run is then invalid.
+- **Run health (`results.json` `health`, top of `report.md`).** A run is invalid when the build check failed or was skipped, when cells are missing (interrupted), or when a third or more of one model's cells end in `error`. `error` is never a model outcome: it is the daemon, a provider or the harness. Findings-judge failures and a baseline that is itself invalid are warnings. An invalid run is not compared with the baseline.
+- **Noise-aware comparison.** With a baseline, "Changes vs baseline" lists pass rate, judge score, wall time, tokens and tool calls per scenario × model. Wall time, tokens and tool calls use passing repetitions only, because an error or give-up ends early and would look cheaper. A change counts only when both sides have at least two repetitions, the repetitions do not overlap and the medians differ by at least 10%. Pass rate counts when it moves by more than half, so with 3 repetitions one flipped cell never counts. Single runs are "inconclusive", never a change.
+- **Accepted baseline.** `go run ./tests/modeleval -accept <run dir|.model-eval/latest>` writes `.model-eval/accepted.txt` (the run id; the run must be in the output directory). Invalid runs, and runs recorded before health checks existed, are refused without `-force`; a run with fewer than 2 repetitions is accepted with a warning. `-baseline accepted` (the health target's default; `NOBASELINE=1` skips it) resolves it.
+
 #### Behavior evaluation
 
 The outcome tables say whether a model succeeded. Behavior evaluation answers a different question: where does Astonish make it hard for a model to use its capabilities? Stronger models silently work around conflicting rules, hard-to-discover capabilities, ambiguous tool results, compaction that loses facts or the read cache's empty "unchanged" answer; weaker models trip over them. The harness uses those failures to find service flaws.

@@ -512,6 +512,13 @@ Each run also records how the model worked (its tool steps, whether it reached t
 make model-eval SCENARIOS=factory-task-tracker MODELS=qwen-3.8-27b REPS=1
 ```
 
+For a health check of the whole service (three models, the complex Chat, Bot and Code Cloud scenarios, REPS=3, compared with the accepted baseline), follow `tests/modeleval/HEALTH-CHECK.md`:
+
+```bash
+make dev-reinstall && make model-eval-health
+go run ./tests/modeleval -accept .model-eval/latest   # when the run is valid and becomes the reference
+```
+
 ---
 
 ## Frontend Test Configuration

@@ -367,6 +367,18 @@ type DefaultModel struct {
 	Model    string `json:"defaultModel"`
 }
 
+// DaemonVersion returns the daemon's version ("dev" for development builds),
+// or "" when it cannot be read.
+func (c *Client) DaemonVersion(ctx context.Context) string {
+	var v struct {
+		Version string `json:"version"`
+	}
+	if _, err := c.JSONCtx(ctx, http.MethodGet, "/api/version", nil, &v); err != nil {
+		return ""
+	}
+	return v.Version
+}
+
 func (c *Client) GetDefaultModel(ctx context.Context) (DefaultModel, error) {
 	var d DefaultModel
 	_, err := c.JSONCtx(ctx, http.MethodGet, "/api/user-settings/default-model", nil, &d)

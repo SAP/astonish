@@ -304,7 +304,9 @@ type RunFile struct {
 	Models    []ModelSpec `json:"models"`
 	Scenarios []string    `json:"scenarios"`
 	// StrongModel is the model whose friction marks a service flaw.
-	StrongModel string      `json:"strongModel,omitempty"`
-	CreatedAt   time.Time   `json:"createdAt"`
-	Records     []RunRecord `json:"records"`
+	StrongModel string    `json:"strongModel,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	// Health says whether the run can be compared and acted on.
+	Health  *RunHealth  `json:"health,omitempty"`
+	Records []RunRecord `json:"records"`
 }

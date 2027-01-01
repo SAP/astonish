@@ -959,6 +959,9 @@ func (s *server) registerPlatformRoutes(mux *http.ServeMux) {
 	// The Code Cloud terminal (code_terminal.go): the same, with the
 	// ticketed /local/v1/code-terminal/ route served by withCodeTerminal.
 	mux.HandleFunc("POST "+pathCodeTerminalTickets, s.needPlatform(s.handleCodeTerminalTicket))
+	// Code Cloud previews (code_preview.go): the engine token opens a
+	// loopback preview listener; the listener itself is a separate server.
+	mux.HandleFunc("POST "+pathCodePreviews, s.needPlatform(s.handleCodePreview))
 }
 
 // withRemote sends every gateway (/local/v1/remote/, /local/v1/remote-apps/,

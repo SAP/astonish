@@ -13,7 +13,9 @@
 # Code Cloud gateway (P6a: /local/v1/remote-code to /api/code with the code
 # scope), and the Code Cloud terminal and computer (P6b: a ticketed
 # /local/v1/code-terminal/<ticket> to /api/code/sessions/<id>/terminal, a
-# code-scoped VNC ticket, and /local/v1/open-url refusing foreign hosts). Builds the real binary and runs the engine against a
+# code-scoped VNC ticket, /local/v1/code-previews serving a session's app
+# at the root of a loopback listener, and /local/v1/open-url refusing
+# foreign hosts). Builds the real binary and runs the engine against a
 # throwaway config base, so the secrets go to an encrypted file there and
 # never to the user's Keychain.
 #
@@ -711,6 +713,7 @@ mode_bots() {
   grep -q 'remote GET /api/studio/bots -> 200' "$(LOG)" || fail "bots gateway calls not logged"
   ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
   ! grep -q "${vpath#/local/v1/vnc/}" "$(LOG)" || fail "engine log contains a full VNC ticket"
+  ! grep -q '__astonish_preview?t=\|astonish_preview=' "$(LOG)" || fail "engine log contains a preview token or cookie"
   pass "engine log records bots calls without tokens or full tickets"
 
   # A platform that does not offer bots to the desktop client.
@@ -749,7 +752,7 @@ mode_bots() {
 mode_code() {
   echo "==> code"
   ensure_connected
-  local out last before sid psid hdrs status nocode_url tpath vpath engine_origin
+  local out last before sid psid hdrs status nocode_url tpath vpath engine_origin purl pport
   out="$(api GET /platform)"; expect_code 200 "platform"
   jq -e '(.scopes | index("code")) != null and (.offeredScopes | index("code")) != null' <<<"$out" >/dev/null ||
     { sign_in "$PLATFORM_URL"; [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in: $(cat "$TMP/flow")"; out="$(api GET /platform)"; }
@@ -821,6 +824,34 @@ mode_code() {
   [[ "$(jq -r .last.path <<<"$last")" == "/api/browser/vnc/$sid/" ]] || fail "upstream code vnc path: $last"
   pass "a code-scoped VNC ticket loads the Code Cloud session's viewer page (an invalid scope answers 400)"
 
+  # P6b: the session's app port served at the root of a loopback preview
+  # listener (the engine reads the ports, exchanges the token and keeps the
+  # preview cookie).
+  out="$(api POST /code-previews "$(jq -cn --arg s "$sid" '{sessionId:$s, port:5173}')")"; expect_code 200 "open preview"
+  purl="$(jq -r .url <<<"$out")"; pport="$(jq -r .port <<<"$out")"
+  [[ "$purl" == "http://127.0.0.1:$pport/" ]] || fail "preview answer: $out"
+  hdrs="$TMP/preview.headers"
+  status="$(curl -s --max-time 30 -D "$hdrs" -o "$TMP/body" -w '%{http_code}' "$purl" || echo 000)"
+  [[ "$status" == 200 ]] && grep -q '<h1>fake preview</h1>' "$TMP/body" || fail "preview page: $status $(cat "$TMP/body")"
+  ! grep -qi '^x-frame-options:' "$hdrs" || fail "X-Frame-Options relayed: $(cat "$hdrs")"
+  ! grep -qi '^set-cookie: *astonish_preview' "$hdrs" || fail "preview Set-Cookie relayed: $(cat "$hdrs")"
+  grep -qi '^set-cookie: *app_session=1' "$hdrs" || fail "app cookie not relayed: $(cat "$hdrs")"
+  ! grep -i '^set-cookie: *app_session' "$hdrs" | grep -qi 'domain=' || fail "app cookie Domain kept: $(cat "$hdrs")"
+  grep -i '^content-security-policy:' "$hdrs" | grep -q 'frame-ancestors tauri://localhost' || fail "preview frame-ancestors: $(cat "$hdrs")"
+  status="$(curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' "${purl}asset.js" || echo 000)"
+  [[ "$status" == 200 ]] && grep -q 'fake preview asset' "$TMP/body" || fail "preview asset: $status $(cat "$TMP/body")"
+  pass "a Code Cloud preview is served at the root of $purl (page and absolute asset; no preview cookie or X-Frame-Options reaches the client; only the app may frame it)"
+  "$TMP/wsprobe" -url "ws://127.0.0.1:$pport/hmr" -origin "http://127.0.0.1:$pport" -send 'hmr-ping' -expect 'hmr-ping' -timeout 10s >"$TMP/ws.out" 2>&1 || fail "preview WebSocket: $(cat "$TMP/ws.out")"
+  pass "the preview's WebSocket (/hmr) echoes through the listener (local Origin rewritten to the preview host)"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "$purl" || echo 000)"
+  [[ "$status" == 403 ]] || fail "preview foreign Host: $status"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "{\"sessionId\":\"$sid\",\"port\":5173}" "$BASE/code-previews" || echo 000)"
+  [[ "$status" == 401 ]] || fail "preview without the engine token: $status"
+  api POST /code-previews "$(jq -cn --arg s "$sid" '{sessionId:$s, port:3000}')" >/dev/null; expect_code 404 "preview of a port that is not running"
+  out="$(api POST /code-previews "$(jq -cn --arg s "$sid" '{sessionId:$s, port:5173}')")"; expect_code 200 "reuse preview"
+  [[ "$(jq -r .url <<<"$out")" == "$purl" ]] || fail "preview not reused: $out"
+  pass "the preview refuses a foreign Host (403), needs the engine token, answers 404 for a port that is not running and reuses its listener"
+
   # P6b: open-url opens only the signed-in platform or loopback URLs. The
   # accepting case would start a real browser, so only refusals run here
   # (acceptance is covered by openurl_test.go with a fake opener).
@@ -855,6 +886,21 @@ mode_code() {
   [[ "$(curl -s "$PLATFORM_URL/debug/last-request")" == "$before" ]] || fail "a refused /remote-code call reached the platform"
   pass "the bare /remote-code/ prefix and encoded separators are refused locally (bad_path)"
 
+  # A disconnect closes the preview listener.
+  out="$(api POST /code-previews "$(jq -cn --arg s "$sid" '{sessionId:$s, port:5173}')")"; expect_code 200 "preview before disconnect"
+  purl="$(jq -r .url <<<"$out")"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$purl" || echo 000)"
+  [[ "$status" == 200 ]] || fail "preview before disconnect: $status"
+  api POST /platform/disconnect >/dev/null; expect_code 200 "disconnect"
+  status="$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' "$purl" || true)"
+  [[ "$status" == 000 ]] || fail "preview listener after disconnect: $status"
+  api POST /code-previews "$(jq -cn --arg s "$sid" '{sessionId:$s, port:5173}')" >/dev/null; expect_code 409 "preview while disconnected"
+  pass "a disconnect closes the preview listener (the local URL stops answering); previews answer 409 while disconnected"
+  sign_in "$PLATFORM_URL"
+  [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in after disconnect: $(cat "$TMP/flow")"
+  out="$(api POST /code-previews "$(jq -cn --arg s "$sid" '{sessionId:$s, port:5173}')")"; expect_code 200 "preview after signing in again"
+  purl="$(jq -r .url <<<"$out")"
+
   api DELETE "/remote-code/sessions/$sid" >/dev/null; expect_code 204 "delete code session"
   api DELETE "/remote-code/sessions/$psid" >/dev/null; expect_code 204 "delete project session"
   out="$(api GET /remote-code/sessions)"
@@ -879,7 +925,9 @@ mode_code() {
   [[ "$status" == 404 ]] || fail "terminal ticket after a new sign-in: $status"
   status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$engine_origin$vpath" || echo 000)"
   [[ "$status" == 404 ]] || fail "code vnc ticket after a new sign-in: $status"
-  pass "the new sign-in dropped the terminal and code VNC tickets"
+  status="$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' "$purl" || true)"
+  [[ "$status" == 000 ]] || fail "preview listener after a new sign-in: $status"
+  pass "the new sign-in dropped the terminal and code VNC tickets and closed the preview listener"
   out="$(api GET /platform)"; expect_code 200 "platform (no code)"
   [[ "$(jq -r .url <<<"$out")" == "$nocode_url" ]] || fail "connected to: $out"
   jq -e '((.scopes | index("chat")) != null) and ((.scopes | index("code")) == null) and ((.offeredScopes | index("code")) == null)' <<<"$out" >/dev/null || fail "no-code scopes: $out"

@@ -160,6 +160,11 @@ func Run(ctx context.Context, opts Options) error {
 		// A new sign-in or a disconnect drops every viewer and terminal
 		// ticket (closing their tunnels) and runs the other cleanups.
 		srv.platform.onSignInChange = srv.signInChanged
+		// Code Cloud previews (code_preview.go) close on every sign-in
+		// change and with the engine.
+		srv.previews = newPreviewManager(srv)
+		srv.signInCleanups = append(srv.signInCleanups, srv.previews.closeAll)
+		defer srv.previews.closeAll()
 	}
 	// Session children and terminal shells never outlive the engine.
 	defer srv.sessions.stopAll()
@@ -209,6 +214,9 @@ func Run(ctx context.Context, opts Options) error {
 	srv.sessions.stopAll()
 	srv.terminals.stopAll()
 	srv.services.stopAll()
+	if srv.previews != nil {
+		srv.previews.closeAll()
+	}
 	shutdownCtx, done := context.WithTimeout(context.Background(), 3*time.Second)
 	defer done()
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
@@ -255,6 +263,9 @@ type server struct {
 	// signInCleanups run (after the tickets are dropped) on every sign-in
 	// change; features holding per-sign-in state register theirs here.
 	signInCleanups []func()
+	// previews are the Code Cloud preview listeners (nil without platform
+	// sign-in).
+	previews *previewManager
 }
 
 // signInChanged runs when the platform sign-in changes (a new sign-in or a

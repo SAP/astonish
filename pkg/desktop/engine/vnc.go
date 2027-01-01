@@ -302,28 +302,8 @@ func (s *server) handleVNCTicket(w http.ResponseWriter, r *http.Request) {
 // platform state, scope) and issues a ticket of kind. On failure it has
 // answered the request and returns false.
 func (s *server) issueTicket(w http.ResponseWriter, r *http.Request, kind ticketKind, scope, sessionID string) (string, bool) {
-	if !vncSessionRe.MatchString(sessionID) {
-		writeError(w, http.StatusBadRequest, "invalid sessionId")
-		return "", false
-	}
-	team := r.Header.Get("X-Astonish-Team")
-	if team != "" && !vncTeamRe.MatchString(team) {
-		writeError(w, http.StatusBadRequest, "invalid team")
-		return "", false
-	}
-	m := s.platform
-	info := m.info()
-	switch info.State {
-	case PlatformConnected:
-	case PlatformExpired:
-		writeGatewayError(w, http.StatusUnauthorized, GatewayExpired, errPlatformExpired.Error())
-		return "", false
-	default:
-		writeGatewayError(w, http.StatusConflict, GatewayNotConnected, errPlatformNotConnected.Error())
-		return "", false
-	}
-	if m.scopeKnownMissing(scope) {
-		writeMissingScope(w, familyByScope(scope))
+	info, team, ok := s.checkPlatformRequest(w, r, scope, sessionID)
+	if !ok {
 		return "", false
 	}
 	t, err := s.vnc.issue(kind, sessionID, info.URL, team)
@@ -332,6 +312,37 @@ func (s *server) issueTicket(w http.ResponseWriter, r *http.Request, kind ticket
 		return "", false
 	}
 	return t, true
+}
+
+// checkPlatformRequest validates a per-session platform request (ticket or
+// preview): the session id, the team header, the platform state and the
+// scope. On failure it has answered the request and returns false.
+func (s *server) checkPlatformRequest(w http.ResponseWriter, r *http.Request, scope, sessionID string) (PlatformInfo, string, bool) {
+	if !vncSessionRe.MatchString(sessionID) {
+		writeError(w, http.StatusBadRequest, "invalid sessionId")
+		return PlatformInfo{}, "", false
+	}
+	team := r.Header.Get("X-Astonish-Team")
+	if team != "" && !vncTeamRe.MatchString(team) {
+		writeError(w, http.StatusBadRequest, "invalid team")
+		return PlatformInfo{}, "", false
+	}
+	m := s.platform
+	info := m.info()
+	switch info.State {
+	case PlatformConnected:
+	case PlatformExpired:
+		writeGatewayError(w, http.StatusUnauthorized, GatewayExpired, errPlatformExpired.Error())
+		return PlatformInfo{}, "", false
+	default:
+		writeGatewayError(w, http.StatusConflict, GatewayNotConnected, errPlatformNotConnected.Error())
+		return PlatformInfo{}, "", false
+	}
+	if m.scopeKnownMissing(scope) {
+		writeMissingScope(w, familyByScope(scope))
+		return PlatformInfo{}, "", false
+	}
+	return info, team, true
 }
 
 // familyByScope returns the gateway family that needs scope (for its

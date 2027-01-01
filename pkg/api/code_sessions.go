@@ -726,6 +726,7 @@ func registerCodeRoutes(router *mux.Router) {
 	router.HandleFunc("/api/code/sessions/{id}/terminal", CodeSessionTerminalHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/ports", CodeSessionPortsHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/browser", CodeSessionBrowserStartHandler).Methods("POST")
+	router.HandleFunc("/api/code/sessions/{id}/browser", CodeSessionBrowserStatusHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/files", CodeSessionFilesHandler).Methods("GET")
 	router.HandleFunc("/api/code/sessions/{id}/files/{action:content|download}", CodeSessionFilesHandler).Methods("GET")
 	if codeTestRoutesEnabled() {
@@ -1197,6 +1198,24 @@ func CodeSessionBrowserStartHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	startSessionComputeBrowser(w, r, m.ID)
+}
+
+// CodeSessionBrowserStatusHandler handles GET /api/code/sessions/{id}/browser:
+// the Computer pane's browser status for the caller's own Code Cloud
+// session. It answers what GET /api/sessions/{id}/browser answers, behind
+// the Code Cloud owner check, so Code clients (the web and the desktop app)
+// stay on /api/code.
+func CodeSessionBrowserStatusHandler(w http.ResponseWriter, r *http.Request) {
+	m, ok := getCodeSessionMeta(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
+	resp, status, err := sessionBrowserStatus(r, m.ID)
+	if err != nil {
+		respondError(w, status, err.Error())
+		return
+	}
+	respondJSON(w, status, resp)
 }
 
 // startSessionComputeBrowser starts (or reuses) the container browser of an

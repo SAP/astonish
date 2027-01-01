@@ -15,13 +15,19 @@ vi.mock('@/api/code', async (orig) => ({
   getCodeProcess: vi.fn().mockResolvedValue({ run: null, history: [] }),
 }))
 const terminalMounts = vi.fn()
+const terminalResolvers: Array<(() => Promise<string>) | undefined> = []
 vi.mock('@/components/SandboxTerminal', () => ({
-  default: ({ wsUrl }: { wsUrl: string }) => { terminalMounts(wsUrl); return <div data-testid="terminal">{wsUrl}</div> },
+  default: ({ wsUrl, resolveUrl }: { wsUrl: string; resolveUrl?: () => Promise<string> }) => { terminalMounts(wsUrl); terminalResolvers.push(resolveUrl); return <div data-testid="terminal">{wsUrl}</div> },
+}))
+const browserPaneProps = vi.fn()
+vi.mock('../BrowserPane', () => ({
+  default: (props: { viewerKind?: string }) => { browserPaneProps(props); return <div data-testid="browser-pane" /> },
 }))
 
 import SandboxPanel from '../SandboxPanel'
 import { resetCodeHost, setCodeHost } from '../codeHost'
 import { processBadge } from '../processBadge'
+import { codeTerminalWsUrl, setCodeTerminalResolver } from '@/api/code'
 import type { CodeProcessView } from '@/api/code'
 
 const base = { sessionId: 's1', container: 'astn-sess-s1', theme: 'dark' as const, refreshSignal: 0, onResume: vi.fn() }
@@ -30,6 +36,9 @@ describe('SandboxPanel', () => {
   beforeEach(() => {
     fetchCodePorts.mockReset()
     terminalMounts.mockReset()
+    terminalResolvers.length = 0
+    browserPaneProps.mockReset()
+    setCodeTerminalResolver(null)
     resetCodeHost()
   })
 
@@ -170,6 +179,27 @@ describe('SandboxPanel', () => {
     expect(processBadge(v('failed'))?.text).toBe('!')
     expect(processBadge(v('cancelled'))).toBeNull()
     expect(processBadge(v('waiting_user'))).toEqual({ text: '0/0', tone: 'active' })
+  })
+
+  it('the terminal resolves its URL per connect: same-host by default, the installed resolver otherwise', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    render(<SandboxPanel {...base} running />)
+    await userEvent.click(screen.getByRole('tab', { name: /Terminal/ }))
+    const resolveUrl = terminalResolvers[terminalResolvers.length - 1]
+    expect(resolveUrl).toBeTypeOf('function')
+    await expect(resolveUrl!()).resolves.toBe(codeTerminalWsUrl('s1'))
+    const r = vi.fn().mockResolvedValue('ws://127.0.0.1:1/local/v1/code-terminal/t')
+    setCodeTerminalResolver(r)
+    await expect(resolveUrl!()).resolves.toBe('ws://127.0.0.1:1/local/v1/code-terminal/t')
+    expect(r).toHaveBeenCalledWith('s1')
+  })
+
+  it('the Computer tab shows the Code kind of browser viewer', async () => {
+    fetchCodePorts.mockResolvedValue({ status: 'running', ports: [] })
+    render(<SandboxPanel {...base} running />)
+    await userEvent.click(screen.getByRole('tab', { name: /Computer/ }))
+    expect(screen.getByTestId('browser-pane')).toBeInTheDocument()
+    expect(browserPaneProps).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 's1', viewerKind: 'code' }))
   })
 
   describe('with a host that cannot run browser-only panes', () => {

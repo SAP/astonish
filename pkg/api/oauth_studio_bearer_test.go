@@ -612,8 +612,43 @@ func TestOAuthVNCBearerChatOnlyRefused(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="insufficient_scope", scope="bots"` {
+	if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="insufficient_scope", scope="bots code"` {
 		t.Fatalf("WWW-Authenticate = %q", got)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `"error":"insufficient_scope"`) || !strings.Contains(body, `"scope":"bots"`) {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+// The VNC route accepts either the bots or the code scope: the handler's
+// session gate decides which one the session needs.
+func TestOAuthVNCBearerBotsOrCode(t *testing.T) {
+	v := studioOAuthValidatorStub{
+		tokens: map[string]execution.Principal{
+			"code-token": appsPrincipal("code"),
+			"bots-token": appsPrincipal("bots"),
+			"chat-token": appsPrincipal("chat", "chat:tools"),
+		},
+		oauth: map[string]bool{"code-token": true, "bots-token": true, "chat-token": true},
+	}
+	for _, token := range []string{"code-token", "bots-token"} {
+		called := false
+		rec := serveApps(t, v, nil, http.MethodGet, "/api/browser/vnc/sess-1/vnc.html", token, "", func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			if p, ok := execution.PrincipalFromContext(r.Context()); !ok || p.Authentication != execution.AuthMethodOAuth {
+				t.Fatalf("%s: principal = %#v present=%v", token, p, ok)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		if !called || rec.Code != http.StatusNoContent {
+			t.Fatalf("%s: called=%v status=%d body=%s", token, called, rec.Code, rec.Body.String())
+		}
+	}
+	rec := serveApps(t, v, nil, http.MethodGet, "/api/browser/vnc/sess-1/vnc.html", "chat-token", "", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("next handler reached with a chat-only token")
+	})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"error":"insufficient_scope"`) {
+		t.Fatalf("chat-only: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 

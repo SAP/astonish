@@ -3,6 +3,8 @@ import { ExternalLink, Globe, Loader2, Lock, RotateCw } from 'lucide-react'
 
 import { fetchCodePorts, type CodePort, type CodePortsResponse } from '@/api/code'
 import { cn } from '@/lib/utils'
+import { getCodeHost } from './codeHost'
+import { getCodePreviewResolver, type PreviewSource } from './previewSource'
 
 export interface PreviewPaneProps {
   sessionId: string
@@ -38,6 +40,11 @@ export default function PreviewPane({
   const [reloadKey, setReloadKey] = useState(0)
   // The token URL sets the preview cookie once; later reloads use the plain URL.
   const [exchanged, setExchanged] = useState<Record<number, boolean>>({})
+  // Set by the host app (desktop) for Code Cloud previews: the pane loads a
+  // resolved source instead of the port's token URL. Installed once at
+  // startup. A pane with an injected scan (Local Code) never uses it.
+  const resolver = scanPorts === fetchCodePorts ? getCodePreviewResolver() : null
+  const [resolved, setResolved] = useState<{ key: string; source?: PreviewSource; error?: string } | null>(null)
 
   const scan = useCallback(async () => {
     try {
@@ -60,7 +67,31 @@ export default function PreviewPane({
   }, [visible, scan, refreshSignal])
 
   const current = ports.find(p => p.port === selected)
-  const src = current ? (exchanged[current.port] ? current.url : current.previewUrl) : ''
+  // The resolved source is keyed on session, port and reload: an answer for
+  // an older selection (or an older Reload) is never shown.
+  const resolveKey = current ? `${sessionId}|${current.port}|${reloadKey}` : ''
+  useEffect(() => {
+    if (!resolver || !current) return
+    let cancelled = false
+    const key = resolveKey
+    resolver(sessionId, current).then(
+      source => { if (!cancelled) setResolved({ key, source }) },
+      (err: unknown) => { if (!cancelled) setResolved({ key, error: err instanceof Error ? err.message : String(err) }) },
+    )
+    return () => { cancelled = true }
+  }, [resolver, resolveKey]) // eslint-disable-line react-hooks/exhaustive-deps -- current is identified by resolveKey
+  const currentResolved = resolver && resolved?.key === resolveKey ? resolved : null
+  const src = resolver
+    ? currentResolved?.source?.src ?? ''
+    : current ? (exchanged[current.port] ? current.url : current.previewUrl) : ''
+  const openCurrent = (port: CodePort) => {
+    if (!resolver) { openExternal(port); return }
+    const external = currentResolved?.source?.external
+    if (!external) return
+    const host = getCodeHost()
+    if (host.openExternal) host.openExternal(external)
+    else window.open(external, '_blank', 'noopener')
+  }
   // Reload always re-exchanges a fresh token: the preview cookie may have
   // been revoked (pause/resume) or expired while the pane stayed mounted.
   const reload = () => {
@@ -117,11 +148,23 @@ export default function PreviewPane({
           className="rounded-md p-1.5 text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground">
           <RotateCw className="size-3.5" aria-hidden />
         </button>
-        <button type="button" title="Open in new tab" aria-label="Open preview in new tab" onClick={() => openExternal(current)}
+        <button type="button" title="Open in new tab" aria-label="Open preview in new tab" onClick={() => openCurrent(current)}
+          disabled={!!resolver && !currentResolved?.source}
           className="rounded-md p-1.5 text-muted-foreground transition hover:bg-[color:var(--item-hover)] hover:text-foreground">
           <ExternalLink className="size-3.5" aria-hidden />
         </button>
       </div>
+      {resolver && !currentResolved ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-sm text-muted-foreground" data-testid="preview-resolving">
+          <Loader2 className="size-5 animate-spin text-primary" aria-hidden />
+          <p>Connecting to the preview…</p>
+        </div>
+      ) : resolver && currentResolved?.error !== undefined ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground" data-testid="preview-error">
+          <p>Couldn't open the preview: {currentResolved.error}</p>
+          <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => setReloadKey(k => k + 1)}>Retry</button>
+        </div>
+      ) : (
       <iframe
         key={`${current.port}-${reloadKey}`}
         title={`Preview of port ${current.port}`}
@@ -130,6 +173,7 @@ export default function PreviewPane({
         sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
         className="h-full w-full flex-1 border-0 bg-white"
       />
+      )}
     </div>
   )
 }

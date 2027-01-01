@@ -11,7 +11,9 @@
 # (P5d: /local/v1/remote-bots to /api/studio/bots with the bots scope, and a
 # ticketed /local/v1/vnc/<ticket>/ to /api/browser/vnc/<session>/); and the
 # Code Cloud gateway (P6a: /local/v1/remote-code to /api/code with the code
-# scope). Builds the real binary and runs the engine against a
+# scope), and the Code Cloud terminal and computer (P6b: a ticketed
+# /local/v1/code-terminal/<ticket> to /api/code/sessions/<id>/terminal, a
+# code-scoped VNC ticket, and /local/v1/open-url refusing foreign hosts). Builds the real binary and runs the engine against a
 # throwaway config base, so the secrets go to an encrypted file there and
 # never to the user's Keychain.
 #
@@ -747,7 +749,7 @@ mode_bots() {
 mode_code() {
   echo "==> code"
   ensure_connected
-  local out last before sid psid hdrs status nocode_url
+  local out last before sid psid hdrs status nocode_url tpath vpath engine_origin
   out="$(api GET /platform)"; expect_code 200 "platform"
   jq -e '(.scopes | index("code")) != null and (.offeredScopes | index("code")) != null' <<<"$out" >/dev/null ||
     { sign_in "$PLATFORM_URL"; [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "sign-in: $(cat "$TMP/flow")"; out="$(api GET /platform)"; }
@@ -786,6 +788,50 @@ mode_code() {
   jq -e '.changes == []' <<<"$out" >/dev/null || fail "git changes: $out"
   pass "files are listed and read; git status and changes load"
 
+  # P6b: the terminal through a ticketed engine tunnel.
+  engine_origin="${BASE%/local/v1}"
+  out="$(api POST /code-terminal-tickets "$(jq -cn --arg s "$sid" '{sessionId:$s}')")"; expect_code 200 "terminal ticket"
+  tpath="$(jq -r .path <<<"$out")"
+  [[ "$tpath" =~ ^/local/v1/code-terminal/[0-9a-f]{64}$ ]] || fail "terminal ticket path: $out"
+  "$TMP/wsprobe" -url "ws://${engine_origin#http://}${tpath}" -origin tauri://localhost -send 'echo code-term' -expect 'echo code-term' -timeout 10s >"$TMP/ws.out" 2>&1 || fail "terminal echo through the ticket: $(cat "$TMP/ws.out")"
+  last="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  [[ "$(jq -r .last.path <<<"$last")" == "/api/code/sessions/$sid/terminal" ]] || fail "upstream terminal path: $last"
+  jq -e '(.last.headers.Authorization[0] | startswith("Bearer fake-access-")) and (.last.headers.Origin == null) and (.last.headers.Cookie == null)' <<<"$last" >/dev/null || fail "upstream terminal headers: $last"
+  pass "a Code Cloud terminal echoes through a ticketed engine tunnel (app Origin in, no Origin or Cookie upstream, the bearer added)"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$engine_origin$tpath" || echo 000)"
+  [[ "$status" == 405 ]] || fail "terminal without an upgrade: $status"
+  "$TMP/wsprobe" -url "ws://${engine_origin#http://}${tpath}" -origin https://evil.example -send x -expect x -timeout 5s >"$TMP/ws.out" 2>&1 && fail "terminal accepted a foreign Origin"
+  grep -q 'status 403' "$TMP/ws.out" || fail "terminal foreign Origin: $(cat "$TMP/ws.out")"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$engine_origin/local/v1/code-terminal/$(printf '%064d' 0)" || echo 000)"
+  [[ "$status" == 404 ]] || fail "unknown terminal ticket: $status"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"sessionId":"x"}' "$BASE/code-terminal-tickets" || echo 000)"
+  [[ "$status" == 401 ]] || fail "terminal ticket without the engine token: $status"
+  pass "the terminal tunnel refuses a plain request (405), a foreign Origin (403) and an unknown ticket (404); tickets need the engine token"
+
+  # P6b: the session's computer through a code-scoped VNC ticket.
+  out="$(api GET "/remote-code/sessions/$sid/browser")"; expect_code 200 "code browser status"
+  [[ "$(jq -r .proxy_url <<<"$out")" == "/api/browser/vnc/$sid/" ]] || fail "code browser: $out"
+  api POST /vnc-tickets "$(jq -cn --arg s "$sid" '{sessionId:$s, scope:"bogus"}')" >/dev/null; expect_code 400 "vnc ticket with a bad scope"
+  out="$(api POST /vnc-tickets "$(jq -cn --arg s "$sid" '{sessionId:$s, scope:"code"}')")"; expect_code 200 "code vnc ticket"
+  vpath="$(jq -r .path <<<"$out")"
+  [[ "$vpath" =~ ^/local/v1/vnc/[0-9a-f]{64}/$ ]] || fail "code vnc ticket path: $out"
+  status="$(curl -s --max-time 30 -o "$TMP/body" -w '%{http_code}' "$engine_origin$vpath" || echo 000)"
+  [[ "$status" == 200 ]] && grep -q 'fake vnc' "$TMP/body" || fail "code vnc page: $status $(cat "$TMP/body")"
+  last="$(curl -s "$PLATFORM_URL/debug/last-request")"
+  [[ "$(jq -r .last.path <<<"$last")" == "/api/browser/vnc/$sid/" ]] || fail "upstream code vnc path: $last"
+  pass "a code-scoped VNC ticket loads the Code Cloud session's viewer page (an invalid scope answers 400)"
+
+  # P6b: open-url opens only the signed-in platform or loopback URLs. The
+  # accepting case would start a real browser, so only refusals run here
+  # (acceptance is covered by openurl_test.go with a fake opener).
+  for u in https://evil.example/ "javascript:alert(1)" file:///etc/passwd "http://user@127.0.0.1/"; do
+    api POST /open-url "$(jq -cn --arg u "$u" '{url:$u}')" >/dev/null; expect_code 400 "open-url $u"
+    [[ "$(jq -r .error "$TMP/body")" == "only the signed-in platform or loopback URLs can be opened" ]] || fail "open-url $u: $(cat "$TMP/body")"
+  done
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"url":"http://127.0.0.1/"}' "$BASE/open-url" || echo 000)"
+  [[ "$status" == 401 ]] || fail "open-url without the engine token: $status"
+  pass "open-url refuses foreign hosts, javascript:, file: and user info (400), and needs the engine token"
+
   hdrs="$TMP/code.headers"
   status="$(curl -s --max-time 30 -X POST -D "$hdrs" -o "$TMP/body" -w '%{http_code}' "${AUTH[@]}" -H 'Content-Type: application/json' -d '{}' "$BASE/remote-code/github/oauth/start" || echo 000)"
   [[ "$status" == 403 ]] || fail "oauth start: $status $(cat "$TMP/body")"
@@ -816,7 +862,9 @@ mode_code() {
   pass "delete answers 204 and removes the session"
   grep -q 'remote GET /api/code/sessions -> 200' "$(LOG)" || fail "code gateway calls not logged"
   ! grep -q 'fake-access\|fake-refresh' "$(LOG)" || fail "engine log contains a token"
-  pass "engine log records code calls without tokens"
+  ! grep -q "${tpath#/local/v1/code-terminal/}" "$(LOG)" || fail "engine log contains a full terminal ticket"
+  ! grep -q "${vpath#/local/v1/vnc/}" "$(LOG)" || fail "engine log contains a full VNC ticket"
+  pass "engine log records code calls without tokens or full tickets"
 
   # A platform that does not offer code to the desktop client.
   export FAKE_PLATFORM_NO_CODE=1
@@ -827,6 +875,11 @@ mode_code() {
   pass "fake platform without code on $nocode_url"
   sign_in "$nocode_url"
   [[ "$(jq -r .status "$TMP/flow")" == done ]] || fail "no-code sign-in: $(cat "$TMP/flow")"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$engine_origin$tpath" || echo 000)"
+  [[ "$status" == 404 ]] || fail "terminal ticket after a new sign-in: $status"
+  status="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$engine_origin$vpath" || echo 000)"
+  [[ "$status" == 404 ]] || fail "code vnc ticket after a new sign-in: $status"
+  pass "the new sign-in dropped the terminal and code VNC tickets"
   out="$(api GET /platform)"; expect_code 200 "platform (no code)"
   [[ "$(jq -r .url <<<"$out")" == "$nocode_url" ]] || fail "connected to: $out"
   jq -e '((.scopes | index("chat")) != null) and ((.scopes | index("code")) == null) and ((.offeredScopes | index("code")) == null)' <<<"$out" >/dev/null || fail "no-code scopes: $out"
@@ -834,10 +887,14 @@ mode_code() {
   out="$(api GET /remote-code/sessions)"; expect_code 403 "code without the scope"
   [[ "$(jq -r .code <<<"$out")" == missing_scope && "$(jq -r .scope <<<"$out")" == code ]] || fail "missing scope: $out"
   api GET /remote-code/projects >/dev/null; expect_code 403 "projects without the scope"
+  out="$(api POST /code-terminal-tickets '{"sessionId":"s1"}')"; expect_code 403 "terminal ticket without the scope"
+  [[ "$(jq -r .code <<<"$out")" == missing_scope && "$(jq -r .scope <<<"$out")" == code ]] || fail "terminal ticket refusal: $out"
+  out="$(api POST /vnc-tickets '{"sessionId":"s1","scope":"code"}')"; expect_code 403 "code vnc ticket without the scope"
+  [[ "$(jq -r .code <<<"$out")" == missing_scope && "$(jq -r .scope <<<"$out")" == code ]] || fail "code vnc ticket refusal: $out"
   last="$(curl -s "$nocode_url/debug/last-request")"
   ! jq -e '.last.path // "" | startswith("/api/code")' <<<"$last" >/dev/null || fail "a code call reached the platform: $last"
   api GET /remote/sessions >/dev/null; expect_code 200 "chat on the no-code platform"
-  pass "the gateway answers 403 missing_scope locally (no /api/code request); chat still works"
+  pass "the gateway, the terminal ticket and the code VNC ticket answer 403 missing_scope locally (no /api/code request); chat still works"
 
   # Back to the main platform for the other modes.
   sign_in "$PLATFORM_URL"

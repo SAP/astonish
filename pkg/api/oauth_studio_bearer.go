@@ -32,6 +32,9 @@ type oauthRoute struct {
 	exact string
 	// capability is the OAuth scope / capability the route requires.
 	capability execution.Capability
+	// anyCapability, when set, replaces capability: the principal must hold
+	// at least one of the listed scopes.
+	anyCapability []execution.Capability
 	// sessionOnly paths are refused to OAuth bearers even with the scope:
 	// an entry matches the path exactly, or as a prefix when it ends in "/".
 	sessionOnly []string
@@ -88,7 +91,7 @@ var codeBrowserOnly = []routeMethod{
 // /api/studio/ entry.
 var oauthBearerRoutes = []oauthRoute{
 	{exact: "/api/studio/bots", prefix: "/api/studio/bots/", capability: execution.CapabilityBots, userOnly: true},
-	{prefix: "/api/browser/vnc/", capability: execution.CapabilityBots, userOnly: true, legacyFallthrough: true},
+	{prefix: "/api/browser/vnc/", capability: execution.CapabilityBots, anyCapability: []execution.Capability{execution.CapabilityBots, execution.CapabilityCode}, userOnly: true, legacyFallthrough: true},
 	{prefix: "/api/studio/", capability: execution.CapabilityChat},
 	{exact: "/api/apps", prefix: "/api/apps/", capability: execution.CapabilityApps, sessionOnly: []string{"/api/apps/org", "/api/apps/org/", "/api/apps/promote"}, userOnly: true, legacyFallthrough: true},
 	{exact: "/api/code", prefix: "/api/code/", capability: execution.CapabilityCode, userOnly: true, legacyFallthrough: true, sessionOnlyMethods: codeBrowserOnly},
@@ -102,6 +105,26 @@ func userSignInMessage(capability execution.Capability) string {
 		return "this route needs a user sign-in"
 	}
 	return strings.ToUpper(name[:1]) + name[1:] + " needs a user sign-in"
+}
+
+// capabilities returns the scopes of which the route requires at least one:
+// anyCapability, or capability when that list is empty.
+func (route oauthRoute) capabilities() []execution.Capability {
+	if len(route.anyCapability) > 0 {
+		return route.anyCapability
+	}
+	return []execution.Capability{route.capability}
+}
+
+// heldCapability returns the first of the route's scopes the principal
+// holds, and false when it holds none of them.
+func (route oauthRoute) heldCapability(principal execution.Principal) (execution.Capability, bool) {
+	for _, c := range route.capabilities() {
+		if principal.HasScope(string(c)) {
+			return c, true
+		}
+	}
+	return "", false
 }
 
 // oauthRouteFor returns the table entry for path.
@@ -149,8 +172,9 @@ func (route oauthRoute) isSessionOnlyMethod(method, p string) bool {
 //   - /api/studio/bots and /api/studio/bots/ require the bots scope and a
 //     user principal. A bearer that is not a valid Astonish OAuth token gets
 //     401 invalid_token, like the rest of /api/studio.
-//   - /api/browser/vnc/ (the Bot computer) requires the bots scope and a
-//     user principal. A legacy platform JWT is passed on unchanged.
+//   - /api/browser/vnc/ (the Bot and Code Cloud computers) requires the bots
+//     or the code scope and a user principal; the handler's session gate
+//     checks which one the session needs. A legacy platform JWT is passed on unchanged.
 //   - /api/studio/ requires the chat scope. Any bearer there must be a valid
 //     Astonish OAuth token holding chat, or it gets 401 invalid_token.
 //   - /api/apps and /api/apps/ require the apps scope. A valid OAuth token
@@ -220,12 +244,18 @@ func OAuthStudioBearerMiddleware(validator BearerPrincipalValidator, resolveTena
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !principal.HasScope(string(route.capability)) {
-			w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+string(route.capability)+`"`)
-			respondJSON(w, http.StatusForbidden, map[string]string{"error": "insufficient_scope", "scope": string(route.capability)})
+		held, ok := route.heldCapability(principal)
+		if !ok {
+			caps := route.capabilities()
+			names := make([]string, len(caps))
+			for i, c := range caps {
+				names[i] = string(c)
+			}
+			w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+strings.Join(names, " ")+`"`)
+			respondJSON(w, http.StatusForbidden, map[string]string{"error": "insufficient_scope", "scope": names[0]})
 			return
 		}
-		if err := (execution.CapabilityAuthorizer{}).Authorize(principal, route.capability); err != nil {
+		if err := (execution.CapabilityAuthorizer{}).Authorize(principal, held); err != nil {
 			http.Error(w, "Studio OAuth principal is not authorized", http.StatusForbidden)
 			return
 		}

@@ -157,8 +157,9 @@ func Run(ctx context.Context, opts Options) error {
 	srv.origins = origins
 	if opts.PlatformSecrets != nil {
 		srv.platform = newPlatformManager(opts.PlatformSecrets, configDir, opts.opener)
-		// A new sign-in or a disconnect drops every Bot viewer ticket.
-		srv.platform.onSignInChange = srv.vnc.clear
+		// A new sign-in or a disconnect drops every viewer and terminal
+		// ticket (closing their tunnels) and runs the other cleanups.
+		srv.platform.onSignInChange = srv.signInChanged
 	}
 	// Session children and terminal shells never outlive the engine.
 	defer srv.sessions.stopAll()
@@ -251,6 +252,19 @@ type server struct {
 	// origins are the app's allowed Origins (DefaultOrigins plus the dev
 	// origins); the proxied viewer may be framed only by them.
 	origins []string
+	// signInCleanups run (after the tickets are dropped) on every sign-in
+	// change; features holding per-sign-in state register theirs here.
+	signInCleanups []func()
+}
+
+// signInChanged runs when the platform sign-in changes (a new sign-in or a
+// disconnect): every ticket is dropped, which closes the viewer and
+// terminal tunnels opened with them, then every registered cleanup runs.
+func (s *server) signInChanged() {
+	s.vnc.clear()
+	for _, f := range s.signInCleanups {
+		f()
+	}
 }
 
 // bumpConfig records that the shared configuration changed: idle session
@@ -279,7 +293,8 @@ func (s *server) routes() http.Handler {
 	s.registerSettingsRoutes(mux)
 	s.registerExtensionsRoutes(mux)
 	s.registerPlatformRoutes(mux)
-	return s.withVNC(s.withRemote(mux))
+	mux.HandleFunc("POST "+pathOpenURL, s.handleOpenURL)
+	return s.withCodeTerminal(s.withVNC(s.withRemote(mux)))
 }
 
 func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -391,8 +406,9 @@ func conflictCode(err error) string {
 // token is never logged) to the engine log for diagnostics.
 func logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// A viewer ticket is a credential: only its first characters are logged.
-		log.Printf("desktop-engine: %s %s origin=%q", r.Method, redactVNCPath(r.URL.Path), r.Header.Get("Origin"))
+		// A viewer or terminal ticket is a credential: only its first
+		// characters are logged.
+		log.Printf("desktop-engine: %s %s origin=%q", r.Method, redactTicketPath(r.URL.Path), r.Header.Get("Origin"))
 		next.ServeHTTP(w, r)
 	})
 }

@@ -4,7 +4,7 @@ import { ExternalLink, Loader2, Monitor, MonitorOff, Play, RotateCcw } from 'luc
 import { fetchCodeBrowserStatus, startCodeBrowser, type CodeBrowserStatus } from '@/api/code'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { persistentStatusError, resolveBrowserViewerUrl } from './browserView'
+import { BrowserViewerKind, persistentStatusError, resolveBrowserViewerUrl, type BrowserViewerKindId } from './browserView'
 
 export interface BrowserPaneProps {
   sessionId: string
@@ -29,6 +29,8 @@ export interface BrowserPaneProps {
   humanDoneError?: string | null
   /** Shown under the toolbar: a limit of human steps on this deployment. */
   humanNotice?: string | null
+  /** Whose computer this is (selects the desktop engine ticket scope); defaults to Bot. */
+  viewerKind?: BrowserViewerKindId
   /** Injectable for tests. */
   api?: { status: (id: string) => Promise<CodeBrowserStatus>; start: (id: string) => Promise<CodeBrowserStatus> }
 }
@@ -43,7 +45,7 @@ const isRunning = (s: CodeBrowserStatus | null) => !!s && s.state === 'running' 
  * same one the agent's browser tools drive, so their actions show here live.
  * The user can launch it without a tool call to test inside the container.
  */
-export default function BrowserPane({ sessionId, visible, running = true, activitySignal = 0, humanRequest, onHumanDone, humanDoneBusy = false, humanDoneError = null, humanNotice = null, api = DEFAULT_API }: BrowserPaneProps) {
+export default function BrowserPane({ sessionId, visible, running = true, activitySignal = 0, humanRequest, onHumanDone, humanDoneBusy = false, humanDoneError = null, humanNotice = null, viewerKind = BrowserViewerKind.Bot, api = DEFAULT_API }: BrowserPaneProps) {
   const [status, setStatus] = useState<CodeBrowserStatus | null>(null)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -145,12 +147,12 @@ export default function BrowserPane({ sessionId, visible, running = true, activi
   useEffect(() => {
     if (!proxyUrl) return
     let cancelled = false
-    resolveBrowserViewerUrl(proxyUrl).then(
+    resolveBrowserViewerUrl(proxyUrl, viewerKind).then(
       url => { if (!cancelled) setResolved({ proxy: proxyUrl, reload, url }) },
       (err: unknown) => { if (!cancelled) setResolved({ proxy: proxyUrl, reload, url: '', error: err instanceof Error ? err.message : String(err) }) },
     )
     return () => { cancelled = true }
-  }, [proxyUrl, reload])
+  }, [proxyUrl, reload, viewerKind])
   const current = proxyUrl && resolved?.proxy === proxyUrl && resolved.reload === reload ? resolved : null
   const viewer = current?.url ?? ''
   const viewerError = current?.error ?? null

@@ -20,7 +20,7 @@ import (
 // engine token or the platform bearer, so the webview asks for a ticket
 // first:
 //
-//	POST /local/v1/vnc-tickets {sessionId}   (engine token) -> {path: "/local/v1/vnc/<ticket>/"}
+//	POST /local/v1/vnc-tickets {sessionId, scope?} (engine token) -> {path: "/local/v1/vnc/<ticket>/"}
 //	GET  /local/v1/vnc/<ticket>/<rest>        (ticket only; HTTP and WebSocket)
 //	     -> <platform>/api/browser/vnc/<sessionId>/<rest> with the bearer
 //
@@ -32,6 +32,16 @@ import (
 // it, and an open connection never outlives vncTicketMax: each ticket owns a
 // context that every proxied request derives from. Only the first 6
 // characters of a ticket are ever logged.
+//
+// The optional scope names the sign-in scope the viewer is for: "bots" (the
+// default, a Bot's computer) or "code" (a Code Cloud session's computer,
+// P6b). The platform's VNC gate decides which sessions each scope may open;
+// the engine only answers missing_scope locally when the sign-in is known
+// to lack it.
+//
+// The same store also holds the Code Cloud terminal tickets
+// (code_terminal.go). Every ticket has a kind, and a ticket is only valid
+// on the route of its kind.
 const (
 	pathVNCTickets = "/local/v1/vnc-tickets"
 	pathVNC        = "/local/v1/vnc/"
@@ -53,7 +63,19 @@ var (
 	vncTicketRe  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
+// ticketKind is the route a ticket is valid for.
+type ticketKind string
+
+const (
+	// ticketVNC tickets open /local/v1/vnc/<ticket>/ (a computer view).
+	ticketVNC ticketKind = "vnc"
+	// ticketTerminal tickets open /local/v1/code-terminal/<ticket> (a Code
+	// Cloud terminal).
+	ticketTerminal ticketKind = "terminal"
+)
+
 type vncTicket struct {
+	kind        ticketKind
 	sessionID   string
 	platformURL string
 	team        string
@@ -78,10 +100,10 @@ func newVNCTickets() *vncTickets {
 	return &vncTickets{tickets: map[string]*vncTicket{}}
 }
 
-// issue returns a new ticket for sessionID at platformURL. Past vncTicketCap
+// issue returns a new ticket of kind for sessionID at platformURL. Past vncTicketCap
 // tickets the least recently used one is evicted (an idle one before one in
 // use), which closes its open viewer connections.
-func (v *vncTickets) issue(sessionID, platformURL, team string) (string, error) {
+func (v *vncTickets) issue(kind ticketKind, sessionID, platformURL, team string) (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
@@ -101,7 +123,7 @@ func (v *vncTickets) issue(sessionID, platformURL, team string) (string, error) 
 		v.dropLocked(lru)
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), now.Add(vncTicketMax))
-	v.tickets[t] = &vncTicket{sessionID: sessionID, platformURL: platformURL, team: team, created: now, lastUsed: now, ctx: ctx, cancel: cancel}
+	v.tickets[t] = &vncTicket{kind: kind, sessionID: sessionID, platformURL: platformURL, team: team, created: now, lastUsed: now, ctx: ctx, cancel: cancel}
 	return t, nil
 }
 
@@ -114,16 +136,16 @@ func vncEvictBefore(a, b *vncTicket) bool {
 	return a.lastUsed.Before(b.lastUsed)
 }
 
-// acquire returns the ticket's binding for one request and records the use;
-// an unknown or expired ticket returns false (and an expired one is
-// dropped). release must be called when the request (or its tunnel) ends;
+// acquire returns the binding of ticket t of kind for one request and
+// records the use; an unknown or expired ticket, or one of another kind,
+// returns false (and an expired one is dropped). release must be called when the request (or its tunnel) ends;
 // the ticket counts as used until then.
-func (v *vncTickets) acquire(t string) (tk vncTicket, release func(), ok bool) {
+func (v *vncTickets) acquire(kind ticketKind, t string) (tk vncTicket, release func(), ok bool) {
 	now := time.Now()
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	p := v.tickets[t]
-	if p == nil {
+	if p == nil || p.kind != kind {
 		return vncTicket{}, nil, false
 	}
 	if vncTicketExpired(p, now) {
@@ -145,8 +167,8 @@ func (v *vncTickets) acquire(t string) (tk vncTicket, release func(), ok bool) {
 }
 
 // lookup is acquire for a use that ends at once.
-func (v *vncTickets) lookup(t string) (vncTicket, bool) {
-	tk, release, ok := v.acquire(t)
+func (v *vncTickets) lookup(kind ticketKind, t string) (vncTicket, bool) {
+	tk, release, ok := v.acquire(kind, t)
 	if ok {
 		release()
 	}
@@ -209,15 +231,27 @@ func isVNCPath(r *http.Request) bool {
 	return strings.HasPrefix(r.URL.Path, pathVNC) || strings.HasPrefix(r.URL.EscapedPath(), pathVNC)
 }
 
-// redactVNCPath replaces a ticket in a /local/v1/vnc/ path by its first 6
-// characters (for the request log).
-func redactVNCPath(p string) string {
-	rest, ok := strings.CutPrefix(p, pathVNC)
-	if !ok {
-		return p
+// ticketPathPrefixes are the routes whose first segment after the prefix
+// is a ticket.
+var ticketPathPrefixes = []string{pathVNC, pathCodeTerminal}
+
+// redactTicketPath replaces a ticket in a /local/v1/vnc/ or
+// /local/v1/code-terminal/ path by its first 6 characters (for the request
+// log).
+func redactTicketPath(p string) string {
+	for _, prefix := range ticketPathPrefixes {
+		rest, ok := strings.CutPrefix(p, prefix)
+		if !ok {
+			continue
+		}
+		t, tail, hasSlash := strings.Cut(rest, "/")
+		out := prefix + shortTicket(t) + "…"
+		if hasSlash {
+			out += "/" + tail
+		}
+		return out
 	}
-	t, tail, _ := strings.Cut(rest, "/")
-	return pathVNC + shortTicket(t) + "…/" + tail
+	return p
 }
 
 // withVNC sends every /local/v1/vnc/ request to handleVNC before the mux
@@ -232,26 +266,50 @@ func (s *server) withVNC(next http.Handler) http.Handler {
 	})
 }
 
-// handleVNCTicket issues a viewer ticket for a Bot session (engine token).
-// The engine does not check that the session is a Bot's (it has no Bot
-// store): the platform's VNC route is the authority. Its vncOAuthBotGate
-// refuses an OAuth bearer for any session that is not one of the caller's
-// own Bots, so a ticket for another session only ever proxies that refusal.
+// handleVNCTicket issues a viewer ticket for a Bot session (scope "bots",
+// the default) or a Code Cloud session (scope "code"), with the engine
+// token. The engine does not check what the session is (it has no Bot or
+// Code store): the platform's VNC route is the authority. Its session gate
+// refuses an OAuth bearer for any session that is not the caller's own Bot
+// (with bots) or own Code Cloud session (with code), so a ticket for
+// another session only ever proxies that refusal.
 func (s *server) handleVNCTicket(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		SessionID string `json:"sessionId"`
+		Scope     string `json:"scope"`
 	}
 	if !decodeJSONBody(w, r, 4<<10, &body) {
 		return
 	}
-	if !vncSessionRe.MatchString(body.SessionID) {
-		writeError(w, http.StatusBadRequest, "invalid sessionId")
+	scope := body.Scope
+	switch scope {
+	case "":
+		scope = "bots"
+	case "bots", "code":
+	default:
+		writeError(w, http.StatusBadRequest, "scope must be bots or code")
 		return
+	}
+	t, ok := s.issueTicket(w, r, ticketVNC, scope, body.SessionID)
+	if !ok {
+		return
+	}
+	log.Printf("desktop-engine: vnc ticket %s… issued (%s)", shortTicket(t), scope)
+	writeJSON(w, http.StatusOK, map[string]string{"path": pathVNC + t + "/"})
+}
+
+// issueTicket validates a ticket request (session id, team header,
+// platform state, scope) and issues a ticket of kind. On failure it has
+// answered the request and returns false.
+func (s *server) issueTicket(w http.ResponseWriter, r *http.Request, kind ticketKind, scope, sessionID string) (string, bool) {
+	if !vncSessionRe.MatchString(sessionID) {
+		writeError(w, http.StatusBadRequest, "invalid sessionId")
+		return "", false
 	}
 	team := r.Header.Get("X-Astonish-Team")
 	if team != "" && !vncTeamRe.MatchString(team) {
 		writeError(w, http.StatusBadRequest, "invalid team")
-		return
+		return "", false
 	}
 	m := s.platform
 	info := m.info()
@@ -259,33 +317,32 @@ func (s *server) handleVNCTicket(w http.ResponseWriter, r *http.Request) {
 	case PlatformConnected:
 	case PlatformExpired:
 		writeGatewayError(w, http.StatusUnauthorized, GatewayExpired, errPlatformExpired.Error())
-		return
+		return "", false
 	default:
 		writeGatewayError(w, http.StatusConflict, GatewayNotConnected, errPlatformNotConnected.Error())
-		return
+		return "", false
 	}
-	if m.scopeKnownMissing("bots") {
-		writeMissingScope(w, botsFamily())
-		return
+	if m.scopeKnownMissing(scope) {
+		writeMissingScope(w, familyByScope(scope))
+		return "", false
 	}
-	t, err := s.vnc.issue(body.SessionID, info.URL, team)
+	t, err := s.vnc.issue(kind, sessionID, info.URL, team)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not create a viewer ticket")
-		return
+		writeError(w, http.StatusInternalServerError, "could not create a ticket")
+		return "", false
 	}
-	log.Printf("desktop-engine: vnc ticket %s… issued", shortTicket(t))
-	writeJSON(w, http.StatusOK, map[string]string{"path": pathVNC + t + "/"})
+	return t, true
 }
 
-// botsFamily returns the remote-bots gateway family (for its missing_scope
-// answer).
-func botsFamily() gatewayFamily {
+// familyByScope returns the gateway family that needs scope (for its
+// missing_scope answer).
+func familyByScope(scope string) gatewayFamily {
 	for _, f := range gatewayFamilies {
-		if f.scope == "bots" {
+		if f.scope == scope {
 			return f
 		}
 	}
-	return gatewayFamily{scope: "bots"}
+	return gatewayFamily{scope: scope}
 }
 
 // vncRest validates the path after the ticket: it must stay below the
@@ -356,7 +413,7 @@ func (s *server) handleVNC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "viewer not found")
 		return
 	}
-	tk, release, ok := s.vnc.acquire(t)
+	tk, release, ok := s.vnc.acquire(ticketVNC, t)
 	if !ok {
 		log.Printf("desktop-engine: vnc ticket %s… unknown or expired", shortTicket(t))
 		writeError(w, http.StatusNotFound, "viewer not found")

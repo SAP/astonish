@@ -15,6 +15,8 @@ package main
 //   - GET .../team ({run:null, history:[], proposals:[], events:[]});
 //   - GET and POST .../browser ({state:"running", view_available:true,
 //     proxy_url:"/api/browser/vnc/<sessionId>/"});
+//   - the VNC routes accept a token holding bots or (P6b, a Code Cloud
+//     session's computer) code;
 //   - GET /api/browser/vnc/{sid}/ answers "<html>fake vnc</html>" with
 //     X-Frame-Options: DENY and a Set-Cookie (the engine must drop both);
 //     /api/browser/vnc/{sid}/websockify is a WebSocket echo.
@@ -65,6 +67,10 @@ func (s *botStore) get(r *http.Request) *fakeBot {
 	}
 	return b
 }
+
+// vncAllowsCode, set by registerCodeRoutes, reports whether the request's
+// token holds the code scope; the VNC routes accept it as well as bots.
+var vncAllowsCode = func(*http.Request) bool { return false }
 
 // registerBotRoutes adds the Bots API and the VNC routes. studio wraps each
 // with the bearer check and request recording; hasBots reports whether the
@@ -221,7 +227,19 @@ func registerBotRoutes(mux *http.ServeMux, s *botStore, studio func(http.Handler
 	mux.HandleFunc("POST /api/studio/bots/{id}/browser", browser)
 
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	mux.HandleFunc("GET /api/browser/vnc/{sid}/{rest...}", bots(func(w http.ResponseWriter, r *http.Request) {
+	// The VNC view: a bots or a code token (a Bot's or a Code Cloud
+	// session's computer).
+	vnc := func(h http.HandlerFunc) http.HandlerFunc {
+		return studio(func(w http.ResponseWriter, r *http.Request) {
+			if !hasBots(r) && !vncAllowsCode(r) {
+				w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="bots"`)
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "insufficient_scope", "scope": "bots"})
+				return
+			}
+			h(w, r)
+		})
+	}
+	mux.HandleFunc("GET /api/browser/vnc/{sid}/{rest...}", vnc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Set-Cookie", "astonish_vnc_team="+teamOf(r)+"; Path=/api/browser/vnc/")
 		w.Header().Set("X-Frame-Options", "DENY")
 		switch r.PathValue("rest") {

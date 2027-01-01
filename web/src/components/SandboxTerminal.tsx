@@ -15,6 +15,12 @@ export interface SandboxTerminalProps {
   onDisconnect?: () => void
   /** Show a Reconnect overlay after an unexpected disconnect. */
   reconnectable?: boolean
+  /**
+   * Resolves the WebSocket URL on every connect, including Reconnect (the
+   * desktop app asks its engine for a fresh ticket). Used instead of wsUrl
+   * when set; a rejection shows the error and the Reconnect overlay.
+   */
+  resolveUrl?: () => Promise<string>
   className?: string
 }
 
@@ -39,7 +45,7 @@ function xtermTheme(theme: 'dark' | 'light') {
  * - Binary frames: stdin/stdout (raw PTY data)
  * - Text frames from client: JSON control messages (resize)
  */
-export default function SandboxTerminal({ wsUrl, theme, banner, onDisconnect, reconnectable = false, className }: SandboxTerminalProps) {
+export default function SandboxTerminal({ wsUrl, theme, banner, onDisconnect, reconnectable = false, resolveUrl, className }: SandboxTerminalProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
@@ -47,6 +53,12 @@ export default function SandboxTerminal({ wsUrl, theme, banner, onDisconnect, re
   // Keep callbacks in refs so parent re-renders do not tear down the session.
   const onDisconnectRef = useRef(onDisconnect)
   useEffect(() => { onDisconnectRef.current = onDisconnect }, [onDisconnect])
+  const resolveUrlRef = useRef(resolveUrl)
+  useEffect(() => { resolveUrlRef.current = resolveUrl }, [resolveUrl])
+  const hasResolver = !!resolveUrl
+  // Connect attempt id: a URL resolved for an older attempt (torn down by
+  // cleanup, StrictMode or Reconnect) is ignored.
+  const attemptRef = useRef(0)
   const themeRef = useRef(theme)
   const [disconnected, setDisconnected] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -70,39 +82,61 @@ export default function SandboxTerminal({ wsUrl, theme, banner, onDisconnect, re
     terminalRef.current = terminal
     fitAddonRef.current = fitAddon
 
-    const ws = new WebSocket(wsUrl)
-    ws.binaryType = 'arraybuffer'
-    wsRef.current = ws
+    const openSocket = (url: string) => {
+      const ws = new WebSocket(url)
+      ws.binaryType = 'arraybuffer'
+      wsRef.current = ws
 
-    ws.onopen = () => {
-      if (banner) terminal.writeln(`\x1b[90m--- ${banner} ---\x1b[0m`)
-      const dims = fitAddon.proposeDimensions()
-      if (dims) ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }))
+      ws.onopen = () => {
+        if (banner) terminal.writeln(`\x1b[90m--- ${banner} ---\x1b[0m`)
+        const dims = fitAddon.proposeDimensions()
+        if (dims) ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }))
+      }
+      ws.onmessage = (event) => {
+        if (event.data instanceof ArrayBuffer) terminal.write(new Uint8Array(event.data))
+        else if (typeof event.data === 'string') terminal.write(event.data)
+      }
+      ws.onclose = () => {
+        // Only the current socket may report a drop: a socket closed by
+        // cleanup (re-render, StrictMode, Reconnect) reports its close later,
+        // after a new socket is already live.
+        if (wsRef.current !== ws) return
+        terminal.writeln('\r\n\x1b[90m--- Disconnected ---\x1b[0m')
+        setDisconnected(true)
+        onDisconnectRef.current?.()
+      }
+      ws.onerror = () => {
+        if (wsRef.current !== ws) return
+        terminal.writeln('\r\n\x1b[31m--- Connection error ---\x1b[0m')
+      }
+      terminal.onData((data) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(data))
+      })
+      terminal.onResize(({ cols, rows }) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols, rows }))
+      })
     }
-    ws.onmessage = (event) => {
-      if (event.data instanceof ArrayBuffer) terminal.write(new Uint8Array(event.data))
-      else if (typeof event.data === 'string') terminal.write(event.data)
+
+    const id = ++attemptRef.current
+    const resolver = hasResolver ? resolveUrlRef.current : undefined
+    if (!resolver) {
+      openSocket(wsUrl)
+      return
     }
-    ws.onclose = () => {
-      // Only the current socket may report a drop: a socket closed by
-      // cleanup (re-render, StrictMode, Reconnect) reports its close later,
-      // after a new socket is already live.
-      if (wsRef.current !== ws) return
-      terminal.writeln('\r\n\x1b[90m--- Disconnected ---\x1b[0m')
-      setDisconnected(true)
-      onDisconnectRef.current?.()
-    }
-    ws.onerror = () => {
-      if (wsRef.current !== ws) return
-      terminal.writeln('\r\n\x1b[31m--- Connection error ---\x1b[0m')
-    }
-    terminal.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(data))
-    })
-    terminal.onResize(({ cols, rows }) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols, rows }))
-    })
-  }, [wsUrl, banner])
+    terminal.writeln('\x1b[90m--- Connecting ---\x1b[0m')
+    resolver().then(
+      url => {
+        if (attemptRef.current !== id || terminalRef.current !== terminal) return
+        openSocket(url)
+      },
+      (err: unknown) => {
+        if (attemptRef.current !== id || terminalRef.current !== terminal) return
+        const msg = err instanceof Error ? err.message : String(err)
+        terminal.writeln(`\r\n\x1b[31m--- Could not connect: ${msg} ---\x1b[0m`)
+        setDisconnected(true)
+      },
+    )
+  }, [wsUrl, banner, hasResolver])
 
   // A theme change recolours the live terminal; it never reconnects (which
   // would start a new shell).

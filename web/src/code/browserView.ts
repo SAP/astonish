@@ -28,9 +28,17 @@ export function viewerUrlFor(proxyUrl: string, origin = window.location.origin, 
  * Where the Computer pane loads a browser's viewer from. The web loads it
  * from the same host (viewerUrlFor); the desktop app's webview has no such
  * route, so it installs a resolver that asks the local engine for a ticketed
- * viewer URL. Resolved per proxy URL, so it follows an engine restart.
+ * viewer URL. Resolved per proxy URL, so it follows an engine restart. The
+ * default (same-host) resolver ignores the kind.
  */
-export type BrowserViewerResolver = (proxyUrl: string) => Promise<string>
+export type BrowserViewerResolver = (proxyUrl: string, kind: BrowserViewerKindId) => Promise<string>
+
+/**
+ * Whose computer a viewer shows: a Bot session's or a Code Cloud session's.
+ * The desktop app asks its engine for a ticket of the matching scope.
+ */
+export const BrowserViewerKind = { Bot: 'bot', Code: 'code' } as const
+export type BrowserViewerKindId = typeof BrowserViewerKind[keyof typeof BrowserViewerKind]
 
 const defaultViewerResolver: BrowserViewerResolver = proxyUrl => Promise.resolve(viewerUrlFor(proxyUrl))
 
@@ -47,8 +55,8 @@ export function setBrowserViewerResolver(r: BrowserViewerResolver | null) {
  * rejects: there is no same-host fallback where a resolver is installed (the
  * desktop webview cannot load that URL), so the caller shows the error.
  */
-export async function resolveBrowserViewerUrl(proxyUrl: string): Promise<string> {
-  const url = await viewerResolver(proxyUrl)
+export async function resolveBrowserViewerUrl(proxyUrl: string, kind: BrowserViewerKindId = BrowserViewerKind.Bot): Promise<string> {
+  const url = await viewerResolver(proxyUrl, kind)
   if (!url) throw new Error('no viewer URL')
   return url
 }

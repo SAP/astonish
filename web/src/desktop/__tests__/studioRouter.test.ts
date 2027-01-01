@@ -7,13 +7,16 @@ vi.mock('../localEngine', () => ({
   engineRequest: (...a: unknown[]) => engineRequest(...a),
   saveDownload: (...a: unknown[]) => saveDownload(...a),
   getEngineInfo: () => Promise.resolve({ baseUrl: engineBase.url, token: 't' }),
+  engineWsBase: () => Promise.resolve({ base: engineBase.url.replace(/^http/, 'ws'), token: 't' }),
 }))
 
 import {
-  APPS_SIGN_IN_TEXT, CODE_SIGN_IN_TEXT, desktopBrowserUrl, desktopBrowserViewerUrl, setDesktopPlatformUrl, desktopStudioFetch, desktopStudioPath, DOWNLOAD_SAVED_EVENT, installDesktopStudio, NOT_AVAILABLE,
+  APPS_SIGN_IN_TEXT, CODE_SIGN_IN_TEXT, desktopBrowserUrl, desktopBrowserViewerUrl, desktopCodePreview, desktopCodeTerminalUrl, openExternalUrl, setDesktopPlatformUrl, desktopStudioFetch, desktopStudioPath, DOWNLOAD_SAVED_EVENT, installDesktopStudio, NOT_AVAILABLE,
   saveToDownloads, SCOPE_MISSING_EVENT, scopeOfEvent,
 } from '../studioRouter'
-import { resolveBrowserViewerUrl, setBrowserViewerResolver, viewerUrlFor } from '@/code/browserView'
+import { BrowserViewerKind, resolveBrowserViewerUrl, setBrowserViewerResolver, viewerUrlFor } from '@/code/browserView'
+import { codeTerminalWsUrl, resolveCodeTerminalWsUrl, setCodeTerminalResolver, type CodePort } from '@/api/code'
+import { getCodePreviewResolver, setCodePreviewResolver } from '@/code/previewSource'
 import { setActiveTeam } from '@/api/teamContext'
 import { resolveAppSandboxUrl, setAppSandboxResolver } from '@/components/chat/appSandbox'
 import { setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
@@ -257,13 +260,17 @@ describe('installDesktopStudio', () => {
     setActiveTeam(null)
     setDesktopPlatformUrl('')
     resetCodeHost()
+    setCodeTerminalResolver(null)
+    setCodePreviewResolver(null)
     engineRequest.mockReset()
   })
 
-  it('restricts the Code Cloud host: browser-only panes and credentials link to the platform', () => {
+  it('turns the Code Cloud panes on through the engine; credentials stay browser-only', () => {
     installDesktopStudio()
     const h = getCodeHost()
-    expect([h.terminal, h.preview, h.computer, h.credentials]).toEqual([false, false, false, false])
+    expect([h.terminal, h.preview, h.computer, h.credentials]).toEqual([true, true, true, false])
+    expect(typeof h.openExternal).toBe('function')
+    expect(getCodePreviewResolver()).toBe(desktopCodePreview)
     expect(h.browserUrl('/code/s/abc')).toBeUndefined()
     setDesktopPlatformUrl('https://p.example')
     expect(h.browserUrl('/code/s/abc')).toBe('https://p.example/#/code/s/abc')
@@ -289,7 +296,7 @@ describe('installDesktopStudio', () => {
     const [path, init] = engineRequest.mock.calls[0]
     expect(path).toBe('/local/v1/vnc-tickets')
     expect(init.method).toBe('POST')
-    expect(JSON.parse(init.body)).toEqual({ sessionId: 's1' })
+    expect(JSON.parse(init.body)).toEqual({ sessionId: 's1', scope: 'bots' })
     expect(new Headers(init.headers).get('X-Astonish-Team')).toBe('design')
   })
 
@@ -306,5 +313,91 @@ describe('installDesktopStudio', () => {
     await expect(desktopBrowserViewerUrl('/api/browser/vnc/s1/')).rejects.toThrow('Sign in again to use Bots')
     window.removeEventListener(SCOPE_MISSING_EVENT, seen)
     expect(seen.mock.results[0].value).toBe('bots')
+  })
+
+  it('a Code Cloud computer asks for a code-scoped ticket and maps a missing code scope', async () => {
+    engineRequest.mockResolvedValueOnce(json(200, { path: '/local/v1/vnc/tkt9/' }))
+    await desktopBrowserViewerUrl('/api/browser/vnc/s1/', BrowserViewerKind.Code)
+    expect(JSON.parse(engineRequest.mock.calls[0][1].body)).toEqual({ sessionId: 's1', scope: 'code' })
+    engineRequest.mockResolvedValueOnce(json(200, { path: '/local/v1/vnc/tkt9/' }))
+    await desktopBrowserViewerUrl('/api/browser/vnc/s1/')
+    expect(JSON.parse(engineRequest.mock.calls[1][1].body)).toEqual({ sessionId: 's1', scope: 'bots' })
+    engineRequest.mockResolvedValueOnce(json(403, { code: 'missing_scope', scope: 'code' }))
+    const seen = vi.fn((e: Event) => scopeOfEvent(e))
+    window.addEventListener(SCOPE_MISSING_EVENT, seen)
+    await expect(desktopBrowserViewerUrl('/api/browser/vnc/s1/', BrowserViewerKind.Code)).rejects.toThrow(CODE_SIGN_IN_TEXT)
+    window.removeEventListener(SCOPE_MISSING_EVENT, seen)
+    expect(seen.mock.results[0].value).toBe('code')
+  })
+})
+
+describe('Code Cloud terminal, preview and links', () => {
+  const port: CodePort = { port: 5173, url: 'https://x/', previewUrl: 'https://p/__astonish_preview?t=1' } as CodePort
+  afterEach(() => {
+    setCodeTerminalResolver(null)
+    setCodePreviewResolver(null)
+    setActiveTeam(null)
+    resetCodeHost()
+    engineRequest.mockReset()
+    vi.restoreAllMocks()
+  })
+
+  it('the terminal resolver returns the ticketed engine WebSocket URL', async () => {
+    expect(await resolveCodeTerminalWsUrl('s1')).toBe(codeTerminalWsUrl('s1'))
+    engineRequest.mockResolvedValue(json(200, { path: '/local/v1/code-terminal/abc' }))
+    setActiveTeam('design')
+    installDesktopStudio()
+    expect(await resolveCodeTerminalWsUrl('s1')).toBe('ws://127.0.0.1:4321/local/v1/code-terminal/abc')
+    const [path, init] = engineRequest.mock.calls[0]
+    expect(path).toBe('/local/v1/code-terminal-tickets')
+    expect(JSON.parse(init.body)).toEqual({ sessionId: 's1' })
+    expect(new Headers(init.headers).get('X-Astonish-Team')).toBe('design')
+  })
+
+  it('the terminal resolver refuses an unexpected path, a missing scope and an expired sign-in', async () => {
+    engineRequest.mockResolvedValueOnce(json(200, { path: '/local/v1/vnc/abc/' }))
+    await expect(desktopCodeTerminalUrl('s1')).rejects.toThrow('unexpected path')
+    engineRequest.mockResolvedValueOnce(json(403, { code: 'missing_scope', scope: 'code' }))
+    const seen = vi.fn((e: Event) => scopeOfEvent(e))
+    window.addEventListener(SCOPE_MISSING_EVENT, seen)
+    await expect(desktopCodeTerminalUrl('s1')).rejects.toThrow(CODE_SIGN_IN_TEXT)
+    window.removeEventListener(SCOPE_MISSING_EVENT, seen)
+    expect(seen.mock.results[0].value).toBe('code')
+    engineRequest.mockResolvedValueOnce(json(401, { code: 'platform_expired' }))
+    const expired = vi.fn()
+    window.addEventListener(PLATFORM_EXPIRED_EVENT, expired)
+    await expect(desktopCodeTerminalUrl('s1')).rejects.toThrow()
+    window.removeEventListener(PLATFORM_EXPIRED_EVENT, expired)
+    expect(expired).toHaveBeenCalledTimes(1)
+  })
+
+  it('the preview resolver returns the loopback address and refuses anything else', async () => {
+    engineRequest.mockResolvedValueOnce(json(200, { url: 'http://127.0.0.1:50123/', port: 50123 }))
+    expect(await desktopCodePreview('s1', port)).toEqual({ src: 'http://127.0.0.1:50123/', external: 'http://127.0.0.1:50123/' })
+    const [path, init] = engineRequest.mock.calls[0]
+    expect(path).toBe('/local/v1/code-previews')
+    expect(JSON.parse(init.body)).toEqual({ sessionId: 's1', port: 5173 })
+    engineRequest.mockResolvedValueOnce(json(200, { url: 'https://evil.example/' }))
+    await expect(desktopCodePreview('s1', port)).rejects.toThrow('unexpected address')
+    engineRequest.mockResolvedValueOnce(json(403, { code: 'missing_scope', scope: 'code' }))
+    await expect(desktopCodePreview('s1', port)).rejects.toThrow(CODE_SIGN_IN_TEXT)
+    engineRequest.mockResolvedValueOnce(json(404, { error: 'that app is not running' }))
+    await expect(desktopCodePreview('s1', port)).rejects.toThrow('that app is not running')
+  })
+
+  it('openExternalUrl asks the engine and falls back to a window when refused', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    engineRequest.mockResolvedValueOnce(json(200, { opened: 'open' }))
+    await openExternalUrl('https://p.example/#/code')
+    expect(engineRequest.mock.calls[0][0]).toBe('/local/v1/open-url')
+    expect(JSON.parse(engineRequest.mock.calls[0][1].body)).toEqual({ url: 'https://p.example/#/code' })
+    expect(open).not.toHaveBeenCalled()
+    engineRequest.mockResolvedValueOnce(json(400, { error: 'no' }))
+    await openExternalUrl('https://p.example/#/code')
+    expect(open).toHaveBeenCalledWith('https://p.example/#/code', '_blank', 'noopener')
+    engineRequest.mockRejectedValueOnce(new Error('down'))
+    await openExternalUrl('https://p.example/')
+    expect(open).toHaveBeenCalledTimes(2)
   })
 })

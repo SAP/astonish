@@ -8,9 +8,11 @@
 import { getActiveTeam, setRequestTransport, setTokenRefreshEnabled } from '@/api/teamContext'
 import { setSaveFileHandler } from '@/utils/saveFile'
 import { setAppSandboxResolver } from '@/components/chat/appSandbox'
-import { setBrowserViewerResolver } from '@/code/browserView'
+import { BrowserViewerKind, setBrowserViewerResolver, type BrowserViewerKindId } from '@/code/browserView'
+import { setCodeTerminalResolver, type CodePort } from '@/api/code'
+import { setCodePreviewResolver, type PreviewSource } from '@/code/previewSource'
 import { setCodeHost } from '@/code/codeHost'
-import { engineRequest, getEngineInfo, saveDownload } from './localEngine'
+import { engineRequest, engineWsBase, getEngineInfo, saveDownload } from './localEngine'
 import { PLATFORM_EXPIRED_EVENT, RemoteErrorCode } from './remotePlatform'
 import { APPS_SCOPE, BOTS_SCOPE, CODE_SCOPE } from './localPlatform'
 
@@ -194,8 +196,8 @@ export async function saveToDownloads(blob: Blob, name: string): Promise<void> {
   window.dispatchEvent(new CustomEvent(DOWNLOAD_SAVED_EVENT, { detail: saved.path }))
 }
 
-// The signed-in platform's address: Code Cloud panes the app cannot show yet
-// link to the same page on the platform's web app.
+// The signed-in platform's address: credential screens (browser-only) link
+// to the same page on the platform's web app.
 let platformUrl = ''
 
 /** Records the signed-in platform's URL ('' when signed out). Only an
@@ -235,11 +237,90 @@ export function installDesktopStudio(): void {
   // The Computer pane loads a Bot's browser through an engine ticket (an
   // iframe cannot send the engine token).
   setBrowserViewerResolver(desktopBrowserViewerUrl)
-  // Code Cloud: Terminal, Preview and Computer need the browser for now
-  // (WebSocket, preview cookie, VNC), and credentials are managed only in the
-  // browser. Links open as ordinary target=_blank links: the webview has no
-  // opener permission and the engine opens only localhost URLs.
-  setCodeHost({ terminal: false, preview: false, computer: false, credentials: false, browserUrl: desktopBrowserUrl })
+  // Code Cloud: the Terminal, Preview and Computer panes connect through the
+  // engine (a terminal ticket, a loopback preview listener, a code-scoped VNC
+  // ticket), so the webview never holds a platform token or a preview cookie.
+  // Credentials stay browser-only; links to the platform's pages open in the
+  // system browser through the engine.
+  setCodeTerminalResolver(desktopCodeTerminalUrl)
+  setCodePreviewResolver(desktopCodePreview)
+  setCodeHost({
+    terminal: true, preview: true, computer: true, credentials: false,
+    browserUrl: desktopBrowserUrl, openExternal: (url) => { void openExternalUrl(url) },
+  })
+}
+
+/** Posts a ticket-style request to the engine with the active team. */
+async function engineTeamPost(path: string, body: unknown): Promise<Response> {
+  return engineRequest(path, {
+    method: 'POST',
+    body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', 'X-Astonish-Team': getActiveTeam() ?? '' },
+  })
+}
+
+/** Maps the engine's expired and missing-scope answers; throws on any error. */
+async function checkEngineAnswer(res: Response, scope: string, signInText: string, what: string): Promise<void> {
+  if (await isExpired(res)) window.dispatchEvent(new Event(PLATFORM_EXPIRED_EVENT))
+  if (await isMissingScope(res, scope)) {
+    dispatchScopeMissing(scope)
+    throw new Error(signInText)
+  }
+  if (!res.ok) {
+    let msg = `${what} failed (HTTP ${res.status})`
+    try {
+      const body = await res.clone().json()
+      if (typeof body?.error === 'string' && body.error) msg = body.error
+    } catch { /* non-JSON */ }
+    throw new Error(msg)
+  }
+}
+
+/** The engine route that issues Code Cloud terminal tickets. */
+export const CODE_TERMINAL_TICKETS_PATH = '/local/v1/code-terminal-tickets'
+const CODE_TERMINAL_PREFIX = '/local/v1/code-terminal/'
+
+/** The engine's ticketed WebSocket URL for a Code Cloud session's terminal. */
+export async function desktopCodeTerminalUrl(sessionId: string): Promise<string> {
+  const res = await engineTeamPost(CODE_TERMINAL_TICKETS_PATH, { sessionId })
+  await checkEngineAnswer(res, CODE_SCOPE, CODE_SIGN_IN_TEXT, 'Terminal ticket')
+  const body = await res.json() as { path?: unknown }
+  const path = typeof body?.path === 'string' ? body.path : ''
+  if (!path.startsWith(CODE_TERMINAL_PREFIX)) throw new Error('Terminal ticket: unexpected path')
+  return `${(await engineWsBase()).base}${path}`
+}
+
+/** The engine route that opens Code Cloud previews on loopback listeners. */
+export const CODE_PREVIEWS_PATH = '/local/v1/code-previews'
+const LOCAL_PREVIEW_URL = /^http:\/\/127\.0\.0\.1:\d+\/$/
+
+/** The engine's loopback preview address for a Code Cloud session's port. */
+export async function desktopCodePreview(sessionId: string, port: CodePort): Promise<PreviewSource> {
+  const res = await engineTeamPost(CODE_PREVIEWS_PATH, { sessionId, port: port.port })
+  await checkEngineAnswer(res, CODE_SCOPE, CODE_SIGN_IN_TEXT, 'Preview')
+  const body = await res.json() as { url?: unknown }
+  const url = typeof body?.url === 'string' ? body.url : ''
+  if (!LOCAL_PREVIEW_URL.test(url)) throw new Error('Preview: unexpected address')
+  return { src: url, external: url }
+}
+
+/** The engine route that opens a URL in the system browser. */
+export const OPEN_URL_PATH = '/local/v1/open-url'
+
+/**
+ * Opens a URL in the system browser through the engine, which accepts only
+ * the signed-in platform's pages and loopback addresses. If the engine
+ * refuses or is unreachable, falls back to a new webview window.
+ */
+export async function openExternalUrl(url: string): Promise<void> {
+  try {
+    const res = await engineRequest(OPEN_URL_PATH, { method: 'POST', body: JSON.stringify({ url }) })
+    if (res.ok) return
+    console.warn(`open-url refused (HTTP ${res.status})`)
+  } catch (err) {
+    console.warn('open-url failed', err)
+  }
+  window.open(url, '_blank', 'noopener')
 }
 
 /** The platform's VNC viewer path of a browser status proxy_url. */
@@ -252,19 +333,17 @@ export const VNC_TICKETS_PATH = '/local/v1/vnc-tickets'
  * (/api/browser/vnc/<session>/). The ticket path carries no engine token;
  * the ticket itself, bound to the session, is the credential.
  */
-export async function desktopBrowserViewerUrl(proxyUrl: string): Promise<string> {
+export async function desktopBrowserViewerUrl(proxyUrl: string, kind: BrowserViewerKindId = BrowserViewerKind.Bot): Promise<string> {
   const m = new URL(proxyUrl, 'http://desktop.invalid').pathname.match(VNC_PROXY)
   if (!m) throw new Error(`unexpected browser proxy URL: ${proxyUrl}`)
   const sessionId = decodeURIComponent(m[1])
-  const res = await engineRequest(VNC_TICKETS_PATH, {
-    method: 'POST',
-    body: JSON.stringify({ sessionId }),
-    headers: { 'Content-Type': 'application/json', 'X-Astonish-Team': getActiveTeam() ?? '' },
-  })
+  const code = kind === BrowserViewerKind.Code
+  const scope = code ? CODE_SCOPE : BOTS_SCOPE
+  const res = await engineTeamPost(VNC_TICKETS_PATH, { sessionId, scope })
   if (await isExpired(res)) window.dispatchEvent(new Event(PLATFORM_EXPIRED_EVENT))
-  if (await isMissingScope(res, BOTS_SCOPE)) {
-    dispatchScopeMissing(BOTS_SCOPE)
-    throw new Error(BOTS_SIGN_IN_TEXT)
+  if (await isMissingScope(res, scope)) {
+    dispatchScopeMissing(scope)
+    throw new Error(code ? CODE_SIGN_IN_TEXT : BOTS_SIGN_IN_TEXT)
   }
   if (!res.ok) throw new Error(`VNC ticket failed (HTTP ${res.status})`)
   const body = await res.json() as { path?: unknown }

@@ -860,6 +860,11 @@ func (m *platformManager) store(ctx context.Context, f *connectFlow, meta *platf
 		f.stored = true
 	}
 	m.mu.Unlock()
+	// The sign-in has just read the platform's offer (f.offered): the next
+	// background re-read is due offerRecheck from now, not at once.
+	m.offerMu.Lock()
+	m.offerChecked = time.Now()
+	m.offerMu.Unlock()
 	if m.onSignInChange != nil {
 		m.onSignInChange()
 	}

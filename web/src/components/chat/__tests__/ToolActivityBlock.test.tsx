@@ -81,3 +81,34 @@ describe('ToolActivityBlock', () => {
     expect(screen.queryByTestId('tool-activity-block')).not.toBeInTheDocument()
   })
 })
+
+describe('ToolActivityBlock step presentation', () => {
+  it('titles a step by what it did and shows a command as a terminal line with its output', async () => {
+    const entries: ActivityEntry[] = [{
+      kind: 'tool', index: 0,
+      step: { toolName: 'shell_command', args: { command: 'git status --short' }, result: { exit_code: 1, stdout: ' M a.go' }, status: 'complete', callIndex: 0 },
+    }]
+    render(<ToolActivityBlock entries={entries} {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: /1 command/ }))
+    const title = screen.getByTestId('tool-step-title')
+    expect(title).toHaveTextContent('Ran git status --short')
+    expect(screen.getByText('shell_command').tagName).toBe('CODE')
+    fireEvent.click(screen.getByRole('button', { name: /Ran git status --short/ }))
+    expect(screen.getByLabelText('Command')).toHaveTextContent('$git status --short')
+    expect(screen.getByLabelText('Output')).toHaveTextContent('M a.go')
+    expect(screen.getByText('exit code 1')).toBeInTheDocument()
+    expect(screen.queryByText('Arguments')).toBeNull()
+  })
+
+  it('shows a file read as the path and its content, not JSON', () => {
+    const entries: ActivityEntry[] = [{
+      kind: 'tool', index: 0,
+      step: { toolName: 'read_file', args: { path: 'pkg/x.go' }, result: { content: 'package x' }, status: 'complete', callIndex: 0 },
+    }]
+    render(<ToolActivityBlock entries={entries} {...props} />)
+    fireEvent.click(screen.getByTestId('tool-activity-block').querySelector('button')!)
+    fireEvent.click(screen.getByRole('button', { name: /Read pkg\/x\.go/ }))
+    expect(screen.getByLabelText('File content')).toHaveTextContent('package x')
+    expect(screen.getByTestId('tool-step-file')).not.toHaveTextContent('{')
+  })
+})

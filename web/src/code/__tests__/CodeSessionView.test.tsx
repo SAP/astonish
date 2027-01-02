@@ -172,7 +172,8 @@ describe('CodeSessionView', () => {
     chat.messages = [{ type: 'approval', toolName: 'shell_command', options: ['Yes', 'No'] }] as ChatMsg[]
     render(<CodeSessionView session={session('running')} theme="dark" onChanged={vi.fn()} onNavigate={vi.fn()} />)
     const card = screen.getByRole('group', { name: 'Tool approval' })
-    expect(card.querySelector('p')?.textContent).toBe('Approve shell_command')
+    expect(within(card).getByTestId('approval-title')).toHaveTextContent('Run a command')
+    expect(within(card).getByText('shell_command')).toBeInTheDocument()
     expect(within(card).queryByRole('list')).toBeNull()
     expect(within(card).getAllByRole('button').map(b => b.textContent)).toEqual(['Yes', 'No'])
   })

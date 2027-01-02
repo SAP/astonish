@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import type { ChatMsg } from '@/components/chat/chatTypes'
@@ -132,5 +132,28 @@ describe('CodeTranscript in a hidden view', () => {
     } finally {
       globalThis.ResizeObserver = original
     }
+  })
+})
+
+describe('CodeTranscript approval presentation', () => {
+  it('titles the card by the action, keeps the tool name small, and explains Always Allow', () => {
+    const msgs = [{ type: 'approval', toolName: 'shell_command', options: ['Allow', 'Always Allow', 'Deny'], args: { command: 'git status', working_dir: '/repo' } }] as ChatMsg[]
+    render(<CodeTranscript messages={msgs} isStreaming={false} loading={false} onApproval={() => {}} />)
+    const card = screen.getByRole('group', { name: 'Tool approval' })
+    expect(within(card).getByTestId('approval-title')).toHaveTextContent('Run a command')
+    expect(within(card).getByText('shell_command').tagName).toBe('CODE')
+    expect(within(card).getByLabelText('Command')).toHaveTextContent('git status')
+    expect(within(card).getByText('in /repo')).toBeInTheDocument()
+    expect(within(card).getByRole('button', { name: 'Copy command' })).toBeInTheDocument()
+    expect(within(card).getByRole('button', { name: 'Always Allow' })).toHaveAttribute('title', expect.stringContaining('rest of this session'))
+  })
+
+  it('an answered approval reads as a decision line with the action', () => {
+    const msgs = [
+      { type: 'approval', toolName: 'read_file', options: ['Allow', 'Deny'], args: { path: 'a.go' } },
+      { type: 'user', content: 'Deny' },
+    ] as ChatMsg[]
+    render(<CodeTranscript messages={msgs} isStreaming={false} loading={false} />)
+    expect(screen.getByLabelText('Tool approval decision')).toHaveTextContent('Denied·Read a filea.go')
   })
 })

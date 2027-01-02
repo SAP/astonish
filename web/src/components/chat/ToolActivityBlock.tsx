@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from 'react'
 import { AlertCircle, Check, ChevronDown, ChevronRight, Loader } from 'lucide-react'
 import FileEditPreview from './FileEditPreview'
+import ToolStepDetail from './ToolStepDetail'
+import { toolTitle, toolTitleText, toolView } from './toolPresentation'
 import {
   activityStats,
   activitySummary,
-  formatToolPayload,
-  previewValue,
   type ActivityEntry,
   type ActivityStats,
   type ToolActivityStep,
@@ -158,9 +158,7 @@ export default function ToolActivityBlock({ entries, renderMessage, streaming = 
             const step = entry.step
             const stepIndex = step.callIndex
             const stepOpen = expandedSteps.has(stepIndex)
-            const preview = step.status === 'running'
-              ? previewValue(step.args)
-              : previewValue(step.result ?? step.args)
+            const title = toolTitle(step.toolName, step.args, step.status === 'running' ? 'running' : 'past')
             return (
               <div key={`${blockId}-step-${stepIndex}`} data-activity-index={entry.index}>
                 {stepIndex > 0 && (
@@ -172,6 +170,7 @@ export default function ToolActivityBlock({ entries, renderMessage, streaming = 
                   className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-black/5 dark:hover:bg-white/5"
                   style={{ color: 'var(--text-secondary)' }}
                   aria-expanded={stepOpen}
+                  title={toolTitleText(title)}
                 >
                   {stepOpen ? (
                     <ChevronDown size={12} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
@@ -179,66 +178,24 @@ export default function ToolActivityBlock({ entries, renderMessage, streaming = 
                     <ChevronRight size={12} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
                   )}
                   <StepStatusIcon status={step.status} />
-                  <code
-                    className="text-xs px-1 py-0.5 rounded shrink-0"
-                    style={{
-                      background: 'var(--bg-tertiary, rgba(0,0,0,0.06))',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    {step.toolName}
-                  </code>
-                  {preview && (
-                    <span className="text-xs truncate flex-1" style={{ color: 'var(--text-muted)' }}>
-                      {preview}
-                    </span>
-                  )}
+                  <span className="min-w-0 flex-1 truncate text-xs" data-testid="tool-step-title">
+                    <span style={{ color: 'var(--text-primary)' }}>{title.verb}</span>
+                    {title.detail && (
+                      <>
+                        {' '}
+                        <span className={title.mono ? 'font-mono' : undefined} style={{ color: 'var(--text-secondary)' }}>{title.detail}</span>
+                      </>
+                    )}
+                  </span>
+                  <code className="shrink-0 font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>{step.toolName}</code>
                 </button>
                 {stepOpen && (
                   <div className="px-3 pb-2 space-y-2">
                     <FileEditPreview step={step} />
-                    {step.args !== undefined && (
-                      <div>
-                        <div className="text-[10px] uppercase tracking-wide mb-1" style={{ color: 'var(--text-muted)' }}>
-                          Arguments
-                        </div>
-                        <pre
-                          className="text-xs whitespace-pre-wrap break-words font-mono p-2 rounded"
-                          style={{
-                            background: 'var(--bg-primary, rgba(0,0,0,0.2))',
-                            color: 'var(--text-secondary)',
-                            maxHeight: 240,
-                            overflowY: 'auto',
-                          }}
-                        >
-                          {formatToolPayload(step.args)}
-                        </pre>
-                      </div>
-                    )}
-                    {step.result !== undefined && (
-                      <div>
-                        <div className="text-[10px] uppercase tracking-wide mb-1" style={{ color: 'var(--text-muted)' }}>
-                          Result
-                        </div>
-                        <pre
-                          className="text-xs whitespace-pre-wrap break-words font-mono p-2 rounded"
-                          style={{
-                            background: 'var(--bg-primary, rgba(0,0,0,0.2))',
-                            color: 'var(--text-secondary)',
-                            maxHeight: 240,
-                            overflowY: 'auto',
-                          }}
-                        >
-                          {formatToolPayload(step.result)}
-                        </pre>
-                      </div>
-                    )}
-                    {step.status === 'running' && step.result === undefined && (
-                      <div className="text-xs flex items-center gap-1.5 py-1" style={{ color: 'var(--text-muted)' }}>
-                        <Loader size={12} className="animate-spin" />
-                        Waiting for result…
-                      </div>
-                    )}
+                    <ToolStepDetail
+                      view={toolView(step.toolName, step.args, step.result, step.status === 'running')}
+                      waiting={step.status === 'running' && step.result === undefined}
+                    />
                   </div>
                 )}
               </div>

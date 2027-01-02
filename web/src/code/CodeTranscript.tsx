@@ -2,7 +2,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import type { ReactNode } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { AlertCircle, ArrowDown, Check, Cloud, Info, ListChecks, Loader2, PanelRight, RotateCcw, ShieldQuestion } from 'lucide-react'
+import { AlertCircle, ArrowDown, Check, Cloud, Info, ListChecks, Loader2, PanelRight, RotateCcw, ShieldCheck, ShieldQuestion, ShieldX } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import PlanPanel from '@/components/chat/PlanPanel'
@@ -10,6 +10,8 @@ import ToolActivityBlock from '@/components/chat/ToolActivityBlock'
 import QuestionCard from '@/components/chat/questions/QuestionCard'
 import { isChatQuestionAnswered } from '@/components/chat/chatQuestions'
 import { buildChronologicalActivityRenderIndex } from '@/components/chat/toolActivity'
+import { CommandBlock } from '@/components/chat/ToolStepDetail'
+import { clip, toolFields, toolTitle, toolView } from '@/components/chat/toolPresentation'
 import type { AgentMessage, ApprovalMessage, ChatMsg, ChatQuestionMessage, PlanMessage, UserMessage } from '@/components/chat/chatTypes'
 import { cn } from '@/lib/utils'
 import FileChangeCard from './FileChangeCard'
@@ -135,28 +137,33 @@ const APPROVAL_ARG_LIMIT = 4000
 /** What a tool approval will run: the command for shell tools, else the arguments. */
 function ApprovalArgs({ toolName, args }: { toolName: string; args?: Record<string, unknown> }) {
   if (!args || Object.keys(args).length === 0) return null
-  const text = (v: unknown) => {
-    const t = typeof v === 'string' ? v : JSON.stringify(v, null, 2)
-    return t.length > APPROVAL_ARG_LIMIT ? `${t.slice(0, APPROVAL_ARG_LIMIT)}…` : t
-  }
-  const command = typeof args.command === 'string' ? args.command : null
-  if (command && /shell|command|bash|exec/i.test(toolName)) {
+  const view = toolView(toolName, args, undefined)
+  if (view.kind === 'command' && view.command) {
     return (
-      <pre aria-label="Command" className="mb-2 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-muted px-3 py-2 font-mono text-xs text-foreground">
-        {text(command)}
-      </pre>
+      <div className="mb-3 space-y-1">
+        {view.cwd && <div className="truncate font-mono text-[11px] text-muted-foreground" title={view.cwd}>in {view.cwd}</div>}
+        <CommandBlock command={clip(view.command, APPROVAL_ARG_LIMIT)} />
+      </div>
     )
   }
   return (
-    <dl aria-label="Arguments" className="mb-2 max-h-60 space-y-1 overflow-auto rounded-lg bg-muted px-3 py-2 text-xs">
-      {Object.entries(args).map(([k, v]) => (
-        <div key={k} className="flex gap-2">
-          <dt className="shrink-0 font-medium text-muted-foreground">{k}</dt>
-          <dd className="min-w-0 whitespace-pre-wrap break-all font-mono text-foreground">{text(v)}</dd>
+    <dl aria-label="Arguments" className="mb-3 max-h-60 space-y-1.5 overflow-auto rounded-md border border-[color:var(--border-soft)] bg-background/60 px-3 py-2 text-xs">
+      {toolFields(args).map(f => (
+        <div key={f.key} className={cn('min-w-0', f.multiline ? 'space-y-0.5' : 'flex gap-2')}>
+          <dt className="shrink-0 font-medium text-muted-foreground">{f.key}</dt>
+          <dd className="min-w-0 whitespace-pre-wrap break-all font-mono text-foreground">{clip(f.value, APPROVAL_ARG_LIMIT)}</dd>
         </div>
       ))}
     </dl>
   )
+}
+
+/** Tooltip of an approval option. */
+function approvalOptionHint(opt: string, toolName: string): string | undefined {
+  if (/^always/i.test(opt)) return `Allow ${toolName} for the rest of this session without asking again`
+  if (/^(yes|approve|allow)/i.test(opt)) return 'Allow this call only'
+  if (/^(no|deny)/i.test(opt)) return 'Refuse this call; the agent is told it was denied'
+  return undefined
 }
 
 /** Messages rendered at first; earlier ones load in pages of this size. */
@@ -321,23 +328,29 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
         if (answer !== undefined) {
           const denied = /^(no|deny)/i.test(answer)
           const args = (msg as ApprovalMessage).args
-          const what = folder ? paths.join(', ') : typeof args?.command === 'string' ? args.command : ''
+          const title = toolTitle(String(msg.toolName), args, 'request')
+          const what = folder ? paths.join(', ') : title.detail
+          const verb = folder ? 'folder access' : title.verb
           return (
-            <p key={index} className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground" aria-label={folder ? 'Folder access decision' : 'Tool approval decision'}>
-              <ShieldQuestion className="size-3.5 shrink-0" aria-hidden />
-              <span className="shrink-0">{denied ? 'Denied' : options.includes(answer) ? answer : 'Answered'}</span>
-              <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono">{folder ? 'folder access' : String(msg.toolName)}</code>
-              {what && <span className="truncate font-mono" title={what}>{what}</span>}
+            <p key={index} className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground" aria-label={folder ? 'Folder access decision' : 'Tool approval decision'} title={folder ? undefined : String(msg.toolName)}>
+              {denied ? <ShieldX className="size-3.5 shrink-0 text-destructive" aria-hidden /> : <ShieldCheck className="size-3.5 shrink-0 text-[color:var(--success)]" aria-hidden />}
+              <span className="shrink-0 font-medium">{denied ? 'Denied' : options.includes(answer) ? answer : 'Answered'}</span>
+              <span className="shrink-0">·</span>
+              <span className="shrink-0">{verb}</span>
+              {what && <span className={cn('truncate', !folder && title.mono && 'font-mono')} title={what}>{what}</span>}
             </p>
           )
         }
         return (
-          <div key={index} className="rounded-xl border border-[color:var(--border-soft)] bg-[color:var(--warning-soft,var(--item-hover))] p-3" role="group" aria-label={folder ? 'Folder access approval' : 'Tool approval'}>
-            <p className="mb-2 flex items-center gap-2 text-sm font-medium text-foreground">
-              <ShieldQuestion className="size-4 text-primary" aria-hidden />
-              {folder ? 'Allow access outside the project' : <>Approve <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{String(msg.toolName)}</code></>}
-              {msg.subAgent && <span className="font-normal text-muted-foreground"> (sub-agent)</span>}
-            </p>
+          <div key={index} className="rounded-xl border border-l-[3px] border-[color:var(--border-soft)] border-l-primary bg-card p-3 shadow-sm" role="group" aria-label={folder ? 'Folder access approval' : 'Tool approval'}>
+            <div className="mb-2 flex items-center gap-2">
+              <ShieldQuestion className="size-4 shrink-0 text-primary" aria-hidden />
+              <p className="min-w-0 flex-1 text-sm font-medium text-foreground" data-testid="approval-title">
+                {folder ? 'Allow access outside the project' : toolTitle(String(msg.toolName), (msg as ApprovalMessage).args, 'request').verb}
+                {msg.subAgent && <span className="font-normal text-muted-foreground"> (sub-agent)</span>}
+              </p>
+              {!folder && <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{String(msg.toolName)}</code>}
+            </div>
             {!folder && <ApprovalArgs toolName={String(msg.toolName)} args={(msg as ApprovalMessage).args} />}
             {paths.length > 0 && (
               <ul className="mb-2 space-y-0.5" aria-label="Requested paths">
@@ -346,7 +359,7 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
             )}
             <div className="flex flex-wrap gap-2">
               {options.map(opt => (
-                <Button key={opt} size="sm" variant={/^(yes|approve|allow)/i.test(opt) ? 'default' : 'outline'} onClick={() => onApproval?.(opt)} disabled={isStreaming || !onApproval}>
+                <Button key={opt} size="sm" variant={/^(yes|approve|allow)/i.test(opt) ? 'default' : 'outline'} onClick={() => onApproval?.(opt)} disabled={isStreaming || !onApproval} title={folder ? undefined : approvalOptionHint(opt, String(msg.toolName))}>
                   {opt}
                 </Button>
               ))}

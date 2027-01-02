@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { AlertCircle, Check, ChevronDown, ChevronRight, Loader } from 'lucide-react'
+import { AlertCircle, Check, ChevronDown, ChevronRight, Loader, PauseCircle } from 'lucide-react'
 import FileEditPreview from './FileEditPreview'
 import ToolStepDetail from './ToolStepDetail'
 import { toolTitle, toolTitleText, toolView } from './toolPresentation'
@@ -158,7 +158,10 @@ export default function ToolActivityBlock({ entries, renderMessage, streaming = 
             const step = entry.step
             const stepIndex = step.callIndex
             const stepOpen = expandedSteps.has(stepIndex)
-            const title = toolTitle(step.toolName, step.args, step.status === 'running' ? 'running' : 'past')
+            // A call that never got a result and is no longer streaming was
+            // stopped for an approval (or interrupted): not "running".
+            const stalled = step.status === 'running' && !streaming
+            const title = toolTitle(step.toolName, step.args, stalled ? 'request' : step.status === 'running' ? 'running' : 'past')
             return (
               <div key={`${blockId}-step-${stepIndex}`} data-activity-index={entry.index}>
                 {stepIndex > 0 && (
@@ -177,7 +180,7 @@ export default function ToolActivityBlock({ entries, renderMessage, streaming = 
                   ) : (
                     <ChevronRight size={12} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
                   )}
-                  <StepStatusIcon status={step.status} />
+                  {stalled ? <PauseCircle size={12} className="shrink-0" style={{ color: 'var(--text-muted)' }} aria-label="No result" /> : <StepStatusIcon status={step.status} />}
                   <span className="min-w-0 flex-1 truncate text-xs" data-testid="tool-step-title">
                     <span style={{ color: 'var(--text-primary)' }}>{title.verb}</span>
                     {title.detail && (
@@ -194,8 +197,13 @@ export default function ToolActivityBlock({ entries, renderMessage, streaming = 
                     <FileEditPreview step={step} />
                     <ToolStepDetail
                       view={toolView(step.toolName, step.args, step.result, step.status === 'running')}
-                      waiting={step.status === 'running' && step.result === undefined}
+                      waiting={!stalled && step.status === 'running' && step.result === undefined}
                     />
+                    {stalled && (
+                      <div className="py-1 text-xs" style={{ color: 'var(--text-muted)' }} data-testid="tool-step-stalled">
+                        No result: the call waits for an approval or was interrupted.
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

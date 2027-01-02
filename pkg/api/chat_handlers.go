@@ -179,6 +179,14 @@ type StudioMessage struct {
 	AppVersion int    `json:"version,omitempty"` // version number (increments on refinement)
 	AppID      string `json:"appId,omitempty"`   // stable UUID for cross-turn matching
 
+	// approval fields — a tool or folder authorization request restored from
+	// history (the awaiting_approval state delta). Content keeps the prompt
+	// text for clients that show it as prose (Studio chat).
+	ApprovalOptions []string       `json:"approvalOptions,omitempty"`
+	ApprovalKind    string         `json:"approvalKind,omitempty"`
+	ApprovalPaths   []string       `json:"approvalPaths,omitempty"`
+	ApprovalArgs    map[string]any `json:"approvalArgs,omitempty"`
+
 	// file attachments on user messages — populated when session history is loaded
 	Attachments []AttachmentInfo `json:"attachments,omitempty"`
 

@@ -922,3 +922,33 @@ func TestServeHandoffSummaryBusyDuringTurn(t *testing.T) {
 	}
 	close(release)
 }
+
+// restoringAgent reopens a session that waits on an approval.
+type restoringAgent struct{ fakeAgent }
+
+func (r *restoringAgent) RestoredApproval() *Approval {
+	return &Approval{Kind: "folder", Tool: "read_file", Options: []string{"Allow once", "Deny"}}
+}
+
+// A resumed session waiting on an approval: the host reports it pending and
+// hands it to the next turn, so the answer is routed as the decision.
+func TestHostRestoresPendingApproval(t *testing.T) {
+	a := &restoringAgent{}
+	h := NewHost(a)
+	if p := h.Pending(); p == nil || p.Tool != "read_file" || p.Kind != "folder" {
+		t.Fatalf("pending = %+v", p)
+	}
+	sub, err := h.StartTurn(TurnRequest{Message: "Allow once"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collect(t, sub)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.reqs) != 1 || a.reqs[0].PendingApproval == nil || a.reqs[0].PendingApproval.Tool != "read_file" {
+		t.Fatalf("turn requests = %+v", a.reqs)
+	}
+	if h.Pending() != nil {
+		t.Fatal("pending not cleared by the answer")
+	}
+}

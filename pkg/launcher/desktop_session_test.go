@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/common"
@@ -749,5 +750,67 @@ func TestDesktopSessionSetModelReplacesBrokenPin(t *testing.T) {
 	}
 	if info.Mode != "plan" || info.Provider != "pa" || info.Model != "fake-b" {
 		t.Fatalf("info = %+v", info)
+	}
+}
+
+// A session reopened while it waited on a folder approval restores that
+// request: the session's policy has it pending (so the answer resumes the
+// tool call) and RestoredApproval returns it for the host. Once answered
+// (a user message after the prompt) nothing is restored.
+func TestDesktopSessionRestoresUnansweredApproval(t *testing.T) {
+	ctx := context.Background()
+	b := newFileStoreBackend(t, t.TempDir(), "owner")
+	b.result = &ChatFactoryResult{ChatAgent: &agent.ChatAgent{}}
+	b.sessionID = seedSession(t, b, "read the handoff file")
+	resp, err := b.sessionSvc.Get(ctx, &adksession.GetRequest{AppName: codeAppName, UserID: b.effectiveUserID(), SessionID: b.sessionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := []string{"Allow once", "Always allow this folder", "Always allow any folder for this session", "Deny"}
+	prompt := &adksession.Event{ID: "p1", Author: codeAppName, Timestamp: time.Now(),
+		LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("`read_file` wants to access files outside the project directory:\n  • /x/a.md\n", genai.RoleModel)},
+		Actions: adksession.EventActions{StateDelta: map[string]any{
+			"awaiting_approval": true, "approval_tool": "read_file", "approval_kind": "folder",
+			"approval_options": options, "approval_paths": []string{"/x/a.md"},
+		}}}
+	if err := b.sessionSvc.AppendEvent(ctx, resp.Session, prompt); err != nil {
+		t.Fatal(err)
+	}
+	got := newDesktopAgent(b).RestoredApproval()
+	if got == nil || got.Kind != "folder" || got.Tool != "read_file" || len(got.Options) != 4 || got.Options[0] != "Allow once" || len(got.Paths) != 1 {
+		t.Fatalf("restored = %+v", got)
+	}
+	if p := b.result.ChatAgent.GetOrCreateAuthPolicy(b.sessionID).Pending(); p == nil || p.Tool != "read_file" || p.Kind != "folder" {
+		t.Fatalf("policy pending = %+v", p)
+	}
+	// Answered: a user message follows the prompt.
+	b2 := newFileStoreBackend(t, t.TempDir(), "owner")
+	b2.result = &ChatFactoryResult{ChatAgent: &agent.ChatAgent{}}
+	b2.sessionID = seedSession(t, b2, "read it")
+	resp2, _ := b2.sessionSvc.Get(ctx, &adksession.GetRequest{AppName: codeAppName, UserID: b2.effectiveUserID(), SessionID: b2.sessionID})
+	p2 := *prompt
+	p2.ID = "p2"
+	answer := &adksession.Event{ID: "a1", Author: "user", Timestamp: time.Now(), LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("Allow once", genai.RoleUser)}}
+	for _, ev := range []*adksession.Event{&p2, answer} {
+		if err := b2.sessionSvc.AppendEvent(ctx, resp2.Session, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := newDesktopAgent(b2).RestoredApproval(); got != nil {
+		t.Fatalf("answered approval restored: %+v", got)
+	}
+}
+
+// After the approval card, the prompt's own prose is not forwarded.
+func TestApprovalBoxFilterDropsFolderPromptText(t *testing.T) {
+	skip := newApprovalBoxFilter()
+	if skip("approval", map[string]any{"tool": "read_file", "kind": "folder"}) {
+		t.Fatal("approval dropped")
+	}
+	if !skip("text", map[string]any{"text": "`read_file` wants to access files outside the project directory:\n  • /x\n"}) {
+		t.Fatal("folder prompt text forwarded")
+	}
+	if skip("text", map[string]any{"text": "I will read it now."}) {
+		t.Fatal("prose dropped")
 	}
 }

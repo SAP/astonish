@@ -251,6 +251,22 @@ Webview --Bearer--> engine /local/v1/repositories/{rid}/sessions/{sid}/...
   for a replay), reattach, stop and the pending approval. The agent's own
   `done` is held back so every run ends with exactly one `done`, after any
   trailing `error`.
+- **Approvals across a reopen.** A tool or folder authorization prompt is
+  stored as an event with the `awaiting_approval` state delta (tool, kind,
+  options, paths, args). The history projection (`eventsToMessages`) restores
+  it as an `approval` message with those fields (`approvalOptions`,
+  `approvalKind`, `approvalPaths`, `approvalArgs`; `content` keeps the prompt
+  text, which Studio chat still shows as prose), so a reopened session shows
+  the card again. When a session child starts on a session whose events end
+  with such a prompt and no user message after it, the agent
+  (`PendingRestorer.RestoredApproval`) sets the request pending on the
+  session's authorization policy and the host takes it as its pending
+  approval, so the next message is routed as the answer and resumes the tool
+  call. The prompt's prose is not forwarded after the card live, and the
+  transcript hides it after a restored card, so the card is the last thing
+  shown. A stored answer ("The user authorized `x`…") reads as the decision
+  line. A tool call with no result outside a running stream shows "No result"
+  instead of a spinner.
 
 ### Child API `session/v1` (Unix socket)
 

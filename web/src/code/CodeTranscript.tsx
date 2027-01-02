@@ -158,6 +158,19 @@ function ApprovalArgs({ toolName, args }: { toolName: string; args?: Record<stri
   )
 }
 
+/** Server-side prose of an authorization prompt (shown by the card instead). */
+function isApprovalPromptProse(text: string): boolean {
+  const t = text.trim()
+  return t.includes('wants to access files outside the project directory:') || t.startsWith('**Requesting approval to execute tool:')
+}
+
+/** The choice behind a stored approval answer, or null for ordinary text. */
+function storedApprovalAnswer(text: string): string | null {
+  if (/^The user authorized `/.test(text)) return 'Allowed'
+  if (/^The user did NOT authorize `/.test(text) || /^Denied: the user did not authorize `/.test(text)) return 'Denied'
+  return null
+}
+
 /** Tooltip of an approval option. */
 function approvalOptionHint(opt: string, toolName: string): string | undefined {
   if (/^always/i.test(opt)) return `Allow ${toolName} for the rest of this session without asking again`
@@ -261,14 +274,30 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
       if (m.type === 'approval') pending.push(i)
       else if (m.type === 'user' && pending.length) {
         const text = String((m as UserMessage).content ?? '').trim()
-        for (const a of pending) answers.set(a, text)
+        // A restored session stores the answer as the instruction the agent
+        // received ("The user authorized `x`…"); read it back as the choice.
+        const stored = storedApprovalAnswer(text)
+        for (const a of pending) answers.set(a, stored ?? text)
         // The reply is the chosen option ("Allow"): shown on the decision line, not as a bubble.
         const options = (messages[pending[pending.length - 1]] as ApprovalMessage).options
-        if (Array.isArray(options) && options.map(String).includes(text)) replies.add(i)
+        if (stored || (Array.isArray(options) && options.map(String).includes(text))) replies.add(i)
         pending = []
       }
     })
     return { approvalAnswers: answers, answerIndices: replies }
+  }, [messages])
+  // The prompt prose the server sends with an approval ("`read_file` wants
+  // to access files outside…", "Requesting approval to execute tool…")
+  // repeats what the card shows; hidden so the card is the last thing.
+  const approvalProse = useMemo(() => {
+    const hide = new Set<number>()
+    messages.forEach((m, i) => {
+      if (m.type !== 'agent' || !isApprovalPromptProse(String((m as AgentMessage).content ?? ''))) return
+      for (let j = i - 1; j >= 0 && j >= i - 3; j--) {
+        if (messages[j].type === 'approval') { hide.add(i); return }
+      }
+    })
+    return hide
   }, [messages])
 
   const renderMessage = (msg: ChatMsg, index: number) => {
@@ -291,7 +320,7 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
         </div>
       )
     }
-    if (skipIndices.has(index) || answerIndices.has(index)) return null
+    if (skipIndices.has(index) || answerIndices.has(index) || approvalProse.has(index)) return null
     switch (msg.type) {
       case 'user': {
         const images = ((msg as UserMessage).attachments ?? []).filter(a => a.data && a.mimeType.startsWith('image/'))
@@ -326,7 +355,7 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
         const paths = folder && Array.isArray(msg.paths) ? msg.paths : []
         const answer = approvalAnswers.get(index)
         if (answer !== undefined) {
-          const denied = /^(no|deny)/i.test(answer)
+          const denied = /^(no|deny|denied)/i.test(answer)
           const args = (msg as ApprovalMessage).args
           const title = toolTitle(String(msg.toolName), args, 'request')
           const what = folder ? paths.join(', ') : title.detail
@@ -334,7 +363,7 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
           return (
             <p key={index} className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground" aria-label={folder ? 'Folder access decision' : 'Tool approval decision'} title={folder ? undefined : String(msg.toolName)}>
               {denied ? <ShieldX className="size-3.5 shrink-0 text-destructive" aria-hidden /> : <ShieldCheck className="size-3.5 shrink-0 text-[color:var(--success)]" aria-hidden />}
-              <span className="shrink-0 font-medium">{denied ? 'Denied' : options.includes(answer) ? answer : 'Answered'}</span>
+              <span className="shrink-0 font-medium">{denied ? 'Denied' : options.includes(answer) || answer === 'Allowed' ? answer : 'Answered'}</span>
               <span className="shrink-0">·</span>
               <span className="shrink-0">{verb}</span>
               {what && <span className={cn('truncate', !folder && title.mono && 'font-mono')} title={what}>{what}</span>}

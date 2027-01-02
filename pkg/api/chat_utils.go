@@ -71,6 +71,56 @@ func SessionHistoryMessages(s session.Session, redactor *credentials.Redactor) [
 // delegate_tasks tool calls and their responses are reconstructed into
 // subtask_execution messages that render as TaskPlanPanel in the frontend,
 // preserving the task plan visualization for completed sessions.
+// approvalHistoryMessage returns the approval message of an event that
+// carries an authorization prompt (awaiting_approval with its options).
+func approvalHistoryMessage(event *session.Event, redactor *credentials.Redactor) (StudioMessage, bool) {
+	delta := event.Actions.StateDelta
+	if awaiting, _ := delta["awaiting_approval"].(bool); !awaiting {
+		return StudioMessage{}, false
+	}
+	options := stringList(delta["approval_options"])
+	if len(options) == 0 {
+		return StudioMessage{}, false
+	}
+	msg := StudioMessage{Type: "approval", ApprovalOptions: options, ApprovalPaths: stringList(delta["approval_paths"])}
+	msg.ToolName, _ = delta["approval_tool"].(string)
+	msg.ApprovalKind, _ = delta["approval_kind"].(string)
+	if args, ok := delta["approval_args"].(map[string]any); ok && len(args) > 0 {
+		if redactor != nil {
+			args = redactor.RedactMap(args)
+		}
+		msg.ApprovalArgs = args
+	}
+	var text strings.Builder
+	for _, part := range event.LLMResponse.Content.Parts {
+		if part != nil && part.Text != "" && !part.Thought {
+			text.WriteString(part.Text)
+		}
+	}
+	msg.Content = text.String()
+	if redactor != nil {
+		msg.Content = redactor.RedactNonUser(msg.Content, false)
+	}
+	return msg, true
+}
+
+// stringList reads a []string or []any of strings.
+func stringList(v any) []string {
+	switch l := v.(type) {
+	case []string:
+		return append([]string(nil), l...)
+	case []any:
+		var out []string
+		for _, x := range l {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
 func eventsToMessages(events session.Events, redactor *credentials.Redactor) []StudioMessage {
 	return projectSessionMessages(events, redactor)
 }
@@ -111,6 +161,15 @@ func projectSessionMessages(events session.Events, redactor *credentials.Redacto
 			messages = overlayPlanSnapshot(messages, redactPlanSnapshot(snapshot, redactor))
 		}
 		if agent.IsTurnContextEvent(event) || event.LLMResponse.Content == nil {
+			continue
+		}
+		// A tool/folder authorization prompt: restore it as an approval
+		// message (the card), not as the prompt's prose, so a reopened
+		// session still offers the choice.
+		if am, ok := approvalHistoryMessage(event, redactor); ok {
+			am.InvocationID = event.InvocationID
+			messages = append(messages, am)
+			lastInvocationID = event.InvocationID
 			continue
 		}
 

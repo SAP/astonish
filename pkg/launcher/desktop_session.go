@@ -276,7 +276,7 @@ func newApprovalBoxFilter() func(eventType string, data map[string]any) bool {
 			afterApproval = true
 			return false
 		case "text":
-			drop := afterApproval && isTerminalToolBox(data["text"])
+			drop := afterApproval && (isTerminalToolBox(data["text"]) || isAuthorizationPromptText(data["text"]))
 			if !drop {
 				afterApproval = false
 			}
@@ -285,6 +285,15 @@ func newApprovalBoxFilter() func(eventType string, data map[string]any) bool {
 		afterApproval = false
 		return false
 	}
+}
+
+// isAuthorizationPromptText reports whether v is the plain-text prompt of a
+// folder-access (or web-mode tool) authorization request, which the card
+// already shows; forwarded after the card it would read as a second prompt.
+func isAuthorizationPromptText(v any) bool {
+	t, _ := v.(string)
+	return strings.Contains(t, "wants to access files outside the project directory:") ||
+		strings.HasPrefix(strings.TrimSpace(t), "**Requesting approval to execute tool:")
 }
 
 // isTerminalToolBox reports whether v is the terminal's ANSI tool approval
@@ -582,6 +591,40 @@ func desktopModelMode(mode string) backend.ModelMode {
 	}
 	return backend.ModelMode(mode)
 }
+
+// RestoredApproval restores the authorization request a resumed session was
+// waiting on: its events end with an awaiting_approval prompt and no user
+// message after it (the app was closed, or the session child stopped, before
+// the user answered). The request is set pending on the session's policy, so
+// the answer resumes the tool call, and returned so the host routes the next
+// message as that answer and the card stays actionable. Desktop only: the
+// TUI does not show a restored card, so it does not restore the request.
+func (a *desktopAgent) RestoredApproval() *sessionhost.Approval {
+	b := a.b
+	b.mu.Lock()
+	id := b.sessionID
+	b.mu.Unlock()
+	if id == "" || b.fileStore == nil || b.result == nil || b.result.ChatAgent == nil {
+		return nil
+	}
+	evs, err := b.fileStore.ReadTranscriptEvents(codeAppName, b.effectiveUserID(), id)
+	if err != nil {
+		return nil
+	}
+	req := unansweredAuthorization(evs)
+	if req == nil {
+		return nil
+	}
+	p := b.result.ChatAgent.GetOrCreateAuthPolicy(id)
+	if cur := p.Pending(); cur != nil {
+		req = cur
+	} else if !p.TrySetPending(req) {
+		return nil
+	}
+	return &sessionhost.Approval{Kind: req.Kind, Tool: req.Tool, Paths: append([]string(nil), req.Paths...), Options: append([]string(nil), req.Options...)}
+}
+
+var _ sessionhost.PendingRestorer = (*desktopAgent)(nil)
 
 var _ sessionhost.ModelSetter = (*desktopAgent)(nil)
 var _ sessionhost.ModeSelector = (*desktopAgent)(nil)

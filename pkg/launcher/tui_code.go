@@ -751,6 +751,7 @@ func (b *localAgentBackend) hydrateCodeFolders(ctx context.Context, id string) e
 	p.ConfigureCodeSessionFolders(current, func(next agent.CodeSessionFolderSettings) error {
 		return b.persistCodeFolders(context.Background(), userID, id, next)
 	})
+
 	if b.folderPermissionPolicies == nil {
 		b.folderPermissionPolicies = make(map[string]*agent.SessionAuthPolicy)
 	}
@@ -969,6 +970,55 @@ func (b *localAgentBackend) Close() error {
 	b.workspace.close()
 	b.releaseSessionLock()
 	return finish(nil)
+}
+
+// unansweredAuthorization returns the authorization request the session's
+// events end with (an awaiting_approval prompt with no user message after
+// it), or nil.
+func unansweredAuthorization(evs []*session.Event) *agent.PendingAuthorization {
+	for i := len(evs) - 1; i >= 0; i-- {
+		ev := evs[i]
+		if ev == nil {
+			continue
+		}
+		if eventHasUserRole(ev) && !agent.IsTurnContextEvent(ev) {
+			return nil
+		}
+		delta := ev.Actions.StateDelta
+		if awaiting, _ := delta["awaiting_approval"].(bool); !awaiting {
+			continue
+		}
+		req := &agent.PendingAuthorization{}
+		req.Tool, _ = delta["approval_tool"].(string)
+		req.Kind, _ = delta["approval_kind"].(string)
+		req.Options = anyStrings(delta["approval_options"])
+		req.Paths = anyStrings(delta["approval_paths"])
+		if req.Tool == "" || len(req.Options) == 0 {
+			return nil
+		}
+		if req.Kind == "" {
+			req.Kind = "tool"
+		}
+		return req
+	}
+	return nil
+}
+
+// anyStrings reads a []string or []any of strings.
+func anyStrings(v any) []string {
+	switch l := v.(type) {
+	case []string:
+		return append([]string(nil), l...)
+	case []any:
+		var out []string
+		for _, x := range l {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // acquireSessionLock takes the cross-process lock for root session id without

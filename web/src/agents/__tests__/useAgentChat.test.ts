@@ -195,3 +195,11 @@ describe('useAgentChat', () => {
     expect(historyToAgentMessages([{ type: 'user', content: 'plan it' }, { type: 'plan', snapshot: snap(2, 'running') }])).toEqual(updated)
   })
 })
+
+describe('historyToAgentMessages approvals', () => {
+  it('restores an approval with its options, kind, paths and args', async () => {
+    const { historyToAgentMessages } = await import('../useAgentChat')
+    const [m] = historyToAgentMessages([{ type: 'approval', toolName: 'read_file', approvalKind: 'folder', approvalOptions: ['Allow once', 'Deny'], approvalPaths: ['/x'], approvalArgs: { path: '/x' }, content: 'prompt' }])
+    expect(m).toEqual({ type: 'approval', toolName: 'read_file', kind: 'folder', options: ['Allow once', 'Deny'], paths: ['/x'], args: { path: '/x' } })
+  })
+})

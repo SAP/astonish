@@ -157,3 +157,37 @@ describe('CodeTranscript approval presentation', () => {
     expect(screen.getByLabelText('Tool approval decision')).toHaveTextContent('Denied·Read a filea.go')
   })
 })
+
+describe('CodeTranscript approval is the last thing', () => {
+  const prose = '`read_file` wants to access files outside the project directory:\n  • /x/a.md\n\nProject directory: /repo'
+  it('hides the prompt prose sent after the card', () => {
+    const msgs = [
+      { type: 'tool_call', toolName: 'read_file', toolArgs: { path: '/x/a.md' } },
+      { type: 'approval', toolName: 'read_file', kind: 'folder', paths: ['/x/a.md'], options: ['Allow once', 'Deny'] },
+      { type: 'agent', content: prose },
+    ] as ChatMsg[]
+    render(<CodeTranscript messages={msgs} isStreaming={false} loading={false} onApproval={() => {}} />)
+    expect(screen.getByRole('group', { name: 'Folder access approval' })).toBeInTheDocument()
+    expect(screen.queryByText(/wants to access files outside/)).toBeNull()
+    expect(screen.queryByText(/Project directory:/)).toBeNull()
+  })
+
+  it('keeps ordinary agent text after an approval', () => {
+    const msgs = [
+      { type: 'approval', toolName: 'read_file', kind: 'folder', paths: ['/x'], options: ['Allow once', 'Deny'] },
+      { type: 'agent', content: 'I need that file to continue.' },
+    ] as ChatMsg[]
+    render(<CodeTranscript messages={msgs} isStreaming={false} loading={false} />)
+    expect(screen.getByText('I need that file to continue.')).toBeInTheDocument()
+  })
+
+  it('reads a stored answer instruction as the decision, not a user bubble', () => {
+    const msgs = [
+      { type: 'approval', toolName: 'read_file', kind: 'folder', paths: ['/x/a.md'], options: ['Allow once', 'Deny'] },
+      { type: 'user', content: 'The user authorized `read_file`. Immediately retry the previous tool call with the exact same arguments.' },
+    ] as ChatMsg[]
+    render(<CodeTranscript messages={msgs} isStreaming={false} loading={false} />)
+    expect(screen.getByLabelText('Folder access decision')).toHaveTextContent('Allowed')
+    expect(screen.queryByText(/The user authorized/)).toBeNull()
+  })
+})

@@ -176,6 +176,14 @@ type ModeSelector interface {
 // HandoffSummarizer is optionally implemented by an Agent that can write a
 // handoff summary of its session for an agent continuing on branch. The
 // handoff-summary route answers 501 without it.
+// PendingRestorer is optionally implemented by an Agent whose session can
+// be resumed while it waits for an approval answer. RestoredApproval returns
+// that request (nil when none), so the Host treats the next message as the
+// answer, exactly as if the approval had been asked in this process.
+type PendingRestorer interface {
+	RestoredApproval() *Approval
+}
+
 type HandoffSummarizer interface {
 	// HandoffSummary returns a redacted markdown summary. It wraps
 	// ErrNoModel when no model is configured and ErrNothingToSummarize when
@@ -329,7 +337,11 @@ func (h *Host) waitExclusiveLocked() bool {
 
 // NewHost returns a Host driving agent.
 func NewHost(agent Agent) *Host {
-	return &Host{agent: agent}
+	h := &Host{agent: agent}
+	if pr, ok := agent.(PendingRestorer); ok {
+		h.pending = pr.RestoredApproval()
+	}
+	return h
 }
 
 // Subscription is a view of one run: the events so far plus a live channel.

@@ -112,3 +112,14 @@ describe('ToolActivityBlock step presentation', () => {
     expect(screen.getByTestId('tool-step-file')).not.toHaveTextContent('{')
   })
 })
+
+describe('ToolActivityBlock stalled step', () => {
+  it('a call with no result outside a stream is not shown as running', () => {
+    const entries: ActivityEntry[] = [{ kind: 'tool', index: 0, step: { toolName: 'read_file', args: { path: '/x/a.md' }, status: 'running', callIndex: 0 } }]
+    render(<ToolActivityBlock entries={entries} {...props} />)
+    fireEvent.click(screen.getByTestId('tool-activity-block').querySelector('button')!)
+    fireEvent.click(screen.getByRole('button', { name: /Read a file \/x\/a\.md/ }))
+    expect(screen.queryByText('Waiting for result…')).toBeNull()
+    expect(screen.getByTestId('tool-step-stalled')).toBeInTheDocument()
+  })
+})

@@ -33,8 +33,9 @@ const (
 )
 
 // UsesChannelDelivery reports whether the scheduler delivers a job's result
-// to channels. Bot routines answer in the Bot's session, and a Bot that is configured to notify
-// channels does so itself when its team delivers the routine's result.
+// to channels. Bot routines answer in the Bot's session, and a Bot that is
+// configured to notify channels does so itself when its team delivers the
+// routine's result.
 func (m JobMode) UsesChannelDelivery() bool {
 	return m != ModeBotRoutine
 }

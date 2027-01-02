@@ -42,7 +42,7 @@ api:
       memory: 2Gi
 
 # -- Worker Deployment (single replica, background tasks)
-# Runs scheduler, channel integrations, fleet monitors
+# Runs scheduler and channel integrations
 worker:
   replicaCount: 1
   resources:

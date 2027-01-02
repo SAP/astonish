@@ -64,12 +64,21 @@ left behind. When a release must remove or reshape such structure before
 | Step | Up to | Scopes | What it does |
 |---|---|---|---|
 | `2026-12-remove-legacy-bots` | v3.9.7 | team, personal | Removes the never-released legacy Bot structure that v3.9.x created behind `bots_ui`: the `bots` / `bot_*` tables, legacy Bot sessions (`bot_home` / `bot_run`, retention `bot`) with their referencing rows, `bot_trigger` jobs, and the columns `sessions.bot_id` / `bot_run_id`, `sandbox_sessions.bot_home_binding`, `personal_settings.bot_email`. The legacy `bot_owner_id` index otherwise collides with the new `agent_bots` index. Never touches `agent_*`. |
-| `2026-12-remove-fleet` | v3.11.0 | team, personal | Removes the deleted Fleet subsystem: the tables `fleet_mailbox_messages`, `fleet_monitor_state`, `fleet_plans`, `fleet_run_states`, `fleet_setup_drafts`, `fleet_setup_profiles`, `fleet_tasks`, `fleet_templates`; Fleet sessions (non-empty `sessions.fleet_key`) with every row that references them; `fleet_poll` scheduled jobs; and the `session_fleet_key` index plus the columns `sessions.fleet_key` / `fleet_name`. Only the listed tables are dropped (`fleetTableNames`). |
+| `2026-12-remove-fleet` | v3.11.0 | team, personal | Removes the deleted Fleet subsystem: the tables `fleet_mailbox_messages`, `fleet_monitor_state`, `fleet_plans`, `fleet_run_states`, `fleet_setup_drafts`, `fleet_setup_profiles`, `fleet_tasks`, `fleet_templates`; Fleet sessions (non-empty `sessions.fleet_key`) and their sub-agent descendants (`parent_id`, not a foreign key) with every row that references them; `fleet_poll` scheduled jobs; and the `session_fleet_key` index plus the columns `sessions.fleet_key` / `fleet_name`. Only the listed tables are dropped (`fleetTableNames`). |
 
 During a rolling upgrade from v3.9.7, the old pods still serving traffic read
 `sessions.bot_id` / `bot_run_id` after the new pods dropped them, so their
 session requests fail until they are replaced. This short window is accepted;
 use `strategy: Recreate` or scale to 0 first to avoid it.
+
+Personal file-store sessions (`~/.config/astonish/sessions/index.json` and
+its jsonl transcripts) are not a database, so the Fleet step does not reach
+them. `session.NewFileStore` removes them instead, once per directory
+(marker `.fleet-sessions-removed`): index entries with a `fleetKey`, their
+sub-agent descendants, their transcripts and their thread-index entries.
+Sandbox containers of deleted Fleet sessions are not destroyed by either
+step; the regular orphan prune removes any registered container whose session
+no longer exists, and the k8s GC reaps `astonish.io/type=fleet` pods.
 
 The legacy Bot step deletes data that cannot be restored by the application (legacy Bot
 tables, legacy Bot sessions with their events, `bot_trigger` jobs). The feature

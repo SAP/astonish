@@ -13,7 +13,7 @@ import (
 // fleet_run_states), sessions with fleet_key / fleet_name and their index,
 // session_events referencing sessions, and scheduled_jobs with fleet_poll.
 const fleetOldSQLiteDDL = `
-CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', fleet_key TEXT NOT NULL DEFAULT '', fleet_name TEXT NOT NULL DEFAULT '');
+CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', parent_id TEXT, fleet_key TEXT NOT NULL DEFAULT '', fleet_name TEXT NOT NULL DEFAULT '');
 CREATE INDEX session_fleet_key ON sessions (fleet_key);
 CREATE TABLE session_events (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), event_data TEXT);
 CREATE TABLE scheduled_jobs (id TEXT PRIMARY KEY, mode TEXT NOT NULL);
@@ -27,7 +27,8 @@ CREATE TABLE fleet_run_states (id TEXT PRIMARY KEY, session_id TEXT);
 CREATE TABLE fleet_tasks (id TEXT PRIMARY KEY, run_state_id TEXT REFERENCES fleet_run_states(id));
 CREATE TABLE fleet_future_feature (id TEXT PRIMARY KEY);
 INSERT INTO sessions (id, title, fleet_key, fleet_name) VALUES ('fleet-1', 'f', 'software-dev', 'Software Dev'), ('chat-1', 'c', '', '');
-INSERT INTO session_events (session_id, event_data) VALUES ('fleet-1', '{}'), ('fleet-1', '{}'), ('chat-1', '{}');
+INSERT INTO sessions (id, title, parent_id) VALUES ('fleet-1-dev', 'dev', 'fleet-1'), ('fleet-1-dev-sub', 'sub', 'fleet-1-dev'), ('chat-1-sub', 'sub', 'chat-1');
+INSERT INTO session_events (session_id, event_data) VALUES ('fleet-1', '{}'), ('fleet-1', '{}'), ('chat-1', '{}'), ('fleet-1-dev', '{}'), ('fleet-1-dev-sub', '{}'), ('chat-1-sub', '{}');
 INSERT INTO scheduled_jobs (id, mode) VALUES ('j-fleet', 'fleet_poll'), ('j-routine', 'routine');
 INSERT INTO fleet_run_states (id, session_id) VALUES ('rs1', 'fleet-1');
 INSERT INTO fleet_tasks (id, run_state_id) VALUES ('t1', 'rs1');
@@ -48,8 +49,19 @@ func assertFleetRemoved(t *testing.T, db *sql.DB, tablesQ, columnsQ string) {
 	if n := countRows(t, db, `SELECT count(*) FROM sessions WHERE id = 'chat-1'`); n != 1 {
 		t.Fatal("normal session removed")
 	}
-	if n := countRows(t, db, `SELECT count(*) FROM session_events WHERE session_id = 'fleet-1'`); n != 0 {
+	// Fleet agents ran as sub-agent sessions (parent_id, not a foreign key):
+	// the whole tree goes, a normal session's sub-agent stays.
+	if n := countRows(t, db, `SELECT count(*) FROM sessions WHERE id IN ('fleet-1-dev', 'fleet-1-dev-sub')`); n != 0 {
+		t.Fatalf("%d Fleet child sessions left", n)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM sessions WHERE id = 'chat-1-sub'`); n != 1 {
+		t.Fatal("normal child session removed")
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM session_events WHERE session_id IN ('fleet-1', 'fleet-1-dev', 'fleet-1-dev-sub')`); n != 0 {
 		t.Fatalf("%d Fleet session events left", n)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM session_events WHERE session_id = 'chat-1-sub'`); n != 1 {
+		t.Fatal("normal child session events removed")
 	}
 	if n := countRows(t, db, `SELECT count(*) FROM session_events WHERE session_id = 'chat-1'`); n != 1 {
 		t.Fatal("normal session events removed")

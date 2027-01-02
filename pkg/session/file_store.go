@@ -58,7 +58,7 @@ func NewFileStore(baseDir string) (*FileStore, error) {
 
 	indexPath := filepath.Join(baseDir, "index.json")
 	threadIndexPath := filepath.Join(baseDir, "thread_index.json")
-	return &FileStore{
+	s := &FileStore{
 		baseDir:     baseDir,
 		index:       NewSessionIndex(indexPath),
 		threadIndex: NewThreadIndex(threadIndexPath),
@@ -66,7 +66,9 @@ func NewFileStore(baseDir string) (*FileStore, error) {
 		liveCopies:  make(map[string]map[*fileSession]struct{}),
 		appState:    make(map[string]stateMap),
 		userState:   make(map[string]map[string]stateMap),
-	}, nil
+	}
+	s.removeFleetSessions()
+	return s, nil
 }
 
 // trackLive records a session pointer returned to a caller so later rewrites

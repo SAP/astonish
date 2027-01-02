@@ -93,6 +93,17 @@ func unquote(s string) string {
 	return s
 }
 
+// unquoteWrapped unquotes a voiceover joined from several lines. A quoted
+// value opens with `"` and closes with `"`; only that outer pair is removed
+// (strconv.Unquote cannot be used: the text may contain unescaped quotes).
+func unquoteWrapped(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
 // cutPrefixFold returns the remainder after a case-insensitive prefix.
 func cutPrefixFold(line, prefix string) (string, bool) {
 	if len(line) >= len(prefix) && strings.EqualFold(line[:len(prefix)], prefix) {
@@ -118,6 +129,7 @@ func ParseScriptMarkdown(md string) (*Script, error) {
 	var cur *Scene
 	inSteps := false
 	inVoiceover := false // the previous line was Voiceover (or its continuation)
+	voiceRaw := ""       // the voiceover text as written, before unquoting
 	sawHeader := false
 	flush := func() {
 		if cur != nil {
@@ -170,7 +182,8 @@ func ParseScriptMarkdown(md string) (*Script, error) {
 		wasVoiceover := inVoiceover
 		inVoiceover = false
 		if rest, ok := cutPrefixFold(line, "Voiceover:"); ok {
-			cur.Voiceover = unquote(rest)
+			voiceRaw = rest
+			cur.Voiceover = unquote(voiceRaw)
 			inSteps = false
 			inVoiceover = true
 		} else if rest, ok := cutPrefixFold(line, "Visual:"); ok {
@@ -188,8 +201,10 @@ func ParseScriptMarkdown(md string) (*Script, error) {
 		} else if _, ok := cutPrefixFold(line, "Steps:"); ok {
 			inSteps = true
 		} else if wasVoiceover {
-			// A voiceover that wraps onto following lines.
-			cur.Voiceover = unquote(strings.TrimSpace(strings.Trim(cur.Voiceover, `"`) + " " + strings.Trim(line, `"`)))
+			// A voiceover that wraps onto following lines: join the raw text
+			// and unquote once, so quotes inside the text are kept.
+			voiceRaw += " " + line
+			cur.Voiceover = unquoteWrapped(voiceRaw)
 			inVoiceover = true
 		} else {
 			return nil, fmt.Errorf("line %d: unrecognized line %q in scene %q (expected Voiceover:, Visual:, Duration: or Steps:)", i+1, line, cur.ID)

@@ -1680,6 +1680,9 @@ func studioMessageFromSlideshowPayload(payload map[string]any) *StudioMessage {
 	if v, ok := payload["manifest_path"].(string); ok {
 		msg.ManifestPath = v
 	}
+	if v, ok := payload["manifest_id"].(string); ok {
+		msg.ManifestID = v
+	}
 	if scenes, ok := payload["scenes"].([]any); ok {
 		msg.TutorialScenes = scenes
 	}
@@ -1689,7 +1692,7 @@ func studioMessageFromSlideshowPayload(payload map[string]any) *StudioMessage {
 // tutorialSlideshowPayload builds the tutorial_scene_slideshow SSE / marker
 // payload from a scene manifest. Legacy suite/drill keys are not emitted; old
 // persisted markers that carry them still parse via studioMessageFromSlideshowPayload.
-func tutorialSlideshowPayload(m tutorial.SceneManifest, manifestPath string) map[string]any {
+func tutorialSlideshowPayload(m tutorial.SceneManifest, manifestPath string, manifestID ...string) map[string]any {
 	scenes := make([]map[string]any, 0, len(m.Scenes))
 	for _, sc := range m.Scenes {
 		voice := sc.Voiceover
@@ -1719,7 +1722,23 @@ func tutorialSlideshowPayload(m tutorial.SceneManifest, manifestPath string) map
 	if manifestPath != "" {
 		payload["manifest_path"] = manifestPath
 	}
+	if len(manifestID) > 0 && manifestID[0] != "" {
+		payload["manifest_id"] = manifestID[0]
+	}
 	return payload
+}
+
+// slideshowKey identifies one saved manifest for de-duplication: the unique
+// manifest id, else the manifest path, else (legacy markers only) the title.
+func slideshowKey(id, path, title string) string {
+	switch {
+	case id != "":
+		return "id:" + id
+	case path != "":
+		return "path:" + path
+	default:
+		return "title:" + title
+	}
 }
 
 // tutorialSlideshowPayloadFromToolResponse decodes a save_tutorial_manifest
@@ -1746,7 +1765,8 @@ func tutorialSlideshowPayloadFromToolResponse(resp map[string]any) (map[string]a
 		return nil, false
 	}
 	manifestPath, _ := resp["manifest_path"].(string)
-	return tutorialSlideshowPayload(m, manifestPath), true
+	manifestID, _ := resp["manifest_id"].(string)
+	return tutorialSlideshowPayload(m, manifestPath, manifestID), true
 }
 
 type slideshowInsert struct {
@@ -1761,12 +1781,7 @@ func injectTutorialSceneSlideshows(messages []StudioMessage, events session.Even
 	covered := map[string]bool{}
 	for _, m := range messages {
 		if m.Type == "tutorial_scene_slideshow" {
-			if m.ManifestPath != "" {
-				covered[m.ManifestPath] = true
-			}
-			if m.TutorialTitle != "" {
-				covered["title:"+m.TutorialTitle] = true
-			}
+			covered[slideshowKey(m.ManifestID, m.ManifestPath, m.TutorialTitle)] = true
 		}
 	}
 
@@ -1791,13 +1806,10 @@ func injectTutorialSceneSlideshows(messages []StudioMessage, events session.Even
 			if !ok {
 				continue
 			}
-			key := ""
-			if p, _ := payload["manifest_path"].(string); p != "" {
-				key = p
-			} else {
-				title, _ := payload["title"].(string)
-				key = "title:" + title
-			}
+			id, _ := payload["manifest_id"].(string)
+			path, _ := payload["manifest_path"].(string)
+			title, _ := payload["title"].(string)
+			key := slideshowKey(id, path, title)
 			if covered[key] {
 				continue
 			}

@@ -166,6 +166,7 @@ type StudioMessage struct {
 	// tutorial_scene_slideshow fields — post-run scene navigator
 	TutorialTitle  string `json:"tutorialTitle,omitempty"`
 	ManifestPath   string `json:"manifestPath,omitempty"`
+	ManifestID     string `json:"manifestId,omitempty"`
 	TutorialScenes any    `json:"tutorialScenes,omitempty"`
 
 	// app_preview fields — populated for generative UI app previews

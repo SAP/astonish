@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -134,23 +135,29 @@ func saveTutorialScript(ctx tool.Context, args SaveTutorialScriptArgs) (SaveTuto
 
 // saveTutorialTeamSkill saves into the team store. It updates only a tutorial
 // skill created by the same user; any other existing skill keeps its name and
-// content and the script gets the next free numbered name.
+// content and the script gets the next free numbered name. A read failure
+// other than "not found" stops the save (it is never taken to mean the name is
+// free), and new skills are created through the store's create-only path so a
+// concurrent save of the same name cannot overwrite another user's skill.
 func saveTutorialTeamSkill(ctx context.Context, st store.SkillStore, s *tutorial.Script) SaveTutorialScriptResult {
 	userID := store.UserIDFromContext(ctx)
+	creator, canCreate := st.(store.SkillCreator)
 	base := tutorialSkillBaseName(s)
 	for i := 0; i < maxTutorialSkillNameAttempts; i++ {
 		name := tutorialSkillCandidate(base, i)
-		existing, _ := st.Get(ctx, name)
-		update := false
-		if existing != nil {
-			if !isTutorialSkillMetadata(existing.Metadata) || userID == "" || existing.CreatedBy != userID {
-				continue // someone else's skill: never overwrite
-			}
-			update = true
+		existing, err := st.Get(ctx, name)
+		if err != nil && !errors.Is(err, store.ErrSkillNotFound) {
+			return SaveTutorialScriptResult{Status: "error", SkillName: name, Message: "failed to check existing team skill: " + err.Error()}
 		}
-		content, err := TutorialScriptSkillContent(name, s)
 		if err != nil {
-			return SaveTutorialScriptResult{Status: "error", SkillName: name, Message: "failed to render skill: " + err.Error()}
+			existing = nil
+		}
+		if existing != nil && (!isTutorialSkillMetadata(existing.Metadata) || userID == "" || existing.CreatedBy != userID) {
+			continue // someone else's skill: never overwrite
+		}
+		content, rerr := TutorialScriptSkillContent(name, s)
+		if rerr != nil {
+			return SaveTutorialScriptResult{Status: "error", SkillName: name, Message: "failed to render skill: " + rerr.Error()}
 		}
 		skill := &store.Skill{
 			Name:        name,
@@ -159,10 +166,23 @@ func saveTutorialTeamSkill(ctx context.Context, st store.SkillStore, s *tutorial
 			Content:     content,
 			CreatedBy:   userID,
 		}
-		if err := st.Save(ctx, skill); err != nil {
+		if existing != nil {
+			// The caller's own tutorial skill: update it.
+			if err := st.Save(ctx, skill); err != nil {
+				return SaveTutorialScriptResult{Status: "error", SkillName: name, Message: "failed to save team skill: " + err.Error()}
+			}
+			return tutorialSavedResult(name, true, "team skill")
+		}
+		if !canCreate {
+			return SaveTutorialScriptResult{Status: "error", SkillName: name, Message: "team skill store cannot create skills without overwriting; script not saved"}
+		}
+		if err := creator.CreateSkill(ctx, skill); err != nil {
+			if errors.Is(err, store.ErrSkillExists) {
+				continue // created concurrently by someone else: try the next name
+			}
 			return SaveTutorialScriptResult{Status: "error", SkillName: name, Message: "failed to save team skill: " + err.Error()}
 		}
-		return tutorialSavedResult(name, update, "team skill")
+		return tutorialSavedResult(name, false, "team skill")
 	}
 	return SaveTutorialScriptResult{Status: "error", SkillName: base, Message: fmt.Sprintf("too many skills named %q; rename the tutorial title", base)}
 }

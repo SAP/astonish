@@ -1,6 +1,32 @@
 package store
 
-import "context"
+import (
+	"context"
+	"errors"
+	"fmt"
+)
+
+// ErrSkillNotFound is matched (errors.Is) by SkillStore.Get errors that mean
+// the skill does not exist. Any other Get error is a real read failure.
+var ErrSkillNotFound = errors.New("skill not found")
+
+// ErrSkillExists is returned by SkillCreator.CreateSkill when a skill with the
+// name already exists.
+var ErrSkillExists = errors.New("skill already exists")
+
+// SkillNotFoundError returns the canonical "skill %q not found" error that
+// matches ErrSkillNotFound.
+func SkillNotFoundError(name string) error {
+	return fmt.Errorf("skill %q not found: %w", name, ErrSkillNotFound)
+}
+
+// SkillCreator is implemented by skill stores that can create a skill without
+// ever overwriting an existing one (enforced by the store, e.g. a unique
+// constraint). CreateSkill returns an error matching ErrSkillExists when the
+// name is taken.
+type SkillCreator interface {
+	CreateSkill(ctx context.Context, skill *Skill) error
+}
 
 // Skill represents an operational knowledge skill.
 type Skill struct {

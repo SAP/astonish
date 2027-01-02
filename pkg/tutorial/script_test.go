@@ -148,6 +148,24 @@ func TestParseScriptMarkdownEdgeCases(t *testing.T) {
 		t.Fatalf("numbered steps = %#v", sc.Steps)
 	}
 
+	// Quotes inside a wrapped voiceover are kept; only the outer pair goes.
+	q, err := ParseScriptMarkdown("# Tutorial: q\n## Scene: a\nVoiceover: \"He said\n\"go\" now.\"\nVisual: screen\nSteps:\n- x\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Scenes[0].Voiceover != `He said "go" now.` {
+		t.Fatalf("wrapped voiceover with inner quotes = %q", q.Scenes[0].Voiceover)
+	}
+	unq, _ := ParseScriptMarkdown("# Tutorial: q\n## Scene: a\nVoiceover: Say\n\"hi\"\nVisual: screen\nSteps:\n- x\n")
+	if unq.Scenes[0].Voiceover != `Say "hi"` {
+		t.Fatalf("unquoted wrapped voiceover = %q", unq.Scenes[0].Voiceover)
+	}
+	// The canonical render round-trips the inner quotes.
+	again, err := ParseScriptMarkdown(RenderScriptMarkdown(q))
+	if err != nil || again.Scenes[0].Voiceover != q.Scenes[0].Voiceover {
+		t.Fatalf("round trip: %v %q", err, again.Scenes[0].Voiceover)
+	}
+
 	// Lines that are not part of the format are reported, not dropped.
 	if _, err := ParseScriptMarkdown("# Tutorial: x\n## Scene: a\nVisual: screen\nSome stray note\n"); err == nil || !strings.Contains(err.Error(), "unrecognized line") {
 		t.Fatalf("expected unrecognized line error, got %v", err)

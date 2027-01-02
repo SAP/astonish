@@ -142,7 +142,7 @@ scripts)"). Recording tools come from the `browser` group.
 | `validate_tutorial_blueprint` | Parses the script and runs `ValidateScript`. Returns `valid` and `errors`. |
 | `present_tutorial_blueprint` | Shows the approval card and returns `status: awaiting_approval`. The turn ends after this tool. |
 | `save_tutorial_script` | Saves the approved script as the skill `tutorial-<slug>` (numbered `-2`, `-3`, … if that name belongs to another skill). It takes no name argument. See below. |
-| `save_tutorial_manifest` | Builds and validates the manifest, then saves `scene_manifest.json` as a **session artifact** through the generated-artifact sink (code/personal mode without a sink: `<configDir>/tutorials/<slug>-<timestamp>/scene_manifest.json`, unique per recording). Returns `manifest`, `manifest_path` (and `artifact` when saved to the session) plus warnings (for example, a screen scene with no clip path). |
+| `save_tutorial_manifest` | Builds and validates the manifest and returns it in full (`manifest`) with a unique `manifest_id` and warnings (for example, a screen scene with no clip path). Where it is stored depends on the mode; see Storage. |
 
 ### Approval gate
 
@@ -162,7 +162,7 @@ script the creator approved. Changing the script needs a new
 | Artifact | Location |
 |---|---|
 | Script | Skill store, as a SKILL.md whose body is the rendered script (`TutorialScriptSkillContent`; YAML-marshalled frontmatter with `metadata.astonish_tutorial_script: true`). In platform mode it goes to the team `SkillStore`; in personal mode to the user skills dir. An existing skill is updated only when it is a tutorial script (marker set) and, in the team store, was created by the same user; any other skill with the name is never touched and the next free name `tutorial-<slug>-N` is used. With no store the tool returns `status: "unavailable"`, the script stays in the chat, and recording continues. |
-| Manifest | Session artifact `scene_manifest.json` (generated-artifact sink, session- and tenant-scoped). Without a sink (local code mode): `<configDir>/tutorials/<slug>-<timestamp>/scene_manifest.json`, a new directory per recording. |
+| Manifest | The full manifest is in the `save_tutorial_manifest` tool result, which is part of the session history; the slideshow is built from it live and on restore. **Platform sessions** (tenant identity in the context) never write the manifest to server disk. **Local code/personal mode** also writes `<configDir>/tutorials/<session>/<slug>-<timestamp>/scene_manifest.json`, a new directory per recording. If a generated-artifact sink is bound in the tool context, the manifest is saved as a session artifact instead (`artifact` in the result); the Studio and platform chat paths do not bind one today. |
 | Clips | MP4s from `browser_stop_recording`, registered as **session artifacts** (Studio Files list / download). |
 
 The skill store was chosen over a new table because it is team-scoped, is
@@ -208,7 +208,8 @@ process.
   `injectTutorialSceneSlideshows` (`pkg/api/chat_utils.go`) covers sessions
   that have no marker: it rebuilds the slideshow from the
   `save_tutorial_manifest` function responses in the session events, and
-  de-duplicates by manifest path or title.
+  de-duplicates by `manifest_id` (unique per save), then manifest path, then title
+  (legacy markers only), so two recordings with the same title are both kept.
 - **Studio.** `TutorialSceneSlideshowCard` shows prev/next navigation through
   every scene. Screen MP4s play inline; avatar and b-roll scenes are
   placeholders with their narration.

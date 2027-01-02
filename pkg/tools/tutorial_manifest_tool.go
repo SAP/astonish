@@ -6,21 +6,25 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/config"
+	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/tutorial"
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 )
 
-// tutorialManifestRootDir resolves the local (personal/code mode) directory
-// under which save_tutorial_manifest writes <slug>-<timestamp>/scene_manifest.json
-// when no session artifact sink is bound. Platform sessions always bind a sink,
-// so the manifest is a session artifact there and never lands in a shared
-// server directory. Tests override it.
+// tutorialManifestRootDir resolves the local directory under which
+// save_tutorial_manifest writes <session>/<slug>-<timestamp>/scene_manifest.json.
+// It is used only in local (personal/code) mode. Platform sessions (tenant
+// identity in the context) never write the manifest to server disk: the full
+// manifest travels in the tool result, which is what the slideshow is built
+// from, live and on history restore. Tests override it.
 var tutorialManifestRootDir = func() (string, error) {
 	dir, err := config.GetConfigDir()
 	if err != nil {
@@ -49,6 +53,7 @@ type SaveTutorialManifestResult struct {
 	Status       string                           `json:"status"` // ok | error
 	Manifest     *tutorial.SceneManifest          `json:"manifest,omitempty"`
 	ManifestPath string                           `json:"manifest_path,omitempty"`
+	ManifestID   string                           `json:"manifest_id"` // unique per save; identifies the slideshow
 	Artifact     *common.GeneratedArtifactReceipt `json:"artifact,omitempty"`
 	Warnings     []string                         `json:"warnings,omitempty"`
 	Errors       []string                         `json:"errors,omitempty"`
@@ -116,10 +121,10 @@ func saveTutorialManifest(ctx tool.Context, args SaveTutorialManifestArgs) (Save
 		}, nil
 	}
 	msg := fmt.Sprintf("Saved tutorial manifest with %d scene(s); the scene slideshow is shown in chat.", len(m.Scenes))
+	manifestID := newTutorialManifestID(ctx)
 
-	// Session artifact sink (Studio/platform): the manifest becomes a
-	// session-owned artifact, like the recorded clips. Nothing is written to a
-	// shared server directory.
+	// A session artifact sink, when the runtime binds one, stores the manifest
+	// as a session-owned artifact like recorded clips.
 	if ctx != nil {
 		if sink := common.GeneratedArtifactSinkFromContext(ctx); sink != nil {
 			data, err := json.MarshalIndent(m, "", "  ")
@@ -141,6 +146,7 @@ func saveTutorialManifest(ctx tool.Context, args SaveTutorialManifestArgs) (Save
 				Status:       "ok",
 				Manifest:     &m,
 				ManifestPath: receipt.Path,
+				ManifestID:   manifestID,
 				Artifact:     receipt,
 				Warnings:     warnings,
 				Message:      msg,
@@ -148,14 +154,27 @@ func saveTutorialManifest(ctx tool.Context, args SaveTutorialManifestArgs) (Save
 		}
 	}
 
-	// Local (code/personal) mode: a unique directory per recording so repeated
-	// recordings of the same title never overwrite each other.
+	// Platform (multi-tenant) session without a sink: never write to a
+	// server-wide directory. The manifest is returned in full and kept in the
+	// session history, which is where the slideshow reads it from.
+	if ctx != nil && (store.OrgSlugFromContext(ctx) != "" || store.TeamSlugFromContext(ctx) != "") {
+		return SaveTutorialManifestResult{
+			Status:     "ok",
+			Manifest:   &m,
+			ManifestID: manifestID,
+			Warnings:   warnings,
+			Message:    msg,
+		}, nil
+	}
+
+	// Local (code/personal) mode: one user; a per-session directory with a
+	// unique folder per recording, so recordings never overwrite each other.
 	path := ""
 	if tutorialManifestRootDir != nil {
 		root, err := tutorialManifestRootDir()
 		if err != nil {
 			warnings = append(warnings, "could not resolve tutorials dir: "+err.Error())
-		} else if dir, derr := uniqueTutorialManifestDir(root, tutorial.Slug(m.Title)); derr != nil {
+		} else if dir, derr := uniqueTutorialManifestDir(filepath.Join(root, tutorialSessionDirName(ctx)), tutorial.Slug(m.Title)); derr != nil {
 			warnings = append(warnings, "could not create tutorial dir: "+derr.Error())
 		} else if p, werr := tutorial.WriteSceneManifest(dir, m); werr != nil {
 			warnings = append(warnings, "could not write scene_manifest.json: "+werr.Error())
@@ -167,9 +186,39 @@ func saveTutorialManifest(ctx tool.Context, args SaveTutorialManifestArgs) (Save
 		Status:       "ok",
 		Manifest:     &m,
 		ManifestPath: path,
+		ManifestID:   manifestID,
 		Warnings:     warnings,
 		Message:      msg,
 	}, nil
+}
+
+var safeDirNameRe = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+
+// tutorialSessionDirName is the per-session folder for local manifests.
+func tutorialSessionDirName(ctx tool.Context) string {
+	sid := ""
+	if ctx != nil {
+		sid = ctx.SessionID()
+	}
+	sid = strings.Trim(safeDirNameRe.ReplaceAllString(sid, "-"), "-_")
+	if sid == "" {
+		return "no-session"
+	}
+	return sid
+}
+
+// tutorialManifestSeq makes fallback manifest ids unique within the process.
+var tutorialManifestSeq atomic.Uint64
+
+// newTutorialManifestID returns an id unique to this save (the function call
+// id when present, otherwise a timestamp plus a process-wide sequence).
+func newTutorialManifestID(ctx tool.Context) string {
+	if ctx != nil {
+		if id := strings.TrimSpace(ctx.FunctionCallID()); id != "" {
+			return "call:" + id
+		}
+	}
+	return fmt.Sprintf("ts:%d-%d", tutorialManifestNow().UnixNano(), tutorialManifestSeq.Add(1))
 }
 
 // uniqueTutorialManifestDir creates and returns root/<slug>-<timestamp>[-n].
@@ -201,6 +250,6 @@ func NewSaveTutorialManifestTool() (tool.Tool, error) {
 		Name: "save_tutorial_manifest",
 		Description: "After recording every screen scene (browser_start_recording → highlight/click/pause → " +
 			"browser_stop_recording), save the full ordered cut list (all scenes, with clip path and duration for " +
-			"screen scenes). Saves scene_manifest.json as a session artifact and shows the scene slideshow in chat.",
+			"screen scenes). Returns the manifest (kept in the session) and shows the scene slideshow in chat.",
 	}, saveTutorialManifest)
 }

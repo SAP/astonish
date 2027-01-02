@@ -168,25 +168,44 @@ func TestSaveTutorialScriptLocalNeverOverwritesOtherSkill(t *testing.T) {
 }
 
 // memSkillStore is a minimal in-memory team SkillStore with the entstore
-// upsert semantics (Save updates by name and keeps the original CreatedBy).
+// semantics: Save upserts by name and keeps the original CreatedBy; CreateSkill
+// never overwrites; Get reports missing skills with store.ErrSkillNotFound.
 type memSkillStore struct {
 	store.SkillStore
-	skills map[string]store.Skill
+	skills   map[string]store.Skill
+	getErr   error        // forced Get error (simulates a DB read failure)
+	afterGet func(string) // hook run after Get has answered (simulates a race)
+	saves    int
 }
 
 func (m *memSkillStore) Get(_ context.Context, name string) (*store.Skill, error) {
+	if m.afterGet != nil {
+		defer m.afterGet(name)
+	}
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
 	sk, ok := m.skills[name]
 	if !ok {
-		return nil, fmt.Errorf("skill %q not found", name)
+		return nil, store.SkillNotFoundError(name)
 	}
 	return &sk, nil
 }
 
 func (m *memSkillStore) Save(_ context.Context, sk *store.Skill) error {
+	m.saves++
 	if old, ok := m.skills[sk.Name]; ok {
 		old.Content, old.Description, old.Metadata = sk.Content, sk.Description, sk.Metadata
 		m.skills[sk.Name] = old
 		return nil
+	}
+	m.skills[sk.Name] = *sk
+	return nil
+}
+
+func (m *memSkillStore) CreateSkill(_ context.Context, sk *store.Skill) error {
+	if _, ok := m.skills[sk.Name]; ok {
+		return fmt.Errorf("skill %q: %w", sk.Name, store.ErrSkillExists)
 	}
 	m.skills[sk.Name] = *sk
 	return nil
@@ -235,6 +254,38 @@ func TestSaveTutorialScriptTeamStore(t *testing.T) {
 	}
 }
 
+func TestSaveTutorialScriptTeamReadErrorNeverOverwrites(t *testing.T) {
+	st := &memSkillStore{
+		skills: map[string]store.Skill{"tutorial-open-studio": {Name: "tutorial-open-studio", Content: "bob's", CreatedBy: "bob"}},
+		getErr: fmt.Errorf("entstore: SkillStore.Get: connection reset"),
+	}
+	res, _ := saveTutorialScript(teamToolCtx(st, "alice"), SaveTutorialScriptArgs{ScriptMarkdown: testTutorialScript})
+	if res.Status != "error" || !strings.Contains(res.Message, "connection reset") {
+		t.Fatalf("a read failure must stop the save, got %+v", res)
+	}
+	if st.saves != 0 || st.skills["tutorial-open-studio"].Content != "bob's" {
+		t.Fatal("a read failure must never lead to an overwrite")
+	}
+}
+
+func TestSaveTutorialScriptTeamConcurrentCreateNeverOverwrites(t *testing.T) {
+	st := &memSkillStore{skills: map[string]store.Skill{}}
+	// Bob creates the default name between alice's Get and her write.
+	st.afterGet = func(name string) {
+		if name == "tutorial-open-studio" {
+			st.afterGet = nil
+			st.skills[name] = store.Skill{Name: name, Content: "bob's", CreatedBy: "bob"}
+		}
+	}
+	res, _ := saveTutorialScript(teamToolCtx(st, "alice"), SaveTutorialScriptArgs{ScriptMarkdown: testTutorialScript})
+	if res.Status != "ok" || res.SkillName != "tutorial-open-studio-2" {
+		t.Fatalf("expected alice to fall back to the next name, got %+v", res)
+	}
+	if st.skills["tutorial-open-studio"].Content != "bob's" || st.saves != 0 {
+		t.Fatal("bob's concurrently created skill was overwritten")
+	}
+}
+
 func TestTutorialScriptSkillContentEscapesTitle(t *testing.T) {
 	s := &tutorial.Script{Title: `Say "hi" \ back: now`, Scenes: []tutorial.Scene{{ID: "a", Voiceover: "x", Visual: tutorial.VisualScreen, Steps: []string{"y"}}}}
 	content, err := TutorialScriptSkillContent("tutorial-x", s)
@@ -271,7 +322,7 @@ func TestSaveTutorialManifestResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Status != "ok" || res.Manifest == nil || res.Manifest.Mode != "tutorial" || res.Manifest.Title != "Open Studio" {
+	if res.Status != "ok" || res.Manifest == nil || res.Manifest.Mode != "tutorial" || res.Manifest.Title != "Open Studio" || res.ManifestID == "" {
 		t.Fatalf("got %+v", res)
 	}
 	if res.Manifest.Scenes[0].Narration != "Welcome." || res.Manifest.Scenes[0].HoldMs < 2000 {
@@ -280,7 +331,7 @@ func TestSaveTutorialManifestResult(t *testing.T) {
 	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "later") {
 		t.Fatalf("warnings: %v", res.Warnings)
 	}
-	want := filepath.Join(root, "open-studio-20270102-030405", "scene_manifest.json")
+	want := filepath.Join(root, "no-session", "open-studio-20270102-030405", "scene_manifest.json")
 	if res.ManifestPath != want {
 		t.Fatalf("path %q want %q", res.ManifestPath, want)
 	}
@@ -295,7 +346,7 @@ func TestSaveTutorialManifestResult(t *testing.T) {
 
 	// Recording the same title again never overwrites the first manifest.
 	again, _ := saveTutorialManifest(nil, args)
-	if again.Status != "ok" || again.ManifestPath == want || again.ManifestPath == "" {
+	if again.Status != "ok" || again.ManifestPath == want || again.ManifestPath == "" || again.ManifestID == res.ManifestID {
 		t.Fatalf("second recording should get its own path, got %+v", again)
 	}
 	if _, err := os.Stat(want); err != nil {
@@ -307,6 +358,48 @@ func TestSaveTutorialManifestResult(t *testing.T) {
 	}})
 	if bad.Status != "error" || len(bad.Errors) != 2 {
 		t.Fatalf("expected 2 errors, got %+v", bad)
+	}
+}
+
+func TestSaveTutorialManifestLocalSessionDirectory(t *testing.T) {
+	root := t.TempDir()
+	orig := tutorialManifestRootDir
+	defer func() { tutorialManifestRootDir = orig }()
+	tutorialManifestRootDir = func() (string, error) { return root, nil }
+
+	ctx := &toolContextStub{Context: context.Background(), sessionID: "sess/../A 1"}
+	res, _ := saveTutorialManifest(ctx, SaveTutorialManifestArgs{
+		Title:  "Open Studio",
+		Scenes: []SaveTutorialManifestScene{{ID: "open", Voiceover: "Click Studio.", VisualKind: "screen", Path: "open.mp4"}},
+	})
+	if res.Status != "ok" || !strings.HasPrefix(res.ManifestPath, filepath.Join(root, "sess-A-1")+string(filepath.Separator)) {
+		t.Fatalf("local manifest must live in a sanitized per-session dir under root, got %q", res.ManifestPath)
+	}
+}
+
+func TestSaveTutorialManifestPlatformSessionNeverWritesServerDisk(t *testing.T) {
+	root := t.TempDir()
+	orig := tutorialManifestRootDir
+	defer func() { tutorialManifestRootDir = orig }()
+	tutorialManifestRootDir = func() (string, error) { return root, nil }
+
+	bound := store.WithTeamSlug(store.WithOrgSlug(context.Background(), "acme"), "blue")
+	ctx := &toolContextStub{Context: bound, sessionID: "owner-session"}
+	res, err := saveTutorialManifest(ctx, SaveTutorialManifestArgs{
+		Title:  "Open Studio",
+		Scenes: []SaveTutorialManifestScene{{ID: "open", Voiceover: "Click Studio.", VisualKind: "screen", Path: "outputs/open.mp4"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != "ok" || res.Manifest == nil || len(res.Manifest.Scenes) != 1 || res.ManifestID == "" {
+		t.Fatalf("platform save must return the full manifest, got %+v", res)
+	}
+	if res.ManifestPath != "" {
+		t.Fatalf("platform save must not report a server path, got %q", res.ManifestPath)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Fatalf("platform save wrote %d entries to the shared tutorials dir", len(entries))
 	}
 }
 

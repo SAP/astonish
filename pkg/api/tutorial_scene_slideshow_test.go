@@ -207,6 +207,31 @@ func TestTutorialSlideshowRestoredFromHistory(t *testing.T) {
 		t.Fatalf("expected injected slideshow without path, got %#v", out)
 	}
 
+	// Two recordings of the same title in one session (no path, as on the
+	// platform) are both restored: each save carries its own manifest_id.
+	first := manifestToolResponse(t, "")
+	first["manifest_id"] = "call:stm1"
+	second := manifestToolResponse(t, "")
+	second["manifest_id"] = "call:stm2"
+	twice := append(manifestToolEvents(first), manifestToolEvents(second)...)
+	twoResults := []StudioMessage{
+		{Type: "tool_result", ToolName: toolSaveTutorialManifest},
+		{Type: "tool_result", ToolName: toolSaveTutorialManifest},
+	}
+	out := injectTutorialSceneSlideshows(twoResults, twice)
+	if len(out) != 4 || out[1].ManifestID != "call:stm1" || out[3].ManifestID != "call:stm2" {
+		t.Fatalf("both same-title recordings must be restored, got %#v", out)
+	}
+	// ...and a persisted marker for the first hides only the first.
+	withFirstMarker := []StudioMessage{
+		{Type: "tool_result", ToolName: toolSaveTutorialManifest},
+		{Type: "tutorial_scene_slideshow", TutorialTitle: "Open Studio", ManifestID: "call:stm1"},
+		{Type: "tool_result", ToolName: toolSaveTutorialManifest},
+	}
+	if out := injectTutorialSceneSlideshows(withFirstMarker, twice); len(out) != 4 || out[3].ManifestID != "call:stm2" {
+		t.Fatalf("second recording must still be restored, got %#v", out)
+	}
+
 	// Error results are ignored.
 	errEvents := manifestToolEvents(map[string]any{"status": "error", "message": "bad"})
 	if out := injectTutorialSceneSlideshows([]StudioMessage{{Type: "tool_result", ToolName: toolSaveTutorialManifest}}, errEvents); len(out) != 1 {

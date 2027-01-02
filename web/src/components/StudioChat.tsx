@@ -952,6 +952,12 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         if (m.type === 'flow_output') {
           return { type: 'agent', content: m.content || '' } as AgentMessage
         }
+        if (m.type === 'approval') {
+          // Studio chat shows a restored authorization prompt as its text,
+          // as it did before history carried approvals; one without text
+          // (the terminal's ANSI box) is dropped below.
+          return { ...invocation, type: 'agent', content: m.content || '' } as AgentMessage
+        }
         if (m.type === 'image' && m.data && m.mimeType) {
           return { type: 'image', data: m.data, mimeType: m.mimeType } as ImageMessage
         }
@@ -963,7 +969,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         }
         return m as unknown as ChatMsg
       })
-      const mapped = restored
+      const mapped = restored.filter(m => !(m.type === 'agent' && !(m as AgentMessage).content))
       setMessages(collapseDocsUpdates(normalizePlanHistory(normalizeDelegationHistory(mapped))))
       // Restore active app state from session history
       const appPreviews = mapped.filter((m): m is AppPreviewMessage => m.type === 'app_preview')

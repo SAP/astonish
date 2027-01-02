@@ -621,7 +621,9 @@ func TestServeReintegrateBusyDuringTurn(t *testing.T) {
 }
 
 // While an exclusive operation (reintegration) runs, no turn can start.
-func TestHostExclusiveBlocksTurnStart(t *testing.T) {
+// A turn sent while an exclusive operation runs (a mode switch as a new
+// session opens) waits for it and then runs, instead of failing with busy.
+func TestHostExclusiveDelaysTurnStart(t *testing.T) {
 	h := NewHost(&fakeAgent{})
 	inside := make(chan struct{})
 	release := make(chan struct{})
@@ -630,21 +632,53 @@ func TestHostExclusiveBlocksTurnStart(t *testing.T) {
 		done <- h.RunExclusive(func() error { close(inside); <-release; return nil })
 	}()
 	<-inside
-	if _, err := h.StartTurn(TurnRequest{Message: "hi"}); !errors.Is(err, ErrBusy) {
-		t.Fatalf("StartTurn during exclusive = %v, want ErrBusy", err)
-	}
 	if err := h.RunExclusive(func() error { return nil }); !errors.Is(err, ErrBusy) {
 		t.Fatalf("nested exclusive = %v, want ErrBusy", err)
+	}
+	type started struct {
+		sub *Subscription
+		err error
+	}
+	turn := make(chan started, 1)
+	go func() {
+		sub, err := h.StartTurn(TurnRequest{Message: "hi"})
+		turn <- started{sub, err}
+	}()
+	select {
+	case got := <-turn:
+		t.Fatalf("StartTurn returned during the exclusive operation: %v", got.err)
+	case <-time.After(100 * time.Millisecond):
 	}
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	sub, err := h.StartTurn(TurnRequest{Message: "hi"})
-	if err != nil {
-		t.Fatalf("StartTurn after exclusive = %v", err)
+	select {
+	case got := <-turn:
+		if got.err != nil {
+			t.Fatalf("StartTurn after exclusive = %v", got.err)
+		}
+		collect(t, got.sub)
+	case <-time.After(5 * time.Second):
+		t.Fatal("StartTurn did not start after the exclusive operation ended")
 	}
-	collect(t, sub)
+}
+
+// An exclusive operation that outlasts exclusiveWait still makes the turn
+// answer ErrBusy.
+func TestHostExclusiveTurnWaitTimesOut(t *testing.T) {
+	saved := exclusiveWait
+	exclusiveWait = 50 * time.Millisecond
+	t.Cleanup(func() { exclusiveWait = saved })
+	h := NewHost(&fakeAgent{})
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	go func() { _ = h.RunExclusive(func() error { close(inside); <-release; return nil }) }()
+	<-inside
+	defer close(release)
+	if _, err := h.StartTurn(TurnRequest{Message: "hi"}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("StartTurn after the wait = %v, want ErrBusy", err)
+	}
 }
 
 // modelAgent implements ModelSetter and PermissionsController.
@@ -887,4 +921,71 @@ func TestServeHandoffSummaryBusyDuringTurn(t *testing.T) {
 		t.Fatalf("summary during turn: %d %s", resp.StatusCode, body)
 	}
 	close(release)
+}
+
+// restoringAgent reopens a session that waits on an approval.
+type restoringAgent struct{ fakeAgent }
+
+func (r *restoringAgent) RestoredApproval() *Approval {
+	return &Approval{Kind: "folder", Tool: "read_file", Options: []string{"Allow once", "Deny"}}
+}
+
+// A resumed session waiting on an approval: the host reports it pending and
+// hands it to the next turn, so the answer is routed as the decision.
+func TestHostRestoresPendingApproval(t *testing.T) {
+	a := &restoringAgent{}
+	h := NewHost(a)
+	if p := h.Pending(); p == nil || p.Tool != "read_file" || p.Kind != "folder" {
+		t.Fatalf("pending = %+v", p)
+	}
+	sub, err := h.StartTurn(TurnRequest{Message: "Allow once"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collect(t, sub)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.reqs) != 1 || a.reqs[0].PendingApproval == nil || a.reqs[0].PendingApproval.Tool != "read_file" {
+		t.Fatalf("turn requests = %+v", a.reqs)
+	}
+	if h.Pending() != nil {
+		t.Fatal("pending not cleared by the answer")
+	}
+}
+
+// Two turns sent during one exclusive operation: the first starts when it
+// ends, the second finds that turn running and answers busy.
+func TestHostTwoTurnsWaitingForExclusive(t *testing.T) {
+	block := make(chan struct{})
+	h := NewHost(&fakeAgent{turn: func(ctx context.Context, _ TurnRequest, emit func(Event)) error {
+		select {
+		case <-block:
+		case <-ctx.Done():
+		}
+		return nil
+	}})
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	go func() { _ = h.RunExclusive(func() error { close(inside); <-release; return nil }) }()
+	<-inside
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := h.StartTurn(TurnRequest{Message: "hi"}); errs <- err }()
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	var busy, ok int
+	for range 2 {
+		if err := <-errs; errors.Is(err, ErrBusy) {
+			busy++
+		} else if err == nil {
+			ok++
+		} else {
+			t.Fatal(err)
+		}
+	}
+	close(block)
+	if ok != 1 || busy != 1 {
+		t.Fatalf("started %d, busy %d; want 1 and 1", ok, busy)
+	}
 }

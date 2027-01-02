@@ -249,12 +249,50 @@ func (s *desktopSessionStore) History(ctx context.Context, dir, id string) (json
 	return json.Marshal(msgs)
 }
 
+// ConversationRoot returns the root of id's compaction chain. Compaction
+// archives the full history under a new parent session and keeps the live
+// session's id, so a session compacted during a turn is listed under that
+// parent. It follows compaction edges only (same app, user and delegation
+// identity, from the index metadata, as the session listing does).
+func (s *desktopSessionStore) ConversationRoot(id string) string {
+	store, err := s.fileStore()
+	if err != nil || id == "" {
+		return id
+	}
+	cur := id
+	seen := map[string]bool{}
+	for !seen[cur] {
+		seen[cur] = true
+		meta, err := store.GetSessionMeta(cur)
+		if err != nil || meta == nil || meta.ParentID == "" {
+			break
+		}
+		parent, err := store.GetSessionMeta(meta.ParentID)
+		if err != nil || parent == nil || !persistentsession.MetadataCompactionEdge(*parent, *meta) {
+			break
+		}
+		cur = parent.ID
+	}
+	return cur
+}
+
+var _ engine.SessionRootResolver = (*desktopSessionStore)(nil)
+
+// Locked reports whether id, or the live tip of its compaction chain, is
+// held by another process: a session compacted while open is listed by its
+// new root while its writer holds the lock on the tip's id.
 func (s *desktopSessionStore) Locked(id string) bool {
 	store, err := s.fileStore()
 	if err != nil {
 		return false
 	}
-	return persistentsession.CodeSessionLocked(store.BaseDir(), id)
+	if persistentsession.CodeSessionLocked(store.BaseDir(), id) {
+		return true
+	}
+	if tip := store.LatestDescendant(id); tip != "" && tip != id {
+		return persistentsession.CodeSessionLocked(store.BaseDir(), tip)
+	}
+	return false
 }
 
 // ownedMeta returns id's metadata when it is a Code session of dir.

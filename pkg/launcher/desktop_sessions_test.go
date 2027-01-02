@@ -16,6 +16,7 @@ import (
 	"github.com/SAP/astonish/pkg/desktop/engine"
 	"github.com/SAP/astonish/pkg/gitutil"
 	persistentsession "github.com/SAP/astonish/pkg/session"
+	adkmodel "google.golang.org/adk/model"
 	adksession "google.golang.org/adk/session"
 	"google.golang.org/genai"
 )
@@ -506,5 +507,79 @@ func TestDesktopSessionStoreMatchesTUIListing(t *testing.T) {
 		if (s.Workspace != nil) != isWS {
 			t.Fatalf("workspace marker wrong for %s: %+v", s.Title, s.Workspace)
 		}
+	}
+}
+
+// A session compacted while open: the archive becomes the listed root, the
+// live session keeps its id (and its lock). The store maps the live id to
+// that root, reports the root locked while the live id is held, and a second
+// resume through the root is refused instead of opening a second writer.
+func TestDesktopSessionStoreCompactedWhileOpen(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	sessionsDir, err := codeSessionsDir(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := persistentsession.NewFileStore(sessionsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := desktopSessionsTestRepo(t)
+	live := seedDesktopSession(t, store, repo, "Fleet Removal", nil)
+	if err := store.SetSessionTitle(context.Background(), live, "Fleet Removal"); err != nil {
+		t.Fatal(err)
+	}
+	evs := []*adksession.Event{{ID: "s1", Author: "model", LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("summary", genai.RoleModel)}, Timestamp: time.Now()}}
+	archive, err := store.ArchiveAndReplaceEvents(codeAppName, codeUserIDForDir(repo), live, evs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewDesktopSessionStore().(*desktopSessionStore)
+	if got := s.ConversationRoot(live); got != archive {
+		t.Fatalf("ConversationRoot(live) = %q, want archive %q", got, archive)
+	}
+	if got := s.ConversationRoot(archive); got != archive {
+		t.Fatalf("ConversationRoot(archive) = %q", got)
+	}
+	list, err := s.List(context.Background(), repo)
+	if err != nil || len(list) != 1 || list[0].ID != archive || list[0].Title != "Fleet Removal" {
+		t.Fatalf("list = %+v %v, want one row for the archive root titled Fleet Removal", list, err)
+	}
+	lock, err := persistentsession.LockCodeSession(store.BaseDir(), live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if !s.Locked(archive) {
+		t.Fatal("root not reported locked while its live tip is held")
+	}
+	b := &localAgentBackend{sessionSvc: common.NewAutoInitService(store), fileStore: store, userID: codeUserIDForDir(repo), appConfig: &config.AppConfig{}}
+	if _, err := b.ResumeSession(context.Background(), archive); !errors.Is(err, persistentsession.ErrCodeSessionLocked) {
+		t.Fatalf("resume through the root while the tip is held = %v, want ErrCodeSessionLocked", err)
+	}
+}
+
+// The same backend that holds a session compacted while open may resume it
+// through its new root: its own lock on the tip is not "another window".
+func TestResumeCompactedRootHeldBySameBackend(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	store := desktopTestStore(t)
+	repo := desktopSessionsTestRepo(t)
+	live := seedDesktopSession(t, store, repo, "Fleet Removal", nil)
+	b := &localAgentBackend{sessionSvc: common.NewAutoInitService(store), fileStore: store, userID: codeUserIDForDir(repo), appConfig: &config.AppConfig{}}
+	if _, err := b.ResumeSession(context.Background(), live); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	evs := []*adksession.Event{{ID: "s1", Author: "model", LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("summary", genai.RoleModel)}, Timestamp: time.Now()}}
+	archive, err := store.ArchiveAndReplaceEvents(codeAppName, codeUserIDForDir(repo), live, evs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ResumeSession(context.Background(), archive); err != nil {
+		t.Fatalf("resume own compacted root = %v", err)
+	}
+	if b.sessionID != live {
+		t.Fatalf("backend session = %q, want the live tip %q", b.sessionID, live)
 	}
 }

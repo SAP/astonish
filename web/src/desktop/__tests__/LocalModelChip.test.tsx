@@ -73,3 +73,12 @@ describe('LocalModelChip', () => {
     expect(onManage).toHaveBeenCalled()
   })
 })
+
+describe('LocalModelChip trigger style', () => {
+  it('matches the Cloud composer chip: a ghost button with the Cpu icon, no pill', () => {
+    render(<LocalModelChip provider="fake" model="fake-a" configured providers={['fake']} loadModels={async () => []} onSelect={async () => {}} />)
+    const trigger = screen.getByTestId('local-model-chip')
+    expect(trigger.className).not.toMatch(/rounded-full|border-\[color|bg-background/)
+    expect(trigger.querySelector('svg.lucide-cpu')).not.toBeNull()
+  })
+})

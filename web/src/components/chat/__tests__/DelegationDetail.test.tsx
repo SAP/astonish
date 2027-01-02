@@ -43,7 +43,8 @@ describe('Delegation detail', () => {
     render(<DelegationDetail live={events} persisted={events} identity="child" running={false} loading={false} retry={vi.fn()} />)
     fireEvent.click(within(screen.getByTestId('tool-activity-block')).getByRole('button'))
     expect(screen.getAllByText('Before edit')).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: /edit_file.*actual-a/s }))
+    // Steps are titled by what they did; call a edited a.go.
+    fireEvent.click(screen.getByRole('button', { name: /Edited a\.go/ }))
     const preview = screen.getByTestId('file-edit-preview')
     expect(preview).toHaveTextContent('+actual-a')
     expect(preview).not.toHaveTextContent('requested')

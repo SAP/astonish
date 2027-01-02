@@ -4,6 +4,7 @@ import { AlertCircle, Check, ChevronDown, ChevronRight, Circle, ListChecks, Load
 import type { PlanMessage, PlanStepInfo } from '@/components/chat/chatTypes'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import MarkdownView from './MarkdownView'
 import { planAwaitingApproval, planProgress } from './planProgress'
 
 function StepIcon({ status }: { status: PlanStepInfo['status'] }) {
@@ -27,7 +28,7 @@ function Section({ title, text }: { title: string; text?: string }) {
       <button type="button" className="flex w-full items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground hover:text-foreground" onClick={() => setOpen(o => !o)} aria-expanded={open}>
         {open ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />} {title}
       </button>
-      {open && <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground">{text}</p>}
+      {open && <div className="mt-1"><MarkdownView content={text} testIdPrefix="plan-section" compact /></div>}
     </div>
   )
 }
@@ -108,7 +109,7 @@ export default function CodePlanPane({ plan, visible, disabled, onApprove }: Cod
                       {step.files.map((f, fi) => <li key={fi}><span className="mr-1">{f.kind === 'new' ? 'new' : f.kind === 'delete' ? 'delete' : 'modify'}</span>{f.path}</li>)}
                     </ul>
                   )}
-                  {step.details && <p className="whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground">{step.details}</p>}
+                  {step.details && <MarkdownView content={step.details} testIdPrefix="plan-step" compact />}
                   {step.verify && (
                     <p className="flex items-start gap-1 text-[10px] text-muted-foreground"><Terminal className="mt-0.5 size-3 shrink-0" aria-hidden /><code className="break-all">{step.verify}</code></p>
                   )}

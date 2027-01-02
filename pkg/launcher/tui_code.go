@@ -971,6 +971,40 @@ func (b *localAgentBackend) Close() error {
 	return finish(nil)
 }
 
+// unansweredAuthorization returns the authorization request the session's
+// events end with (an awaiting_approval prompt with no user message after
+// it), or nil.
+func unansweredAuthorization(evs []*session.Event) *agent.PendingAuthorization {
+	for i := len(evs) - 1; i >= 0; i-- {
+		ev := evs[i]
+		if ev == nil {
+			continue
+		}
+		// A user message after the prompt answered it. Tool results (role
+		// user, function responses only) are not answers.
+		if eventHasUserRole(ev) && !agent.IsTurnContextEvent(ev) && eventHasText(ev) {
+			return nil
+		}
+		delta := ev.Actions.StateDelta
+		if awaiting, _ := delta["awaiting_approval"].(bool); !awaiting {
+			continue
+		}
+		req := &agent.PendingAuthorization{}
+		req.Tool, _ = delta["approval_tool"].(string)
+		req.Kind, _ = delta["approval_kind"].(string)
+		req.Options = common.StringList(delta["approval_options"])
+		req.Paths = common.StringList(delta["approval_paths"])
+		if req.Tool == "" || len(req.Options) == 0 {
+			return nil
+		}
+		if req.Kind == "" {
+			req.Kind = "tool"
+		}
+		return req
+	}
+	return nil
+}
+
 // acquireSessionLock takes the cross-process lock for root session id without
 // installing it. It returns (nil, nil) when locking is disabled (no fileStore)
 // or id is already the held key.
@@ -3582,6 +3616,16 @@ func (b *localAgentBackend) ResumeSession(ctx context.Context, sessionID string)
 			}
 		}
 	}
+	// A session compacted while it was open keeps its id and gets a new
+	// archive parent, so it is listed (and may be resumed) by that root while
+	// its writer still holds the lock on the id it opened. Refuse a resume
+	// whose tip is held elsewhere, so two processes never write one session.
+	b.mu.Lock()
+	holdsTip := b.sessionLock != nil && (b.sessionLockID == activeID || b.sessionID == activeID)
+	b.mu.Unlock()
+	if activeID != sessionID && !holdsTip && b.fileStore != nil && persistentsession.CodeSessionLocked(b.fileStore.BaseDir(), activeID) {
+		return nil, fmt.Errorf("%w — close it there first", persistentsession.ErrCodeSessionLocked)
+	}
 	// The lock key is the root id the user asked for, never the compaction tip.
 	newLock, err := b.acquireSessionLock(sessionID)
 	if err != nil {
@@ -4089,6 +4133,19 @@ func eventAllParts(ev *session.Event) []*genai.Part {
 
 // eventHasUserRole returns true if the event carries a user-role message.
 // (ev.Content and ev.LLMResponse.Content are the same field via Go embedding.)
+// eventHasText reports whether ev carries any non-thought text part.
+func eventHasText(ev *session.Event) bool {
+	if ev.Content == nil {
+		return false
+	}
+	for _, p := range ev.Content.Parts {
+		if p != nil && p.Text != "" && !p.Thought {
+			return true
+		}
+	}
+	return false
+}
+
 func eventHasUserRole(ev *session.Event) bool {
 	return ev.Content != nil && ev.Content.Role == "user"
 }

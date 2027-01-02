@@ -102,6 +102,20 @@ const TRANSCRIPT_TYPES = new Set<string>([
   'approval', 'auto_approved', 'retry', 'system', 'error', 'error_info', 'chat_question',
 ])
 
+/** A restored authorization prompt, in the live approval event's shape. */
+function approvalFromHistory(m: Record<string, unknown>): ChatMsg {
+  const paths = m.approvalPaths ?? m.paths
+  const args = m.approvalArgs ?? m.args
+  return {
+    type: 'approval',
+    toolName: m.toolName ?? m.tool,
+    options: m.approvalOptions ?? m.options ?? [],
+    ...(typeof (m.approvalKind ?? m.kind) === 'string' ? { kind: String(m.approvalKind ?? m.kind) } : {}),
+    ...(Array.isArray(paths) ? { paths: (paths as unknown[]).map(String) } : {}),
+    ...(args && typeof args === 'object' && !Array.isArray(args) ? { args: args as Record<string, unknown> } : {}),
+  } as ChatMsg
+}
+
 /** Maps restored session history into transcript messages (same shapes as live). */
 export function historyToAgentMessages(history: Array<Record<string, unknown>>): ChatMsg[] {
   const mapped: ChatMsg[] = history.filter(m => TRANSCRIPT_TYPES.has(String(m.type))).map(m => {
@@ -111,6 +125,7 @@ export function historyToAgentMessages(history: Array<Record<string, unknown>>):
     }
     if (m.type === 'flow_output') return { type: 'agent', content: String(m.content || '') }
     if (m.type === 'chat_question') return toQuestion(m)
+    if (m.type === 'approval') return approvalFromHistory(m)
     return m as unknown as ChatMsg
   })
   return normalizePlanHistory(normalizeDelegationHistory(mapped))

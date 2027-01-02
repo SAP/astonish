@@ -325,7 +325,11 @@ export default function CodeComposer({
             {pasteNote && <span role="alert" className="text-[11px] text-destructive">{pasteNote}</span>}
           </div>
         )}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 pb-3 pt-1">
+        {/* Two rows. First the turn's mode and its options (auto-approve, or
+            the Factory pickers); then the model, the key hints and Send/Stop.
+            The model label (provider · model) can be long: it takes the
+            second row's free width and truncates, so nothing wraps. */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 pt-1" data-testid="composer-settings">
           {modeSlot ?? <ModeSegmentedControl mode={mode} onModeChange={onModeChange} disabled={disabled} allowFactory={allowFactory} />}
           {factory ? (
             <>
@@ -347,9 +351,11 @@ export default function CodeComposer({
               Auto-approve
             </label>
           )}
-          {toolbarSlot}
+        </div>
+        <div className="flex items-center gap-3 px-3 pb-3 pt-2" data-testid="composer-actions">
+          {toolbarSlot && <div className="flex min-w-0 items-center" data-testid="composer-model">{toolbarSlot}</div>}
           <div className="flex-1" />
-          <span className="hidden text-[11px] text-muted-foreground md:inline" aria-hidden>
+          <span className="hidden shrink-0 text-[11px] text-muted-foreground lg:inline" aria-hidden>
             ⏎ send · ⇧⏎ newline · ⇧⇥ mode
           </span>
           {busy && onStop ? (
@@ -358,7 +364,7 @@ export default function CodeComposer({
               onClick={onStop}
               aria-label="Stop"
               title="Stop"
-              className="inline-flex size-9 items-center justify-center rounded-full bg-foreground text-background shadow-sm transition hover:opacity-90"
+              className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-foreground text-background shadow-sm transition hover:opacity-90"
             >
               <Square className="size-3.5 fill-current" aria-hidden />
             </button>
@@ -370,7 +376,7 @@ export default function CodeComposer({
               aria-label={factory ? 'Start' : 'Send'}
               title={factory ? 'Start' : 'Send'}
               className={cn(
-                'inline-flex h-9 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40',
+                'inline-flex h-9 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-40',
                 factory ? 'gap-1.5 px-3.5 text-xs font-medium' : 'size-9',
               )}
             >

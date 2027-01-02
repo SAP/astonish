@@ -251,6 +251,22 @@ Webview --Bearer--> engine /local/v1/repositories/{rid}/sessions/{sid}/...
   for a replay), reattach, stop and the pending approval. The agent's own
   `done` is held back so every run ends with exactly one `done`, after any
   trailing `error`.
+- **Approvals across a reopen.** A tool or folder authorization prompt is
+  stored as an event with the `awaiting_approval` state delta (tool, kind,
+  options, paths, args). The history projection (`eventsToMessages`) restores
+  it as an `approval` message with those fields (`approvalOptions`,
+  `approvalKind`, `approvalPaths`, `approvalArgs`; `content` keeps the prompt
+  text, which Studio chat still shows as prose), so a reopened session shows
+  the card again. When a session child starts on a session whose events end
+  with such a prompt and no user message after it, the agent
+  (`PendingRestorer.RestoredApproval`) sets the request pending on the
+  session's authorization policy and the host takes it as its pending
+  approval, so the next message is routed as the answer and resumes the tool
+  call. The prompt's prose is not forwarded after the card live, and the
+  transcript hides it after a restored card, so the card is the last thing
+  shown. A stored answer ("The user authorized `x`…") reads as the decision
+  line. A tool call with no result outside a running stream shows "No result"
+  instead of a spinner.
 
 ### Child API `session/v1` (Unix socket)
 
@@ -281,7 +297,20 @@ Without a child, `stream`, `status` and `stop` answer as for an idle session
 
 A resumed child is filed under the `sid` the engine asked for, never under the
 id the child reports, so a compacted session keeps one stable public id (its
-root). Session routes resolve `{rid}` from `repositories.json` without running
+root).
+
+A session compacted **during a turn** is the reverse case: compaction
+archives the full history under a new parent session and the live session
+keeps its id, so the store then lists the conversation under the new archive
+root while the child (and its lock) keep the id they were opened with. The
+store implements `SessionRootResolver` (`ConversationRoot(id)`, following
+compaction edges in the index metadata). The engine lists that row under the
+child's id (one row, not a second read-only one) and `repoChild` also finds a
+child by its compaction root, so opening the row reaches the running child.
+`Locked(root)` also checks the chain's live tip, and a resume through a root
+whose tip is held elsewhere is refused with the "open in another window"
+error, so two processes never write one session. The listing takes the title
+from the tip when the new root has none. Session routes resolve `{rid}` from `repositories.json` without running
 git, the session store caches its `FileStore`, the credential redactor and each
 folder's session owner (30 s), and child status calls run in parallel with a
 1 s timeout, so the 3 s sidebar poll stays cheap. History read from the store
@@ -633,7 +662,11 @@ so the per-folder git lock is released.
   restore conflicts (Finish = stash-pop), "Nothing to reintegrate", and errors
   with Retry. A moved source branch prepares again once. A step runs under
   the host's exclusive lock (`Host.RunExclusive`): it is refused while a turn
-  runs, and no turn can start until it finishes.
+  runs. A turn sent meanwhile waits until the exclusive operation finishes
+  (up to 30 s) and then runs, instead of failing with `busy`. The same lock
+  covers the model and mode switches the app makes as a new session opens
+  (the composer's mode is selected while the first turn is sent), so the
+  first message of a new session no longer fails with `busy`.
 - `astonish code --resume <id>` continues a workspace session whenever the app
   does not hold it, and the reverse.
 

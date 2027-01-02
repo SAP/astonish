@@ -183,6 +183,14 @@ func (b *localAgentBackend) metadataSessionRows(s *codeSessionListing) []codeSes
 		}
 		title := root.Title
 		if title == "" {
+			// A session compacted for the first time after it was titled
+			// keeps the title on the live session (the chain's tip) while
+			// the new archive becomes the root.
+			if tip, ok := s.metas[cur]; ok {
+				title = tip.Title
+			}
+		}
+		if title == "" {
 			title = "(untitled)"
 		}
 		summary := backend.SessionSummary{ID: root.ID, Title: title, MessageCount: root.MessageCount}

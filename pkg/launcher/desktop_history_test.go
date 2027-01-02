@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -168,5 +169,53 @@ func TestApprovalBoxFilterDropsTerminalBox(t *testing.T) {
 	}
 	if skip("auto_approved", nil) || !skip("text", box) {
 		t.Fatal("auto-approved box not dropped")
+	}
+}
+
+// A folder approval the app's history serves (the path a reopened session
+// takes): the prompt event comes back as an approval message with its
+// options and paths, and its prose is not shown.
+func TestDesktopHistoryKeepsApprovalRequest(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ctx := context.Background()
+	store := desktopTestStore(t)
+	dir := desktopSessionsTestRepo(t)
+	uid := codeUserIDForDir(dir)
+	resp, err := store.Create(ctx, &adksession.CreateRequest{AppName: codeAppName, UserID: uid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := []string{"Allow once", "Always allow this folder", "Always allow any folder for this session", "Deny"}
+	evs := []*adksession.Event{
+		{ID: "u1", Author: "user", LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("read the handoff", "user")}},
+		{ID: "c1", Author: "chat", LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "t1", Name: "read_file", Args: map[string]any{"path": "/x/a.md"}}}}}}},
+		{ID: "p1", Author: "astonish_code", LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("`read_file` wants to access files outside the project directory:\n  • /x/a.md\n", "model")},
+			Actions: adksession.EventActions{StateDelta: map[string]any{"awaiting_approval": true, "approval_tool": "read_file", "approval_kind": "folder", "approval_options": options, "approval_paths": []string{"/x/a.md"}}}},
+	}
+	for _, ev := range evs {
+		ev.Timestamp = time.Now()
+		if err := store.AppendEvent(ctx, resp.Session, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := NewDesktopSessionStore().History(ctx, dir, resp.Session.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msgs []map[string]any
+	if err := json.Unmarshal(raw, &msgs); err != nil {
+		t.Fatal(err)
+	}
+	last := msgs[len(msgs)-1]
+	if last["type"] != "approval" || last["toolName"] != "read_file" || last["approvalKind"] != "folder" {
+		t.Fatalf("last message = %v (all %s)", last, raw)
+	}
+	if opts, _ := last["approvalOptions"].([]any); len(opts) != 4 {
+		t.Fatalf("options = %v", last["approvalOptions"])
+	}
+	for _, m := range msgs {
+		if m["type"] == "agent" && strings.Contains(fmt.Sprint(m["content"]), "wants to access files") {
+			t.Fatalf("prompt prose shown as agent text: %s", raw)
+		}
 	}
 }

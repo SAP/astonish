@@ -29,6 +29,34 @@ func isRuntimeBusy(res ChatResult) bool {
 // tapCount matches `# pass N` (TAP) and `ℹ pass N` (spec reporter).
 var tapCount = regexp.MustCompile(`(?m)^\s*(?:#|ℹ)\s*(pass|fail)\s+(\d+)\s*$`)
 
+// tapFailed matches a failed top-level TAP test (`not ok N - name`);
+// indented lines are subtests and are skipped.
+var tapFailed = regexp.MustCompile(`(?m)^not ok \d+ - (.+?)\s*$`)
+
+// maxHiddenFailed bounds the failed test names kept per record.
+const maxHiddenFailed = 20
+
+// parseTAPFailures returns the names of the failed top-level tests.
+func parseTAPFailures(out string) []string {
+	var names []string
+	for _, m := range tapFailed.FindAllStringSubmatch(out, -1) {
+		if len(names) == maxHiddenFailed {
+			break
+		}
+		names = append(names, m[1])
+	}
+	return names
+}
+
+// hiddenReason is the fail reason for hidden tests, naming the failed ones.
+func hiddenReason(prefix string, pass, total int, failed []string) string {
+	r := fmt.Sprintf("%s %d/%d", prefix, pass, total)
+	if len(failed) > 0 {
+		r += " (failed: " + strings.Join(failed, "; ") + ")"
+	}
+	return r
+}
+
 // parseTAP reads node --test summary counts.
 func parseTAP(out string) (pass, fail int) {
 	for _, m := range tapCount.FindAllStringSubmatch(out, -1) {

@@ -768,3 +768,32 @@ func TestInstallHiddenTestsReplacesModelFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTAPFailuresNamesTopLevelTests(t *testing.T) {
+	out := "TAP version 13\n" +
+		"# Subtest: http: GET /tasks lists tasks\n" +
+		"not ok 11 - http: GET /tasks lists tasks\n" +
+		"  ---\n  error: 'expected array'\n  ...\n" +
+		"    not ok 1 - a subtest\n" +
+		"ok 12 - http: GET /tasks/:id returns the task\n" +
+		"not ok 13 - http: GET /tasks filters by tag and status  \n" +
+		"# pass 16\n# fail 2\n"
+	got := parseTAPFailures(out)
+	want := []string{"http: GET /tasks lists tasks", "http: GET /tasks filters by tag and status"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("failures = %q, want %q", got, want)
+	}
+	if r := hiddenReason("hidden tests", 16, 18, got); r != "hidden tests 16/18 (failed: http: GET /tasks lists tasks; http: GET /tasks filters by tag and status)" {
+		t.Fatalf("reason = %q", r)
+	}
+	if r := hiddenReason("hidden tests", 16, 18, nil); r != "hidden tests 16/18" {
+		t.Fatalf("reason without names = %q", r)
+	}
+	var many strings.Builder
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&many, "not ok %d - t%d\n", i+1, i)
+	}
+	if n := len(parseTAPFailures(many.String())); n != maxHiddenFailed {
+		t.Fatalf("kept %d names, want the cap %d", n, maxHiddenFailed)
+	}
+}

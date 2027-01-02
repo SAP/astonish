@@ -954,6 +954,9 @@ func TestDriverCompletionWriteFailureNeverParksRun(t *testing.T) {
 	var ran atomic.Int32
 	fh := &fakeHost{store: mem}
 	fh.role = func(spec TurnSpec) TurnResult {
+		if spec.Message == ReportReminder {
+			return TurnResult{} // the report reminder: the store still fails
+		}
 		ran.Add(1)
 		// The role's own report is lost too, and every later write fails
 		// (the completion write included).
@@ -1078,5 +1081,90 @@ func TestDeliveredNoticePostedOnceAndRetried(t *testing.T) {
 	team.postDelivered(context.Background(), s.run(t))
 	if got := s.run(t); got.DossierPosted != 1 || d.posts.Load() != 1 {
 		t.Fatalf("posted %d posts %d", got.DossierPosted, d.posts.Load())
+	}
+}
+
+func TestRoleTurnWithoutReportGetsOneReminder(t *testing.T) {
+	p := twoRolePack(t)
+	s := &memStore{}
+	s.put(t, process.NewRun(p, "r1", "write", "piece", nil, "f", time.Now()))
+	ctx := context.Background()
+	items, _ := CreateItems(ctx, s, "m", []ItemArg{{Kind: "DRAFT", Title: "a"}})
+	if _, ref, err := Assign(ctx, s, "m", "writer", []string{items[0].ID}, "go"); err != nil || ref != nil {
+		t.Fatalf("assign: %v %v", err, ref)
+	}
+	var msgs []string
+	var mu sync.Mutex
+	h := &fakeHost{store: s}
+	h.role = func(spec TurnSpec) TurnResult {
+		mu.Lock()
+		msgs = append(msgs, spec.Message)
+		n := len(msgs)
+		mu.Unlock()
+		if n == 1 {
+			// The role did the work but stopped without role_report.
+			return TurnResult{Usage: process.Usage{InputTokens: 10}}
+		}
+		if spec.Message != ReportReminder || spec.SessionID != "s-writer" {
+			t.Errorf("reminder turn = %q in %q", spec.Message, spec.SessionID)
+		}
+		r := doneReport(s, spec)
+		r.Usage = process.Usage{InputTokens: 5}
+		return r
+	}
+	newTeam(s, h).Drive(ctx)
+	got := s.run(t)
+	if len(msgs) != 2 {
+		t.Fatalf("role turns = %d, want the turn plus one reminder: %q", len(msgs), msgs)
+	}
+	hd := got.Handoffs[0]
+	if hd.Status != process.HandoffDone || got.Item(items[0].ID).Status != process.ItemDone {
+		t.Fatalf("handoff %s (%s), item %s; want done after the reminder", hd.Status, hd.Error, got.Item(items[0].ID).Status)
+	}
+	if u := got.Role("writer").Usage.InputTokens; u != 15 {
+		t.Fatalf("writer usage = %d, want both turns (15)", u)
+	}
+}
+
+func TestRoleTurnStillWithoutReportFailsAfterOneReminder(t *testing.T) {
+	p := twoRolePack(t)
+	s := &memStore{}
+	s.put(t, process.NewRun(p, "r1", "write", "piece", nil, "f", time.Now()))
+	ctx := context.Background()
+	items, _ := CreateItems(ctx, s, "m", []ItemArg{{Kind: "DRAFT", Title: "a"}})
+	if _, ref, err := Assign(ctx, s, "m", "writer", []string{items[0].ID}, "go"); err != nil || ref != nil {
+		t.Fatalf("assign: %v %v", err, ref)
+	}
+	var turns atomic.Int32
+	h := &fakeHost{store: s}
+	h.role = func(spec TurnSpec) TurnResult { turns.Add(1); return TurnResult{} }
+	newTeam(s, h).Drive(ctx)
+	got := s.run(t)
+	if n := turns.Load(); n != 2 {
+		t.Fatalf("role turns = %d, want 2 (no second reminder)", n)
+	}
+	if hd := got.Handoffs[0]; hd.Status != process.HandoffFailed || hd.Error != "the turn ended without a report" {
+		t.Fatalf("handoff = %s %q", hd.Status, hd.Error)
+	}
+}
+
+func TestRoleTurnErrorGetsNoReminder(t *testing.T) {
+	p := twoRolePack(t)
+	s := &memStore{}
+	s.put(t, process.NewRun(p, "r1", "write", "piece", nil, "f", time.Now()))
+	ctx := context.Background()
+	items, _ := CreateItems(ctx, s, "m", []ItemArg{{Kind: "DRAFT", Title: "a"}})
+	if _, ref, err := Assign(ctx, s, "m", "writer", []string{items[0].ID}, "go"); err != nil || ref != nil {
+		t.Fatalf("assign: %v %v", err, ref)
+	}
+	var turns atomic.Int32
+	h := &fakeHost{store: s}
+	h.role = func(spec TurnSpec) TurnResult { turns.Add(1); return TurnResult{Err: errors.New("provider down")} }
+	newTeam(s, h).Drive(ctx)
+	if n := turns.Load(); n != 1 {
+		t.Fatalf("role turns = %d, want 1 (a failed turn is not reminded)", n)
+	}
+	if hd := s.run(t).Handoffs[0]; hd.Status != process.HandoffFailed || !strings.Contains(hd.Error, "provider down") {
+		t.Fatalf("handoff = %s %q", hd.Status, hd.Error)
 	}
 }

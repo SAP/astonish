@@ -270,21 +270,23 @@ type HandoffTiming struct {
 
 // RunRecord is the result of one model × scenario × repetition.
 type RunRecord struct {
-	RunID        string          `json:"runId"`
-	Variant      string          `json:"variant"`
-	DaemonSHA    string          `json:"daemonSha"`
-	Scenario     string          `json:"scenario"`
-	Model        string          `json:"model"`
-	Rep          int             `json:"rep"`
-	SessionID    string          `json:"sessionId,omitempty"`
-	BotID        string          `json:"botId,omitempty"`
-	Outcome      Outcome         `json:"outcome"`
-	Reason       string          `json:"reason,omitempty"`
-	JudgeScore   *float64        `json:"judgeScore,omitempty"`
-	JudgeVerdict string          `json:"judgeVerdict,omitempty"`
-	JudgeNotes   string          `json:"judgeNotes,omitempty"`
-	HiddenPassed int             `json:"hiddenPassed,omitempty"`
-	HiddenTotal  int             `json:"hiddenTotal,omitempty"`
+	RunID        string   `json:"runId"`
+	Variant      string   `json:"variant"`
+	DaemonSHA    string   `json:"daemonSha"`
+	Scenario     string   `json:"scenario"`
+	Model        string   `json:"model"`
+	Rep          int      `json:"rep"`
+	SessionID    string   `json:"sessionId,omitempty"`
+	BotID        string   `json:"botId,omitempty"`
+	Outcome      Outcome  `json:"outcome"`
+	Reason       string   `json:"reason,omitempty"`
+	JudgeScore   *float64 `json:"judgeScore,omitempty"`
+	JudgeVerdict string   `json:"judgeVerdict,omitempty"`
+	JudgeNotes   string   `json:"judgeNotes,omitempty"`
+	HiddenPassed int      `json:"hiddenPassed,omitempty"`
+	HiddenTotal  int      `json:"hiddenTotal,omitempty"`
+	// HiddenFailed names the failed hidden tests (top-level, capped).
+	HiddenFailed []string        `json:"hiddenFailed,omitempty"`
 	FinalText    string          `json:"finalText,omitempty"`
 	Metrics      Metrics         `json:"metrics"`
 	Behavior     *Behavior       `json:"behavior,omitempty"`

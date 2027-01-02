@@ -98,6 +98,10 @@ func approvalHistoryMessage(event *session.Event, redactor *credentials.Redactor
 		}
 	}
 	msg.Content = text.String()
+	if strings.Contains(msg.Content, "\x1b[") {
+		// The terminal's pre-rendered ANSI approval box: not prose.
+		msg.Content = ""
+	}
 	if redactor != nil {
 		msg.Content = redactor.RedactNonUser(msg.Content, false)
 	}

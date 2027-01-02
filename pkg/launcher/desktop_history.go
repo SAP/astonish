@@ -55,6 +55,12 @@ func isApprovalPromptEvent(ev *session.Event) bool {
 	if !marked {
 		return false
 	}
+	// An unanswered-or-answered authorization request with its options is
+	// kept: the history projection turns it into the approval card (and
+	// drops its text), so a reopened session still shows the request.
+	if awaiting, _ := ev.Actions.StateDelta["awaiting_approval"].(bool); awaiting && ev.Actions.StateDelta["approval_options"] != nil {
+		return false
+	}
 	for _, p := range eventAllParts(ev) {
 		if p != nil && (p.FunctionCall != nil || p.FunctionResponse != nil || p.InlineData != nil) {
 			return false

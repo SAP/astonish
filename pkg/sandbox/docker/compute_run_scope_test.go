@@ -512,6 +512,7 @@ func TestComputeRunRetiresPriorDaemonContainerAfterRestart(t *testing.T) {
 	}{
 		{"same-session-exited", "", "chat", "exited", true, ""},
 		{"same-session-dead", "", "chat", "dead", true, ""},
+		{"same-session-created", "", "chat", "created", true, ""},
 		{"same-session-running", "", "chat", "running", false, "never adopted or stopped"},
 		{"same-session-paused", "", "chat", "paused", false, "never adopted or stopped"},
 		{"same-session-restarting", "", "chat", "restarting", false, "never adopted or stopped"},

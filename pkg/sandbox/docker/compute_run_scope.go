@@ -375,7 +375,7 @@ func (db *DockerBackend) retirePriorSessionContainer(ctx context.Context, id str
 		return errors.New("sandbox/docker: cannot adopt legacy compute")
 	}
 	physical, status := fields[0], fields[3]
-	if status != "exited" && status != "dead" {
+	if status != "exited" && status != "dead" && status != "created" {
 		msg := fmt.Sprintf("sandbox/docker: prior session container is %s and may belong to another daemon; it is never adopted or stopped (stop it to recover this session)", status)
 		if status == "running" {
 			return &priorSessionContainerRunningError{msg: msg}

@@ -575,11 +575,56 @@ func (t *Team) runRole(ctx context.Context, run *process.Run, id string, attempt
 		// attempt stays as the new state left it.
 		return
 	}
+	usage := turn.Usage
+	if turn.Err == nil && !stopped.Load() && t.needsReportReminder(ctx, id, attempt, epoch) {
+		// The turn ended without role_report. The work is usually done (the
+		// role just stopped), so ask once in the same session instead of
+		// failing the handoff and having the Orchestrator re-run all of it.
+		var refusedAgain atomic.Bool
+		again := t.Host.RunTurn(stopCtx, TurnSpec{
+			SessionID: sid, MainSessionID: t.MainID, Role: h.Role, Handoff: id, Attempt: attempt,
+			Message: ReportReminder, SystemContext: t.Prompts.RoleSystemContext(run, role), Model: role.Model,
+			Provider:   role.Provider,
+			ToolGroups: append([]string(nil), role.ToolGroups...),
+			Admit: func() bool {
+				ok, _ := t.admission(ctx, id, attempt, epoch)
+				if !ok {
+					refusedAgain.Store(true)
+				}
+				return ok
+			},
+		})
+		if refusedAgain.Load() {
+			// The run moved on (paused, cancelled, stopped): leave the
+			// attempt as the new state has it.
+			return
+		}
+		usage.Add(again.Usage)
+		turn.Err = again.Err
+	}
 	reason := ""
 	if turn.Err != nil {
 		reason = "the " + role.Name + " turn failed: " + turn.Err.Error()
 	}
-	finish(reason, turn.Usage, nil)
+	finish(reason, usage, nil)
+}
+
+// ReportReminder is the one follow-up a role gets when its turn ended
+// without role_report.
+const ReportReminder = "Your turn ended without role_report, so your work is not recorded. Do not redo or extend the work: check what you already did and call role_report now (status done, blocked or findings, with a summary the Orchestrator can act on). Then finish."
+
+// needsReportReminder reports whether the running attempt ended without a
+// submitted report and can still get one (same epoch, no stop request).
+func (t *Team) needsReportReminder(ctx context.Context, id string, attempt, epoch int) bool {
+	if ctx.Err() != nil || t.shuttingDown() {
+		return false
+	}
+	run, err := t.load(context.WithoutCancel(ctx))
+	if err != nil || run == nil || run.Epoch != epoch {
+		return false
+	}
+	h := run.Handoff(id)
+	return h != nil && h.Status == process.HandoffRunning && h.Attempt == attempt && h.Pending == nil && h.StopRequest == nil
 }
 
 // watchRole runs alongside a role turn: it stops the turn as soon as the

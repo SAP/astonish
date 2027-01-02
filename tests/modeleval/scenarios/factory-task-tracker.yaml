@@ -22,9 +22,10 @@ message: |
     `get` of an unknown id returns null.
   - `src/server.js` exports `createServer(store)`, returning a `node:http` Server that is
     not yet listening, with JSON responses:
-    `POST /tasks` (201; 400 without a title), `GET /tasks?tag=&status=`,
-    `GET /tasks/:id` (404 when unknown), `PATCH /tasks/:id` (404 when unknown),
-    `POST /tasks/:id/complete`, `DELETE /tasks/:id` (204).
+    `POST /tasks` (201 with the created task; 400 without a title),
+    `GET /tasks?tag=&status=` (200 with a JSON array of tasks, not wrapped in an object),
+    `GET /tasks/:id` (the task; 404 when unknown), `PATCH /tasks/:id` (the updated task; 404 when unknown),
+    `POST /tasks/:id/complete` (the completed task), `DELETE /tasks/:id` (204).
   - `npm test` runs the project's own tests with node:test.
 hidden_tests: fixtures/task-tracker-hidden
 timeout_minutes: 90

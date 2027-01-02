@@ -534,7 +534,8 @@ Reports come from a model, so they are checked: document names must be bare file
 - `blocked` — the items are blocked and each question becomes a `blocked_kind` item owned by its topic role, with the handoff's first item as parent (its other items go back to open). When every clarification is done the parent reopens, and the next handoff to its owner carries the answers.
 - a review with `changes_requested` (or status `findings` without `approved`) — the review is done and each **blocking** finding becomes a `findings_kind` item for that kind's owner, with the reviewed item as parent; the root work item's loop count goes up. Minor findings stay in the report (the Orchestrator's Reports message lists them as "minor finding (no fix needed)").
 - an `approved` review (with or without minor findings) — the review is done; no items are created and no loop is counted.
-- a turn that ends without a report (or with an invalid one, one that cannot be applied, or that fails or crashes) fails the handoff: its items are blocked and the Orchestrator is told. A report that cannot be applied leaves the board unchanged.
+- a turn that ends without a report gets one reminder turn in the same session first (`agentteam.ReportReminder`: "call role_report now, do not redo the work"), unless the turn failed, was stopped by the Orchestrator, or the run moved on; this applies to Code Cloud and Bot teams alike. If the reminder also ends without a report, the handoff fails as below, and no second reminder is sent. The reminder's usage counts for the role.
+- a turn that ends without a report after the reminder (or with an invalid one, one that cannot be applied, or that fails or crashes) fails the handoff: its items are blocked and the Orchestrator is told. A report that cannot be applied leaves the board unchanged.
 
 ### Role sessions
 

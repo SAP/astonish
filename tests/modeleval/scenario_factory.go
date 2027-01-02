@@ -341,6 +341,9 @@ poll:
 	grade := func() {
 		pass, total, out, gerr := gradeFactoryWorkspace(gctx, env, sc, cs.ID)
 		rec.HiddenPassed, rec.HiddenTotal = pass, total
+		if total > pass {
+			rec.HiddenFailed = parseTAPFailures(out)
+		}
 		switch {
 		case stop != "":
 			rec.Outcome, rec.Reason = stop, stopReason

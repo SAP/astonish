@@ -3582,6 +3582,13 @@ func (b *localAgentBackend) ResumeSession(ctx context.Context, sessionID string)
 			}
 		}
 	}
+	// A session compacted while it was open keeps its id and gets a new
+	// archive parent, so it is listed (and may be resumed) by that root while
+	// its writer still holds the lock on the id it opened. Refuse a resume
+	// whose tip is held elsewhere, so two processes never write one session.
+	if activeID != sessionID && b.fileStore != nil && persistentsession.CodeSessionLocked(b.fileStore.BaseDir(), activeID) {
+		return nil, fmt.Errorf("%w — close it there first", persistentsession.ErrCodeSessionLocked)
+	}
 	// The lock key is the root id the user asked for, never the compaction tip.
 	newLock, err := b.acquireSessionLock(sessionID)
 	if err != nil {

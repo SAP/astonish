@@ -245,7 +245,8 @@ var ErrPermissionLocked = errors.New("locked")
 // ErrInvalidTitle is wrapped by TitleSetter.SetTitle for a rejected title.
 var ErrInvalidTitle = errors.New("invalid title")
 
-// ErrBusy is returned by StartTurn while another turn is running.
+// ErrBusy is returned by StartTurn while another turn is running (or an
+// exclusive operation outlasts exclusiveWait).
 var ErrBusy = errors.New("busy")
 
 // subscriberBuffer bounds each subscriber channel. A subscriber that falls
@@ -271,13 +272,21 @@ type Host struct {
 	run     *run
 	pending *Approval
 	// exclusive is set while an operation that must not overlap a turn
-	// (reintegration) runs; StartTurn answers ErrBusy meanwhile.
-	exclusive bool
+	// (reintegration, a model or mode switch, a handoff summary) runs.
+	// exclusiveDone is closed when it ends; StartTurn waits for it.
+	exclusive     bool
+	exclusiveDone chan struct{}
 }
+
+// exclusiveWait bounds how long StartTurn waits for a short exclusive
+// operation (a mode switch the app makes as a session opens) before it
+// answers ErrBusy.
+var exclusiveWait = 30 * time.Second
 
 // RunExclusive runs fn while no turn runs and no turn can start: it fails
 // with ErrBusy when a turn is running or another exclusive operation is in
-// progress, and StartTurn answers ErrBusy until fn returns.
+// progress. A turn started meanwhile waits until fn returns (up to
+// exclusiveWait) and then runs.
 func (h *Host) RunExclusive(fn func() error) error {
 	h.mu.Lock()
 	if (h.run != nil && !h.run.done) || h.exclusive {
@@ -285,13 +294,37 @@ func (h *Host) RunExclusive(fn func() error) error {
 		return ErrBusy
 	}
 	h.exclusive = true
+	done := make(chan struct{})
+	h.exclusiveDone = done
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
 		h.exclusive = false
+		h.exclusiveDone = nil
 		h.mu.Unlock()
+		close(done)
 	}()
 	return fn()
+}
+
+// waitExclusiveLocked waits, with h.mu held on entry and on return, until no
+// exclusive operation runs. It returns false when one is still running after
+// exclusiveWait.
+func (h *Host) waitExclusiveLocked() bool {
+	deadline := time.NewTimer(exclusiveWait)
+	defer deadline.Stop()
+	for h.exclusive {
+		done := h.exclusiveDone
+		h.mu.Unlock()
+		select {
+		case <-done:
+			h.mu.Lock()
+		case <-deadline.C:
+			h.mu.Lock()
+			return !h.exclusive
+		}
+	}
+	return true
 }
 
 // NewHost returns a Host driving agent.
@@ -342,7 +375,10 @@ func (h *Host) subscribeLocked(r *run) *Subscription {
 // subscription to the run the caller should stream.
 func (h *Host) StartTurn(req TurnRequest) (*Subscription, error) {
 	h.mu.Lock()
-	if h.exclusive {
+	// A turn sent while a short exclusive operation runs (the app selects
+	// the composer's mode as a new session opens) waits for it instead of
+	// failing with busy.
+	if !h.waitExclusiveLocked() {
 		h.mu.Unlock()
 		return nil, ErrBusy
 	}

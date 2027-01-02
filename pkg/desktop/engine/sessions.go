@@ -218,6 +218,13 @@ func (c *child) setTitle(t string) {
 	c.mu.Unlock()
 }
 
+// manualTitle is a title set through this engine, or "".
+func (c *child) manualTitle() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.title
+}
+
 // freshTitle is the title of a session not yet in the store.
 func (c *child) freshTitle() string {
 	c.mu.Lock()
@@ -843,13 +850,45 @@ func (s *server) repository(w http.ResponseWriter, r *http.Request) (Repository,
 	return Repository{}, false
 }
 
-// repoChild returns our child for {sid} when it belongs to repo.
+// SessionRootResolver is optionally implemented by a SessionStore whose
+// sessions can be compacted into a chain: ConversationRoot returns the root
+// of id's compaction chain (id itself when it has none). A running session
+// whose history was compacted during a turn is listed under that root, while
+// its child stays filed under the id it was opened with.
+type SessionRootResolver interface {
+	ConversationRoot(id string) string
+}
+
+// conversationRoot is id's compaction root, or id without a resolver.
+func (s *server) conversationRoot(id string) string {
+	if rr, ok := s.store.(SessionRootResolver); ok && s.store != nil {
+		if root := rr.ConversationRoot(id); root != "" {
+			return root
+		}
+	}
+	return id
+}
+
+// repoChild returns our child for {sid} when it belongs to repo. sid may
+// also be the compaction root of a child's session (the id the session list
+// shows once a turn compacted it), so opening that row reaches the same
+// child instead of starting a second one.
 func (s *server) repoChild(repo Repository, sid string) *child {
-	c := s.sessions.get(sid)
-	if c == nil || c.repoID != repo.ID {
+	if c := s.sessions.get(sid); c != nil {
+		if c.repoID != repo.ID {
+			return nil
+		}
+		return c
+	}
+	if _, ok := s.store.(SessionRootResolver); !ok || s.store == nil {
 		return nil
 	}
-	return c
+	for _, c := range s.sessions.forRepo(repo.ID) {
+		if c.id != sid && s.conversationRoot(c.id) == sid {
+			return c
+		}
+	}
+	return nil
 }
 
 func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
@@ -867,14 +906,29 @@ func (s *server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		list = append(list, stored...)
 	}
 	ours := map[string]*child{}
+	// byRoot maps a compaction root to our child when a turn compacted the
+	// child's session: the store lists the conversation under the root, the
+	// child (and its lock) use the id it was opened with. That row is shown
+	// with the child's id, so the conversation is listed once and opening it
+	// reaches the running child.
+	byRoot := map[string]*child{}
 	var mine []*child
 	for _, c := range s.sessions.forRepo(repo.ID) {
 		ours[c.id] = c
 		mine = append(mine, c)
+		if root := s.conversationRoot(c.id); root != c.id {
+			byRoot[root] = c
+		}
 	}
 	st := statuses(r.Context(), mine)
 	seen := map[string]bool{}
 	for i := range list {
+		if c := byRoot[list[i].ID]; c != nil && ours[list[i].ID] == nil {
+			list[i].ID = c.id
+			if list[i].Title == "" {
+				list[i].Title = c.manualTitle()
+			}
+		}
 		seen[list[i].ID] = true
 		if c := ours[list[i].ID]; c != nil {
 			// Held by our own child: never read-only.

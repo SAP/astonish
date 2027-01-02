@@ -281,7 +281,20 @@ Without a child, `stream`, `status` and `stop` answer as for an idle session
 
 A resumed child is filed under the `sid` the engine asked for, never under the
 id the child reports, so a compacted session keeps one stable public id (its
-root). Session routes resolve `{rid}` from `repositories.json` without running
+root).
+
+A session compacted **during a turn** is the reverse case: compaction
+archives the full history under a new parent session and the live session
+keeps its id, so the store then lists the conversation under the new archive
+root while the child (and its lock) keep the id they were opened with. The
+store implements `SessionRootResolver` (`ConversationRoot(id)`, following
+compaction edges in the index metadata). The engine lists that row under the
+child's id (one row, not a second read-only one) and `repoChild` also finds a
+child by its compaction root, so opening the row reaches the running child.
+`Locked(root)` also checks the chain's live tip, and a resume through a root
+whose tip is held elsewhere is refused with the "open in another window"
+error, so two processes never write one session. The listing takes the title
+from the tip when the new root has none. Session routes resolve `{rid}` from `repositories.json` without running
 git, the session store caches its `FileStore`, the credential redactor and each
 folder's session owner (30 s), and child status calls run in parallel with a
 1 s timeout, so the 3 s sidebar poll stays cheap. History read from the store
@@ -633,7 +646,11 @@ so the per-folder git lock is released.
   restore conflicts (Finish = stash-pop), "Nothing to reintegrate", and errors
   with Retry. A moved source branch prepares again once. A step runs under
   the host's exclusive lock (`Host.RunExclusive`): it is refused while a turn
-  runs, and no turn can start until it finishes.
+  runs. A turn sent meanwhile waits until the exclusive operation finishes
+  (up to 30 s) and then runs, instead of failing with `busy`. The same lock
+  covers the model and mode switches the app makes as a new session opens
+  (the composer's mode is selected while the first turn is sent), so the
+  first message of a new session no longer fails with `busy`.
 - `astonish code --resume <id>` continues a workspace session whenever the app
   does not hold it, and the reverse.
 

@@ -1389,3 +1389,49 @@ func TestEngineSetSessionModelNeverWritesDefault(t *testing.T) {
 		t.Fatalf("default changed: %+v -> %+v", before, after)
 	}
 }
+
+// rootStore is a fakeStore whose sessions may have a compaction root.
+type rootStore struct {
+	fakeStore
+	mu2   sync.Mutex
+	roots map[string]string // session id -> compaction root
+}
+
+func (r *rootStore) ConversationRoot(id string) string {
+	r.mu2.Lock()
+	defer r.mu2.Unlock()
+	if root, ok := r.roots[id]; ok {
+		return root
+	}
+	return id
+}
+
+// A session compacted during a turn is listed by the store under its new
+// compaction root while the child keeps the id it was opened with. The
+// engine lists it once, under the child's id, and a request for the root
+// reaches the same child instead of starting a second one.
+func TestEngineCompactedSessionListedOnce(t *testing.T) {
+	store := &rootStore{}
+	e := startSessionEngine(t, sessionEngineOpts{store: store})
+	id := e.create(t)
+	// A turn compacts the session: the store now lists the archive root.
+	store.mu2.Lock()
+	store.roots = map[string]string{id: "archive-root"}
+	store.mu2.Unlock()
+	store.fakeStore.mu.Lock()
+	store.fakeStore.list = []SessionSummary{{ID: "archive-root", Title: "Fleet Removal", MessageCount: 40}}
+	store.fakeStore.mu.Unlock()
+
+	list := e.list(t)
+	if len(list) != 1 || list[0].ID != id || list[0].Title != "Fleet Removal" || list[0].ReadOnly {
+		t.Fatalf("list = %+v, want one row with the child's id %s", list, id)
+	}
+	resp := e.do(t, http.MethodGet, e.sessionsPath()+"/archive-root/status", nil, auth())
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), id) {
+		t.Fatalf("status by root = %d %s", resp.StatusCode, body)
+	}
+	if n := len(e.cmds); n != 1 {
+		t.Fatalf("children started = %d, want 1", n)
+	}
+}

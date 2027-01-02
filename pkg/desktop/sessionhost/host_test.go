@@ -621,7 +621,9 @@ func TestServeReintegrateBusyDuringTurn(t *testing.T) {
 }
 
 // While an exclusive operation (reintegration) runs, no turn can start.
-func TestHostExclusiveBlocksTurnStart(t *testing.T) {
+// A turn sent while an exclusive operation runs (a mode switch as a new
+// session opens) waits for it and then runs, instead of failing with busy.
+func TestHostExclusiveDelaysTurnStart(t *testing.T) {
 	h := NewHost(&fakeAgent{})
 	inside := make(chan struct{})
 	release := make(chan struct{})
@@ -630,21 +632,53 @@ func TestHostExclusiveBlocksTurnStart(t *testing.T) {
 		done <- h.RunExclusive(func() error { close(inside); <-release; return nil })
 	}()
 	<-inside
-	if _, err := h.StartTurn(TurnRequest{Message: "hi"}); !errors.Is(err, ErrBusy) {
-		t.Fatalf("StartTurn during exclusive = %v, want ErrBusy", err)
-	}
 	if err := h.RunExclusive(func() error { return nil }); !errors.Is(err, ErrBusy) {
 		t.Fatalf("nested exclusive = %v, want ErrBusy", err)
+	}
+	type started struct {
+		sub *Subscription
+		err error
+	}
+	turn := make(chan started, 1)
+	go func() {
+		sub, err := h.StartTurn(TurnRequest{Message: "hi"})
+		turn <- started{sub, err}
+	}()
+	select {
+	case got := <-turn:
+		t.Fatalf("StartTurn returned during the exclusive operation: %v", got.err)
+	case <-time.After(100 * time.Millisecond):
 	}
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	sub, err := h.StartTurn(TurnRequest{Message: "hi"})
-	if err != nil {
-		t.Fatalf("StartTurn after exclusive = %v", err)
+	select {
+	case got := <-turn:
+		if got.err != nil {
+			t.Fatalf("StartTurn after exclusive = %v", got.err)
+		}
+		collect(t, got.sub)
+	case <-time.After(5 * time.Second):
+		t.Fatal("StartTurn did not start after the exclusive operation ended")
 	}
-	collect(t, sub)
+}
+
+// An exclusive operation that outlasts exclusiveWait still makes the turn
+// answer ErrBusy.
+func TestHostExclusiveTurnWaitTimesOut(t *testing.T) {
+	saved := exclusiveWait
+	exclusiveWait = 50 * time.Millisecond
+	t.Cleanup(func() { exclusiveWait = saved })
+	h := NewHost(&fakeAgent{})
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	go func() { _ = h.RunExclusive(func() error { close(inside); <-release; return nil }) }()
+	<-inside
+	defer close(release)
+	if _, err := h.StartTurn(TurnRequest{Message: "hi"}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("StartTurn after the wait = %v, want ErrBusy", err)
+	}
 }
 
 // modelAgent implements ModelSetter and PermissionsController.

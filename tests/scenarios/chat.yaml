@@ -505,15 +505,6 @@ scenarios:
     priority: P1
     status: missing
 
-  - id: CHAT-049
-    title: "/fleet redirect opens fleet template picker"
-    user_story: |
-      As a user, I type /fleet (or the agent decides to redirect). The
-      server emits fleet_plan_redirect and the UI opens the fleet
-      template picker dialog.
-    priority: P1
-    status: missing
-
   - id: CHAT-050
     title: "/drill redirect switches UI to drill wizard"
     user_story: |
@@ -552,24 +543,6 @@ scenarios:
       SSE event arrives and PlanPanel renders with the goal text and a
       checklist of steps that update as each completes.
     priority: P1
-    status: missing
-
-  - id: CHAT-054
-    title: "fleet_progress renders FleetExecutionPanel with per-agent status"
-    user_story: |
-      As a user, when a fleet execution is running, fleet_progress events
-      update the FleetExecutionPanel showing each agent's name, status,
-      and progress events in real time.
-    priority: P1
-    status: missing
-
-  - id: CHAT-055
-    title: "fleet_message events render as agent-colored bubbles per sub-agent"
-    user_story: |
-      As a user, during fleet execution, fleet_message events render as
-      color-coded markdown bubbles — each sub-agent has a distinct color
-      so I can visually differentiate their outputs.
-    priority: P2
     status: missing
 
   # ---------------------------------------------------------------------------

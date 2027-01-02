@@ -87,7 +87,7 @@ func TestCodeSessionDeletionPreHandoffDelegates(t *testing.T) {
 }
 
 func TestCodeSessionDeletionPreHandoffRejected(t *testing.T) {
-	for _, mode := range []string{"foreign-user", "foreign-app-grandchild", "partial-delegation-keys", "emptied-handoff", "spoofed-parent-hint", "fleet"} {
+	for _, mode := range []string{"foreign-user", "foreign-app-grandchild", "partial-delegation-keys", "emptied-handoff", "spoofed-parent-hint", "workspace"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			b := newFileStoreBackend(t, t.TempDir(), "owner")
@@ -121,8 +121,8 @@ func TestCodeSessionDeletionPreHandoffRejected(t *testing.T) {
 					t.Fatal(err)
 				}
 				b.fileStore, b.sessionSvc = reopened, reopened
-			case "fleet":
-				if err := b.fileStore.Index().Update(child, func(m *persistentsession.SessionMeta) { m.FleetKey = "fleet" }); err != nil {
+			case "workspace":
+				if err := b.fileStore.Index().Update(child, func(m *persistentsession.SessionMeta) { m.WorkspaceDir = "/tmp/ws" }); err != nil {
 					t.Fatal(err)
 				}
 			}

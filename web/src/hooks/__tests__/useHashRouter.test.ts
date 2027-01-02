@@ -33,14 +33,6 @@ describe('buildPath', () => {
     expect(buildPath('canvas')).toBe('/canvas')
   })
 
-  it('builds fleet path', () => {
-    expect(buildPath('fleet')).toBe('/fleet')
-  })
-
-  it('builds fleet path with subview and key', () => {
-    expect(buildPath('fleet', { subView: 'session', subKey: 's1' })).toBe('/fleet/session/s1')
-  })
-
   it('builds drill path', () => {
     expect(buildPath('drill')).toBe('/drill')
   })

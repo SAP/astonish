@@ -106,7 +106,7 @@ The Code turn driver binds `store.WithUserID` to `effectiveUserID()` and `store.
 
 ## Ownership at remote boundaries
 
-Session-ID authorization requires a stored session even for platform administrators. A scoped-store miss never falls back to daemon-local session metadata. Team session `Get` enforces any supplied `UserID` before loading events; an empty identity is reserved for trusted internal team/fleet lookups, not HTTP authorization.
+Session-ID authorization requires a stored session even for platform administrators. A scoped-store miss never falls back to daemon-local session metadata. Team session `Get` enforces any supplied `UserID` before loading events; an empty identity is reserved for trusted internal team lookups, not HTTP authorization.
 
 For legacy/unbound platform sessions, artifact HTTP requests **do not use generic live sandbox file transfers**: generic `Backend.PullFile` has no authorized-root contract. New `shared_files_v1` sessions instead use the confined service adapter described above. Legacy requests may reconstruct content from the authorized session transcript, but binary/shell-created artifacts absent from that transcript are unavailable (404). This is temporary containment, not completed ART-01/ART-02 remediation; securely restoring live reads requires race-resistant rooted access and live backend verification. The guard runs before backend construction/state/resume and is repeated in the transfer helper for scoped contexts. Trusted local Code-mode host access and local sandbox reads remain unchanged.
 
@@ -246,7 +246,7 @@ FileStore.Get()
 
 ### Parent-Child Sessions
 
-Sub-agents (from `delegate_tasks` and fleet) create child sessions linked via `StateKeyParentID`:
+Sub-agents (from `delegate_tasks`) create child sessions linked via `StateKeyParentID`:
 
 - `Delete()` performs cascade deletion: when a parent session is deleted, all child sessions are also removed.
 - `List()` returns only top-level sessions (excludes children) for a clean UI.
@@ -316,6 +316,5 @@ guard this makes an entire session unreadable.
 - **Agent Engine**: ChatAgent and AstonishAgent use `SessionService` for conversation persistence. The Compactor's `BeforeModelCallback` is wired into the agent's callback chain.
 - **Credentials**: `RedactSession()` is called after `save_credential` for retroactive scrubbing. All events are redacted on persist.
 - **Sandbox**: Session IDs map to containers via `SessionRegistry`. Session deletion triggers container cleanup.
-- **Fleet**: Child sessions are linked to fleet parent sessions. Cascade deletion cleans up the full tree.
 - **API/Studio**: Session list, create, delete, and message history endpoints operate on the FileStore.
 - **Channels**: Each external channel conversation maps to a persistent session.

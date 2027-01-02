@@ -815,7 +815,7 @@ func injectCLIDrillBootstrapAndCredentials(rt *drillSandboxRuntime, template, su
 		}
 	}
 
-	spec, err := adrill.ResolveInjectionSpec(ctx, suiteName, sc, nil)
+	spec, err := adrill.ResolveInjectionSpec(ctx, suiteName, sc)
 	if err != nil {
 		return err
 	}

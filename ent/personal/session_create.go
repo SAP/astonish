@@ -108,34 +108,6 @@ func (_c *SessionCreate) SetNillableParentID(v *string) *SessionCreate {
 	return _c
 }
 
-// SetFleetKey sets the "fleet_key" field.
-func (_c *SessionCreate) SetFleetKey(v string) *SessionCreate {
-	_c.mutation.SetFleetKey(v)
-	return _c
-}
-
-// SetNillableFleetKey sets the "fleet_key" field if the given value is not nil.
-func (_c *SessionCreate) SetNillableFleetKey(v *string) *SessionCreate {
-	if v != nil {
-		_c.SetFleetKey(*v)
-	}
-	return _c
-}
-
-// SetFleetName sets the "fleet_name" field.
-func (_c *SessionCreate) SetFleetName(v string) *SessionCreate {
-	_c.mutation.SetFleetName(v)
-	return _c
-}
-
-// SetNillableFleetName sets the "fleet_name" field if the given value is not nil.
-func (_c *SessionCreate) SetNillableFleetName(v *string) *SessionCreate {
-	if v != nil {
-		_c.SetFleetName(*v)
-	}
-	return _c
-}
-
 // SetIssueNumber sets the "issue_number" field.
 func (_c *SessionCreate) SetIssueNumber(v int) *SessionCreate {
 	_c.mutation.SetIssueNumber(v)
@@ -333,14 +305,6 @@ func (_c *SessionCreate) defaults() {
 		v := session.DefaultMessageCount
 		_c.mutation.SetMessageCount(v)
 	}
-	if _, ok := _c.mutation.FleetKey(); !ok {
-		v := session.DefaultFleetKey
-		_c.mutation.SetFleetKey(v)
-	}
-	if _, ok := _c.mutation.FleetName(); !ok {
-		v := session.DefaultFleetName
-		_c.mutation.SetFleetName(v)
-	}
 	if _, ok := _c.mutation.IssueNumber(); !ok {
 		v := session.DefaultIssueNumber
 		_c.mutation.SetIssueNumber(v)
@@ -386,12 +350,6 @@ func (_c *SessionCreate) check() error {
 	}
 	if _, ok := _c.mutation.MessageCount(); !ok {
 		return &ValidationError{Name: "message_count", err: errors.New(`personal: missing required field "Session.message_count"`)}
-	}
-	if _, ok := _c.mutation.FleetKey(); !ok {
-		return &ValidationError{Name: "fleet_key", err: errors.New(`personal: missing required field "Session.fleet_key"`)}
-	}
-	if _, ok := _c.mutation.FleetName(); !ok {
-		return &ValidationError{Name: "fleet_name", err: errors.New(`personal: missing required field "Session.fleet_name"`)}
 	}
 	if _, ok := _c.mutation.IssueNumber(); !ok {
 		return &ValidationError{Name: "issue_number", err: errors.New(`personal: missing required field "Session.issue_number"`)}
@@ -477,14 +435,6 @@ func (_c *SessionCreate) createSpec() (*Session, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ParentID(); ok {
 		_spec.SetField(session.FieldParentID, field.TypeString, value)
 		_node.ParentID = &value
-	}
-	if value, ok := _c.mutation.FleetKey(); ok {
-		_spec.SetField(session.FieldFleetKey, field.TypeString, value)
-		_node.FleetKey = value
-	}
-	if value, ok := _c.mutation.FleetName(); ok {
-		_spec.SetField(session.FieldFleetName, field.TypeString, value)
-		_node.FleetName = value
 	}
 	if value, ok := _c.mutation.IssueNumber(); ok {
 		_spec.SetField(session.FieldIssueNumber, field.TypeInt, value)

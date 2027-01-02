@@ -64,5 +64,5 @@ func (a *nodePoolAdapter) LeaseChildAlias(child, parent string) func() {
 	}
 }
 
-// A single-client fleet view creates no aliases and lends its pinned client.
+// A single-client pool view creates no aliases and lends its pinned client.
 func (p *singleClientPool) LeaseChildAlias(_, _ string) func() { return nil }

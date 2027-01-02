@@ -1,7 +1,7 @@
 # Testing Chat Scenarios
 
 > **DEPRECATED** — This document is superseded by the YAML scenario catalog at
-> `tests/scenarios/` (one file per view: `chat.yaml`, `flows.yaml`, `fleet.yaml`,
+> `tests/scenarios/` (one file per view: `chat.yaml`, `flows.yaml`,
 > `drill.yaml`, `apps.yaml`). Use `make scenario-coverage` to see current coverage.
 > New scenarios go in the YAML catalog, not here.
 
@@ -29,7 +29,6 @@ If you arrived here from an old reference, find the area below and consult the m
 | L | Artifact & file management | `tests/scenarios/chat.yaml` (artifact entries) + `web/src/test/scenarios/downloads-artifacts.test.tsx` |
 | M | ResultCard | `docs/architecture/chat-rendering-pipeline.md` ("The Report Pipeline") |
 | N | Panel management (Todo / Files / Apps mutual exclusion) | `web/src/test/scenarios/panel-interactions.test.tsx`, `panel-management.test.tsx` |
-| O | Fleet mode | `tests/scenarios/fleet.yaml` + `web/src/test/scenarios/fleet-mode.test.tsx` |
 | P | Browser handoff | `web/src/test/scenarios/browser-handoff.test.tsx` |
 | Q | Thinking & system messages | `web/src/test/scenarios/misc-messages.test.tsx` |
 | R | Slash commands | `web/src/test/scenarios/slash-commands.test.tsx` |
@@ -37,7 +36,7 @@ If you arrived here from an old reference, find the area below and consult the m
 | T | Clipboard operations | `web/src/test/scenarios/clipboard-copy.test.tsx` |
 | U | Mermaid diagrams | `web/src/test/scenarios/misc-messages.test.tsx` |
 | V | Usage tracking | `web/src/test/scenarios/misc-messages.test.tsx` |
-| W | Wizard flows (fleet-plan, drill, drill-add) | `tests/scenarios/fleet.yaml`, `tests/scenarios/drill.yaml` |
+| W | Wizard flows (drill, drill-add) | `tests/scenarios/drill.yaml` |
 | X1–X9 | Backend integration (ChatRunner pipeline) | `pkg/api/integration_scenarios_test.go`, `pkg/api/integration_expanded_test.go` |
 
 ## See also

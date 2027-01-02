@@ -22,7 +22,7 @@ var preHandoffDelegationStateKeys = []string{agent.DelegationHandoffStateKey, "b
 // no provenance to validate, so acceptance is purely structural:
 //
 //   - shared delegate app (`astonish`) with the root owner or the shared
-//     runner's system-user fallback, no fleet/workspace/rollback metadata;
+//     runner's system-user fallback, no workspace/rollback metadata;
 //   - its metadata parent is either a Code session of the same owner or an
 //     already-accepted pre-handoff delegate with the identical app/user
 //     (compaction archives and nested delegates of an old attempt);
@@ -36,7 +36,7 @@ var preHandoffDelegationStateKeys = []string{agent.DelegationHandoffStateKey, "b
 func (b *localAgentBackend) validatePreHandoffDelegate(ctx context.Context, meta, parent persistentsession.SessionMeta, owner string, anchors map[string]string, requireTranscript bool) error {
 	fail := gitutil.ErrWorkspaceOwnership
 	if meta.AppName != "astonish" || !localDelegationOwnerAllowed(meta, owner) || !codeDeletionComponent.MatchString(meta.ID) ||
-		meta.FleetKey != "" || meta.WorkspaceDir != "" || meta.RollbackParentID != "" || meta.ParentID == "" || meta.ParentID != parent.ID ||
+		meta.WorkspaceDir != "" || meta.RollbackParentID != "" || meta.ParentID == "" || meta.ParentID != parent.ID ||
 		// The index projection records a non-empty hash once a handoff or
 		// attempt identity was ever persisted; such a session is not legacy
 		// even if its transcript is now missing or emptied.

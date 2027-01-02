@@ -155,7 +155,7 @@ func TestAllChatSessionIDsIncludesPersonalSessions(t *testing.T) {
 	if err := orgStore.ProvisionTeam(ctx, "shared"); err != nil {
 		t.Fatalf("provision team: %v", err)
 	}
-	if err := orgStore.ForTeam("shared").Sessions().AddSessionMeta(ctx, store.SessionMeta{ID: "fleet-team-session", AppName: "astonish"}); err != nil {
+	if err := orgStore.ForTeam("shared").Sessions().AddSessionMeta(ctx, store.SessionMeta{ID: "shared-team-session", AppName: "astonish"}); err != nil {
 		t.Fatalf("add team session: %v", err)
 	}
 
@@ -188,7 +188,7 @@ func TestAllChatSessionIDsIncludesPersonalSessions(t *testing.T) {
 			if err != nil {
 				t.Fatalf("AllChatSessionIDs() error = %v", err)
 			}
-			for _, id := range []string{"live-studio-session", "fleet-team-session"} {
+			for _, id := range []string{"live-studio-session", "shared-team-session"} {
 				if !ids[id] {
 					t.Errorf("AllChatSessionIDs() missing retained session %q: %v", id, ids)
 				}
@@ -198,7 +198,7 @@ func TestAllChatSessionIDsIncludesPersonalSessions(t *testing.T) {
 			}
 			// Platform inventory must not broaden either scoped store's view.
 			teamIDs, err := orgStore.ForTeam("shared").Sessions().(store.SessionIDEnumerator).AllSessionIDsStrict(ctx)
-			if err != nil || len(teamIDs) != 1 || !teamIDs["fleet-team-session"] {
+			if err != nil || len(teamIDs) != 1 || !teamIDs["shared-team-session"] {
 				t.Errorf("team inventory = %v, err=%v; want only team session", teamIDs, err)
 			}
 			personalIDs, err := personal.Sessions().(store.SessionIDEnumerator).AllSessionIDsStrict(ctx)

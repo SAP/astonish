@@ -134,34 +134,6 @@ func (_u *SessionUpdate) ClearParentID() *SessionUpdate {
 	return _u
 }
 
-// SetFleetKey sets the "fleet_key" field.
-func (_u *SessionUpdate) SetFleetKey(v string) *SessionUpdate {
-	_u.mutation.SetFleetKey(v)
-	return _u
-}
-
-// SetNillableFleetKey sets the "fleet_key" field if the given value is not nil.
-func (_u *SessionUpdate) SetNillableFleetKey(v *string) *SessionUpdate {
-	if v != nil {
-		_u.SetFleetKey(*v)
-	}
-	return _u
-}
-
-// SetFleetName sets the "fleet_name" field.
-func (_u *SessionUpdate) SetFleetName(v string) *SessionUpdate {
-	_u.mutation.SetFleetName(v)
-	return _u
-}
-
-// SetNillableFleetName sets the "fleet_name" field if the given value is not nil.
-func (_u *SessionUpdate) SetNillableFleetName(v *string) *SessionUpdate {
-	if v != nil {
-		_u.SetFleetName(*v)
-	}
-	return _u
-}
-
 // SetIssueNumber sets the "issue_number" field.
 func (_u *SessionUpdate) SetIssueNumber(v int) *SessionUpdate {
 	_u.mutation.ResetIssueNumber()
@@ -448,12 +420,6 @@ func (_u *SessionUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.ParentIDCleared() {
 		_spec.ClearField(session.FieldParentID, field.TypeString)
 	}
-	if value, ok := _u.mutation.FleetKey(); ok {
-		_spec.SetField(session.FieldFleetKey, field.TypeString, value)
-	}
-	if value, ok := _u.mutation.FleetName(); ok {
-		_spec.SetField(session.FieldFleetName, field.TypeString, value)
-	}
 	if value, ok := _u.mutation.IssueNumber(); ok {
 		_spec.SetField(session.FieldIssueNumber, field.TypeInt, value)
 	}
@@ -703,34 +669,6 @@ func (_u *SessionUpdateOne) SetNillableParentID(v *string) *SessionUpdateOne {
 // ClearParentID clears the value of the "parent_id" field.
 func (_u *SessionUpdateOne) ClearParentID() *SessionUpdateOne {
 	_u.mutation.ClearParentID()
-	return _u
-}
-
-// SetFleetKey sets the "fleet_key" field.
-func (_u *SessionUpdateOne) SetFleetKey(v string) *SessionUpdateOne {
-	_u.mutation.SetFleetKey(v)
-	return _u
-}
-
-// SetNillableFleetKey sets the "fleet_key" field if the given value is not nil.
-func (_u *SessionUpdateOne) SetNillableFleetKey(v *string) *SessionUpdateOne {
-	if v != nil {
-		_u.SetFleetKey(*v)
-	}
-	return _u
-}
-
-// SetFleetName sets the "fleet_name" field.
-func (_u *SessionUpdateOne) SetFleetName(v string) *SessionUpdateOne {
-	_u.mutation.SetFleetName(v)
-	return _u
-}
-
-// SetNillableFleetName sets the "fleet_name" field if the given value is not nil.
-func (_u *SessionUpdateOne) SetNillableFleetName(v *string) *SessionUpdateOne {
-	if v != nil {
-		_u.SetFleetName(*v)
-	}
 	return _u
 }
 
@@ -1049,12 +987,6 @@ func (_u *SessionUpdateOne) sqlSave(ctx context.Context) (_node *Session, err er
 	}
 	if _u.mutation.ParentIDCleared() {
 		_spec.ClearField(session.FieldParentID, field.TypeString)
-	}
-	if value, ok := _u.mutation.FleetKey(); ok {
-		_spec.SetField(session.FieldFleetKey, field.TypeString, value)
-	}
-	if value, ok := _u.mutation.FleetName(); ok {
-		_spec.SetField(session.FieldFleetName, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.IssueNumber(); ok {
 		_spec.SetField(session.FieldIssueNumber, field.TypeInt, value)

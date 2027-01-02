@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { formatTimeAgo } from '@/components/fleet/fleetUtils'
+import { formatTimeAgo } from '@/lib/formatTimeAgo'
 import { cn } from '@/lib/utils'
 import type { LocalSession } from './localEngine'
 import { READ_ONLY_TEXT } from './localTransport'

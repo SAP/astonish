@@ -1332,27 +1332,6 @@ func (t *teamDataStore) NetworkPolicies() store.NetworkPolicyStore {
 func (t *teamDataStore) ScheduledJobs() store.SchedulerStore {
 	return &teamSchedulerStore{client: t.client}
 }
-func (t *teamDataStore) FleetTemplates() store.FleetTemplateStore {
-	return &teamFleetTemplateStore{client: t.client}
-}
-func (t *teamDataStore) FleetPlans() store.FleetPlanStore {
-	return &teamFleetPlanStore{client: t.client}
-}
-func (t *teamDataStore) FleetSetupProfiles() store.FleetSetupProfileStore {
-	return &teamFleetSetupProfileStore{client: t.client}
-}
-func (t *teamDataStore) FleetSetupDrafts() store.FleetSetupDraftStore {
-	return &teamFleetSetupDraftStore{client: t.client}
-}
-func (t *teamDataStore) FleetRunStates() store.FleetRunStateStore {
-	return &teamFleetRunStateStore{client: t.client}
-}
-func (t *teamDataStore) FleetMailbox() store.FleetMailboxStore {
-	return &teamFleetMailboxStore{client: t.client}
-}
-func (t *teamDataStore) FleetTaskBoard() store.FleetTaskBoardStore {
-	return &teamFleetTaskBoardStore{client: t.client}
-}
 func (t *teamDataStore) DrillReports() store.DrillReportStore {
 	return &teamDrillReportStore{client: t.client}
 }

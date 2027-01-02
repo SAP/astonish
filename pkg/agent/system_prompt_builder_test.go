@@ -254,7 +254,7 @@ func TestSystemPromptBuilder_DynamicSections(t *testing.T) {
 	builder := &SystemPromptBuilder{
 		ChannelHints:   "Format as plain text.",
 		SchedulerHints: "This is a scheduled run.",
-		SessionContext: "You are in fleet wizard mode.",
+		SessionContext: "You are in setup wizard mode.",
 	}
 
 	prompt := builder.Build()

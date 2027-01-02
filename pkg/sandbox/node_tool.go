@@ -36,8 +36,8 @@ type ToolWithDeclaration = common.ToolWithDeclaration
 //
 //   - pool (chat/flow sessions): ToolNodePool dispenses one client per
 //     sessionID; most production callers.
-//   - lazyClient (fleet sessions): a pre-built *LazyNodeClient pinned
-//     to a single fleet session; fleet never fans out across sessions.
+//   - lazyClient (pinned sessions): a pre-built *LazyNodeClient pinned
+//     to a single session; it never fans out across sessions.
 //
 // The interface type on `pool` is the Phase E bridge: *NodeClientPool
 // (Incus) and backendPool (K8s/mock via sandbox.Backend) both satisfy
@@ -47,7 +47,7 @@ type NodeTool struct {
 	tool.Tool // Embed the original tool for Name(), Description(), IsLongRunning()
 
 	pool       ToolNodePool    // for chat/flow sessions (per-session containers)
-	lazyClient *LazyNodeClient // for fleet sessions (dedicated per-session client)
+	lazyClient *LazyNodeClient // for pinned sessions (dedicated per-session client)
 }
 
 // NewNodeTool creates a NodeTool that proxies the given tool through a
@@ -78,8 +78,8 @@ func NewNodeToolWithPool(original tool.Tool, pool ToolNodePool) *NodeTool {
 }
 
 // NewNodeToolWithClient creates a NodeTool that proxies through a single
-// LazyNodeClient. Used by fleet sessions where one dedicated container
-// is created per fleet session.
+// LazyNodeClient. Used when one dedicated container is pinned to a
+// single session.
 func NewNodeToolWithClient(original tool.Tool, client *LazyNodeClient) *NodeTool {
 	return &NodeTool{
 		Tool:       original,
@@ -378,7 +378,7 @@ func (nt *NodeTool) backendForPush(client ToolNodeClient) Backend {
 // getClientFromContext returns the ToolNodeClient for the given session.
 // If the NodeTool was created with a pool (chat/flow sessions), it gets
 // or creates a client from the pool, using any sandbox template found in
-// the context. If created with a direct LazyNodeClient (fleet sessions),
+// the context. If created with a direct LazyNodeClient (pinned sessions),
 // returns that (which already satisfies ToolNodeClient via the Phase E
 // compile-time assertion in node_interfaces.go).
 func (nt *NodeTool) getClientFromContext(ctx context.Context, sessionID string) ToolNodeClient {
@@ -473,8 +473,8 @@ func WrapToolsWithPool(tools []tool.Tool, pool ToolNodePool) []tool.Tool {
 
 // WrapToolsWithNodeClient wraps tools with NodeTool proxies using a single
 // LazyNodeClient, selectively. Same filtering as WrapToolsWithNode but uses
-// a dedicated client instead of a pool. Used by fleet sessions where each
-// session has its own LazyNodeClient.
+// a dedicated client instead of a pool. Used when a session has its own
+// pinned LazyNodeClient.
 func WrapToolsWithNodeClient(tools []tool.Tool, lazyClient *LazyNodeClient) []tool.Tool {
 	wrapped := make([]tool.Tool, len(tools))
 	for i, t := range tools {

@@ -58,7 +58,7 @@ func NewFileStore(baseDir string) (*FileStore, error) {
 
 	indexPath := filepath.Join(baseDir, "index.json")
 	threadIndexPath := filepath.Join(baseDir, "thread_index.json")
-	return &FileStore{
+	s := &FileStore{
 		baseDir:     baseDir,
 		index:       NewSessionIndex(indexPath),
 		threadIndex: NewThreadIndex(threadIndexPath),
@@ -66,7 +66,9 @@ func NewFileStore(baseDir string) (*FileStore, error) {
 		liveCopies:  make(map[string]map[*fileSession]struct{}),
 		appState:    make(map[string]stateMap),
 		userState:   make(map[string]map[string]stateMap),
-	}, nil
+	}
+	s.removeFleetSessions()
+	return s, nil
 }
 
 // trackLive records a session pointer returned to a caller so later rewrites
@@ -901,8 +903,8 @@ func (s *FileStore) AncestorChain(sessionID string) []string {
 }
 
 // AddSessionMeta adds a metadata entry to the session index directly.
-// This is used by fleet sessions that need to appear in the session list
-// without creating a full ADK session or transcript file.
+// It lets callers list a session without creating a full ADK session or
+// transcript file.
 func (s *FileStore) AddSessionMeta(meta SessionMeta) error {
 	return s.index.Add(meta)
 }

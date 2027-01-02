@@ -70,7 +70,6 @@ interface TemplateItem {
   description?: string
   created?: string
   last_snapshot?: string
-  fleet_plans?: string[]
   [key: string]: unknown
 }
 
@@ -913,12 +912,6 @@ export default function SandboxSettings({ config, onSaved }: SandboxSettingsProp
                             default
                           </span>
                         )}
-                        {t.fleet_plans?.length && t.fleet_plans.length > 0 && t.fleet_plans.map((p: string) => (
-                          <span key={p} className="text-xs px-1.5 py-0.5 rounded"
-                            style={{ background: 'rgba(6, 182, 212, 0.15)', color: '#06b6d4' }}>
-                            {p}
-                          </span>
-                        ))}
                       </div>
                       <div className="flex items-center gap-3 mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
                         {t.description && <span className="truncate max-w-[200px]">{t.description}</span>}

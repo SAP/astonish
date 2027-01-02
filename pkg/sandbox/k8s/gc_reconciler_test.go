@@ -92,7 +92,7 @@ func TestChunkSandboxSessionGCInfo(t *testing.T) {
 func TestGCLiveSandboxSessions(t *testing.T) {
 	client := fake.NewSimpleClientset(
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "running", Namespace: "ns", Labels: map[string]string{labelType: typeSession, labelSessionID: "running-session"}}, Status: corev1.PodStatus{Phase: corev1.PodRunning}},
-		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "ns", Labels: map[string]string{labelType: typeFleet, labelSessionID: "pending-session"}}, Status: corev1.PodStatus{Phase: corev1.PodPending}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "ns", Labels: map[string]string{labelType: legacyTypeFleet, labelSessionID: "pending-session"}}, Status: corev1.PodStatus{Phase: corev1.PodPending}},
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "succeeded", Namespace: "ns", Labels: map[string]string{labelType: typeSession, labelSessionID: "done-session"}}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded}},
 	)
 

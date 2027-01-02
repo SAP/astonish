@@ -1,6 +1,6 @@
 # Studio Overview
 
-Studio is Astonish's web-based UI, served locally at `http://localhost:9393`. It provides a visual interface for chatting with agents, creating presentations, designing flows, managing fleet operations, and previewing generated applications.
+Studio is Astonish's web-based UI, served locally at `http://localhost:9393`. It provides a visual interface for chatting with agents, creating presentations, designing flows, and previewing generated applications.
 
 ## Main Tabs
 
@@ -8,7 +8,6 @@ Studio is Astonish's web-based UI, served locally at `http://localhost:9393`. It
 |-----|---------|
 | **Chat** | Interactive agent conversations with streaming responses |
 | **Flows** | Visual flow designer for multi-step agent pipelines |
-| **Fleet** | Multi-agent plan dashboard and coordination |
 | **Drill** | Test suites for agent validation and quality assurance |
 | **Apps** | Preview and manage generated applications |
 | **Slides** | Manage presentations, templates, versions, sharing, and exports |
@@ -39,7 +38,7 @@ Studio presents a login screen requiring authentication. Users authenticate with
 
 ### Team Switching
 
-After login, the top navigation shows your current organization and team. Click to switch between teams you have access to. All agent interactions — chat sessions, flows, and fleet plans — are scoped to the active team.
+After login, the top navigation shows your current organization and team. Click to switch between teams you have access to. All agent interactions — chat sessions, flows, and bots — are scoped to the active team.
 
 ## Settings
 

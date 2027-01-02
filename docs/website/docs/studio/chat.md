@@ -46,8 +46,6 @@ Type `/` in the input to access available commands:
 | `/new` | Start a fresh conversation |
 | `/compact` | Show context window usage |
 | `/distill` | Distill the current session into a reusable flow |
-| `/fleet` | Start a fleet-based task with specialized agents |
-| `/fleet-plan` | Create a reusable fleet plan |
 | `/drill` | Create a drill suite with guided wizard |
 | `/drill-add` | Add new drills to an existing suite |
 

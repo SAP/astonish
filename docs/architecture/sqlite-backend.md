@@ -91,7 +91,7 @@ On macOS, distinguish three independent readiness boundaries:
 2. **HTTP readiness** — the daemon has completed synchronous setup and logged `HTTP server listening`.
 3. **First-session readiness** — Studio has constructed its cached ChatAgent for the first usable chat request.
 
-A slow launchd invocation does not by itself show whether the HTTP listener or the first Studio session is slow. With `sandbox.enabled: false`, Astonish bypasses the Docker OverlayFS sandbox branch; this does not bypass database, provider, embedding, skills, MCP-cache, scheduler, fleet, channel, or Studio initialization.
+A slow launchd invocation does not by itself show whether the HTTP listener or the first Studio session is slow. With `sandbox.enabled: false`, Astonish bypasses the Docker OverlayFS sandbox branch; this does not bypass database, provider, embedding, skills, MCP-cache, scheduler, channel, or Studio initialization.
 
 #### Locations and configuration
 
@@ -109,7 +109,7 @@ Do not put the SQLite data directory on a synchronized, cloud-backed, removable,
 #### Safe troubleshooting flow
 
 1. Confirm `sandbox.enabled: false` in the effective daemon configuration, then restart the installed LaunchAgent rather than starting a second interactive daemon.
-2. Collect timestamped `daemon.log` and `daemon.err` entries from process start through `HTTP server listening`. Read the ordered elapsed phase records to identify whether time is spent in store open, migration, embedding/provider setup, channels, scheduler/fleet restoration, or listener setup.
+2. Collect timestamped `daemon.log` and `daemon.err` entries from process start through `HTTP server listening`. Read the ordered elapsed phase records to identify whether time is spent in store open, migration, embedding/provider setup, channels, scheduler restoration, or listener setup.
 3. Treat repeating roughly 5- or 10-second plateaus as evidence to investigate SQLite lock/busy-timeout behavior. Check for duplicate or repeatedly restarted LaunchAgent processes, and verify explicit LaunchAgent environment variables do not select an unexpected configuration or data directory.
 4. Verify that the effective SQLite data directory is local and that its parent directories are writable by the LaunchAgent user.
 5. After HTTP readiness, make one Studio chat request and then a second equivalent request. Compare the cold `component=studio-chat` cache-miss and `component=chat-factory` elapsed records with the second request, which should not trigger another cached Studio initialization record.
@@ -377,8 +377,6 @@ CREATE TABLE sessions (
     title TEXT,
     message_count INTEGER DEFAULT 0,
     parent_id TEXT,
-    fleet_key TEXT DEFAULT '',
-    fleet_name TEXT DEFAULT '',
     issue_number INTEGER,
     repo TEXT,
     workspace_dir TEXT DEFAULT '',
@@ -472,7 +470,7 @@ CREATE TABLE scheduled_jobs (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     schedule TEXT NOT NULL,
-    mode TEXT NOT NULL CHECK (mode IN ('routine','adaptive','fleet_poll')),
+    mode TEXT NOT NULL CHECK (mode IN ('routine','adaptive','bot_routine')),
     payload TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','disabled')),
     last_run_at TEXT,
@@ -482,34 +480,6 @@ CREATE TABLE scheduled_jobs (
     consecutive_failures INTEGER DEFAULT 0,
     created_by TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE TABLE fleet_templates (
-    id TEXT PRIMARY KEY,
-    key TEXT NOT NULL UNIQUE,
-    name TEXT,
-    definition TEXT NOT NULL,
-    created_by TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE TABLE fleet_plans (
-    id TEXT PRIMARY KEY,
-    key TEXT NOT NULL UNIQUE,
-    name TEXT,
-    definition TEXT NOT NULL,
-    yaml_content TEXT,
-    active INTEGER NOT NULL DEFAULT 1,
-    created_by TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE TABLE fleet_monitor_state (
-    plan_key TEXT PRIMARY KEY,
-    state TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -660,8 +630,6 @@ CREATE TABLE sessions (
     title TEXT,
     message_count INTEGER DEFAULT 0,
     parent_id TEXT,
-    fleet_key TEXT DEFAULT '',
-    fleet_name TEXT DEFAULT '',
     workspace_dir TEXT DEFAULT '',
     metadata TEXT DEFAULT '{}',
     last_seq INTEGER DEFAULT 0,
@@ -1289,7 +1257,6 @@ pkg/store/sqlitestore/
 ├── apps.go                 # AppStore + AppStateStore + AppStateSQLStore
 ├── flows.go                # FlowStore implementation
 ├── scheduler.go            # SchedulerStore implementation
-├── fleet.go                # FleetTemplateStore + FleetPlanStore
 ├── skills.go               # SkillStore implementation
 ├── mcp_servers.go          # MCPServerStore implementation
 ├── audit.go                # AuditStore implementation
@@ -1421,7 +1388,7 @@ Recommended migration triggers (documented, not enforced):
 
 1. Platform stores: `UserStore`, `OrganizationStore`, `LoginSessionStore`, `OIDCProviderStore`, `UserChannelStore`
 2. Org stores: `TeamManagementStore`, org-level `MemoryStore`, `SkillStore`, `MCPServerStore`, `AppStore`, `AuditStore`
-3. Team stores: `SessionStore`, `MemoryStore`, `CredentialStore`, `AppStore`, `AppStateStore`, `FlowStore`, `SchedulerStore`, `FleetTemplateStore`, `FleetPlanStore`, `DrillReportStore`, `SkillStore`, `MCPServerStore`, `SettingsStore`, `AuditStore`
+3. Team stores: `SessionStore`, `MemoryStore`, `CredentialStore`, `AppStore`, `AppStateStore`, `FlowStore`, `SchedulerStore`, `DrillReportStore`, `SkillStore`, `MCPServerStore`, `SettingsStore`, `AuditStore`
 4. Personal stores: `MemoryStore`, `AppStore`, `AppStateStore`, `SessionStore`, `FlowStore`, `CredentialStore`
 5. `TenantRouter` implementation (`ForOrg`, `ForTeam`, `ForUser`)
 6. Provisioning functions (`ProvisionOrg`, `ProvisionTeam`, `ProvisionPersonalSchema`)

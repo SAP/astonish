@@ -66,7 +66,6 @@ exchange, concurrent rotation and persistence fault injection.
 | `flows run` | POST /api/run + SSE streaming |
 | `flows list/show` | GET /api/flows |
 | `scheduler list/enable/disable/remove/run/status` | Same daemon API, remote URL + auth |
-| `fleet list/show/activate/deactivate/status/delete/templates` | Same daemon API, remote URL + auth |
 | `drill run/list/report` | GET /api/drills, POST /api/studio/chat |
 | `bots [list]`, `bots team NAME`, `bots chat NAME [msg]` | **Remote only** (`mustBeRemote`). GET /api/studio/bots, GET /api/studio/bots/{id}/team, POST /api/studio/chat (`appName: astonish_bot`, the Bot's `sessionId`) via `pkg/client/bots.go` |
 
@@ -138,7 +137,7 @@ CLI Command
                    +-- Auto-refresh on 401
                    +-- Org from JWT claims (set at login time)
                    |
-                   +-- REST calls (sessions, flows, scheduler, fleet)
+                   +-- REST calls (sessions, flows, scheduler)
                    +-- SSE streaming (chat, flow execution)
 ```
 
@@ -351,7 +350,7 @@ If the CLI disconnects mid-stream (network issue):
 - `flows list` via API
 - `flows run` via SSE streaming
 
-### Phase 6: Remote Scheduler, Fleet, Drill
+### Phase 6: Remote Scheduler, Drill
 - Modify `getAPIBaseURL()` to return remote URL when configured
 - Add auth headers to existing HTTP calls
 - `drill list/report` via API

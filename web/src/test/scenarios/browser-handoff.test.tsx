@@ -13,7 +13,7 @@ import { renderChat } from '../helpers/renderChat'
 import type { RenderChatResult } from '../helpers/renderChat'
 import type { FixtureEvent } from '../helpers/sseSimulator'
 
-// Shared mocks (react-markdown, remark-gfm, HomePage, FleetStartDialog, FleetTemplatePicker, MermaidBlock)
+// Shared mocks (react-markdown, remark-gfm, HomePage, MermaidBlock)
 import './scenarioSetup'
 
 // Fixtures

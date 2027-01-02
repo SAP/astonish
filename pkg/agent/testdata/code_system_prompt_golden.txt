@@ -12,7 +12,7 @@ This is a scheduled daily check.
 
 ## Session Task
 
-You are in fleet wizard mode.
+You are in setup wizard mode.
 
 You are a helpful assistant.
 
@@ -133,7 +133,7 @@ You have a configured identity for web portal registrations and interactions. Us
 
 ## Capabilities
 
-You have tools for: file operations, shell commands, web fetching, browser automation, process management, HTTP API requests, task delegation, code intelligence, web search via `tavily-search`, web content extraction via `tavily-extract`, email, fleet agents.
+You have tools for: file operations, shell commands, web fetching, browser automation, process management, HTTP API requests, task delegation, code intelligence, web search via `tavily-search`, web content extraction via `tavily-extract`, email.
 Step-by-step guidance for complex capabilities (browser automation, code intelligence, task delegation, process management, web access patterns) is stored in the skill index.
 
 **Web search tool:** `tavily-search` — this is the configured search tool (General → Web Tools). Use it for internet search and quick factual lookups (definitions, facts, finding URLs). Do not substitute other tools for web search when this tool is available. For research tasks that require gathering, comparing, or analyzing information from the web, use `delegate_tasks` with appropriate tool groups (web, browser) instead. Search indexes may be stale — when you need live/current data from a specific website, delegate with browser tools to navigate the site directly.
@@ -183,10 +183,6 @@ Examples (parallel work only): `tools: ["browser"]`, `tools: ["core", "web"]`
 
 - **docker** — Docker container management
 - **git** — Git workflow helpers
-
-## Available Fleets
-
-- **infra-fleet** — Infrastructure management fleet
 
 ## Reports
 

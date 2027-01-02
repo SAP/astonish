@@ -76,8 +76,8 @@ Look for directories that contain source code. Then check for project markers:
   shell_command(command: "ls /root/*/go.mod /root/*/package.json /root/*/Cargo.toml /root/*/requirements.txt /root/*/pyproject.toml /root/*/Gemfile /root/*/pom.xml /root/*/build.gradle 2>/dev/null")
 
 **If a project is found in /root/<project>/:**
-The container already has a project provisioned (likely from a fleet plan or
-a previous template). Tell the user:
+The container already has a project provisioned (likely from a previous
+template). Tell the user:
 "I detected a project already set up in this container at /root/<project>/.
 I'll use the existing environment — no need to set up a new container."
 
@@ -420,7 +420,7 @@ application, and how to verify it is ready.
       workspace: /root/myapp             # Absolute path in container — Studio Run git-pulls here
       branch: main                       # Optional; default main when workspace is set
       base_url: "http://localhost:3000"  # OPTIONAL — for browser tests (same localhost as shell)
-      credentials:                       # OPTIONAL — logical → store entry (copy from fleet plan)
+      credentials:                       # OPTIONAL — logical → store entry
         providers: myapp-providers
       credential_injection:              # OPTIONAL — inject before configure/setup
         files:
@@ -1038,8 +1038,8 @@ To run a test suite, use the run_drill tool (NOT shell_command with
 This means tests run in the SAME environment as your current session — the
 same container with the same code and dependencies. In Studio, follow
 suite run_instructions first (use_sandbox_template, git sync,
-inject_drill_credentials, start services). In fleet, call run_drill alone
-when the stack is already live.
+inject_drill_credentials, start services). When the stack is already live,
+call run_drill alone.
 
 ## Browser Access to Container Services (sandbox mode)
 

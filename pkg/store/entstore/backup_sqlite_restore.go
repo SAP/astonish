@@ -107,7 +107,7 @@ func sqliteRestoreResetPaths(dataDir string) []string {
 		filepath.Join(dataDir, "platform.db-journal"),
 		filepath.Join(dataDir, "orgs"),
 		filepath.Join(dataDir, "apps"),
-		filepath.Join(dataDir, "fleet_state"),
+		filepath.Join(dataDir, "fleet_state"), // legacy Fleet monitor state written before Fleet was removed
 		filepath.Join(dataDir, "thread_index.json"),
 		filepath.Join(dataDir, "sandbox_sessions.json"),
 		filepath.Join(dataDir, "sessions.json"),

@@ -407,31 +407,6 @@ func TestMockBackend_TemplateMethods_RecordCalls(t *testing.T) {
 }
 
 // -----------------------------------------------------------------------------
-// Fleet
-// -----------------------------------------------------------------------------
-
-func TestMockBackend_EnsureFleetContainer_Idempotent(t *testing.T) {
-	m := mock.New()
-	ctx := context.Background()
-	spec := sandbox.FleetSpec{FleetKey: "f1", TemplateID: "t"}
-
-	s1, err := m.EnsureFleetContainer(ctx, spec)
-	if err != nil {
-		t.Fatalf("first EnsureFleetContainer err = %v", err)
-	}
-	s2, err := m.EnsureFleetContainer(ctx, spec)
-	if err != nil {
-		t.Fatalf("second EnsureFleetContainer err = %v", err)
-	}
-	if s1.SessionID != s2.SessionID {
-		t.Errorf("fleet session not idempotent: %q vs %q", s1.SessionID, s2.SessionID)
-	}
-	if got := m.EnsureFleetContainerCalls(); len(got) != 2 {
-		t.Errorf("EnsureFleetContainerCalls len = %d, want 2", len(got))
-	}
-}
-
-// -----------------------------------------------------------------------------
 // Helpers, reset, fault injection
 // -----------------------------------------------------------------------------
 

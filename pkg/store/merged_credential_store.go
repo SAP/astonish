@@ -13,10 +13,10 @@ import "context"
 // credentials saved from chat (by the LLM) are private by default.
 // Team credential management is done explicitly through the Settings UI.
 //
-// For fleet/headless sessions (no user context), personal is nil and
+// For headless sessions (no user context), personal is nil and
 // only team credentials are available.
 type MergedCredentialStore struct {
-	Personal CredentialStore // may be nil (headless/fleet sessions)
+	Personal CredentialStore // may be nil (headless sessions)
 	Team     CredentialStore // may be nil (personal-only mode)
 }
 
@@ -40,7 +40,7 @@ func (m *MergedCredentialStore) Get(ctx context.Context, name string) *Credentia
 
 func (m *MergedCredentialStore) Set(ctx context.Context, name string, cred *Credential) error {
 	// Writes always go to personal store (private-first).
-	// If no personal store (fleet/headless), write to team.
+	// If no personal store (headless), write to team.
 	if m.Personal != nil {
 		return m.Personal.Set(ctx, name, cred)
 	}

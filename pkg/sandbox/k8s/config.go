@@ -24,7 +24,7 @@
 //   - The Context field lets operators pin a specific context in a
 //     multi-cluster kubeconfig without editing files.
 //   - QPS/Burst are tunable: our workload (pod create/delete, exec) bursts
-//     hard during fleet scale-out.
+//     hard during concurrent session scale-out.
 
 package k8s
 
@@ -56,7 +56,7 @@ type LoadConfigOptions struct {
 	InCluster bool
 
 	// QPS sets the client-go QPS rate. Default: 50 (client-go's default
-	// of 5 is too low for bursty fleet operations).
+	// of 5 is too low for bursty session operations).
 	QPS float32
 
 	// Burst sets the client-go burst. Default: 100.

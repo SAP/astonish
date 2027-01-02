@@ -2,9 +2,9 @@
 
 ## Overview
 
-The Astonish daemon is a background service that orchestrates the entire runtime: configuration loading, credential store, provider setup, agent initialization, channels, scheduler, fleet plan activation, sandbox management, and the Studio HTTP server. It installs as a platform-native service (systemd on Linux, launchd on macOS, Windows service on Windows).
+The Astonish daemon is a background service that orchestrates the entire runtime: configuration loading, credential store, provider setup, agent initialization, channels, scheduler, sandbox management, and the Studio HTTP server. It installs as a platform-native service (systemd on Linux, launchd on macOS, Windows service on Windows).
 
-The scheduler provides cron-based job execution with three modes: routine (headless flow execution), adaptive (chat-based instruction execution), and fleet poll (GitHub issue monitoring).
+The scheduler provides cron-based job execution with two general modes: routine (headless flow execution) and adaptive (chat-based instruction execution), plus the `bot_routine` mode that wakes a Bot.
 
 ## Key Design Decisions
 
@@ -14,7 +14,6 @@ Astonish needs long-running capabilities:
 
 - **Channels**: Telegram long polling and IMAP email polling require persistent connections.
 - **Scheduler**: Cron jobs need a process to fire them.
-- **Fleet**: Fleet sessions run for minutes to hours with continuous agent collaboration.
 - **Sandbox**: Container lifecycle management, idle watchdog, and orphan cleanup need a coordinator.
 
 A daemon provides all of these with a single process, proper service management (auto-restart on crash), and clean shutdown.
@@ -33,13 +32,12 @@ Instead of requiring users to set up systemd units or launchd plists manually, `
 
 Channel configuration (Telegram bot token, email IMAP settings, allowlists) can change without restarting the daemon. The daemon watches for config changes and hot-reloads channel adapters, avoiding downtime for the rest of the system.
 
-### Why Three Scheduler Execution Modes
+### Why Multiple Scheduler Execution Modes
 
 Different use cases need different execution models:
 
 - **Routine**: Runs a predefined flow YAML headlessly. Best for deterministic, repeatable tasks (backups, reports, deployments).
 - **Adaptive**: Sends instructions as a chat message to the shared ChatAgent. The agent decides how to handle it, can use any tool, and adapts to the current situation. Best for tasks that need judgment.
-- **Fleet poll**: Delegates to the PlanActivator for GitHub Issues monitoring. Not a direct execution mode but a scheduling trigger for fleet activation.
 
 ### Bot routine mode
 
@@ -123,12 +121,11 @@ astonish daemon start
 8. Create ChatAgent (SystemPromptBuilder, tools, callbacks)
 9. Initialize channels (Telegram, email) with hot-reload
 10. Initialize scheduler with job registry
-11. Initialize fleet PlanActivator with GitHub monitoring
-12. Setup sandbox runtime (Docker OverlayFS / K8s / OpenShell from config)
-13. Prune stale containers from previous runs
-14. Start idle watchdog for sandbox containers
-15. Start Studio HTTP server
-16. Register signal handlers (SIGINT, SIGTERM)
+11. Setup sandbox runtime (Docker OverlayFS / K8s / OpenShell from config)
+12. Prune stale containers from previous runs
+13. Start idle watchdog for sandbox containers
+14. Start Studio HTTP server
+15. Register signal handlers (SIGINT, SIGTERM)
     |
     v
 Running: serving API, processing channels, executing schedules
@@ -137,10 +134,9 @@ Running: serving API, processing channels, executing schedules
 Shutdown signal:
   1. Stop channels
   2. Stop scheduler
-  3. Stop fleet sessions
-  4. Cleanup sandbox containers (stop, don't destroy)
-  5. Close credential store
-  6. Close HTTP server
+  3. Cleanup sandbox containers (stop, don't destroy)
+  4. Close credential store
+  5. Close HTTP server
 ```
 
 ### Scheduler Architecture
@@ -148,7 +144,7 @@ Shutdown signal:
 ```
 Job Definition (API / schedule_job tool):
   - Scope: personal (default) | team
-  - Name, cron, mode: routine | adaptive | fleet_poll
+  - Name, cron, mode: routine | adaptive | bot_routine
   - OwnerID + team_slug (personal jobs)
     |
     v
@@ -160,13 +156,11 @@ MultiTenantScheduler.tick() every 30s:
 Execution:
   - Routine: load flow YAML, run headless
   - Adaptive: ChatAgent turn (personal = OwnerID session; team = SystemUserID)
-  - Fleet poll: PlanActivator.CheckForWork()
     |
     v
 Result delivery (only modes with JobMode.UsesChannelDelivery):
   - Personal: forced to owner channels
   - Team: owner / team / members / target
-  - Fleet poll: none (fleet channel)
   - Bot routine: none -- the result is posted in the Bot's session; a routine
     set to notify channels is sent by the Bot itself (bots.md#routines)
   - On failure: exponential backoff
@@ -198,7 +192,7 @@ The daemon runs periodic maintenance:
 | `pkg/daemon/config_reload.go` | Hot-reload for channel configuration |
 | `pkg/scheduler/scheduler.go` | Cron-based job scheduler (legacy single-instance path) |
 | `pkg/scheduler/store.go` | Job definition, delivery modes |
-| `pkg/scheduler/executor.go` | Job execution: routine, adaptive, fleet poll |
+| `pkg/scheduler/executor.go` | Job execution: routine, adaptive, bot routine |
 | `pkg/api/scheduler_handlers.go` | REST CRUD + RunNow with scope-aware stores |
 | `pkg/tools/schedule_tool.go` | LLM tools (`schedule_job`, etc.) with personal default |
 | `ent/personal/schema/scheduled_job.go` | Personal job schema |
@@ -208,7 +202,6 @@ The daemon runs periodic maintenance:
 
 - **Agent Engine**: The daemon creates and owns the ChatAgent instance. Adaptive scheduler jobs use it.
 - **Channels**: Initialized during daemon startup, hot-reloaded on config changes.
-- **Fleet**: PlanActivator manages fleet plan lifecycle, GitHub monitoring.
 - **Sandbox**: Runtime setup, container pruning, idle watchdog all run within the daemon.
 - **API/Studio**: The HTTP server is started as part of the daemon.
 - **Sessions**: Session cleanup runs as a periodic daemon task.

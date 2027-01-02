@@ -330,11 +330,6 @@ func (b *CodeSystemPromptBuilder) build(base *SystemPromptBuilder) string {
 		}
 	}
 
-	// 6j. Fleet awareness
-	if base.FleetSection != "" {
-		sb.WriteString(base.FleetSection)
-	}
-
 	// Note: The "Visual Apps (Generative UI)" section is intentionally absent from
 	// code mode. astonish-app fences are Studio-only; there is no app renderer in
 	// Astonish Code. Including the section (even gated behind skill_lookup) causes

@@ -15,7 +15,6 @@ type TemplateMeta struct {
 	Description    string              `json:"description,omitempty"`
 	CreatedAt      time.Time           `json:"created_at"`
 	SnapshotAt     time.Time           `json:"snapshot_at,omitempty"`
-	FleetPlans     []string            `json:"fleet_plans,omitempty"`
 	BasedOn        string              `json:"based_on,omitempty"`
 	BinaryHash     string              `json:"binary_hash,omitempty"` // SHA256 of the astonish binary baked into the template
 	Nesting        bool                `json:"nesting,omitempty"`     // true if containers need security.nesting=true (e.g., Docker installed)
@@ -31,7 +30,7 @@ type BootstrapFileMeta struct {
 
 // TemplateRegistry manages template metadata with JSON file persistence.
 //
-// IMPORTANT: Every mutation (Add, Remove, Update, AddFleetPlan) reloads the
+// IMPORTANT: Every mutation (Add, Remove, Update) reloads the
 // registry from disk before modifying and saving. This prevents a long-lived
 // in-memory instance (e.g., in the daemon) from overwriting changes made by
 // another process (e.g., CLI `sandbox template delete`). Without this, the
@@ -176,30 +175,4 @@ func (r *TemplateRegistry) Exists(name string) bool {
 	defer r.mu.Unlock()
 	_, ok := r.templates[name]
 	return ok
-}
-
-// AddFleetPlan associates a fleet plan with a template.
-// It reloads from disk first to avoid overwriting changes from other processes.
-func (r *TemplateRegistry) AddFleetPlan(templateName, planKey string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if err := r.loadLocked(); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to reload registry before AddFleetPlan: %w", err)
-	}
-
-	meta, ok := r.templates[templateName]
-	if !ok {
-		return fmt.Errorf("template %q not found", templateName)
-	}
-
-	// Avoid duplicates
-	for _, p := range meta.FleetPlans {
-		if p == planKey {
-			return nil
-		}
-	}
-
-	meta.FleetPlans = append(meta.FleetPlans, planKey)
-	return r.saveLocked()
 }

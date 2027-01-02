@@ -16,8 +16,8 @@ import (
 // SaveSandboxTemplateArgs are the arguments for the save_sandbox_template tool.
 type SaveSandboxTemplateArgs struct {
 	// TemplateName is the name for the new template (lowercase, hyphens).
-	// This is the value that goes into save_fleet_plan's template field.
-	TemplateName string `json:"template_name" jsonschema:"Name for the new sandbox template (lowercase, hyphens, e.g., 'my-project'). This is the value you'll pass to save_fleet_plan's template field."`
+	// Pass it to use_sandbox_template to start sessions from this template.
+	TemplateName string `json:"template_name" jsonschema:"Name for the new sandbox template (lowercase, hyphens, e.g., 'my-project'). Pass this value to use_sandbox_template to start sessions from it."`
 	// Description is a human-readable description of what's installed.
 	Description string `json:"description,omitempty" jsonschema:"Human-readable description of the template contents (e.g., 'Go 1.24 + node 22 + project dependencies')"`
 	// BootstrapFiles are non-secret scripts injected into every container from
@@ -58,7 +58,7 @@ type sandboxTemplateDeps struct {
 //
 // This tool freezes the current sandbox container as a reusable template.
 // The wizard calls it after installing all project dependencies and cloning
-// the repo inside the container. Later, fleet sessions clone from this
+// the repo inside the container. Later, sessions clone from this
 // custom template instead of @base.
 func NewSaveSandboxTemplateTool(nodePool *sandbox.NodeClientPool, templateRegistry *sandbox.TemplateRegistry, sessionRegistry *sandbox.SessionRegistry) (tool.Tool, error) {
 	deps := &sandboxTemplateDeps{
@@ -72,14 +72,14 @@ func NewSaveSandboxTemplateTool(nodePool *sandbox.NodeClientPool, templateRegist
 		Description: "Freeze the current sandbox container as a reusable template. " +
 			"Call this after cloning the project repo, installing dependencies, and configuring the " +
 			"development environment inside the container. The template captures the entire container " +
-			"state so future fleet sessions start with everything pre-installed. " +
+			"state so future sessions start with everything pre-installed. " +
 			"Pass bootstrap_files with absolute-path start/stop scripts (e.g. .astonish/start-services.sh) " +
 			"so every future container from this template gets those files injected (not auto-run). " +
 			"Pass overwrite=true to replace an existing template with the same name (e.g. after fixing " +
 			"start-services.sh). Self-overwrite (saving the template this session is based on) flattens " +
 			"onto the parent (usually @base) and never deletes the source before the new layer is ready. " +
 			"Cannot overwrite the reserved name 'base'. " +
-			"The returned template_name should be passed to save_fleet_plan's template field. " +
+			"Pass the returned template_name to use_sandbox_template to start sessions from it. " +
 			"IMPORTANT: This tool stops the container node process, snapshots the container, " +
 			"and restarts the node. Tool calls will be temporarily unavailable during the snapshot.",
 	}, func(ctx tool.Context, args SaveSandboxTemplateArgs) (SaveSandboxTemplateResult, error) {
@@ -111,7 +111,7 @@ func NewSaveSandboxTemplateToolFromBackend(backend sandbox.Backend, templateRegi
 			"so every future container from this template gets those files injected (not auto-run). " +
 			"Pass overwrite=true to replace an existing template with the same name. " +
 			"Cannot overwrite the reserved name 'base'. " +
-			"The returned template_name should be passed to save_fleet_plan's template field.",
+			"Pass the returned template_name to use_sandbox_template to start sessions from it.",
 	}, func(ctx tool.Context, args SaveSandboxTemplateArgs) (SaveSandboxTemplateResult, error) {
 		return saveSandboxTemplate(ctx, args, deps)
 	})
@@ -233,7 +233,7 @@ func saveSandboxTemplateBackend(ctx tool.Context, args SaveSandboxTemplateArgs, 
 		Status:       "saved",
 		TemplateName: name,
 		Message: fmt.Sprintf("Template %q %s and ready for cloning (layer %s, %d bytes). "+
-			"Pass template: %q to save_fleet_plan to bind fleet sessions to this template.%s",
+			"Use use_sandbox_template with template %q to start sessions from it.%s",
 			name, action, art.LayerID, art.SizeBytes, name, bootstrapNote),
 	}, nil
 }

@@ -667,43 +667,6 @@ func addChatExtendedGroups(cfg *ChatFactoryConfig, toolGroups map[string]*agent.
 	backendSandboxPool sandbox.ToolNodePool, sandboxNodePool *sandbox.NodeClientPool,
 	backendSandbox sandbox.Backend, sandboxTplRegistry *sandbox.TemplateRegistry,
 	backendSessRegistry *sandbox.SessionRegistry, browserMgr *browser.Manager, llm model.LLM) error {
-	// Fleet plan tools → deferred category (available in both modes)
-	var fleetToolsSlice []tool.Tool
-	fleetPlanTools, fptErr := tools.GetFleetPlanTools()
-	if fptErr != nil {
-		if cfg.DebugMode {
-			slog.Warn("failed to create fleet plan tools", "error", fptErr)
-		}
-	} else {
-		fleetToolsSlice = append(fleetToolsSlice, fleetPlanTools...)
-	}
-
-	fleetPlanValidateTools, fpvErr := tools.GetFleetPlanValidateTools()
-	if fpvErr != nil {
-		if cfg.DebugMode {
-			slog.Warn("failed to create fleet plan validate tools", "error", fpvErr)
-		}
-	} else {
-		fleetToolsSlice = append(fleetToolsSlice, fleetPlanValidateTools...)
-	}
-
-	fleetSetupTools, fstErr := tools.GetFleetSetupTools()
-	if fstErr != nil {
-		if cfg.DebugMode {
-			slog.Warn("failed to create fleet setup tools", "error", fstErr)
-		}
-	} else {
-		fleetToolsSlice = append(fleetToolsSlice, fleetSetupTools...)
-	}
-
-	if len(fleetToolsSlice) > 0 {
-		toolGroups["fleet"] = &agent.ToolGroup{
-			Name:        "fleet",
-			Description: "Create and validate fleet plans",
-			Tools:       fleetToolsSlice,
-		}
-	}
-
 	// Sandbox template tools → deferred category
 	if backendSandbox != nil && backendSandboxPool != nil && sandboxTplRegistry != nil {
 		var sandboxTplTools []tool.Tool

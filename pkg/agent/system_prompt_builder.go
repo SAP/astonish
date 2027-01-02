@@ -57,8 +57,7 @@ type SystemPromptBuilder struct {
 	SchedulerHints        string                       // Scheduler-specific output constraints (empty = not a scheduled run)
 	SkillIndex            string                       // Lightweight skill listing (Tier 1 — names and descriptions only)
 	Identity              *AgentIdentity               // Agent persona for web portal interactions
-	FleetSection          string                       // Pre-built "Available Fleets" section (empty = no fleets loaded)
-	SessionContext        string                       // Per-turn context injected by the caller (e.g., fleet plan wizard instructions)
+	SessionContext        string                       // Per-turn context injected by the caller (e.g., wizard instructions)
 	Timezone              string                       // IANA timezone (e.g. "America/New_York")
 	RelevantKnowledge     string                       // Per-turn auto-retrieved knowledge from vector store (empty = none)
 	RelevantTools         string                       // Per-turn auto-retrieved tool matches from tool index (empty = none)
@@ -102,7 +101,7 @@ type PromptOverrides struct {
 	PlanRevisionDecision *TrustedPlanRevisionDecision // Trusted transport input; never parsed from prose.
 	ChannelHints         string                       // Channel-specific output constraints
 	SchedulerHints       string                       // Scheduler-specific output constraints
-	SessionContext       string                       // Per-turn session context (fleet wizard, etc.)
+	SessionContext       string                       // Per-turn session context (wizards, plans, etc.)
 	SkillIndex           string                       // Per-request merged skill index (platform + org + team)
 	AdditionalTools      []tool.Tool                  // Per-request deferred tools resolved through execute_tool
 
@@ -229,7 +228,7 @@ func (b *SystemPromptBuilder) Build() string {
 		sb.WriteString("\n\n")
 	}
 
-	// 1d. Per-turn session context (e.g., fleet plan wizard instructions)
+	// 1d. Per-turn session context (e.g., wizard instructions)
 	if b.SessionContext != "" {
 		sb.WriteString("## Session Task\n\n")
 		sb.WriteString(b.SessionContext)
@@ -436,11 +435,6 @@ func (b *SystemPromptBuilder) Build() string {
 		}
 	}
 
-	// 6j. Fleet awareness (when fleet definitions are loaded)
-	if b.FleetSection != "" {
-		sb.WriteString(b.FleetSection)
-	}
-
 	// 6k. Generative UI critical rules (always present in prompt)
 	sb.WriteString("\n## Visual Apps (Generative UI)\n\n")
 	sb.WriteString("When users ask to build a UI, dashboard, app, or visual component, generate a React component inside an `astonish-app` code fence.\n")
@@ -538,9 +532,6 @@ func (b *SystemPromptBuilder) buildCapabilitiesLine() string {
 	}
 	if b.hasSlideTools() {
 		caps = append(caps, "slide deck authoring")
-	}
-	if b.FleetSection != "" {
-		caps = append(caps, "fleet agents")
 	}
 
 	return strings.Join(caps, ", ")

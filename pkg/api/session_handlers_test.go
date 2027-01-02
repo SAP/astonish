@@ -248,7 +248,7 @@ func TestValidAppName(t *testing.T) {
 		"astonish_code",
 		"a",
 		"my-app",
-		"fleet-scheduler",
+		"job-scheduler",
 	}
 	for _, name := range valid {
 		if !validAppName.MatchString(name) {

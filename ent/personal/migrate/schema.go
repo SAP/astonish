@@ -384,7 +384,7 @@ var (
 		{Name: "id", Type: field.TypeUUID},
 		{Name: "name", Type: field.TypeString},
 		{Name: "schedule", Type: field.TypeString},
-		{Name: "mode", Type: field.TypeEnum, Enums: []string{"routine", "adaptive", "fleet_poll", "bot_routine"}, Default: "routine"},
+		{Name: "mode", Type: field.TypeEnum, Enums: []string{"routine", "adaptive", "bot_routine"}, Default: "routine"},
 		{Name: "payload", Type: field.TypeJSON},
 		{Name: "status", Type: field.TypeEnum, Enums: []string{"active", "paused", "completed", "failed"}, Default: "active"},
 		{Name: "last_run_at", Type: field.TypeTime, Nullable: true},
@@ -423,8 +423,6 @@ var (
 		{Name: "title", Type: field.TypeString, Default: ""},
 		{Name: "message_count", Type: field.TypeInt, Default: 0},
 		{Name: "parent_id", Type: field.TypeString, Nullable: true},
-		{Name: "fleet_key", Type: field.TypeString, Default: ""},
-		{Name: "fleet_name", Type: field.TypeString, Default: ""},
 		{Name: "issue_number", Type: field.TypeInt, Default: 0},
 		{Name: "repo", Type: field.TypeString, Default: ""},
 		{Name: "workspace_dir", Type: field.TypeString, Default: ""},
@@ -444,7 +442,7 @@ var (
 			{
 				Name:    "session_updated_at",
 				Unique:  false,
-				Columns: []*schema.Column{SessionsColumns[17]},
+				Columns: []*schema.Column{SessionsColumns[15]},
 			},
 		},
 	}

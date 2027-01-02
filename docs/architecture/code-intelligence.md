@@ -2,7 +2,7 @@
 
 > **Status: Implemented.**
 > This document specifies the code intelligence system for Astonish
-> Fleet agents. The design prioritizes sandbox-native structural navigation
+> sandboxed agents (Studio chat, Code Cloud, Bots). The design prioritizes sandbox-native structural navigation
 > and bounded per-session resource use. The primary system is
 > **tree-sitter** - zero-config, low-memory, always-on
 > structural code understanding (`pkg/codeintel`). LSP is documented as a
@@ -10,7 +10,7 @@
 
 ## 1. Motivation
 
-Fleet mode agents perform full software development: implementing features,
+Sandboxed agents (Code Cloud, Bots) perform full software development: implementing features,
 fixing bugs, refactoring, and running tests. The current text-based tools
 (`grep_search`, `find_files`, `file_tree`) are fast (~2-30ms on 500K-line
 repos) and cover most navigation needs, but they have two specific problems:
@@ -29,7 +29,7 @@ With tree-sitter `code_references`:
    not strings)
 2. Done.
 
-That's 3-4 tool calls reduced to 1. Across a Fleet session doing 50+
+That's 3-4 tool calls reduced to 1. Across a Code Cloud session doing 50+
 navigation queries, this saves significant tokens and iteration time.
 
 ### Problem 2: Coverage (silent misses)
@@ -90,7 +90,7 @@ runs builds as part of its workflow.
 
 ## 3. Supported Languages
 
-Initial release targets the four languages that cover essentially all Fleet
+Initial release targets the four languages that cover essentially all agent
 development scenarios:
 
 | Language | Grammar | Query Source | Covers |
@@ -520,13 +520,13 @@ Auto-inject of a repo map into the system prompt at session start is not impleme
 5. **Ripgrep:** install via `CoreToolInstallCommands()` for Docker + K8s
    `@base`, and via apt in the OpenShell Dockerfile. See §5.7 table.
 
-### Step 4: Fleet Integration
+### Step 4: Agent Prompt Integration
 
-1. Update Fleet software-dev agent prompts to recommend code intelligence
+1. Update Code Cloud software-dev agent prompts to recommend code intelligence
    tools for refactoring and cross-cutting changes.
-2. Validate: Fleet agents use `code_references` before refactoring to find
+2. Validate: agents use `code_references` before refactoring to find
    structural call sites and reduce capped grep misses.
-3. Validate: Fleet agents use `repo_map` for orientation in unfamiliar
+3. Validate: agents use `repo_map` for orientation in unfamiliar
    repos instead of multiple `file_tree` + `grep_search` round-trips.
 
 ### Step 5: Incremental Index Updates
@@ -540,13 +540,13 @@ Auto-inject of a repo map into the system prompt at session start is not impleme
 ## 9. Future: LSP Evaluation
 
 > **Status: Deferred.** LSP will be evaluated after tree-sitter ships,
-> based on observed failure patterns in Fleet runs. The primary concern
+> based on observed failure patterns in Code Cloud runs. The primary concern
 > is memory cost (~500MB per language server) in a multi-tenant cloud
 > platform where many sessions run simultaneously.
 
 ### 9.1. When to reconsider LSP
 
-LSP becomes justified if Fleet agents are regularly:
+LSP becomes justified if agents are regularly:
 - Breaking code by missing Go interface implementations during refactoring
   (tree-sitter cannot detect structural typing satisfaction)
 - Failing to understand complex type relationships that require full
@@ -558,19 +558,6 @@ LSP becomes justified if Fleet agents are regularly:
 
 If LSP is implemented, it would use an **on-demand activation** pattern
 rather than always-on servers:
-
-**For Fleet:** The fleet setup phase detects workspace languages (scans for
-`go.mod`, `tsconfig.json`, etc.) and offers to enable LSP for the session.
-This is part of the plan's `capabilities` declaration:
-
-```yaml
-# In fleet plan
-capabilities:
-  lsp:
-    auto_detect: true
-    # OR explicit:
-    # languages: [go, typescript]
-```
 
 **For Studio Chat:** An `enable_lsp` tool allows the agent to activate
 language servers on-demand when it recognizes sustained development work:
@@ -592,7 +579,7 @@ reclaim memory. Re-activated on next `lsp` tool call.
 ### 9.3. Resource concern
 
 In a multi-tenant cloud platform:
-- 50 concurrent Fleet sessions x 500MB gopls = 25GB just for Go LSP
+- 50 concurrent Code Cloud sessions x 500MB gopls = 25GB just for Go LSP
 - Plus tsserver, pyright, etc. for polyglot workloads
 - Versus tree-sitter: 50 sessions x 100MB index = 5GB total
 
@@ -615,7 +602,7 @@ A local single-user process and a multi-tenant worker have different resource bu
 | Initial languages | Go, TypeScript/TSX, JavaScript and Python |
 | Context ranking | Token-budgeted repository map |
 | LSP | Deferred pending observed need and resource validation |
-| Execution boundary | Sandbox-native for Fleet; local host for Code mode |
+| Execution boundary | Sandbox-native for Code Cloud and chat; local host for Code mode |
 | Resource model | Bounded per-session indexing and lazy initialization |
 
 Historical research informed the design, but does not establish production behavior or resource limits. The repository contracts and measured workload evidence govern implementation decisions.
@@ -628,7 +615,7 @@ Historical research informed the design, but does not establish production behav
    Embedding simplifies distribution; separate files allow grammar updates
    without rebuilding the binary.
 
-2. **Index sharing across sandbox restarts:** If a Fleet session's sandbox
+2. **Index sharing across sandbox restarts:** If a Code Cloud session's sandbox
    is recycled (e.g., pod preemption in K8s), should the codeintel cache
    persist on a PVC? Or is re-indexing on restart fast enough (<5s) to not
    bother?

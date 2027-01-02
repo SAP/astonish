@@ -46,7 +46,7 @@ Host-side tools (memory, credentials, scheduler, email) are NOT proxied -- they 
 
 ### Why Dependency Injection via Package-Level Variables
 
-Tools need access to shared services (credential store, sub-agent manager, flow registry, fleet registry, scheduler) but importing those packages from `pkg/tools` would create circular dependencies. Instead, package-level variables with setter functions break the cycle:
+Tools need access to shared services (credential store, sub-agent manager, flow registry, scheduler) but importing those packages from `pkg/tools` would create circular dependencies. Instead, package-level variables with setter functions break the cycle:
 
 ```go
 var credentialStoreVar *credentials.Store
@@ -86,7 +86,6 @@ Both `http_request` and `web_fetch` check resolved DNS addresses against private
 | **Browser** (35+ tools) | `browser_navigate`, `browser_click`, `browser_type`, `browser_snapshot`, `browser_take_screenshot`, etc. | `pkg/tools/browser_*.go` |
 | **Email** | `email_list`, `email_read`, `email_search`, `email_send`, `email_reply`, `email_mark_read`, `email_delete`, `email_wait` | `pkg/tools/email_*.go` |
 | **Drills** | `save_drill`, `validate_drill`, `delete_drill`, `list_drills`, `read_drill`, `edit_drill`, `inject_drill_credentials`, `run_drill` | `pkg/tools/drill_tool.go`, `inject_drill_credentials_tool.go`, `run_drill_tool.go` |
-| **Fleet** | Fleet plan and task tools | `pkg/tools/fleet_*.go` |
 | **Templates** | `save_sandbox_template`, `list_sandbox_templates`, `use_sandbox_template` | `pkg/tools/` |
 | **Discovery** | `search_tools`, `skill_lookup` | `pkg/tools/` |
 
@@ -186,7 +185,7 @@ The `search_tools` tool and `ToolIndex` provide catalog discovery with a fixed m
 
 `common.ValidateToolArguments` checks top-level required keys and explicit nullability from the advertised declaration before a resolved runner executes. `NodeTool` also checks before client acquisition/readiness and injects `_caller` into a copy, not the callback's argument map. This is not a general JSON-schema validator: optional fields, unknown-field policy, and nested validation retain their existing tool behavior. `write_file` separately rejects blank `path` before any filesystem/cache operation; explicit empty content remains valid. Required-key validation recognizes the compatibility alias only for the four canonical file schemas, without mutating the supplied arguments.
 
-Native and progressive callbacks share artifact capture and `common.ToolResultSucceeded` with API restoration. Nil/error results, explicit failures, and pending approvals/authorization do not publish artifacts. `load_file` is sandbox-routed for chat, fleet, and drills; local code mode remains host-based. The `read_file` schema has no `delivery` field or alternate publication mode.
+Native and progressive callbacks share artifact capture and `common.ToolResultSucceeded` with API restoration. Nil/error results, explicit failures, and pending approvals/authorization do not publish artifacts. `load_file` is sandbox-routed for chat, Code Cloud, and drills; local code mode remains host-based. The `read_file` schema has no `delivery` field or alternate publication mode.
 
 Opt-in live acceptance commands (require an existing Docker sandbox-base image) build the current node and use disposable containers without replacing the active daemon:
 
@@ -219,7 +218,6 @@ Helpers are installed once, initial declarations are deduplicated, and discovery
 | `pkg/tools/drill_tool.go` | Drill suite management tools |
 | `pkg/tools/run_drill_tool.go` | Drill execution with composite executor |
 | `pkg/tools/scheduler_tool.go` | Cron job management |
-| `pkg/tools/fleet_tool.go` | Fleet management tools |
 | `pkg/sandbox/node_tool.go` | NodeTool: sandbox proxy wrapper |
 
 ## Interactions

@@ -358,7 +358,7 @@ func saveCredential(ctx tool.Context, args SaveCredentialArgs) (SaveCredentialRe
 
 	message := fmt.Sprintf("Credential %q saved (%s). The value is encrypted and will not appear in conversation history.", args.Name, args.Type)
 	if credType == store.CredRawContent {
-		message += fmt.Sprintf(" Use it with resolve_credential field content or fleet credential_injection files using field content. IMPORTANT: Now save a memory note documenting credential name %q, the intended file path/use, and content type only. Do NOT include the actual content in the memory note.", args.Name)
+		message += fmt.Sprintf(" Use it with resolve_credential field content or drill credential_injection files using field content. IMPORTANT: Now save a memory note documenting credential name %q, the intended file path/use, and content type only. Do NOT include the actual content in the memory note.", args.Name)
 	} else {
 		message += fmt.Sprintf(" IMPORTANT: Now save a memory note documenting: (1) credential name %q, (2) what format/prefix is already included in the stored value (so you never double-prefix it), (3) the header name and how to use it with api_call, (4) the target API base URL. Do NOT include the actual secret value in the memory note — reference it by name only.", args.Name)
 	}
@@ -631,7 +631,7 @@ func testCredential(ctx tool.Context, args TestCredentialArgs) (TestCredentialRe
 
 	case store.CredRawContent:
 		return TestCredentialResult{
-			ToolResult: ToolResult{Status: "ok", Message: fmt.Sprintf("Credential %q configured (raw_content, %d bytes). Use resolve_credential field content or fleet credential_injection field content.", args.Name, len(cred.Content))},
+			ToolResult: ToolResult{Status: "ok", Message: fmt.Sprintf("Credential %q configured (raw_content, %d bytes). Use resolve_credential field content or drill credential_injection field content.", args.Name, len(cred.Content))},
 		}, nil
 
 	default:
@@ -718,7 +718,7 @@ func resolveCredential(ctx tool.Context, args ResolveCredentialArgs) (ResolveCre
 	case store.CredRawContent:
 		result.Content = credentials.FormatPlaceholder(args.Name, "content")
 		result.ContentType = cred.ContentType
-		result.Message = "Raw content credential. Use the content placeholder directly where file content is needed, or configure fleet credential_injection files with field=content."
+		result.Message = "Raw content credential. Use the content placeholder directly where file content is needed, or configure drill credential_injection files with field=content."
 	}
 
 	return result, nil

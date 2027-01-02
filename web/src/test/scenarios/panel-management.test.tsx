@@ -8,7 +8,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { waitFor } from '@testing-library/react'
 
-// Shared mocks (react-markdown, remark-gfm, HomePage, FleetStartDialog, FleetTemplatePicker, MermaidBlock)
+// Shared mocks (react-markdown, remark-gfm, HomePage, MermaidBlock)
 import './scenarioSetup'
 
 import { renderChat } from '../helpers/renderChat'

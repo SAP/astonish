@@ -746,7 +746,7 @@ func handleTemplateList() error {
 	templates := registry.List()
 	seen := map[string]bool{}
 	type row struct {
-		name, desc, created, snapshot, plans string
+		name, desc, created, snapshot string
 	}
 	var rows []row
 
@@ -757,7 +757,6 @@ func handleTemplateList() error {
 			desc:     "(default base overlay layer)",
 			created:  "-",
 			snapshot: "ready",
-			plans:    "-",
 		})
 		seen[sandbox.BaseTemplateID] = true
 	}
@@ -776,15 +775,11 @@ func handleTemplateList() error {
 		} else if overlayLayerExists(b, t.Name) {
 			snapshotStr = "layer"
 		}
-		plans := "-"
-		if len(t.FleetPlans) > 0 {
-			plans = strings.Join(t.FleetPlans, ", ")
-		}
 		created := "-"
 		if !t.CreatedAt.IsZero() {
 			created = t.CreatedAt.Format("2006-01-02 15:04:05")
 		}
-		rows = append(rows, row{t.Name, desc, created, snapshotStr, plans})
+		rows = append(rows, row{t.Name, desc, created, snapshotStr})
 		seen[t.Name] = true
 	}
 
@@ -793,10 +788,10 @@ func handleTemplateList() error {
 		return nil
 	}
 
-	fmt.Printf("%-16s %-30s %-20s %-20s %-12s\n", "NAME", "DESCRIPTION", "CREATED", "LAYER", "FLEET PLANS")
-	fmt.Printf("%-16s %-30s %-20s %-20s %-12s\n", strings.Repeat("-", 16), strings.Repeat("-", 30), strings.Repeat("-", 20), strings.Repeat("-", 20), strings.Repeat("-", 12))
+	fmt.Printf("%-16s %-30s %-20s %-20s\n", "NAME", "DESCRIPTION", "CREATED", "LAYER")
+	fmt.Printf("%-16s %-30s %-20s %-20s\n", strings.Repeat("-", 16), strings.Repeat("-", 30), strings.Repeat("-", 20), strings.Repeat("-", 20))
 	for _, r := range rows {
-		fmt.Printf("%-16s %-30s %-20s %-20s %-12s\n", r.name, r.desc, r.created, r.snapshot, r.plans)
+		fmt.Printf("%-16s %-30s %-20s %-20s\n", r.name, r.desc, r.created, r.snapshot)
 	}
 	return nil
 }
@@ -1047,9 +1042,6 @@ func handleTemplateInfo(name string) error {
 	}
 	if meta != nil && meta.BasedOn != "" {
 		fmt.Printf("Based on:      %s\n", meta.BasedOn)
-	}
-	if meta != nil && len(meta.FleetPlans) > 0 {
-		fmt.Printf("Fleet plans:   %s\n", strings.Join(meta.FleetPlans, ", "))
 	}
 
 	if sess, err := resolveDockerSession(context.Background(), b, templateSessionID(name)); err == nil {

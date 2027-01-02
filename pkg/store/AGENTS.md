@@ -5,7 +5,7 @@ Storage contracts and dependency bundles for Astonish's `platform → org → te
 ## Scope model
 - Platform stores own cross-org identity, organizations, login/OIDC, platform defaults, and platform-wide resources.
 - `TenantRouter.ForOrg` enters one organization. Org data then resolves team and personal stores; never accept an ID from request data as proof of scope.
-- Team stores hold shared resources such as fleet state, published apps/flows, schedules, and team credentials.
+- Team stores hold shared resources such as Bots, published apps/flows, schedules, and team credentials.
 - Personal stores hold private chat sessions, credentials, apps/flows, memory, settings, and personal schedules. Publication upward is explicit.
 
 ## `Services` rules

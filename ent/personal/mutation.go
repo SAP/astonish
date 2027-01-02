@@ -11619,8 +11619,6 @@ type SessionMutation struct {
 	message_count            *int
 	addmessage_count         *int
 	parent_id                *string
-	fleet_key                *string
-	fleet_name               *string
 	issue_number             *int
 	addissue_number          *int
 	repo                     *string
@@ -12007,78 +12005,6 @@ func (m *SessionMutation) ParentIDCleared() bool {
 func (m *SessionMutation) ResetParentID() {
 	m.parent_id = nil
 	delete(m.clearedFields, session.FieldParentID)
-}
-
-// SetFleetKey sets the "fleet_key" field.
-func (m *SessionMutation) SetFleetKey(s string) {
-	m.fleet_key = &s
-}
-
-// FleetKey returns the value of the "fleet_key" field in the mutation.
-func (m *SessionMutation) FleetKey() (r string, exists bool) {
-	v := m.fleet_key
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldFleetKey returns the old "fleet_key" field's value of the Session entity.
-// If the Session object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *SessionMutation) OldFleetKey(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldFleetKey is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldFleetKey requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldFleetKey: %w", err)
-	}
-	return oldValue.FleetKey, nil
-}
-
-// ResetFleetKey resets all changes to the "fleet_key" field.
-func (m *SessionMutation) ResetFleetKey() {
-	m.fleet_key = nil
-}
-
-// SetFleetName sets the "fleet_name" field.
-func (m *SessionMutation) SetFleetName(s string) {
-	m.fleet_name = &s
-}
-
-// FleetName returns the value of the "fleet_name" field in the mutation.
-func (m *SessionMutation) FleetName() (r string, exists bool) {
-	v := m.fleet_name
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldFleetName returns the old "fleet_name" field's value of the Session entity.
-// If the Session object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *SessionMutation) OldFleetName(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldFleetName is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldFleetName requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldFleetName: %w", err)
-	}
-	return oldValue.FleetName, nil
-}
-
-// ResetFleetName resets all changes to the "fleet_name" field.
-func (m *SessionMutation) ResetFleetName() {
-	m.fleet_name = nil
 }
 
 // SetIssueNumber sets the "issue_number" field.
@@ -12619,7 +12545,7 @@ func (m *SessionMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *SessionMutation) Fields() []string {
-	fields := make([]string, 0, 17)
+	fields := make([]string, 0, 15)
 	if m.user_id != nil {
 		fields = append(fields, session.FieldUserID)
 	}
@@ -12637,12 +12563,6 @@ func (m *SessionMutation) Fields() []string {
 	}
 	if m.parent_id != nil {
 		fields = append(fields, session.FieldParentID)
-	}
-	if m.fleet_key != nil {
-		fields = append(fields, session.FieldFleetKey)
-	}
-	if m.fleet_name != nil {
-		fields = append(fields, session.FieldFleetName)
 	}
 	if m.issue_number != nil {
 		fields = append(fields, session.FieldIssueNumber)
@@ -12691,10 +12611,6 @@ func (m *SessionMutation) Field(name string) (ent.Value, bool) {
 		return m.MessageCount()
 	case session.FieldParentID:
 		return m.ParentID()
-	case session.FieldFleetKey:
-		return m.FleetKey()
-	case session.FieldFleetName:
-		return m.FleetName()
 	case session.FieldIssueNumber:
 		return m.IssueNumber()
 	case session.FieldRepo:
@@ -12734,10 +12650,6 @@ func (m *SessionMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldMessageCount(ctx)
 	case session.FieldParentID:
 		return m.OldParentID(ctx)
-	case session.FieldFleetKey:
-		return m.OldFleetKey(ctx)
-	case session.FieldFleetName:
-		return m.OldFleetName(ctx)
 	case session.FieldIssueNumber:
 		return m.OldIssueNumber(ctx)
 	case session.FieldRepo:
@@ -12806,20 +12718,6 @@ func (m *SessionMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetParentID(v)
-		return nil
-	case session.FieldFleetKey:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetFleetKey(v)
-		return nil
-	case session.FieldFleetName:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetFleetName(v)
 		return nil
 	case session.FieldIssueNumber:
 		v, ok := value.(int)
@@ -13016,12 +12914,6 @@ func (m *SessionMutation) ResetField(name string) error {
 		return nil
 	case session.FieldParentID:
 		m.ResetParentID()
-		return nil
-	case session.FieldFleetKey:
-		m.ResetFleetKey()
-		return nil
-	case session.FieldFleetName:
-		m.ResetFleetName()
 		return nil
 	case session.FieldIssueNumber:
 		m.ResetIssueNumber()

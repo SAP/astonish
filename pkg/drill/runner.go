@@ -112,7 +112,7 @@ func (sr *SuiteRunner) SetLLMProvider(provider LLMProvider) {
 }
 
 // RunSuite executes all tests in a suite. It does not run configure/setup/
-// ready_check/teardown — callers (Studio agent prep or fleet) must prepare
+// ready_check/teardown — callers (Studio agent prep) must prepare
 // the environment first.
 func (sr *SuiteRunner) RunSuite(ctx context.Context, suite *LoadedSuite, tests []LoadedTest) (*SuiteReport, error) {
 	report := &SuiteReport{

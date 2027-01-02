@@ -122,7 +122,6 @@ type MockBackend struct {
 	deleteOrgNetworkCalls      []string
 	exposePortCalls            []ExposePortCall
 	unexposePortCalls          []UnexposePortCall
-	ensureFleetContainerCalls  []sandbox.FleetSpec
 	capabilitiesCalls          int
 	healthCalls                int
 	kindCalls                  int
@@ -774,45 +773,6 @@ func (m *MockBackend) UnexposePort(ctx context.Context, sessionID string, port i
 }
 
 // ---------------------------------------------------------------------------
-// Fleet
-// ---------------------------------------------------------------------------
-
-func (m *MockBackend) EnsureFleetContainer(ctx context.Context, spec sandbox.FleetSpec) (*sandbox.Session, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := m.injectedErr("EnsureFleetContainer"); err != nil {
-		return nil, err
-	}
-	if spec.FleetKey == "" {
-		return nil, errors.New("mock.EnsureFleetContainer: FleetKey is required")
-	}
-	if spec.TemplateID == "" {
-		spec.TemplateID = sandbox.BaseTemplateID
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.ensureFleetContainerCalls = append(m.ensureFleetContainerCalls, spec)
-
-	if existing, ok := m.sessions[spec.FleetKey]; ok {
-		return cloneSession(existing), nil
-	}
-	sess := &sandbox.Session{
-		SessionID:  spec.FleetKey,
-		Type:       sandbox.SessionTypeFleet,
-		TemplateID: spec.TemplateID,
-		OrgSlug:    spec.OrgSlug,
-		TeamSlug:   spec.TeamSlug,
-		State:      sandbox.SessionStateRunning,
-		BackendRef: "mock/fleet/" + spec.FleetKey,
-		Labels:     cloneLabels(spec.Labels),
-		CreatedAt:  time.Now().UTC(),
-	}
-	m.sessions[spec.FleetKey] = sess
-	return cloneSession(sess), nil
-}
-
-// ---------------------------------------------------------------------------
 // Call-log accessors (read-only, thread-safe)
 // ---------------------------------------------------------------------------
 
@@ -924,12 +884,6 @@ func (m *MockBackend) UnexposePortCalls() []UnexposePortCall {
 	return append([]UnexposePortCall(nil), m.unexposePortCalls...)
 }
 
-func (m *MockBackend) EnsureFleetContainerCalls() []sandbox.FleetSpec {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]sandbox.FleetSpec(nil), m.ensureFleetContainerCalls...)
-}
-
 // Reset clears all call logs and session state. Useful for shared fixtures.
 func (m *MockBackend) Reset() {
 	m.mu.Lock()
@@ -955,7 +909,6 @@ func (m *MockBackend) Reset() {
 	m.deleteOrgNetworkCalls = nil
 	m.exposePortCalls = nil
 	m.unexposePortCalls = nil
-	m.ensureFleetContainerCalls = nil
 	m.capabilitiesCalls = 0
 	m.healthCalls = 0
 	m.kindCalls = 0

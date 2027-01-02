@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/SAP/astonish/pkg/credentials"
+	"github.com/SAP/astonish/pkg/credinject"
 	"github.com/SAP/astonish/pkg/drill"
-	"github.com/SAP/astonish/pkg/fleet"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 	"google.golang.org/adk/tool"
@@ -37,7 +37,7 @@ func injectScopedDrillCredentials(ctx tool.Context, suite *drill.LoadedSuite, re
 	if suite == nil || suite.Config == nil {
 		return nil
 	}
-	// No fleet-plan/template fallback: only this owner-scoped suite's explicit
+	// No template fallback: only this owner-scoped suite's explicit
 	// mapping is eligible. Only a keyed reference enters the reviewed action.
 	spec, err := drill.SpecFromSuite(suite.Name, suite.Config.SuiteConfig)
 	if err != nil {
@@ -67,7 +67,7 @@ func injectScopedDrillCredentials(ctx tool.Context, suite *drill.LoadedSuite, re
 		return store.ErrSessionFileUnsupported
 	}
 	// The resolver reads stored fields only (no OAuth/network refresh).
-	resolved, err := fleet.ResolveCredentialsPlatformMap(ctx, spec.Credentials, cs)
+	resolved, err := credinject.ResolvePlatform(ctx, spec.Credentials, cs)
 	if err != nil {
 		return fmt.Errorf("drill injection: %s", redactor.Redact(err.Error()))
 	}
@@ -89,7 +89,7 @@ func injectScopedDrillCredentials(ctx tool.Context, suite *drill.LoadedSuite, re
 	backend := drillInjectionBackend{Backend: target, check: check, physicalID: physicalID}
 	// nil cs is intentional: the materializer uses only the resolved static
 	// snapshot and cannot refresh credentials on the daemon.
-	if err := fleet.MaterializeInjectionFilesFromSpec(ctx, backend, physicalID, spec.Credentials, spec.Injection, resolved, nil, spec.OwnerKey); err != nil {
+	if err := credinject.MaterializeFiles(ctx, backend, physicalID, spec.Credentials, spec.Injection, resolved, nil, spec.OwnerKey); err != nil {
 		return fmt.Errorf("drill injection: %s", redactor.Redact(err.Error()))
 	}
 	return nil
@@ -105,7 +105,7 @@ var drillPayloadKey = func() []byte {
 	return key
 }()
 
-func drillPayloadReference(resolved map[string]*fleet.ResolvedCredential) (string, error) {
+func drillPayloadReference(resolved map[string]*credinject.ResolvedCredential) (string, error) {
 	if len(drillPayloadKey) != 32 {
 		return "", store.ErrSessionFileUnsupported
 	}

@@ -202,7 +202,7 @@ func (s *teamSessionStore) Get(ctx context.Context, req *adksession.GetRequest) 
 	}
 
 	// A supplied identity is an ownership constraint, never a hint. Empty
-	// UserID is reserved for trusted internal fleet lookups within this team.
+	// UserID is reserved for trusted internal lookups within this team.
 	if req.UserID != "" && req.UserID != uuidPtrToStr(ent.UserID) {
 		return nil, fmt.Errorf("session not found: %s", req.SessionID)
 	}
@@ -464,8 +464,6 @@ func (s *teamSessionStore) AddSessionMeta(ctx context.Context, meta store.Sessio
 		SetTitle(meta.Title).
 		SetMessageCount(meta.MessageCount).
 		SetNillableParentID(nilStrPtr(meta.ParentID)).
-		SetFleetKey(meta.FleetKey).
-		SetFleetName(meta.FleetName).
 		SetIssueNumber(meta.IssueNumber).
 		SetRepo(meta.Repo).
 		SetWorkspaceDir(meta.WorkspaceDir).
@@ -514,8 +512,6 @@ func (s *teamSessionStore) UpdateSessionMeta(ctx context.Context, sessionID stri
 		SetTitle(meta.Title).
 		SetMessageCount(meta.MessageCount).
 		SetNillableParentID(nilStrPtr(meta.ParentID)).
-		SetFleetKey(meta.FleetKey).
-		SetFleetName(meta.FleetName).
 		SetIssueNumber(meta.IssueNumber).
 		SetRepo(meta.Repo).
 		SetWorkspaceDir(meta.WorkspaceDir).
@@ -575,10 +571,6 @@ func (s *teamSessionStore) ReadTranscriptEvents(ctx context.Context, _, _, sessi
 		adkEvents = append(adkEvents, adkEv)
 	}
 	return adkEvents, nil
-}
-
-func (s *teamSessionStore) AppendFleetEvent(ctx context.Context, sessionID string, event *adksession.Event) error {
-	return s.appendEventInternal(ctx, sessionID, event)
 }
 
 func (s *teamSessionStore) AppendCacheDiagnostic(ctx context.Context, sessionID string, diagnostic store.CacheDiagnostic) error {
@@ -809,8 +801,6 @@ func entSessionToMeta(e *teament.Session) store.SessionMeta {
 		UpdatedAt:    e.UpdatedAt,
 		Title:        e.Title,
 		MessageCount: e.MessageCount,
-		FleetKey:     e.FleetKey,
-		FleetName:    e.FleetName,
 		IssueNumber:  e.IssueNumber,
 		Repo:         e.Repo,
 		WorkspaceDir: e.WorkspaceDir,

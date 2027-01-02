@@ -1,9 +1,9 @@
 // Package k8s — applyPodSecurityHardening tests.
 //
 // These tests pin the behaviour of the single helper that mutates every
-// sandbox pod (session, fleet, template-builder) to reflect the overlay
+// sandbox pod (session, template-builder) to reflect the overlay
 // strategy and security knobs. The helper is covered by its own tests
-// (rather than duplicating assertions across three builder tests) so
+// (rather than duplicating assertions across builder tests) so
 // the matrix stays readable.
 //
 // Test matrix:
@@ -245,7 +245,7 @@ func TestApplyPodSecurityHardening_Idempotent(t *testing.T) {
 }
 
 // TestApplyPodSecurityHardening_AppliesToAllBuilders: the helper must
-// run over session, fleet, and template-builder manifests. Detects
+// run over session and template-builder manifests. Detects
 // silent drift if a new builder lands without wiring the helper.
 func TestApplyPodSecurityHardening_AppliesToAllBuilders(t *testing.T) {
 	b, err := New(Config{
@@ -264,14 +264,6 @@ func TestApplyPodSecurityHardening_AppliesToAllBuilders(t *testing.T) {
 		t.Fatalf("buildPodManifest: %v", err)
 	}
 
-	fleet, err := b.buildFleetPodManifest(sandbox.FleetSpec{
-		FleetKey:   "f1",
-		TemplateID: "t1",
-	})
-	if err != nil {
-		t.Fatalf("buildFleetPodManifest: %v", err)
-	}
-
 	builder, err := b.buildTemplateBuilderPodManifest(sandbox.TemplateBuildSpec{
 		TemplateID: "t1",
 	})
@@ -284,7 +276,6 @@ func TestApplyPodSecurityHardening_AppliesToAllBuilders(t *testing.T) {
 		pod  *corev1.Pod
 	}{
 		{"session", session},
-		{"fleet", fleet},
 		{"template-builder", builder},
 	} {
 		tc := tc

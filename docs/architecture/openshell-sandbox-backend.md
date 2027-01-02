@@ -670,7 +670,6 @@ Agent `SSL_CERT_FILE` alone is insufficient: OpenShell overwrites it to
 | `pkg/sandbox/openshell/backend.go` | Backend registration, Config struct, constructor |
 | `pkg/sandbox/openshell/session.go` | CreateSession (with policy + AlreadyExists), StopSession, DestroySession |
 | `pkg/sandbox/openshell/exec.go` | Exec with `wrapCommand()` for WorkDir/Env |
-| `pkg/sandbox/openshell/fleet.go` | Fleet/pool management, CreateSandbox with policy |
 | `pkg/sandbox/openshell/policy.go` | `defaultSandboxPolicy()` — Landlock filesystem rules |
 | `pkg/sandbox/openshell/driver_config.go` | CertBundles → trust env + PVC `driver_config` (or ConfigMap via Kyverno) |
 | `pkg/sandbox/openshell/gateway_client.go` | GatewayClient interface, domain types (SandboxPolicySpec, etc.) |
@@ -747,13 +746,11 @@ container).
    at spawn time — no changes to the `astonish node` protocol needed
 4. Configure credential rotation policies (optional)
 
-**Implemented (Fleet v1):** `pkg/fleet/openshell_providers.go` registers
-providers from `plan.credential_injection.env` at fleet session start;
-`pkg/api/fleet_sandbox_wiring.go` attaches them after sandbox creation and
-detaches on cleanup. Plan-bound credentials (`plan.credentials` allowlist)
-are resolved via `PlanBoundCredentialStore` in `pkg/fleet/plan_bound_store.go`.
-File credentials use `Backend.PushFile` / backend exec materialization in
-`pkg/fleet/credential_injection.go`. Regular Studio Chat is unchanged.
+**Status:** the only caller (Fleet) was removed, so gateway providers are
+currently not registered by any feature. Drill credential injection goes through
+`pkg/credinject` (suite-declared `credentials`/`credential_injection`, env and
+file materialization via backend exec / `Backend.PushFile`). Regular Studio Chat
+is unchanged.
 
 **gRPC methods involved:**
 - `CreateProvider` — register a named credential bundle

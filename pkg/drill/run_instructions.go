@@ -11,8 +11,6 @@ import (
 // If suite_config.run_instructions is set, it is returned as-is (plus a final
 // run_drill reminder if missing). Otherwise instructions are derived from
 // template, workspace/branch, configure, setup/services, and ready_check.
-//
-// Fleet sessions skip this — they call run_drill on an already-prepared stack.
 func GenerateRunInstructions(suiteName string, sc *config.DrillSuiteConfig) string {
 	suiteName = strings.TrimSpace(suiteName)
 	if suiteName == "" {

@@ -319,9 +319,6 @@ This contract is **frontend rendering and history folding only**. It does not al
 | Event | Data Shape | Frontend Action |
 |-------|-----------|----------------|
 | `subtask_progress` | `{tasks[], events[]}` | Update TaskPlanPanel |
-| `fleet_progress` | `{agents[], events[], status}` | Update FleetExecutionPanel |
-| `fleet_redirect` | `{message}` | Open fleet dialog |
-| `fleet_plan_redirect` | `{message}` | Open fleet template picker |
 | `drill_redirect` | `{name, message}` | Switch to drill wizard |
 | `drill_add_redirect` | `{message}` | Switch to drill-add wizard |
 
@@ -390,10 +387,8 @@ graph TD
 | `approval` | Yellow approval card | Approve/Deny action buttons |
 | `auto_approved` | Green badge | Auto-approved notification |
 | `thinking` | Thinking note | Italic indicator |
-| `fleet_execution` | `FleetExecutionPanel` | Multi-agent progress |
 | `plan` | `PlanPanel` | Goal + step checklist |
 | `subtask_execution` | `TaskPlanPanel` | Delegation progress |
-| `fleet_message` | Fleet chat bubble | Agent-colored markdown bubble |
 | `system` | System info card | Info icon + markdown |
 | `retry` | Orange retry badge | Attempt counter |
 | `artifact` | `ArtifactCard` | File notification (suppressed when report/video is harnessed or embedded) |
@@ -717,7 +712,6 @@ These rules were established through bugs and fixes. Violating them will break t
 | `web/src/components/chat/FilePanel.tsx` | Full-screen file viewer overlay |
 | `web/src/components/chat/ArtifactCard.tsx` | Inline file notification card |
 | `web/src/components/chat/TaskPlanPanel.tsx` | Delegation progress panel |
-| `web/src/components/chat/FleetExecutionPanel.tsx` | Fleet multi-agent progress |
 | `web/src/components/chat/PlanPanel.tsx` | Plan goal + step checklist |
 | `web/src/components/chat/DistillPreviewCard.tsx` | Flow YAML preview |
 | `web/src/components/chat/BrowserView.tsx` | VNC browser handoff |

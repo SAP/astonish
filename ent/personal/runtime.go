@@ -462,32 +462,24 @@ func init() {
 	sessionDescMessageCount := sessionFields[5].Descriptor()
 	// session.DefaultMessageCount holds the default value on creation for the message_count field.
 	session.DefaultMessageCount = sessionDescMessageCount.Default.(int)
-	// sessionDescFleetKey is the schema descriptor for fleet_key field.
-	sessionDescFleetKey := sessionFields[7].Descriptor()
-	// session.DefaultFleetKey holds the default value on creation for the fleet_key field.
-	session.DefaultFleetKey = sessionDescFleetKey.Default.(string)
-	// sessionDescFleetName is the schema descriptor for fleet_name field.
-	sessionDescFleetName := sessionFields[8].Descriptor()
-	// session.DefaultFleetName holds the default value on creation for the fleet_name field.
-	session.DefaultFleetName = sessionDescFleetName.Default.(string)
 	// sessionDescIssueNumber is the schema descriptor for issue_number field.
-	sessionDescIssueNumber := sessionFields[9].Descriptor()
+	sessionDescIssueNumber := sessionFields[7].Descriptor()
 	// session.DefaultIssueNumber holds the default value on creation for the issue_number field.
 	session.DefaultIssueNumber = sessionDescIssueNumber.Default.(int)
 	// sessionDescRepo is the schema descriptor for repo field.
-	sessionDescRepo := sessionFields[10].Descriptor()
+	sessionDescRepo := sessionFields[8].Descriptor()
 	// session.DefaultRepo holds the default value on creation for the repo field.
 	session.DefaultRepo = sessionDescRepo.Default.(string)
 	// sessionDescWorkspaceDir is the schema descriptor for workspace_dir field.
-	sessionDescWorkspaceDir := sessionFields[11].Descriptor()
+	sessionDescWorkspaceDir := sessionFields[9].Descriptor()
 	// session.DefaultWorkspaceDir holds the default value on creation for the workspace_dir field.
 	session.DefaultWorkspaceDir = sessionDescWorkspaceDir.Default.(string)
 	// sessionDescCreatedAt is the schema descriptor for created_at field.
-	sessionDescCreatedAt := sessionFields[16].Descriptor()
+	sessionDescCreatedAt := sessionFields[14].Descriptor()
 	// session.DefaultCreatedAt holds the default value on creation for the created_at field.
 	session.DefaultCreatedAt = sessionDescCreatedAt.Default.(func() time.Time)
 	// sessionDescUpdatedAt is the schema descriptor for updated_at field.
-	sessionDescUpdatedAt := sessionFields[17].Descriptor()
+	sessionDescUpdatedAt := sessionFields[15].Descriptor()
 	// session.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	session.DefaultUpdatedAt = sessionDescUpdatedAt.Default.(func() time.Time)
 	// session.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

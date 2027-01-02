@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/SAP/astonish/pkg/config"
-	"github.com/SAP/astonish/pkg/fleet"
+	"github.com/SAP/astonish/pkg/credinject"
 	"github.com/SAP/astonish/pkg/store"
 	"gopkg.in/yaml.v3"
 )
@@ -58,7 +58,7 @@ suite_config:
 	}
 }
 
-func TestSpecFromSuiteAndFleetFallback(t *testing.T) {
+func TestSpecFromSuite(t *testing.T) {
 	t.Parallel()
 	sc := &config.DrillSuiteConfig{
 		Template: "@app",
@@ -91,33 +91,6 @@ func TestSpecFromSuiteAndFleetFallback(t *testing.T) {
 		t.Fatal("expected validation error for missing logical credential")
 	}
 
-	plan := &fleet.FleetPlan{
-		Key: "juicytrade",
-		Credentials: map[string]string{
-			"providers": "jt-providers",
-		},
-		CredentialInjection: &fleet.CredentialInjection{
-			Files: []fleet.FileInjection{{
-				Credential: "providers",
-				Path:       "/root/jt/providers.yaml",
-				Field:      "value",
-			}},
-		},
-	}
-	fromPlan := SpecFromFleetPlan(plan)
-	if fromPlan == nil || fromPlan.OwnerKey != "juicytrade" {
-		t.Fatalf("fromPlan = %#v", fromPlan)
-	}
-
-	ps := &fakePlanStore{plans: map[string]*fleet.FleetPlan{"juicytrade": plan}}
-	emptySuite := &config.DrillSuiteConfig{Template: "@juicytrade"}
-	resolved, err := ResolveInjectionSpec(context.Background(), "juicytrade", emptySuite, ps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resolved == nil || resolved.Injection.Files[0].Path != "/root/jt/providers.yaml" {
-		t.Fatalf("fallback = %#v", resolved)
-	}
 }
 
 func TestApplyCredentialInjectionMissingFailClosed(t *testing.T) {
@@ -127,8 +100,8 @@ func TestApplyCredentialInjectionMissingFailClosed(t *testing.T) {
 		Credentials: map[string]string{
 			"providers": "missing-store-entry",
 		},
-		Injection: &fleet.CredentialInjection{
-			Files: []fleet.FileInjection{{
+		Injection: &credinject.CredentialInjection{
+			Files: []credinject.FileInjection{{
 				Credential: "providers",
 				Path:       "/tmp/x.yaml",
 				Field:      "value",
@@ -154,8 +127,8 @@ func TestApplyCredentialInjectionWritesFileViaIncusExec(t *testing.T) {
 		Credentials: map[string]string{
 			"providers": "providers-store",
 		},
-		Injection: &fleet.CredentialInjection{
-			Files: []fleet.FileInjection{{
+		Injection: &credinject.CredentialInjection{
+			Files: []credinject.FileInjection{{
 				Credential: "providers",
 				Path:       "/root/app/providers.yaml",
 				Field:      "value",
@@ -242,25 +215,3 @@ func (m *memCredStore) HasSecrets(_ context.Context) bool                       
 func (m *memCredStore) SecretCount(_ context.Context) int                           { return 0 }
 func (m *memCredStore) ListSecrets(_ context.Context) []string                      { return nil }
 func (m *memCredStore) Reload(_ context.Context) error                              { return nil }
-
-type fakePlanStore struct {
-	plans map[string]*fleet.FleetPlan
-}
-
-func (f *fakePlanStore) GetPlan(_ context.Context, key string) (any, bool) {
-	p, ok := f.plans[key]
-	return p, ok
-}
-func (f *fakePlanStore) ListPlans(_ context.Context) []store.FleetPlanSummary {
-	out := make([]store.FleetPlanSummary, 0, len(f.plans))
-	for k, p := range f.plans {
-		out = append(out, store.FleetPlanSummary{Key: k, Name: p.Name})
-	}
-	return out
-}
-func (f *fakePlanStore) Save(_ context.Context, _ any) error                     { return nil }
-func (f *fakePlanStore) Delete(_ context.Context, _ string) error                { return nil }
-func (f *fakePlanStore) Count(_ context.Context) int                             { return len(f.plans) }
-func (f *fakePlanStore) Reload(_ context.Context) error                          { return nil }
-func (f *fakePlanStore) GetPlanYAML(_ context.Context, _ string) (string, error) { return "", nil }
-func (f *fakePlanStore) SavePlanYAML(_ context.Context, _, _ string) error       { return nil }

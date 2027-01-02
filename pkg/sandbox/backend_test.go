@@ -49,13 +49,10 @@ func TestSessionStateConstants(t *testing.T) {
 	}
 }
 
-// TestSessionTypeConstants is the same guard for the two session flavors.
+// TestSessionTypeConstants guards the session flavor wire value.
 func TestSessionTypeConstants(t *testing.T) {
 	if string(SessionTypeChat) != "chat" {
 		t.Errorf("SessionTypeChat = %q, want %q", SessionTypeChat, "chat")
-	}
-	if string(SessionTypeFleet) != "fleet" {
-		t.Errorf("SessionTypeFleet = %q, want %q", SessionTypeFleet, "fleet")
 	}
 }
 
@@ -125,9 +122,6 @@ func (*interfaceTestStub) ExposePort(ctx context.Context, sessionID string, port
 }
 func (*interfaceTestStub) UnexposePort(ctx context.Context, sessionID string, port int) error {
 	return nil
-}
-func (*interfaceTestStub) EnsureFleetContainer(ctx context.Context, spec FleetSpec) (*Session, error) {
-	return nil, nil
 }
 func (*interfaceTestStub) Capabilities() BackendCapabilities { return BackendCapabilities{} }
 func (*interfaceTestStub) Health(ctx context.Context) (*BackendHealth, error) {

@@ -109,7 +109,7 @@ func ValidateSnapshotExcludes(ex []string) error {
 type Backend interface {
 	// ----- Session lifecycle (§3.1) -----------------------------------
 
-	// CreateSession materialises a new sandbox for a chat/fleet session.
+	// CreateSession materialises a new sandbox for a chat session.
 	// Idempotent on SessionID: a second call with the same SessionID
 	// returns the existing session without recreation.
 	CreateSession(ctx context.Context, spec SessionSpec) (*Session, error)
@@ -152,8 +152,7 @@ type Backend interface {
 	WaitForSessionReady(ctx context.Context, sessionID string) error
 
 	// ListSessions returns all sessions visible to the backend matching
-	// the filter. Fleet sessions and normal chat sessions share the same
-	// list; callers filter by Type.
+	// the filter; callers may filter by Type.
 	ListSessions(ctx context.Context, filter SessionFilter) ([]*Session, error)
 
 	// ----- Exec and file I/O (§3.2) -----------------------------------
@@ -239,13 +238,6 @@ type Backend interface {
 	// UnexposePort closes a previously-exposed port. Idempotent.
 	UnexposePort(ctx context.Context, sessionID string, port int) error
 
-	// ----- Fleet (§3.5) -----------------------------------------------
-
-	// EnsureFleetContainer creates (if absent) a long-running fleet
-	// container from a template. Called repeatedly by the fleet
-	// controller; MUST be idempotent and cheap on the hot path.
-	EnsureFleetContainer(ctx context.Context, spec FleetSpec) (*Session, error)
-
 	// ----- Diagnostics (§3.6) -----------------------------------------
 
 	// Capabilities reports backend-specific features (e.g., whether the
@@ -293,12 +285,11 @@ const BaseTemplateID = "@base"
 // BaseTemplate is the registry slug for @base without the leading @.
 const BaseTemplate = "base"
 
-// SessionType distinguishes the two long-running session flavors.
+// SessionType identifies the long-running session flavor.
 type SessionType string
 
 const (
-	SessionTypeChat  SessionType = "chat"  // interactive chat / Studio session
-	SessionTypeFleet SessionType = "fleet" // long-running fleet worker
+	SessionTypeChat SessionType = "chat" // interactive chat / Studio session
 )
 
 // SessionState is the public observable state of a session container.
@@ -353,7 +344,6 @@ type SessionSpec struct {
 	Limits ResourceLimits    `json:"limits"`
 	Labels map[string]string `json:"labels,omitempty"`
 	// Env is injected into the sandbox container at create time (OpenShell/K8s).
-	// Incus fleet sessions inject via LazyNodeClient.Env instead.
 	Env map[string]string `json:"env,omitempty"`
 	// NetworkAllowEndpoints are extra OpenShell L7 allow rules merged into the
 	// create-time sandbox policy (in addition to YAML presets). Populated from
@@ -481,20 +471,6 @@ type ExposedAddr struct {
 	Port     int    `json:"port"`
 	Protocol string `json:"protocol"`
 	URL      string `json:"url,omitempty"` // full URL if the backend exposes HTTP
-}
-
-// FleetSpec describes a fleet container.
-type FleetSpec struct {
-	FleetKey   string `json:"fleet_key"`
-	TemplateID string `json:"template_id"`
-	OrgSlug    string `json:"org_slug"`
-	TeamSlug   string `json:"team_slug"`
-	// Image is the container image to use for this fleet container.
-	// When non-empty, the OpenShell backend uses it instead of the global
-	// SandboxImage config. K8s and Incus backends ignore this field.
-	Image  string            `json:"image,omitempty"`
-	Labels map[string]string `json:"labels,omitempty"`
-	Limits ResourceLimits    `json:"limits"`
 }
 
 // ConfinedArtifactReader exposes an owner-authorized artifact read that remains

@@ -87,13 +87,13 @@ func TestEnsureOrgNetwork_CreatesPolicyWithExpectedShape(t *testing.T) {
 		t.Errorf("policy label type = %q, want org-network", np.Labels[labelType])
 	}
 
-	// Pod selector: org=acme + type in (session, fleet, template-builder).
+	// Pod selector: org=acme + type in (session, template-builder).
 	if np.Spec.PodSelector.MatchLabels[labelOrg] != "acme" {
 		t.Errorf("selector MatchLabels org = %q, want acme", np.Spec.PodSelector.MatchLabels[labelOrg])
 	}
 	found := false
 	for _, req := range np.Spec.PodSelector.MatchExpressions {
-		if req.Key == labelType && req.Operator == metav1.LabelSelectorOpIn && containsAll(req.Values, []string{typeSession, typeFleet, typeTemplateBuilder}) {
+		if req.Key == labelType && req.Operator == metav1.LabelSelectorOpIn && containsAll(req.Values, []string{typeSession, typeTemplateBuilder}) {
 			found = true
 			break
 		}

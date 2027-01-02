@@ -46,7 +46,7 @@ func NewInjectDrillCredentialsToolWithPool(pool sandbox.ToolNodePool, tplRegistr
 	return newInjectDrillCredentialsToolFromDeps(deps)
 }
 
-// NewInjectDrillCredentialsToolWithClient creates inject_drill_credentials for Incus fleet sessions.
+// NewInjectDrillCredentialsToolWithClient creates inject_drill_credentials for sessions backed by a lazy node client.
 func NewInjectDrillCredentialsToolWithClient(lazyClient *sandbox.LazyNodeClient, sessionID string, browserMgr *browser.Manager) (tool.Tool, error) {
 	deps := &runDrillDeps{
 		lazyClient: lazyClient,
@@ -56,7 +56,7 @@ func NewInjectDrillCredentialsToolWithClient(lazyClient *sandbox.LazyNodeClient,
 	return newInjectDrillCredentialsToolFromDeps(deps)
 }
 
-// NewInjectDrillCredentialsToolWithToolClient creates inject_drill_credentials for backend-agnostic fleet sessions.
+// NewInjectDrillCredentialsToolWithToolClient creates inject_drill_credentials for backend-agnostic sandbox sessions.
 func NewInjectDrillCredentialsToolWithToolClient(client sandbox.ToolNodeClient, sessionID string, browserMgr *browser.Manager) (tool.Tool, error) {
 	deps := &runDrillDeps{
 		toolClient: client,
@@ -72,7 +72,7 @@ func newInjectDrillCredentialsToolFromDeps(deps *runDrillDeps) (tool.Tool, error
 	}
 	return functiontool.New(functiontool.Config{
 		Name: "inject_drill_credentials",
-		Description: "Materialize a drill suite's credential_injection (or fleet-plan fallback) " +
+		Description: "Materialize a drill suite's credential_injection (only what the suite declares) " +
 			"into the active sandbox. Call this during Studio prep BEFORE start-services when " +
 			"the suite declares credentials — apps that read secrets only at process boot must " +
 			"see files before the backend starts. Safe to call again; run_drill also injects " +
@@ -145,7 +145,7 @@ func executeInjectDrillCredentials(ctx tool.Context, deps *runDrillDeps, args In
 		}
 		return InjectDrillCredentialsResult{
 			Status:  "skipped",
-			Message: fmt.Sprintf("Suite %q has no credentials/credential_injection declared (fleet-plan fallback applied if present). Safe to start services.", suiteName),
+			Message: fmt.Sprintf("Suite %q has no credentials/credential_injection declared. Safe to start services.", suiteName),
 		}, nil
 	}
 

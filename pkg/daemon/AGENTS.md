@@ -1,16 +1,16 @@
 # pkg/daemon — AGENTS.md
 
-Long-running platform bootstrap. `daemon.Run` is the wiring boundary: it loads config, opens stores, initializes providers/memory/tools/channels/scheduler/fleet, builds the Studio HTTP server, and manages graceful shutdown.
+Long-running platform bootstrap. `daemon.Run` is the wiring boundary: it loads config, opens stores, initializes providers/memory/tools/channels/scheduler, builds the Studio HTTP server, and manages graceful shutdown.
 
 ## Scope
 - `run.go` — `Run(RunConfig)`: the top-level bootstrap function. All heavy dependency injection lives here.
 - `config_watcher.go` — reloads config live for supported subsystems (`ConfigWatcherOpts`, `channelSnapshot`).
 - `multi_tenant_scheduler.go` — `MultiTenantScheduler`, the platform-aware wrapper around `pkg/scheduler`.
-- `delivery_resolver.go` — picks the right delivery target (channel, fleet, in-app) for a scheduler job's output.
+- `delivery_resolver.go` — picks the right delivery target (channel, in-app) for a scheduler job's output.
 
 ## Key rules
 1. **`run.go` is a wiring file, not a business-logic file.** Keep new business logic in the appropriate `pkg/*` package and wire it in `Run`.
-2. **Order matters.** Storage → auth → memory/embedder → tools → channels → scheduler → fleet → Studio. If you add a new subsystem, place it after its dependencies.
+2. **Order matters.** Storage → auth → memory/embedder → tools → channels → scheduler → Studio. If you add a new subsystem, place it after its dependencies.
 3. **Graceful shutdown**: every started goroutine or server must be cancelable via the context and joined before `Run` returns. Do not fire-and-forget.
 4. **PreWarm**: `api.GetChatManager().PreWarm(...)` is called in the background after Studio starts — do not block startup on it.
 

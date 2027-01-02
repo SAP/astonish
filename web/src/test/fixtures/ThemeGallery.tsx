@@ -50,7 +50,6 @@ export default function Gallery() {
             onSelectSession={noop}
             onNewSession={noop}
             onDeleteSession={noop}
-            onStartFleet={noop}
             theme={mode}
           />
         </div>

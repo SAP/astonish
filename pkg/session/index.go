@@ -33,8 +33,6 @@ type SessionMeta struct {
 	MessageCount            int                       `json:"messageCount"`
 	RollbackParentID        string                    `json:"rollbackParentId,omitempty"` // Original edge retained by validated rollback reparenting
 	ParentID                string                    `json:"parentId,omitempty"`         // Non-empty for sub-agent sessions
-	FleetKey                string                    `json:"fleetKey,omitempty"`         // Non-empty for fleet sessions
-	FleetName               string                    `json:"fleetName,omitempty"`        // Human-readable fleet name
 	IssueNumber             int                       `json:"issueNumber,omitempty"`      // GitHub issue number (if triggered by issue)
 	Repo                    string                    `json:"repo,omitempty"`             // GitHub repo "owner/repo" (if triggered by issue)
 	WorkspaceDir            string                    `json:"workspaceDir,omitempty"`     // Per-session workspace directory (for cleanup on delete)
@@ -215,7 +213,7 @@ func (idx *SessionIndex) ReparentExact(children []SessionMeta, owner SessionMeta
 		seen := map[string]bool{}
 		for _, child := range children {
 			live, ok := index.Sessions[child.ID]
-			if live.RollbackParentID != child.RollbackParentID && !(live.ParentID == owner.ID && live.RollbackParentID == child.ParentID) || !ok || child.ID == owner.ID || seen[child.ID] || live.AppName != child.AppName || live.UserID != child.UserID || live.Title != child.Title || live.FleetKey != child.FleetKey || live.FleetName != child.FleetName || live.IssueNumber != child.IssueNumber || live.Repo != child.Repo || live.WorkspaceDir != child.WorkspaceDir || (live.ParentID != child.ParentID && live.ParentID != owner.ID) {
+			if live.RollbackParentID != child.RollbackParentID && !(live.ParentID == owner.ID && live.RollbackParentID == child.ParentID) || !ok || child.ID == owner.ID || seen[child.ID] || live.AppName != child.AppName || live.UserID != child.UserID || live.Title != child.Title || live.IssueNumber != child.IssueNumber || live.Repo != child.Repo || live.WorkspaceDir != child.WorkspaceDir || (live.ParentID != child.ParentID && live.ParentID != owner.ID) {
 				return fmt.Errorf("preserved child identity changed: %s", child.ID)
 			}
 			seen[child.ID] = true

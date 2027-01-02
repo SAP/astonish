@@ -15,7 +15,7 @@ func TestBuildAstonishSlackCommandsIncludesBuiltinsAndRegistry(t *testing.T) {
 	registry := channels.NewCommandRegistry()
 	registry.Register(&channels.Command{Name: "status", Description: "Show status"})
 	registry.Register(&channels.Command{Name: "new", Description: "Start fresh", SessionScoped: true})
-	registry.Register(&channels.Command{Name: "fleet_stop", Description: "Stop fleet", SessionScoped: true})
+	registry.Register(&channels.Command{Name: "stop_task", Description: "Stop task", SessionScoped: true})
 	registry.Register(&channels.Command{Name: "authorize", Description: "Authorize device"})
 
 	cmds := buildAstonishSlackCommands(registry, "https://example.com/api/slack/commands")
@@ -41,8 +41,8 @@ func TestBuildAstonishSlackCommandsIncludesBuiltinsAndRegistry(t *testing.T) {
 	if _, ok := byName["/astonish-start"]; ok {
 		t.Fatalf("unsupported /start should not be registered for Slack: %#v", byName["/astonish-start"])
 	}
-	if _, ok := byName["/astonish-fleet-stop"]; ok {
-		t.Fatalf("session-scoped /fleet_stop should not be registered for Slack: %#v", byName["/astonish-fleet-stop"])
+	if _, ok := byName["/astonish-stop-task"]; ok {
+		t.Fatalf("session-scoped /stop_task should not be registered for Slack: %#v", byName["/astonish-stop-task"])
 	}
 }
 
@@ -89,18 +89,18 @@ func TestSlackCommandAliasUsesAppPrefix(t *testing.T) {
 	t.Parallel()
 	registry := channels.NewCommandRegistry()
 	registry.Register(&channels.Command{Name: "status", Description: "Show status"})
-	registry.Register(&channels.Command{Name: "fleet_plan", Description: "Plan fleet"})
+	registry.Register(&channels.Command{Name: "task_plan", Description: "Plan task"})
 	if got := slackCommandAlias("status"); got != "/astonish-status" {
 		t.Fatalf("slackCommandAlias(status) = %q", got)
 	}
-	if got := slackCommandAlias("fleet_plan"); got != "/astonish-fleet-plan" {
-		t.Fatalf("slackCommandAlias(fleet_plan) = %q", got)
+	if got := slackCommandAlias("task_plan"); got != "/astonish-task-plan" {
+		t.Fatalf("slackCommandAlias(task_plan) = %q", got)
 	}
 	if got := slackCommandNameFromInvocation("/astonish-status", registry); got != "status" {
 		t.Fatalf("slackCommandNameFromInvocation(/astonish-status) = %q", got)
 	}
-	if got := slackCommandNameFromInvocation("/astonish-fleet-plan", registry); got != "fleet_plan" {
-		t.Fatalf("slackCommandNameFromInvocation(/astonish-fleet-plan) = %q", got)
+	if got := slackCommandNameFromInvocation("/astonish-task-plan", registry); got != "task_plan" {
+		t.Fatalf("slackCommandNameFromInvocation(/astonish-task-plan) = %q", got)
 	}
 }
 

@@ -88,7 +88,7 @@ Studio "Run" pastes suite **run instructions** (from `run_instructions` or auto-
 4. Run `configure` / `setup` / start-services.sh and wait for readiness
 5. Call `run_drill` (also injects before tests; do not write secret files by hand)
 
-Never start services first and inject afterward. Fleet sessions call `run_drill` alone when the stack is already live (fleet wiring injects credentials early).
+Never start services first and inject afterward. Injection is implemented in `pkg/credinject` and reads only the suite's own `credentials` / `credential_injection`; there is no fallback to any other source.
 
 ```yaml
 suite_config:
@@ -178,7 +178,7 @@ nodes:
 
 After a tutorial `run_drill`, per-scene MP4s and `scene_manifest.json` are returned in `artifact_paths` and registered as **session artifacts** (Studio Files list / download). Studio Chat also renders a **persistent scene slideshow** (`TutorialSceneSlideshowCard`): prev/next navigation through every manifest scene (screen MP4s inline; avatar/b-roll placeholders with narration). The card survives page refresh via the `[tutorial_scene_slideshow]` session marker. Authoring is **blueprint-first**: `/tutorial-drill` interviews the creator (reuse stack vs greenfield), presents a HeyGen-style Scene|Voiceover|Visual table (avatar / b-roll / screen), and only after Approve converts **screen** rows into executable drill nodes while embedding the **full ordered cut list** under `drill_config.scenes`. After the run, `scene_manifest.json` lists every blueprint scene in order; screen rows carry `path` / `duration_seconds`, while avatar/b-roll stay scripted (empty media path) for a later provider step.
 
-**Suite separation:** tutorial drills live only in dedicated tutorial suites. Never append `mode: tutorial` drills into a regular smoke/CI suite. When the product already has a drill suite, `/tutorial-drill` **copies** `suite_config` (template, start script, credentials) into a **new** sibling suite (e.g. `juicytrade-tutorial`) and saves only tutorial drills there. `/tutorial-drill-add <suite>` appends more tutorials **only** if that suite is already a tutorial suite (`IsTutorialSuite`); otherwise it refuses and points back to `/tutorial-drill`. (Aliases `/tutorial` and `/tutorial-add` still work.) **Never** tag tutorial drills into default fleet smoke without filtering `mode != tutorial` (or excluding the `tutorial` tag).
+**Suite separation:** tutorial drills live only in dedicated tutorial suites. Never append `mode: tutorial` drills into a regular smoke/CI suite. When the product already has a drill suite, `/tutorial-drill` **copies** `suite_config` (template, start script, credentials) into a **new** sibling suite (e.g. `juicytrade-tutorial`) and saves only tutorial drills there. `/tutorial-drill-add <suite>` appends more tutorials **only** if that suite is already a tutorial suite (`IsTutorialSuite`); otherwise it refuses and points back to `/tutorial-drill`. (Aliases `/tutorial` and `/tutorial-add` still work.) **Never** tag tutorial drills into a default smoke suite without filtering `mode != tutorial` (or excluding the `tutorial` tag).
 
 Example `drill_config.scenes` (written by Approve):
 
@@ -368,5 +368,4 @@ The drill runner collects:
 - **Sandbox**: Drill services run inside containers. The composite executor routes container tools through the sandbox node protocol.
 - **Browser**: Browser-based drills use Chromium + KasmVNC inside the same sandbox session as shell tools (same path as Studio chat). Use localhost URLs.
 - **Flows**: Drills are a specialized flow type (`type: drill`/`drill_suite`) stored in the flow directory.
-- **Fleet**: The E2E agent in a fleet can run drills as part of its validation workflow.
 - **API/Studio**: Drill view in Studio provides suite management, execution, and result viewing.

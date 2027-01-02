@@ -516,7 +516,7 @@ func TestComputeRunRetiresPriorDaemonContainerAfterRestart(t *testing.T) {
 		{"same-session-paused", "", "chat", "paused", false, "never adopted or stopped"},
 		{"same-session-restarting", "", "chat", "restarting", false, "never adopted or stopped"},
 		{"foreign-label", "other-session", "chat", "exited", false, "cannot adopt legacy compute"},
-		{"bot-executor", "", "fleet", "exited", false, "cannot adopt legacy compute"},
+		{"bot-executor", "", "bot", "exited", false, "cannot adopt legacy compute"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := &DockerBackend{}

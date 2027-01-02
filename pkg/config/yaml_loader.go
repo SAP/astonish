@@ -105,8 +105,8 @@ type DrillSuiteConfig struct {
 	CredentialInjection *SuiteCredentialInjection `yaml:"credential_injection,omitempty" json:"credential_injection,omitempty"` // inject_drill_credentials before start; run_drill also injects before tests
 }
 
-// SuiteCredentialInjection mirrors fleet credential_injection for drill suites.
-// Kept in config (not fleet) to avoid config→fleet imports.
+// SuiteCredentialInjection declares env/file credential injection for drill
+// suites (see pkg/credinject). Kept in config to avoid config→credinject imports.
 type SuiteCredentialInjection struct {
 	Env   []SuiteEnvInjection  `yaml:"env,omitempty" json:"env,omitempty"`
 	Files []SuiteFileInjection `yaml:"files,omitempty" json:"files,omitempty"`

@@ -564,7 +564,7 @@ func TestBuildTestExecutor_UsesSharedBrowserManager(t *testing.T) {
 	t.Parallel()
 	mgr := browser.NewManager(browser.DefaultConfig())
 	mgr.SandboxEnabled = true
-	deps := &runDrillDeps{browserMgr: mgr, sessionID: "fleet-1"}
+	deps := &runDrillDeps{browserMgr: mgr, sessionID: "session-1"}
 	exec := buildTestExecutor(nil, deps)
 	comp, ok := exec.(*testCompositeExecutor)
 	if !ok {

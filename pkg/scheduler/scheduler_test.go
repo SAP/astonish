@@ -475,10 +475,10 @@ func TestInFlightDedup(t *testing.T) {
 }
 
 // Bot routines answer in the Bot's session: the scheduler never delivers
-// them (or fleet polls) to channels; every other mode keeps its delivery.
+// them to channels; every other mode keeps its delivery.
 func TestUsesChannelDelivery(t *testing.T) {
 	for mode, want := range map[JobMode]bool{
-		ModeRoutine: true, ModeAdaptive: true, ModeFleetPoll: false, ModeBotRoutine: false,
+		ModeRoutine: true, ModeAdaptive: true, ModeBotRoutine: false,
 	} {
 		if got := mode.UsesChannelDelivery(); got != want {
 			t.Errorf("%s: UsesChannelDelivery = %v, want %v", mode, got, want)

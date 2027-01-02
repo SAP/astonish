@@ -3,20 +3,19 @@ package drill
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
-	"github.com/SAP/astonish/pkg/fleet"
+	"github.com/SAP/astonish/pkg/credinject"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
 
 // InjectionSpec is a credentials map + injection manifest for drill suites.
 type InjectionSpec struct {
-	OwnerKey    string // suite name or plan key (audit)
+	OwnerKey    string // suite name (audit)
 	Credentials map[string]string
-	Injection   *fleet.CredentialInjection
+	Injection   *credinject.CredentialInjection
 }
 
 // HasWork reports whether any env or file injection is declared.
@@ -27,24 +26,20 @@ func (s *InjectionSpec) HasWork() bool {
 	return len(s.Injection.Env) > 0 || len(s.Injection.Files) > 0
 }
 
-// SuiteInjectionToFleet converts suite YAML injection types to fleet types.
-func SuiteInjectionToFleet(inj *config.SuiteCredentialInjection) *fleet.CredentialInjection {
+// SuiteInjection converts suite YAML injection types to credinject types.
+func SuiteInjection(inj *config.SuiteCredentialInjection) *credinject.CredentialInjection {
 	if inj == nil {
 		return nil
 	}
-	out := &fleet.CredentialInjection{
-		Env:   make([]fleet.EnvInjection, 0, len(inj.Env)),
-		Files: make([]fleet.FileInjection, 0, len(inj.Files)),
+	out := &credinject.CredentialInjection{
+		Env:   make([]credinject.EnvInjection, 0, len(inj.Env)),
+		Files: make([]credinject.FileInjection, 0, len(inj.Files)),
 	}
 	for _, e := range inj.Env {
-		out.Env = append(out.Env, fleet.EnvInjection{
-			Credential: e.Credential,
-			Var:        e.Var,
-			Field:      e.Field,
-		})
+		out.Env = append(out.Env, credinject.EnvInjection{Credential: e.Credential, Var: e.Var, Field: e.Field})
 	}
 	for _, f := range inj.Files {
-		out.Files = append(out.Files, fleet.FileInjection{
+		out.Files = append(out.Files, credinject.FileInjection{
 			Credential: f.Credential,
 			Path:       f.Path,
 			Format:     f.Format,
@@ -63,15 +58,15 @@ func SpecFromSuite(suiteName string, sc *config.DrillSuiteConfig) (*InjectionSpe
 	if sc == nil {
 		return nil, nil
 	}
-	inj := SuiteInjectionToFleet(sc.CredentialInjection)
+	inj := SuiteInjection(sc.CredentialInjection)
 	if len(sc.Credentials) == 0 && inj == nil {
 		return nil, nil
 	}
 	if inj == nil {
-		inj = &fleet.CredentialInjection{}
+		inj = &credinject.CredentialInjection{}
 	}
-	inj = fleet.NormalizeCredentialInjection(sc.Credentials, inj)
-	if err := fleet.ValidateCredentialInjectionSpec(sc.Credentials, inj); err != nil {
+	inj = credinject.Normalize(sc.Credentials, inj)
+	if err := credinject.ValidateSpec(sc.Credentials, inj); err != nil {
 		return nil, err
 	}
 	if inj == nil || (len(inj.Env) == 0 && len(inj.Files) == 0) {
@@ -81,87 +76,12 @@ func SpecFromSuite(suiteName string, sc *config.DrillSuiteConfig) (*InjectionSpe
 	if owner == "" {
 		owner = "drill-suite"
 	}
-	return &InjectionSpec{
-		OwnerKey:    owner,
-		Credentials: sc.Credentials,
-		Injection:   inj,
-	}, nil
+	return &InjectionSpec{OwnerKey: owner, Credentials: sc.Credentials, Injection: inj}, nil
 }
 
-// SpecFromFleetPlan builds an injection spec from a fleet plan (fallback).
-func SpecFromFleetPlan(plan *fleet.FleetPlan) *InjectionSpec {
-	if plan == nil || len(plan.Credentials) == 0 {
-		return nil
-	}
-	inj := plan.EffectiveCredentialInjection()
-	if len(inj.Env) == 0 && len(inj.Files) == 0 {
-		return nil
-	}
-	cp := inj
-	return &InjectionSpec{
-		OwnerKey:    plan.Key,
-		Credentials: plan.Credentials,
-		Injection:   &cp,
-	}
-}
-
-// LookupFleetPlanInjection finds a plan by suite name, then by matching template.
-func LookupFleetPlanInjection(ctx context.Context, planStore store.FleetPlanStore, suiteName, suiteTemplate string) *InjectionSpec {
-	if planStore == nil {
-		return nil
-	}
-	suiteName = strings.TrimSpace(suiteName)
-	suiteTemplate = normalizeTemplateName(suiteTemplate)
-
-	if suiteName != "" {
-		if raw, ok := planStore.GetPlan(ctx, suiteName); ok {
-			if plan, ok := raw.(*fleet.FleetPlan); ok {
-				if spec := SpecFromFleetPlan(plan); spec != nil {
-					return spec
-				}
-			}
-		}
-	}
-	if suiteTemplate == "" {
-		return nil
-	}
-	for _, summary := range planStore.ListPlans(ctx) {
-		raw, ok := planStore.GetPlan(ctx, summary.Key)
-		if !ok {
-			continue
-		}
-		plan, ok := raw.(*fleet.FleetPlan)
-		if !ok || plan == nil {
-			continue
-		}
-		if normalizeTemplateName(plan.Template) == suiteTemplate {
-			if spec := SpecFromFleetPlan(plan); spec != nil {
-				return spec
-			}
-		}
-	}
-	return nil
-}
-
-func normalizeTemplateName(name string) string {
-	name = strings.TrimSpace(name)
-	return strings.TrimPrefix(name, "@")
-}
-
-// ResolveInjectionSpec prefers suite-declared injection, else fleet plan fallback.
-func ResolveInjectionSpec(ctx context.Context, suiteName string, sc *config.DrillSuiteConfig, planStore store.FleetPlanStore) (*InjectionSpec, error) {
-	spec, err := SpecFromSuite(suiteName, sc)
-	if err != nil {
-		return nil, err
-	}
-	if spec != nil && spec.HasWork() {
-		return spec, nil
-	}
-	template := ""
-	if sc != nil {
-		template = sc.Template
-	}
-	return LookupFleetPlanInjection(ctx, planStore, suiteName, template), nil
+// ResolveInjectionSpec returns the suite-declared injection spec (nil when none).
+func ResolveInjectionSpec(_ context.Context, suiteName string, sc *config.DrillSuiteConfig) (*InjectionSpec, error) {
+	return SpecFromSuite(suiteName, sc)
 }
 
 // InjectionTarget describes where to apply env/files for a drill sandbox.
@@ -180,16 +100,16 @@ func ApplyCredentialInjection(ctx context.Context, spec *InjectionSpec, cs store
 	if spec == nil || !spec.HasWork() {
 		return nil, nil
 	}
-	if err := fleet.ValidateCredentialInjectionSpec(spec.Credentials, spec.Injection); err != nil {
+	if err := credinject.ValidateSpec(spec.Credentials, spec.Injection); err != nil {
 		return nil, err
 	}
 
-	var resolved map[string]*fleet.ResolvedCredential
+	var resolved map[string]*credinject.ResolvedCredential
 	switch {
 	case cs != nil:
-		resolved, err = fleet.ResolveCredentialsPlatformMap(ctx, spec.Credentials, cs)
+		resolved, err = credinject.ResolvePlatform(ctx, spec.Credentials, cs)
 	case fileStore != nil:
-		resolved, err = fleet.ResolveCredentialsMap(spec.Credentials, fileStore)
+		resolved, err = credinject.ResolveFileStore(spec.Credentials, fileStore)
 	default:
 		return nil, fmt.Errorf("credential store is not available; cannot inject suite credentials")
 	}
@@ -197,7 +117,7 @@ func ApplyCredentialInjection(ctx context.Context, spec *InjectionSpec, cs store
 		return nil, err
 	}
 
-	env, err = fleet.BuildInjectionEnvFromSpec(ctx, spec.Credentials, spec.Injection, resolved, cs, spec.OwnerKey)
+	env, err = credinject.BuildEnv(ctx, spec.Credentials, spec.Injection, resolved, cs, spec.OwnerKey)
 	if err != nil {
 		return nil, err
 	}
@@ -223,9 +143,9 @@ func ApplyCredentialInjection(ctx context.Context, spec *InjectionSpec, cs store
 
 	switch {
 	case target.Backend != nil && target.SessionID != "":
-		err = fleet.MaterializeInjectionFilesFromSpec(ctx, target.Backend, target.SessionID, spec.Credentials, spec.Injection, resolved, cs, spec.OwnerKey)
+		err = credinject.MaterializeFiles(ctx, target.Backend, target.SessionID, spec.Credentials, spec.Injection, resolved, cs, spec.OwnerKey)
 	case target.ExecIncus != nil:
-		err = fleet.MaterializeInjectionFilesIncusFromSpec(ctx, target.ExecIncus, spec.Credentials, spec.Injection, resolved, cs, spec.OwnerKey)
+		err = credinject.MaterializeFilesExec(ctx, target.ExecIncus, spec.Credentials, spec.Injection, resolved, cs, spec.OwnerKey)
 	default:
 		err = fmt.Errorf("credential_injection.files: no sandbox target available to materialize files")
 	}

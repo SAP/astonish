@@ -2,7 +2,7 @@
 
 ## Overview
 
-Astonish provides a comprehensive REST API (51 files in `pkg/api/`) that powers the Studio web UI -- a React-based visual interface for chat, flow editing, fleet management, drill execution, settings, and more. The API uses Server-Sent Events (SSE) for real-time chat streaming and standard JSON REST endpoints for CRUD operations.
+Astonish provides a comprehensive REST API (51 files in `pkg/api/`) that powers the Studio web UI -- a React-based visual interface for chat, flow editing, drill execution, settings, and more. The API uses Server-Sent Events (SSE) for real-time chat streaming and standard JSON REST endpoints for CRUD operations.
 
 ## Feature flags
 
@@ -80,7 +80,6 @@ The API is organized by domain:
 | **Chat** | `POST /chat`, `GET /chat/stream` (SSE) | `chat_handlers.go` |
 | **Sessions** | `GET /sessions`, `DELETE /sessions/:id`, `GET /sessions/:id/events` | `session_handlers.go` |
 | **Flows** | `GET /flows`, `POST /flows`, `PUT /flows/:name`, `POST /flows/validate` | `flow_handlers.go` |
-| **Fleet** | `POST /fleet/sessions`, `GET /fleet/sessions/:id/stream`, `POST /fleet/sessions/:id/message` | `fleet_handlers.go` |
 | **Drills** | `GET /drills/suites`, `POST /drills/run`, `GET /drills/results` | `drill_handlers.go` |
 | **MCP** | `GET /mcp/servers`, `POST /mcp/servers`, `GET /mcp/inspector` | `mcp_handlers.go` |
 | **Plugins** | `GET /api/plugins`, `GET /api/plugins/skills`, `GET /api/plugins/{key}`, `POST /api/plugins/{key}/enable\|disable`, `/api/plugins/admin/{marketplaces,catalog,overrides}*`; sign-in: `GET /api/plugins/admin/catalog/{key}/oauth`, `PUT\|DELETE /api/plugins/admin/catalog/{key}/oauth/{server}`, `POST /api/plugins/{key}/oauth/start\|complete`, `DELETE /api/plugins/{key}/oauth/{server}`, public `GET /api/plugins/oauth/callback` (relay page) | `plugins_handlers.go`, `plugins_oauth_admin.go`, `plugins_oauth_connect.go` (see [plugins.md](./plugins.md); the former `/api/mcp-store*` routes are removed) |
@@ -141,7 +140,6 @@ The Studio UI is built with React 19, Vite 7, and Tailwind CSS 4. Key components
 |---|---|
 | `StudioChat` | Main chat interface with SSE streaming, message rendering |
 | `FlowCanvas` | Visual flow editor with drag-and-drop nodes and edges |
-| `FleetView` | Fleet session management: start, monitor, message |
 | `DrillView` | Drill suite runner and result viewer |
 | `SettingsPage` | Configuration management for providers, channels, sandbox |
 | `SetupWizard` | First-run setup flow |
@@ -183,7 +181,6 @@ This avoids installing Node under QEMU on GitHub Actions multi-arch `linux/arm64
 | `pkg/api/server.go` | HTTP server setup, routing, middleware |
 | `pkg/api/session_handlers.go` | Session CRUD endpoints |
 | `pkg/api/flow_handlers.go` | Flow CRUD, validation, schema generation |
-| `pkg/api/fleet_handlers.go` | Fleet session management, SSE streaming, headless sessions |
 | `pkg/api/drill_handlers.go` | Drill suite management and execution |
 | `pkg/api/mcp_handlers.go` | MCP server management and inspector |
 | `pkg/api/sandbox_handlers.go` | Sandbox initialization, templates, proxy |
@@ -201,7 +198,6 @@ This avoids installing Node under QEMU on GitHub Actions multi-arch `linux/arm64
 - **Credentials**: API text surfaces use scoped redaction; raw session file downloads
   preserve exact retained bytes. Credential endpoints manage the encrypted store.
 - **Sandbox**: Sandbox endpoints trigger initialization, template management, and container proxy.
-- **Fleet**: Fleet endpoints manage sessions, stream agent activity, and handle human messages.
 - **MCP**: MCP endpoints manage server lifecycle and provide an inspector for debugging.
 - **Daemon**: The API server is started as part of daemon initialization.
 

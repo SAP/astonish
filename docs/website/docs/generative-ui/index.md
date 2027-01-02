@@ -51,7 +51,7 @@ For data connectivity, apps use [data hooks](./data-hooks.md) — `useAppData` f
 
 ## Apps as a Top-Level Concept
 
-Generated UIs are saved as **Apps** — a first-class entity in Astonish alongside Flows and Fleet agents. Apps appear in the Studio sidebar, can be pinned for quick access, and maintain their own persistent state per user.
+Generated UIs are saved as **Apps** — a first-class entity in Astonish alongside Flows and Bots. Apps appear in the Studio sidebar, can be pinned for quick access, and maintain their own persistent state per user.
 
 ## The Compilation Pipeline
 

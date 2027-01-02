@@ -1423,8 +1423,7 @@ func mapSSEToEvents(sev *client.SSEEvent, debug bool) []events.Event {
 			return []events.Event{events.NewText(renderChatQuestion(payload))}
 		}
 	case "app_preview", "app_done", "app_saved", "browser_handoff",
-		"distill_preview", "distill_saved", "fleet_progress", "fleet_redirect",
-		"fleet_plan_redirect", "drill_redirect", "drill_add_redirect",
+		"distill_preview", "distill_saved", "drill_redirect", "drill_add_redirect",
 		"tutorial_scene_slideshow", "flow_output", "image", "new_session":
 		// Soft-degrade Studio-only surfaces.
 		return []events.Event{events.NewSystem(fmt.Sprintf("(%s — open Studio for full UI)", sev.Type))}

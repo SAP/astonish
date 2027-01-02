@@ -11,7 +11,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-// Shared mocks (react-markdown, remark-gfm, HomePage, FleetStartDialog, FleetTemplatePicker, MermaidBlock)
+// Shared mocks (react-markdown, remark-gfm, HomePage, MermaidBlock)
 import './scenarioSetup'
 
 import ProviderModelSelector from '../../components/ProviderModelSelector'

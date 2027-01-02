@@ -109,8 +109,8 @@ export function loadFixture(fixture: ScenarioFixture): FixtureEvent[] {
   }
   // Validate that the fixture ends with a terminal event
   const lastEvent = fixture.events[fixture.events.length - 1]
-  if (lastEvent && !['done', 'fleet_done'].includes(lastEvent.type)) {
-    console.warn(`Fixture "${fixture.name}" does not end with a terminal event (done/fleet_done)`)
+  if (lastEvent && lastEvent.type !== 'done') {
+    console.warn(`Fixture "${fixture.name}" does not end with a terminal event (done)`)
   }
   return fixture.events
 }

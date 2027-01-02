@@ -54,7 +54,7 @@ const (
 
 	// CredRawContent stores arbitrary encrypted file content for sandbox
 	// materialization. It is not an HTTP credential; use the content field via
-	// resolve_credential or fleet credential_injection files.
+	// resolve_credential or drill credential_injection files.
 	CredRawContent CredentialType = "raw_content"
 )
 

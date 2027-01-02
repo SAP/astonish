@@ -3,7 +3,6 @@ import {
   Grid3X3,
   MessageSquare,
   Terminal,
-  Users,
   Wrench,
   type LucideIcon,
 } from 'lucide-react'
@@ -26,7 +25,6 @@ const tiles: { title: string; description: string; Icon: LucideIcon; gradient: s
   { title: 'Conversation', description: 'Ask, plan, or think out loud.', Icon: MessageSquare, gradient: 'linear-gradient(135deg, var(--brand), var(--brand-strong))' },
   { title: 'Tools & Actions', description: 'Run commands, touch files, browse.', Icon: Wrench, gradient: 'linear-gradient(135deg, var(--accent2), var(--brand-strong))' },
   { title: 'Knowledge', description: 'Your memories, quietly recalled.', Icon: BookOpen, gradient: 'linear-gradient(135deg, var(--accent3), var(--brand))' },
-  { title: 'Fleet Plans', description: 'Multi-agent teams that ship.', Icon: Users, gradient: 'linear-gradient(135deg, var(--brand), var(--accent3))' },
   { title: 'Slash Commands', description: '/status, /drill, /help.', Icon: Terminal, gradient: 'linear-gradient(135deg, var(--accent2), var(--brand))' },
   { title: 'Apps & Flows', description: 'Reusable interfaces on tap.', Icon: Grid3X3, gradient: 'linear-gradient(135deg, var(--accent3), var(--accent2))' },
 ]

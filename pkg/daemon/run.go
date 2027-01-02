@@ -30,7 +30,6 @@ import (
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
 	emailpkg "github.com/SAP/astonish/pkg/email"
-	"github.com/SAP/astonish/pkg/fleet"
 	"github.com/SAP/astonish/pkg/launcher"
 	"github.com/SAP/astonish/pkg/mailer"
 	"github.com/SAP/astonish/pkg/memory"
@@ -323,7 +322,7 @@ func Run(cfg RunConfig) error {
 
 	// In platform mode, cascade platform and default-org provider settings
 	providerSetupStarted := time.Now()
-	// into appCfg so the channel/fleet agent sees all configured providers.
+	// into appCfg so the channel agent sees all configured providers.
 	// This is the daemon-level equivalent of effectiveAppConfig() in HTTP handlers.
 	// Provider env vars are set here (not earlier) because in platform mode
 	// providers come exclusively from the database, not config.yaml.
@@ -385,7 +384,6 @@ func Run(cfg RunConfig) error {
 	// - Adaptive jobs use the shared ChatAgent if available, or fail gracefully
 	// The ChatAgent is expensive to create, so we only init it when channels are enabled.
 	var channelMgr *channels.ChannelManager
-	var configureFleetCommands func(*channels.ChannelManager)
 	var schedExec *scheduler.Executor
 	var factoryResult *launcher.ChatFactoryResult
 	llmPool := provider.NewPool() // Shared LLM cache for per-message provider resolution
@@ -1025,9 +1023,6 @@ func Run(cfg RunConfig) error {
 			logger.Printf("Warning: %v", err)
 		}
 		channelMgr = mgr
-		if channelMgr != nil && configureFleetCommands != nil {
-			configureFleetCommands(channelMgr)
-		}
 		api.SetChannelManager(channelMgr)
 
 		// Refresh dynamic allowlist after channel reload (platform mode).
@@ -1117,11 +1112,6 @@ func Run(cfg RunConfig) error {
 	// API pods need this to construct a local executor for schedule_job test
 	// execution (test_first=true) without routing through the worker.
 	api.SetRunHeadlessFunc(makeHeadlessRunner())
-
-	// fleetSessionStore holds the PG-backed session store used for fleet
-	// sessions in platform mode. In personal mode it remains nil, and
-	// fleet session metadata is written to the file-based store instead.
-	var fleetSessionStore store.SessionStore
 
 	// Code Cloud refresh loop: records each project's default-branch tip
 	// (remote SHA and check time) so the UI can show when an environment is
@@ -1273,260 +1263,10 @@ func Run(cfg RunConfig) error {
 		// Register executor for API RunNow handler
 		api.SetExecutor(schedExec)
 
-		// Resolve default org/team for fleet session store (backward compat)
-		orgSlug := appCfg.Storage.Auth.GetDefaultOrgSlug()
-		if orgStore, orgErr := backend.ForOrg(orgSlug); orgErr == nil {
-			if teamStore := orgStore.ForTeam("general"); teamStore != nil {
-				fleetSessionStore = teamStore.Sessions()
-			}
-		}
-
 		logger.Printf("Scheduler: multi-tenant (all orgs/teams)")
 		logStartupPhase("scheduler", "complete", schedulerStarted)
 	} else {
 		logStartupPhase("scheduler-disabled", "complete", time.Now())
-	}
-
-	// --- Initialize fleet plan activator ---
-	// This bridges fleet plans to the scheduler for automated polling.
-	// Requires the scheduler to be initialized.
-	// In platform mode, fleet plans are read from the database.
-	// Skipped in API mode — only default and worker modes run fleet monitors.
-	if mtSched != nil && daemonMode != config.DaemonModeAPI {
-		// Create a scheduler backed by the default team's store
-		// for fleet plan job management.
-		var fleetSchedBridge *fleetSchedulerBridge
-		orgSlug := appCfg.Storage.Auth.GetDefaultOrgSlug()
-		if orgStore, orgErr := backend.ForOrg(orgSlug); orgErr == nil {
-			if teamStore := orgStore.ForTeam("general"); teamStore != nil {
-				fleetJobStore := newPGSchedulerAdapter(teamStore.ScheduledJobs())
-				fleetSched := scheduler.New(fleetJobStore, schedExec.Execute, nil, log.Default())
-				fleetSchedBridge = newFleetSchedulerBridge(fleetSched)
-			}
-		}
-
-		if fleetSchedBridge != nil {
-			fleetRestoreStarted := time.Now()
-			fleetStarter := func(fCtx context.Context, fCfg fleet.HeadlessFleetConfig) (string, error) {
-				// Resolve tenant-scoped stores for the fleet session so sub-agents
-				// can access team drills, credentials, skills, etc. in platform mode.
-				var fleetStores *api.FleetStores
-				if backend != nil && fCfg.TeamSlug != "" {
-					orgSlug := appCfg.Storage.Auth.GetDefaultOrgSlug()
-					if orgStore, orgErr := backend.ForOrg(orgSlug); orgErr == nil {
-						if teamStore := orgStore.ForTeam(fCfg.TeamSlug); teamStore != nil {
-							fleetStores = api.FleetStoresFromTeam(teamStore, orgStore, backend.PlatformMCPServers(), backend.PlatformSkills())
-						}
-					}
-				}
-				return api.StartHeadlessFleetSession(fCtx, fCfg, fleetSessionStore, fleetStores)
-			}
-			// Wrap the plan registry getter to satisfy fleet.PlanAccess interface.
-			// In personal mode, returns the file-based PlanRegistry.
-			// In platform mode (when backend != nil), returns a DB-backed adapter.
-			planAccessFn := func() fleet.PlanAccess {
-				if backend != nil {
-					orgSlug := appCfg.Storage.Auth.GetDefaultOrgSlug()
-					if orgStore, orgErr := backend.ForOrg(orgSlug); orgErr == nil {
-						if teamStore := orgStore.ForTeam("general"); teamStore != nil {
-							return &dbPlanAccessAdapter{
-								store:        teamStore.FleetPlans(),
-								monitorStore: backend.NewMonitorStateStore(orgSlug, "general"),
-							}
-						}
-					}
-				}
-				reg := api.GetFleetPlanRegistry()
-				if reg == nil {
-					return nil
-				}
-				return reg
-			}
-			activator := fleet.NewPlanActivator(planAccessFn, fleetSchedBridge, fleetStarter)
-			// Set the team slug so headless fleet sessions know which team's
-			// stores to resolve. Matches the team used for plan storage above.
-			activator.TeamSlug = "general"
-			if backend != nil {
-				orgSlug := appCfg.Storage.Auth.GetDefaultOrgSlug()
-				if orgStore, orgErr := backend.ForOrg(orgSlug); orgErr == nil {
-					if teamStore := orgStore.ForTeam("general"); teamStore != nil {
-						activator.SetRunStateStore(teamStore.FleetRunStates())
-					}
-				}
-			}
-
-			// Wire the poll function into the scheduler executor
-			if schedExec != nil {
-				schedExec.FleetPoll = activator.Poll
-			}
-
-			// Wire the recover function for session recovery after restart
-			activator.SetRecoverFunc(func(rCtx context.Context, rCfg fleet.RecoverFleetConfig) error {
-				// Resolve tenant-scoped stores for the recovered fleet session.
-				var fleetStores *api.FleetStores
-				if backend != nil && rCfg.TeamSlug != "" {
-					orgSlug := appCfg.Storage.Auth.GetDefaultOrgSlug()
-					if orgStore, orgErr := backend.ForOrg(orgSlug); orgErr == nil {
-						if teamStore := orgStore.ForTeam(rCfg.TeamSlug); teamStore != nil {
-							fleetStores = api.FleetStoresFromTeam(teamStore, orgStore, backend.PlatformMCPServers(), backend.PlatformSkills())
-						}
-					}
-				}
-				return api.RecoverFleetSession(rCtx, rCfg, fleetSessionStore, fleetStores)
-			})
-
-			// Wire credential-based GitHub token resolver for fleet plans.
-			// When a plan has credentials: { github: "some-store-entry" }, this
-			// resolver extracts the token from the encrypted credential store so
-			// it can be injected as GH_TOKEN into gh CLI commands.
-			if backend != nil {
-				// Platform mode: resolve from team credential store.
-				activator.SetGHTokenResolver(func(plan *fleet.FleetPlan) string {
-					orgSlug := appCfg.Storage.Auth.GetDefaultOrgSlug()
-					orgStore, orgErr := backend.ForOrg(orgSlug)
-					if orgErr != nil {
-						slog.Warn("failed to get org store for fleet credentials", "plan", plan.Key, "error", orgErr)
-						return ""
-					}
-					teamStore := orgStore.ForTeam("general")
-					if teamStore == nil {
-						slog.Warn("failed to open team store for fleet credentials", "plan", plan.Key)
-						return ""
-					}
-					cs := teamStore.Credentials()
-					resolved, err := fleet.ResolveCredentialsPlatform(context.Background(), plan, cs)
-					if err != nil {
-						slog.Warn("failed to resolve fleet credentials (platform)", "plan", plan.Key, "error", err)
-					}
-					return fleet.GitHubToken(resolved)
-				})
-			} else if credStore != nil {
-				// Personal mode: resolve from file-based credential store.
-				activator.SetGHTokenResolver(func(plan *fleet.FleetPlan) string {
-					resolved, err := fleet.ResolveCredentials(plan, credStore)
-					if err != nil {
-						slog.Warn("failed to resolve fleet credentials", "plan", plan.Key, "error", err)
-					}
-					return fleet.GitHubToken(resolved)
-				})
-			}
-
-			// Make activator available to API handlers
-			api.SetPlanActivator(activator)
-
-			// Wire auto-activation into save_fleet_plan tool so non-chat
-			// plans start polling immediately after the wizard saves them.
-			tools.SetPlanActivatorFunc(activator.Activate)
-
-			// Wire the session registry so CheckForWork can detect active sessions
-			activator.SetSessionRegistry(api.GetFleetSessionRegistry())
-
-			// Restore previously activated plans (re-create monitors)
-			if err := activator.RestoreActivated(); err != nil {
-				logger.Printf("Warning: Failed to restore activated plans: %v", err)
-				logStartupPhase("fleet-plan-restore", "failed", fleetRestoreStarted)
-			} else {
-				logStartupPhase("fleet-plan-restore", "complete", fleetRestoreStarted)
-			}
-
-			logger.Printf("Fleet plan activator initialized")
-		}
-	}
-
-	// --- Wire fleet commands into channels ---
-	// Must happen after both channelMgr and fleet registries are initialized.
-	configureFleetCommands = func(channelMgr *channels.ChannelManager) {
-		if channelMgr == nil {
-			return
-		}
-		channelMgr.SetFleetDeps(&channels.FleetDeps{
-			GetSessionRegistry: func() channels.FleetSessionRegistry {
-				return api.GetFleetSessionRegistry()
-			},
-			GetPlanRegistry: func() channels.FleetPlanRegistry {
-				// Platform mode: use DB store
-				if backend != nil {
-					orgSlug := appCfg.Storage.Auth.GetDefaultOrgSlug()
-					if orgStore, orgErr := backend.ForOrg(orgSlug); orgErr == nil {
-						if teamStore := orgStore.ForTeam("general"); teamStore != nil {
-							return &dbFleetPlanRegistryAdapter{store: teamStore.FleetPlans()}
-						}
-					}
-				}
-				// Personal mode: use file-based registry
-				reg := api.GetFleetPlanRegistry()
-				if reg == nil {
-					return nil
-				}
-				return &fleetPlanRegistryAdapter{reg: reg}
-			},
-			GetFleetRegistry: func() channels.FleetTemplateRegistry {
-				// Platform mode: use DB store
-				if backend != nil {
-					orgSlug := appCfg.Storage.Auth.GetDefaultOrgSlug()
-					if orgStore, orgErr := backend.ForOrg(orgSlug); orgErr == nil {
-						if teamStore := orgStore.ForTeam("general"); teamStore != nil {
-							return &dbFleetTemplateRegistryAdapter{store: teamStore.FleetTemplates()}
-						}
-					}
-				}
-				// Personal mode: use file-based registry
-				reg := api.GetFleetRegistry()
-				if reg == nil {
-					return nil
-				}
-				return &fleetTemplateRegistryAdapter{reg: reg}
-			},
-			StartSessionFromPlan: func(planKey, initialMessage string) (*channels.FleetSessionStartResult, error) {
-				// Resolve fleet plan store for platform mode
-				var fleetPlanStore store.FleetPlanStore
-				var fleetStores *api.FleetStores
-				if backend != nil {
-					orgSlug := appCfg.Storage.Auth.GetDefaultOrgSlug()
-					if orgStore, orgErr := backend.ForOrg(orgSlug); orgErr == nil {
-						if teamStore := orgStore.ForTeam("general"); teamStore != nil {
-							fleetPlanStore = teamStore.FleetPlans()
-							fleetStores = api.FleetStoresFromTeam(teamStore, orgStore, backend.PlatformMCPServers(), backend.PlatformSkills())
-						}
-					}
-				}
-				result, err := api.StartFleetSessionFromPlan(planKey, initialMessage, api.DefaultUserID(), "", nil, nil, "", fleetPlanStore, fleetStores)
-				if err != nil {
-					return nil, err
-				}
-				return &channels.FleetSessionStartResult{
-					SessionID: result.Session.ID,
-					FleetKey:  result.FleetKey,
-					FleetName: result.FleetName,
-					SetOnMessagePosted: func(fn func(sender, text string)) {
-						if result.SetOnMessagePosted != nil {
-							result.SetOnMessagePosted(func(msg fleet.Message) {
-								fn(msg.Sender, msg.Text)
-							})
-						}
-					},
-					SetOnSessionDone: func(fn func(sessionID string, err error)) {
-						if result.SetOnSessionDone != nil {
-							result.SetOnSessionDone(fn)
-						}
-					},
-				}, nil
-			},
-			StopSession: func(sessionID string) error {
-				registry := api.GetFleetSessionRegistry()
-				fs := registry.Get(sessionID)
-				if fs == nil {
-					return fmt.Errorf("fleet session %s not found", sessionID)
-				}
-				fs.Stop()
-				registry.Unregister(sessionID)
-				return nil
-			},
-		})
-		logger.Printf("Fleet commands wired into channels")
-	}
-	if channelMgr != nil {
-		configureFleetCommands(channelMgr)
 	}
 
 	// Start periodic cleanup goroutine (session expiry + orphan container pruning)
@@ -2101,239 +1841,6 @@ func setupEmailTools(cfg *emailToolConfig) {
 	mailer.Init(client)
 }
 
-// fleetSchedulerBridge adapts scheduler.Scheduler to fleet.SchedulerAccess,
-// bridging the two packages without import cycles.
-type fleetSchedulerBridge struct {
-	sched *scheduler.Scheduler
-}
-
-func newFleetSchedulerBridge(s *scheduler.Scheduler) *fleetSchedulerBridge {
-	return &fleetSchedulerBridge{sched: s}
-}
-
-func (b *fleetSchedulerBridge) AddJob(job *fleet.SchedulerJob) error {
-	sj := &scheduler.Job{
-		Name: job.Name,
-		Mode: scheduler.JobMode(job.Mode),
-		Schedule: scheduler.JobSchedule{
-			Cron: job.Cron,
-		},
-		Payload: scheduler.JobPayload{
-			Flow: job.Flow,
-		},
-		Enabled: job.Enabled,
-	}
-	slog.Info("adding fleet scheduler job", "component", "fleet-sched-bridge", "name", job.Name, "mode", job.Mode, "cron", job.Cron, "flow", job.Flow, "enabled", job.Enabled)
-	if err := b.sched.Store().Add(sj); err != nil {
-		return err
-	}
-	job.ID = sj.ID
-	b.sched.RefreshNextRun(sj.ID)
-	slog.Info("fleet scheduler job created", "component", "fleet-sched-bridge", "id", sj.ID)
-	return nil
-}
-
-func (b *fleetSchedulerBridge) RemoveJob(id string) error {
-	return b.sched.Store().Remove(id)
-}
-
-func (b *fleetSchedulerBridge) RemoveJobByName(name string) error {
-	for _, j := range b.sched.Store().List() {
-		if j.Name == name {
-			return b.sched.Store().Remove(j.ID)
-		}
-	}
-	return nil // job not found is not an error
-}
-
-func (b *fleetSchedulerBridge) GetJob(id string) *fleet.SchedulerJob {
-	sj := b.sched.Store().Get(id)
-	if sj == nil {
-		return nil
-	}
-	return &fleet.SchedulerJob{
-		ID:      sj.ID,
-		Name:    sj.Name,
-		Mode:    string(sj.Mode),
-		Cron:    sj.Schedule.Cron,
-		Flow:    sj.Payload.Flow,
-		Enabled: sj.Enabled,
-	}
-}
-
-func (b *fleetSchedulerBridge) GetJobByName(name string) *fleet.SchedulerJob {
-	sj := b.sched.Store().GetByName(name)
-	if sj == nil {
-		return nil
-	}
-	return &fleet.SchedulerJob{
-		ID:      sj.ID,
-		Name:    sj.Name,
-		Mode:    string(sj.Mode),
-		Cron:    sj.Schedule.Cron,
-		Flow:    sj.Payload.Flow,
-		Enabled: sj.Enabled,
-	}
-}
-
-func (b *fleetSchedulerBridge) ValidateCron(expr string) error {
-	return scheduler.ValidateCron(expr)
-}
-
-// fleetPlanRegistryAdapter adapts fleet.PlanRegistry to channels.FleetPlanRegistry.
-type fleetPlanRegistryAdapter struct {
-	reg *fleet.PlanRegistry
-}
-
-func (a *fleetPlanRegistryAdapter) ListPlans() []channels.FleetPlanSummary {
-	plans := a.reg.ListPlans()
-	result := make([]channels.FleetPlanSummary, len(plans))
-	for i, p := range plans {
-		result[i] = channels.FleetPlanSummary{
-			Key:         p.Key,
-			Name:        p.Name,
-			Description: p.Description,
-			ChannelType: p.ChannelType,
-			AgentNames:  p.AgentNames,
-		}
-	}
-	return result
-}
-
-// fleetTemplateRegistryAdapter adapts fleet.Registry to channels.FleetTemplateRegistry.
-type fleetTemplateRegistryAdapter struct {
-	reg *fleet.Registry
-}
-
-func (a *fleetTemplateRegistryAdapter) ListFleets() []channels.FleetTemplateSummary {
-	fleets := a.reg.ListFleets()
-	result := make([]channels.FleetTemplateSummary, len(fleets))
-	for i, f := range fleets {
-		result[i] = channels.FleetTemplateSummary{
-			Key:         f.Key,
-			Name:        f.Name,
-			Description: f.Description,
-			AgentNames:  f.AgentNames,
-		}
-	}
-	return result
-}
-
-func (a *fleetTemplateRegistryAdapter) GetFleet(key string) (channels.FleetTemplateWithWizard, bool) {
-	cfg, ok := a.reg.GetFleet(key)
-	if !ok {
-		return channels.FleetTemplateWithWizard{}, false
-	}
-	wizardPrompt, pinnedGroups := fleet.WizardContextForTemplate(cfg, key)
-	return channels.FleetTemplateWithWizard{
-		Name:               cfg.Name,
-		WizardSystemPrompt: wizardPrompt,
-		PinnedToolGroups:   pinnedGroups,
-	}, true
-}
-
-// dbPlanAccessAdapter wraps a store.FleetPlanStore to satisfy fleet.PlanAccess
-// for use by the PlanActivator in platform mode.
-type dbPlanAccessAdapter struct {
-	store        store.FleetPlanStore
-	monitorStore fleet.MonitorStateStore
-}
-
-func (a *dbPlanAccessAdapter) GetPlan(key string) (*fleet.FleetPlan, bool) {
-	planAny, ok := a.store.GetPlan(context.Background(), key)
-	if !ok {
-		return nil, false
-	}
-	plan, ok := planAny.(*fleet.FleetPlan)
-	return plan, ok
-}
-
-func (a *dbPlanAccessAdapter) Save(plan *fleet.FleetPlan) error {
-	return a.store.Save(context.Background(), plan)
-}
-
-func (a *dbPlanAccessAdapter) ListPlans() []fleet.PlanSummary {
-	summaries := a.store.ListPlans(context.Background())
-	result := make([]fleet.PlanSummary, len(summaries))
-	for i, s := range summaries {
-		result[i] = fleet.PlanSummary{
-			Key:         s.Key,
-			Name:        s.Name,
-			Description: s.Description,
-			CreatedFrom: s.CreatedFrom,
-			ChannelType: s.ChannelType,
-			AgentCount:  s.AgentCount,
-			AgentNames:  s.AgentNames,
-		}
-	}
-	return result
-}
-
-func (a *dbPlanAccessAdapter) MonitorStateStore() fleet.MonitorStateStore {
-	return a.monitorStore
-}
-
-// Compile-time check
-var _ fleet.PlanAccess = (*dbPlanAccessAdapter)(nil)
-
-// dbFleetPlanRegistryAdapter adapts store.FleetPlanStore to channels.FleetPlanRegistry.
-// Used in platform mode when FleetDeps needs to list plans from the DB.
-type dbFleetPlanRegistryAdapter struct {
-	store store.FleetPlanStore
-}
-
-func (a *dbFleetPlanRegistryAdapter) ListPlans() []channels.FleetPlanSummary {
-	plans := a.store.ListPlans(context.Background())
-	result := make([]channels.FleetPlanSummary, len(plans))
-	for i, p := range plans {
-		result[i] = channels.FleetPlanSummary{
-			Key:         p.Key,
-			Name:        p.Name,
-			Description: p.Description,
-			ChannelType: p.ChannelType,
-			AgentNames:  p.AgentNames,
-		}
-	}
-	return result
-}
-
-// dbFleetTemplateRegistryAdapter adapts store.FleetTemplateStore to channels.FleetTemplateRegistry.
-// Used in platform mode when FleetDeps needs to list/get fleet templates from the DB.
-type dbFleetTemplateRegistryAdapter struct {
-	store store.FleetTemplateStore
-}
-
-func (a *dbFleetTemplateRegistryAdapter) ListFleets() []channels.FleetTemplateSummary {
-	fleets := a.store.ListFleets(context.Background())
-	result := make([]channels.FleetTemplateSummary, len(fleets))
-	for i, f := range fleets {
-		result[i] = channels.FleetTemplateSummary{
-			Key:         f.Key,
-			Name:        f.Name,
-			Description: f.Description,
-			AgentNames:  f.AgentNames,
-		}
-	}
-	return result
-}
-
-func (a *dbFleetTemplateRegistryAdapter) GetFleet(key string) (channels.FleetTemplateWithWizard, bool) {
-	cfgAny, ok := a.store.GetFleet(context.Background(), key)
-	if !ok {
-		return channels.FleetTemplateWithWizard{}, false
-	}
-	cfg, ok := cfgAny.(*fleet.FleetConfig)
-	if !ok {
-		return channels.FleetTemplateWithWizard{}, false
-	}
-	wizardPrompt, pinnedGroups := fleet.WizardContextForTemplate(cfg, key)
-	return channels.FleetTemplateWithWizard{
-		Name:               cfg.Name,
-		WizardSystemPrompt: wizardPrompt,
-		PinnedToolGroups:   pinnedGroups,
-	}, true
-}
-
 type sessionIDProvider func(context.Context) (map[string]bool, error)
 
 type cleanupTeamRegistryTarget struct {
@@ -2524,7 +2031,7 @@ func runCleanupCycle(parent context.Context, appCfg *config.AppConfig, sessionID
 
 // cascadePlatformProviders merges platform-level and default-org provider
 // settings from the platform store into appCfg. This gives the daemon-level
-// channel/fleet agent access to providers configured via the admin UI.
+// channel agent access to providers configured via the admin UI.
 //
 // Note: This only applies Platform + Org layers. Team-level provider overrides
 // are resolved per-message via the provider.Pool in the channel manager.

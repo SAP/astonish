@@ -202,8 +202,7 @@ var (
 // nodePoolAdapter wraps *NodeClientPool so it satisfies the ToolNodePool
 // interface. We can't add an interface-returning GetOrCreate method
 // directly on *NodeClientPool without breaking existing callers that
-// depend on the concrete *LazyNodeClient return type (chat_factory,
-// fleet wiring). The adapter gives NodeTool and flow code a clean
+// depend on the concrete *LazyNodeClient return type (chat_factory). The adapter gives NodeTool and flow code a clean
 // interface without forcing the concrete-returning methods to change.
 type nodePoolAdapter struct {
 	p *NodeClientPool

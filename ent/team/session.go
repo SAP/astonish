@@ -31,10 +31,6 @@ type Session struct {
 	MessageCount int `json:"message_count,omitempty"`
 	// ParentID holds the value of the "parent_id" field.
 	ParentID *string `json:"parent_id,omitempty"`
-	// FleetKey holds the value of the "fleet_key" field.
-	FleetKey string `json:"fleet_key,omitempty"`
-	// FleetName holds the value of the "fleet_name" field.
-	FleetName string `json:"fleet_name,omitempty"`
 	// IssueNumber holds the value of the "issue_number" field.
 	IssueNumber int `json:"issue_number,omitempty"`
 	// Repo holds the value of the "repo" field.
@@ -112,7 +108,7 @@ func (*Session) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case session.FieldMessageCount, session.FieldIssueNumber, session.FieldLastSeq:
 			values[i] = new(sql.NullInt64)
-		case session.FieldID, session.FieldPurpose, session.FieldRetention, session.FieldTitle, session.FieldParentID, session.FieldFleetKey, session.FieldFleetName, session.FieldRepo, session.FieldWorkspaceDir, session.FieldProviderName, session.FieldModelName:
+		case session.FieldID, session.FieldPurpose, session.FieldRetention, session.FieldTitle, session.FieldParentID, session.FieldRepo, session.FieldWorkspaceDir, session.FieldProviderName, session.FieldModelName:
 			values[i] = new(sql.NullString)
 		case session.FieldCreatedAt, session.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
@@ -174,18 +170,6 @@ func (_m *Session) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.ParentID = new(string)
 				*_m.ParentID = value.String
-			}
-		case session.FieldFleetKey:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field fleet_key", values[i])
-			} else if value.Valid {
-				_m.FleetKey = value.String
-			}
-		case session.FieldFleetName:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field fleet_name", values[i])
-			} else if value.Valid {
-				_m.FleetName = value.String
 			}
 		case session.FieldIssueNumber:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -325,12 +309,6 @@ func (_m *Session) String() string {
 		builder.WriteString("parent_id=")
 		builder.WriteString(*v)
 	}
-	builder.WriteString(", ")
-	builder.WriteString("fleet_key=")
-	builder.WriteString(_m.FleetKey)
-	builder.WriteString(", ")
-	builder.WriteString("fleet_name=")
-	builder.WriteString(_m.FleetName)
 	builder.WriteString(", ")
 	builder.WriteString("issue_number=")
 	builder.WriteString(fmt.Sprintf("%v", _m.IssueNumber))

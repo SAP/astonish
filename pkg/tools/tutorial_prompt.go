@@ -46,7 +46,7 @@ Synthesia) is a later step. Do NOT treat every beat as a screen recording.
    as markdown tables, emoji tables, or prose stand-ins — the card is the UI.
 9. After Approve & generate, refine screen steps with real clicks + content
    asserts → validate_drill → save_drill. Do not run_drill until dry-run passes.
-10. Never mix tutorial tags into default fleet smoke without a mode/tag filter.
+10. Never mix tutorial tags into default smoke runs without a mode/tag filter.
 11. Tools REJECT validate_drill / save_drill (and blueprint_to_tutorial_drill)
    for mode: tutorial until the creator clicks Approve — call
    present_tutorial_blueprint first and wait for the card.

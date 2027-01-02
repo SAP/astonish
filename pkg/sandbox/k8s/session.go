@@ -65,11 +65,15 @@ const (
 	labelTemplate  = "astonish.io/template"
 
 	typeSession         = "session"
-	typeFleet           = "fleet"
 	typeTemplateBuilder = "template-builder"
 
+	// legacyTypeFleet exists only so the GC reconciler can reap pods left
+	// behind by the removed Fleet feature. Nothing creates pods with this
+	// label anymore.
+	legacyTypeFleet = "fleet"
+
 	// labelPurpose distinguishes special-purpose sessions (e.g., team-template
-	// editors) from regular chat/fleet sessions. This label controls
+	// editors) from regular chat sessions. This label controls
 	// volume-mount behaviour: team-template-editor sessions mount the layers
 	// PVC read-write so SaveSessionAsTemplate can stage artifacts directly.
 	labelPurpose = "astonish.io/purpose"
@@ -136,7 +140,7 @@ func upperDirHashForSession(sessionID string) string {
 
 // podNameForSession returns the deterministic pod name used by the K8s
 // backend. Exposed here (rather than inlined) so that session.go,
-// exec.go, files.go, and fleet.go agree on the naming scheme.
+// exec.go, and files.go agree on the naming scheme.
 //
 // The scheme is "astn-sess-" + a readable DNS-safe prefix + a short hash
 // suffix. The hash keeps non-UUID channel sessions (for example email thread
@@ -287,7 +291,7 @@ func (b *K8sBackend) buildPodManifest(spec sandbox.SessionSpec) (*corev1.Pod, er
 	// RuntimeClassName, SecurityContext, HostUsers, FUSE device
 	// resource, and overlay-mode env vars are owned by
 	// applyPodSecurityHardening at the bottom of this function so the
-	// rules stay aligned across session / fleet / template pods.
+	// rules stay aligned across session / template pods.
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        name,
@@ -1204,9 +1208,6 @@ func (b *K8sBackend) ListSessions(ctx context.Context, filter sandbox.SessionFil
 // matches against sandbox pod labels.
 func labelSelectorFor(f sandbox.SessionFilter) string {
 	parts := []string{labelType + "=" + typeSession}
-	if f.Type == sandbox.SessionTypeFleet {
-		parts[0] = labelType + "=" + typeFleet
-	}
 	if f.OrgSlug != "" {
 		parts = append(parts, labelOrg+"="+toDNSLabel(f.OrgSlug))
 	}
@@ -1271,13 +1272,9 @@ func sessionFromStore(rec *store.SandboxSession, sessType sandbox.SessionType) *
 // by ListSessions where the source of truth is the API server rather
 // than the registry.
 func sessionFromPod(pod *corev1.Pod) *sandbox.Session {
-	typ := sandbox.SessionTypeChat
-	if pod.Labels[labelType] == typeFleet {
-		typ = sandbox.SessionTypeFleet
-	}
 	return &sandbox.Session{
 		SessionID:  pod.Labels[labelSessionID],
-		Type:       typ,
+		Type:       sandbox.SessionTypeChat,
 		TemplateID: pod.Labels[labelTemplate],
 		OrgSlug:    pod.Labels[labelOrg],
 		TeamSlug:   pod.Labels[labelTeam],

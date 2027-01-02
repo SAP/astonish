@@ -64,7 +64,6 @@ func limitForPath(path, method string) int64 {
 		"/api/sandbox/templates", // Sandbox template creation
 		"/api/ai/chat",           // Chat messages with images/attachments
 		"/api/studio/chat",       // Studio chat with file attachments
-		"/api/fleet/sessions",    // Fleet session payloads
 		"/api/studio/sessions",   // Session import
 	}
 	for _, ep := range largeEndpoints {

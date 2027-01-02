@@ -118,8 +118,6 @@ func RunBackendContract(t *testing.T, factory BackendContractFactory) {
 		_, err = b.ExposePort(ctx, "s", 8080, "tcp")
 		check("ExposePort", err)
 		check("UnexposePort", b.UnexposePort(ctx, "s", 8080))
-		_, err = b.EnsureFleetContainer(ctx, FleetSpec{FleetKey: "f", TemplateID: "t"})
-		check("EnsureFleetContainer", err)
 		_, err = b.Health(ctx)
 		check("Health", err)
 	})

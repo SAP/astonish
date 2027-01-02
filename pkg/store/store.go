@@ -132,13 +132,6 @@ type TeamDataStore interface {
 	A2AAgents() A2AAgentStore
 	NetworkPolicies() NetworkPolicyStore
 	ScheduledJobs() SchedulerStore
-	FleetTemplates() FleetTemplateStore
-	FleetPlans() FleetPlanStore
-	FleetSetupProfiles() FleetSetupProfileStore
-	FleetSetupDrafts() FleetSetupDraftStore
-	FleetRunStates() FleetRunStateStore
-	FleetMailbox() FleetMailboxStore
-	FleetTaskBoard() FleetTaskBoardStore
 	DrillReports() DrillReportStore
 	Settings() SettingsStore
 	Audit() AuditStore

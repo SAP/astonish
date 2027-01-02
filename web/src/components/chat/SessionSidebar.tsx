@@ -1,4 +1,4 @@
-import { ChevronRight, Loader2, MessageSquare, Plus, Search, Trash2, Users } from 'lucide-react'
+import { ChevronRight, Loader2, MessageSquare, Plus, Search, Trash2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -7,11 +7,7 @@ import { cn } from '@/lib/utils'
 import type { ChatSession } from '../../api/studioChat'
 import { formatTimeAgo, sidebarHeaderClass, sidebarHeadingClass, sidebarActionClass, sidebarRowClass, sidebarRowPaddingClass, sidebarTitleClass, sidebarRowTooltip, sidebarTrashClass } from './sidebarPresentation'
 
-// Extended ChatSession with optional fleet fields
-interface SidebarSession extends ChatSession {
-  fleetKey?: string
-  fleetName?: string
-}
+type SidebarSession = ChatSession
 
 interface SessionSidebarProps {
   sessions: SidebarSession[]
@@ -24,7 +20,6 @@ interface SessionSidebarProps {
   onSelectSession: (session: SidebarSession) => void
   onNewSession: () => void
   onDeleteSession: (e: React.MouseEvent, id: string) => void
-  onStartFleet: () => void
   theme: string
 }
 
@@ -39,7 +34,6 @@ export default function SessionSidebar({
   onSelectSession,
   onNewSession,
   onDeleteSession,
-  onStartFleet,
 }: SessionSidebarProps) {
   if (sidebarCollapsed) {
     return (
@@ -57,9 +51,6 @@ export default function SessionSidebar({
         <span className={sidebarHeadingClass}>Chats</span>
         <div className="flex items-center gap-0.5">
           <Button type="button" size="icon" variant="ghost" className={sidebarActionClass} aria-label="Hide sidebar" title="Hide sidebar" onClick={onToggleSidebar}><ChevronRight className="size-4 rotate-180" /></Button>
-          <Button type="button" variant="ghost" size="icon" onClick={onStartFleet} title="Start fleet session" aria-label="Start fleet session" className={sidebarActionClass}>
-            <Users className="size-4" />
-          </Button>
           <Button type="button" variant="ghost" size="icon" onClick={onNewSession} title="New conversation" aria-label="New conversation" className={sidebarActionClass}>
             <Plus className="size-4" />
           </Button>
@@ -109,9 +100,6 @@ export default function SessionSidebar({
                   : 'hover:bg-[color:var(--item-hover)]'
               )}
             >
-              {session.fleetKey && (
-                <Users size={12} className="shrink-0 text-muted-foreground" />
-              )}
               <span className={sidebarTitleClass}>
                 {session.title || 'Untitled'}
               </span>

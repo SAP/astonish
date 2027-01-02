@@ -126,8 +126,8 @@ type LazyMCPToolset struct {
 	// before starting the MCP server (pool manages per-session containers).
 	sandboxPool sandbox.ToolNodePool
 
-	// sandboxClient, when non-nil, is used for fleet sessions where each
-	// fleet session has its own dedicated container.
+	// sandboxClient, when non-nil, is used for sessions that own a
+	// dedicated container (rather than a pool).
 	sandboxClient *sandbox.LazyNodeClient
 
 	// credentialResolver expands {{CREDENTIAL:name:field}} in MCP env at
@@ -201,8 +201,8 @@ func (l *LazyMCPToolset) SetSandboxPool(pool sandbox.ToolNodePool) {
 func (l *LazyMCPToolset) SandboxPool() sandbox.ToolNodePool { return l.sandboxPool }
 
 // SetSandboxClient enables sandbox-aware MCP server startup using a specific
-// LazyNodeClient (rather than a pool). Used for fleet sessions where each
-// fleet session has its own dedicated container.
+// LazyNodeClient (rather than a pool), for sessions that own a dedicated
+// container.
 func (l *LazyMCPToolset) SetSandboxClient(client *sandbox.LazyNodeClient, backend sandbox.Backend) {
 	l.sandboxClient = client
 	l.sandboxBackend = backend
@@ -216,18 +216,6 @@ func (l *LazyMCPToolset) SetCredentialResolver(resolver credentials.CredentialRe
 		return
 	}
 	l.credentialResolver = resolver
-}
-
-// CloneForFleet creates a new LazyMCPToolset with the same server config and
-// cached metadata but with a fleet-specific sandbox client. The clone is
-// independent — starting/cleaning it up doesn't affect the original.
-// Used by wireFleetSandbox to give each fleet session its own MCP server
-// processes running in the fleet's dedicated container/pod.
-func (l *LazyMCPToolset) CloneForFleet(client *sandbox.LazyNodeClient, backend sandbox.Backend) *LazyMCPToolset {
-	clone := NewLazyMCPToolset(l.serverName, l.entries, l.serverCfg, l.debugMode)
-	clone.SetSandboxClient(client, backend)
-	clone.SetCredentialResolver(l.credentialResolver)
-	return clone
 }
 
 // ErrMCPCredentialsWithheld is returned when a credentialed MCP server is
@@ -557,7 +545,7 @@ func (l *LazyMCPToolset) startInContainer(ctx context.Context, sessionID string)
 }
 
 // startInContainerDirect starts the MCP server inside a specific container
-// using a direct LazyNodeClient (fleet mode). Caller must hold l.mu.
+// using a direct LazyNodeClient (dedicated-container mode). Caller must hold l.mu.
 func (l *LazyMCPToolset) startInContainerDirect(ctx context.Context, sessionID string) error {
 	client := l.sandboxClient
 	if err := sandbox.EnsureToolClientReady(ctx, client, sessionID); err != nil {

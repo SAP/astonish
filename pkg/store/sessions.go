@@ -83,8 +83,6 @@ type SessionMeta struct {
 	Title        string              `json:"title,omitempty"`
 	MessageCount int                 `json:"messageCount"`
 	ParentID     string              `json:"parentId,omitempty"`
-	FleetKey     string              `json:"fleetKey,omitempty"`
-	FleetName    string              `json:"fleetName,omitempty"`
 	IssueNumber  int                 `json:"issueNumber,omitempty"`
 	Repo         string              `json:"repo,omitempty"`
 	WorkspaceDir string              `json:"workspaceDir,omitempty"`
@@ -120,11 +118,6 @@ type SessionStore interface {
 	// Cache diagnostics are bounded per session and contain only sanitized request content.
 	AppendCacheDiagnostic(ctx context.Context, sessionID string, diagnostic CacheDiagnostic) error
 	ListCacheDiagnostics(ctx context.Context, sessionID string) ([]CacheDiagnostic, error)
-
-	// AppendFleetEvent persists a fleet message event to a session's transcript
-	// without requiring a full ADK session object. Used by fleet sessions which
-	// manage their own message loop outside the ADK runner.
-	AppendFleetEvent(ctx context.Context, sessionID string, event *adksession.Event) error
 
 	// Partial ID resolution.
 	ResolveSessionID(ctx context.Context, partial string) (string, error)

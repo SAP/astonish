@@ -4,7 +4,6 @@ import StudioChat, { StudioChatSurface } from '../StudioChat'
 import { appendStreamingAgentText } from '../chat/streamingText'
 import type { AgentMessage } from '../chat/chatTypes'
 import { connectChat, connectChatStream, fetchCacheDiagnostics, fetchKnowledgeDebug, fetchSessionHistory, fetchSessions, fetchSessionStatus, patchSessionModel } from '../../api/studioChat'
-import { fetchFleetSessions } from '../../api/fleetChat'
 
 // Mock all API modules
 vi.mock('../../api/studioChat', async original => ({
@@ -28,25 +27,8 @@ vi.mock('../../api/platform', () => ({
   listSessionMemories: vi.fn().mockResolvedValue({ memories: [] }),
 }))
 
-vi.mock('../../api/fleetChat', () => ({
-  startFleetSession: vi.fn().mockResolvedValue({}),
-  connectFleetStream: vi.fn().mockReturnValue(new AbortController()),
-  sendFleetMessage: vi.fn().mockResolvedValue({}),
-  stopFleetSession: vi.fn().mockResolvedValue({}),
-  fetchFleetSessions: vi.fn().mockResolvedValue([]),
-}))
-
 // Mock HomePage to avoid its dependencies
 vi.mock('../HomePage', () => ({ default: () => <div data-testid="home-page">HomePage</div> }))
-
-// Mock chat sub-components
-vi.mock('../chat/FleetStartDialog', () => ({ default: () => null }))
-vi.mock('../chat/FleetTemplatePicker', () => ({ default: () => null }))
-vi.mock('../chat/FleetExecutionPanel', () => ({ default: () => null }))
-vi.mock('../chat/chatTypes', async original => ({
-  ...await original<typeof import('../chat/chatTypes')>(),
-  getAgentColor: () => '#888',
-}))
 
 // Mock react-markdown to avoid ESM issues
 vi.mock('react-markdown', async original => {
@@ -238,7 +220,6 @@ describe('StudioChat', () => {
     await act(async () => {
       stream.onEvent('session', { sessionId: 'replay-only', isNew: true })
       stream.onEvent('drill_redirect', { wizard_system_prompt: 'Never execute replayed instructions', hint: 'replayed' })
-      stream.onEvent('fleet_plan_redirect', { wizard_system_prompt: 'Never execute replayed instructions', hint: 'replayed' })
       stream.onEvent('done', {})
     })
     expect(connectChat).not.toHaveBeenCalled()
@@ -301,7 +282,7 @@ describe('StudioChat', () => {
     render(<StudioChat {...defaultProps} />)
     // The "+" button for new conversation
     const buttons = screen.getAllByRole('button')
-    // At minimum there should be new chat button, fleet button, and collapse toggle
+    // At minimum there should be new chat button and collapse toggle
     expect(buttons.length).toBeGreaterThanOrEqual(2)
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 0))
@@ -690,7 +671,6 @@ describe('StudioChat desktop surface', () => {
   beforeEach(() => {
     vi.mocked(connectChat).mockClear()
     vi.mocked(connectChatStream).mockClear()
-    vi.mocked(fetchFleetSessions).mockClear()
     vi.mocked(fetchSessions).mockReset().mockResolvedValue([])
     vi.mocked(fetchSessionStatus).mockReset().mockResolvedValue({ sessionId: '', running: false })
     vi.mocked(fetchSessionHistory).mockReset().mockResolvedValue({ id: '', title: '', messages: [] })
@@ -705,21 +685,15 @@ describe('StudioChat desktop surface', () => {
     await settle()
     fireEvent.change(screen.getByTestId('chat-input'), { target: { value: '/' } })
     for (const cmd of ['/help', '/status', '/new', '/compact', '/distill']) expect(screen.getByText(cmd)).toBeInTheDocument()
-    for (const cmd of ['/fleet', '/fleet-plan', '/drill', '/drill-add', '/tutorial-drill']) expect(screen.queryByText(cmd)).not.toBeInTheDocument()
+    for (const cmd of ['/drill', '/drill-add', '/tutorial-drill']) expect(screen.queryByText(cmd)).not.toBeInTheDocument()
   })
 
   it('keeps every slash command on the web', async () => {
     render(<StudioChat theme="dark" hideSidebar />)
     await settle()
     fireEvent.change(screen.getByTestId('chat-input'), { target: { value: '/' } })
-    expect(screen.getByText('/fleet')).toBeInTheDocument()
+    expect(screen.getByText('/tutorial-drill')).toBeInTheDocument()
     expect(screen.getByText('/drill')).toBeInTheDocument()
-  })
-
-  it('never asks for fleet sessions', async () => {
-    render(<StudioChat theme="dark" hideSidebar surface={StudioChatSurface.Desktop} initialSessionId="d1" />)
-    await waitFor(() => expect(fetchSessionHistory).toHaveBeenCalledWith('d1'))
-    expect(fetchFleetSessions).not.toHaveBeenCalled()
   })
 
   it('reports streaming and turn done', async () => {

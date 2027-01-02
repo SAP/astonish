@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { ChevronLeft, GitCommitHorizontal, Loader2 } from 'lucide-react'
 
 import type { CodeGitCommit } from '@/api/code'
-import { formatTimeAgo } from '@/components/fleet/fleetUtils'
+import { formatTimeAgo } from '@/lib/formatTimeAgo'
 import GitDiffView from './GitDiffView'
 import { codeGitSource, type GitDataSource } from './gitSource'
 

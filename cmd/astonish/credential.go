@@ -287,7 +287,7 @@ func handleCredentialTest(name string) error {
 
 	case credentials.CredRawContent:
 		fmt.Printf("Credential %q configured (raw_content, %d bytes)\n", name, len(cred.Content))
-		fmt.Println("Use resolve_credential field content or fleet credential_injection field content.")
+		fmt.Println("Use resolve_credential field content or drill credential_injection field content.")
 
 	default:
 		fmt.Printf("Credential %q configured (type: %s)\n", name, cred.Type)

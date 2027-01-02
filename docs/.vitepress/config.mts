@@ -117,16 +117,6 @@ export default withMermaid(defineConfig({
           ]
         },
         {
-          text: 'Fleet',
-          items: [
-            { text: 'Overview', link: '/docs/fleet/' },
-            { text: 'Templates', link: '/docs/fleet/templates' },
-            { text: 'Plans', link: '/docs/fleet/plans' },
-            { text: 'Sessions & Threads', link: '/docs/fleet/sessions-threads' },
-            { text: 'Fleet in Studio', link: '/docs/fleet/studio' },
-          ]
-        },
-        {
           text: 'Security & Compliance',
           items: [
             { text: 'Authentication', link: '/docs/security/authentication' },

@@ -251,17 +251,17 @@ type SubAgentTask struct {
 	Provider                        string                 // Override provider (empty = use parent's provider)
 	PlanStep                        string                 // Plan step this task belongs to (for progress tracking)
 
-	// Handoff opts public delegates into immutable task context; fleet/custom prompts opt out.
+	// Handoff opts public delegates into immutable task context; custom prompts opt out.
 	Handoff       *DelegationHandoffInput `json:"-"`
 	frozenHandoff string
 
 	// CustomPrompt, when true, uses Instructions directly as the LLM system prompt
-	// instead of wrapping it with buildChildPrompt(). This is used by fleet agents
-	// that build their own complete prompt (via fleet.BuildAgentPrompt).
+	// instead of wrapping it with buildChildPrompt(). This is used by callers
+	// that build their own complete prompt.
 	CustomPrompt bool
 
 	// TimeoutOverride, when > 0, is an explicit absolute deadline for this
-	// task (fleet agents with a configured execution timeout). Delegated
+	// task (callers with a configured execution timeout). Delegated
 	// tasks have none by default; see SubAgentConfig.
 	TimeoutOverride time.Duration
 
@@ -272,21 +272,21 @@ type SubAgentTask struct {
 
 	// OnEvent is an optional callback invoked for each event produced by the
 	// sub-agent's runner. It enables real-time progress streaming from sub-agents
-	// (e.g., fleet orchestrator progress). The callback must be safe to call
+	// (e.g., orchestrator progress). The callback must be safe to call
 	// from the RunTask goroutine. If nil, events are consumed silently.
 	OnEvent func(event *adksession.Event)
 
 	// OverrideTools, when non-nil, replaces the tools that would normally be
-	// selected by resolveTools(). This is used by fleet sessions to provide
+	// selected by resolveTools(). This is used by callers to provide
 	// sandbox-wrapped tool copies without mutating the global SubAgentManager
 	// singleton. The caller is responsible for applying any tool filter before
 	// setting this field.
 	OverrideTools []tool.Tool
 
 	// OverrideToolsets, when non-nil, replaces the MCP toolsets that would
-	// normally come from resolveTools(). Used by fleet sessions to provide
+	// normally come from resolveTools(). Used by callers to provide
 	// sandbox-wired MCP toolset copies (with ContainerMCPTransport) that route
-	// MCP server processes through the fleet's container.
+	// MCP server processes through a dedicated container.
 	OverrideToolsets []tool.Toolset
 
 	// Internal: set by SubAgentManager, not by callers
@@ -363,7 +363,6 @@ type SubAgentManager struct {
 	LLM             model.LLM                      // Parent's LLM (used for children unless overridden)
 	taskLLMValue    atomic.Value                   // Task-tier LLM for sub-agents (model.LLM | nil); use SetTaskLLM/GetTaskLLM to access
 	ToolGroups      map[string]*ToolGroup          // Named tool groups for sub-agent tool resolution
-	FleetTools      []tool.Tool                    // Fleet-only tools (e.g., run_fleet_phase) not in main agent's tool list
 	SessionService  adksession.Service             // Session persistence
 	Compactor       *persistentsession.Compactor   // Context window compactor for sub-agents (nil = disabled)
 	Redactor        *credentials.Redactor          // Redacts credential values from tool outputs (nil = disabled)
@@ -1098,7 +1097,7 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 	}()
 
 	// The watchdog below stops idle, looping or hung-tool tasks. The only
-	// absolute deadline is the explicit override (fleet agents) or the
+	// absolute deadline is the explicit TimeoutOverride or the
 	// generous MaxTaskDuration backstop.
 	deadline := m.Config.MaxTaskDuration
 	if task.TimeoutOverride > 0 {
@@ -1401,8 +1400,8 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 		}
 	}
 
-	// Persist the task name as the session title so fleet reconstruction
-	// can derive phase/agent info from titles like "fleet-<fleet>-<phase>".
+	// Persist the task name as the session title so traces and the session
+	// list can identify the child session.
 	if titleSetter, ok := sessionSvc.(interface {
 		SetSessionTitle(context.Context, string, string) error
 	}); ok {
@@ -1418,7 +1417,7 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 	}
 
 	// Wire context compaction for sub-agents to prevent exceeding the context window
-	// during long multi-step tool work (e.g., fleet agents reading/writing many files).
+	// during long multi-step tool work (e.g., agents reading/writing many files).
 	var beforeModelCallbacks []llmagent.BeforeModelCallback
 
 	// Truncate oversized tool responses before they reach the model. This prevents
@@ -2014,8 +2013,7 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 //   - An individual tool name (e.g., "grep_search") → includes that specific tool
 //
 // If the request is empty, the sub-agent gets ZERO tools (callers must be explicit).
-// Excluded tools (delegate_tasks, memory_save, etc.) are always removed unless
-// the tool comes from FleetTools via explicit allow-list.
+// Excluded tools (delegate_tasks, memory_save, etc.) are always removed.
 // In platform mode, MCP groups are filtered by the user's team/org access (via ctx).
 func (m *SubAgentManager) resolveTools(ctx context.Context, request []string) ([]tool.Tool, []tool.Toolset, []string) {
 	if len(request) == 0 {
@@ -2155,15 +2153,6 @@ func (m *SubAgentManager) resolveTools(ctx context.Context, request []string) ([
 					seen[name] = true
 					resultTools = append(resultTools, t)
 				}
-			}
-		}
-		// Also search FleetTools for individually requested tools
-		// (fleet tools are only accessible via explicit request)
-		for _, t := range m.FleetTools {
-			name := t.Name()
-			if individualNames[name] && !seen[name] {
-				seen[name] = true
-				resultTools = append(resultTools, t)
 			}
 		}
 
@@ -2437,7 +2426,7 @@ func (s *ChildToolScope) resolve(ctx adkagent.ReadonlyContext, name string) (too
 	if slash := strings.LastIndexByte(name, '/'); slash > 0 {
 		group := name[:slash]
 		bare := name[slash+1:]
-		if s.denied[bare] || (excludedChildTools[bare] && group != "fleet") || childDiscoveryHelper(bare) {
+		if s.denied[bare] || excludedChildTools[bare] || childDiscoveryHelper(bare) {
 			return nil, "", fmt.Errorf("tool %q is outside the child scope", name)
 		}
 		if isToolDisabled(ctx, bare, name) {
@@ -2562,7 +2551,7 @@ func (s *ChildToolScope) Search(ctx context.Context, query string, maxResults in
 			continue
 		}
 		key := m.GroupName + "/" + bare
-		if seen[key] || s.denied[bare] || s.denied[key] || childDiscoveryHelper(bare) || (excludedChildTools[bare] && m.GroupName != "fleet") || IsMCPGroupInaccessible(ctx, m.GroupName) || isToolDisabled(readCtx, bare, key) {
+		if seen[key] || s.denied[bare] || s.denied[key] || childDiscoveryHelper(bare) || excludedChildTools[bare] || IsMCPGroupInaccessible(ctx, m.GroupName) || isToolDisabled(readCtx, bare, key) {
 			continue
 		}
 		seen[key] = true
@@ -2806,14 +2795,6 @@ func (m *SubAgentManager) childToolScope(ctx context.Context, task SubAgentTask)
 			}
 		}
 	}
-	for _, t := range m.FleetTools {
-		for _, token := range task.ToolFilter {
-			if t.Name() == token {
-				catalog = append(catalog, childToolEntry{t, "fleet"})
-				break
-			}
-		}
-	}
 	if task.OverrideTools != nil || task.OverrideToolsets != nil {
 		// Overrides replace the catalog, never fall back to host/global instances.
 		original := catalog
@@ -2867,7 +2848,7 @@ func (m *SubAgentManager) childToolScope(ctx context.Context, task SubAgentTask)
 			continue
 		}
 		name := e.tool.Name()
-		if childDiscoveryHelper(name) || denied[name] || (excludedChildTools[name] && e.group != "fleet") {
+		if childDiscoveryHelper(name) || denied[name] || excludedChildTools[name] {
 			continue
 		}
 		allowed := len(task.ToolFilter) == 0 && (task.OverrideTools != nil || task.OverrideToolsets != nil)

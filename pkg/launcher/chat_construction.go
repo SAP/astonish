@@ -75,7 +75,6 @@ type ChatRuntimeDependencies struct {
 	Reflector          *agent.PlatformReflector
 	MCPGroupResolver   func(context.Context, string) *agent.ToolGroup
 	OnChildSession     func(string, string)
-	FleetTools         []tool.Tool
 	Cleanup            func()
 }
 
@@ -434,7 +433,7 @@ var (
 	// agentTeamBuiltinGroups are catalog groups that are not MCP servers.
 	agentTeamBuiltinGroups = map[string]bool{
 		"core": true, "web": true, "process": true, "browser": true, "credentials": true, "scheduler": true,
-		"slides": true, "email": true, "distill": true, "skill": true, "fleet": true, "sandbox_templates": true,
+		"slides": true, "email": true, "distill": true, "skill": true, "sandbox_templates": true,
 		"drill": true, "flows": true, "runtime_extensions": true,
 		// configured_search holds the configured web search tool
 		// (perplexity_web_search, tavily-search); it belongs to the web group.
@@ -1159,7 +1158,7 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 			mgr.WebExtractToolName = strings.ReplaceAll(prompt.WebExtractToolName, "-", "_")
 		}
 		mgr.SandboxEnabled, mgr.SandboxWorkspaceDir = prompt.SandboxEnabled, prompt.SandboxWorkspaceDir
-		mgr.FleetTools, mgr.MCPGroupResolver, mgr.OnChildSession = d.FleetTools, d.MCPGroupResolver, d.OnChildSession
+		mgr.MCPGroupResolver, mgr.OnChildSession = d.MCPGroupResolver, d.OnChildSession
 		mgr.SubTaskProgress = func(evt agent.SubTaskProgressEvent) { forwardPlanDelegateProgress(chat, evt) }
 		for _, t := range all {
 			if t.Name() == "skill_lookup" {
@@ -1531,7 +1530,7 @@ func (f *scopedChatFlowRunner) RunFlowFromYAML(ctx context.Context, yaml, _ stri
 
 // newChatDrillInjector captures only explicitly supplied transport and identity.
 // Every secret read/write revalidates the current bound principal. It never asks a
-// host singleton or fleet plan for missing resources.
+// host singleton for missing resources.
 func newChatDrillInjector(owner context.Context, binding *chatRuntimeBinding, resources *ChatCatalogResources, sessionID string, redactor *credentials.Redactor) func(tool.Context, *adrill.LoadedSuite) error {
 	principal, hasPrincipal := execution.PrincipalFromContext(owner)
 	var backend sandbox.Backend

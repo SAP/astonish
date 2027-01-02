@@ -4,7 +4,7 @@
 
 Generative UI brings in-chat UI generation to Astonish -- the AI writes React components in response to user requests, renders them live in a sandboxed iframe, and supports iterative refinement through conversation. This is similar to what Claude Artifacts, ChatGPT Canvas, and Vercel v0 provide: the user describes a UI ("build me a sales dashboard"), the AI generates a working React component, and it renders immediately in the chat. The user can then refine it ("add a search bar", "make the chart a bar chart") through follow-up messages.
 
-Beyond ephemeral chat previews, generated UIs can be saved as **Apps** -- a new top-level concept alongside Flows, Fleet, and Drill. Saved apps persist as YAML definitions in `~/.config/astonish/apps/`, appear in a dedicated Apps tab in Studio, and can fetch live data through the Go backend proxy (leveraging existing MCP tools and HTTP APIs). Apps can also make AI calls using the same LLM as the main agent. This creates a natural progression: prototype in chat, refine interactively, save as a reusable app, connect to live data, add AI capabilities.
+Beyond ephemeral chat previews, generated UIs can be saved as **Apps** -- a new top-level concept alongside Flows and Drill. Saved apps persist as YAML definitions in `~/.config/astonish/apps/`, appear in a dedicated Apps tab in Studio, and can fetch live data through the Go backend proxy (leveraging existing MCP tools and HTTP APIs). Apps can also make AI calls using the same LLM as the main agent. This creates a natural progression: prototype in chat, refine interactively, save as a reusable app, connect to live data, add AI capabilities.
 
 ## Key Design Decisions
 
@@ -55,7 +55,7 @@ Flows are YAML-defined node graphs executed by the AstonishAgent state machine. 
 
 Forcing apps into the flow schema would require either (a) a special "render JSX" node type that doesn't fit the state machine model, or (b) ignoring most of the flow infrastructure. A separate `~/.config/astonish/apps/` directory with its own YAML schema is cleaner, avoids confusion in the flow listing, and allows app-specific features (data sources, polling intervals, theming) without polluting the flow schema.
 
-The Apps tab sits alongside Chat, Flows, Fleet, and Drill in the top navigation, establishing apps as a first-class concept.
+The Apps tab sits alongside Chat, Flows, and Drill in the top navigation, establishing apps as a first-class concept.
 
 ### Why Backend-Proxied Data Fetching
 
@@ -501,7 +501,7 @@ Users can also save via natural language ("save this as Sales Dashboard"), which
 A new top-level tab in `TopBar.tsx`:
 
 ```
-[Chat] [Flows] [Apps] [Fleet] [Drill]
+[Chat] [Flows] [Apps] [Drill]
 ```
 
 The Apps view (`AppsView.tsx`) has two sub-views:

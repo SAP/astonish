@@ -315,8 +315,8 @@ func TestPlanRevisionAdmissionBusyAndOrdinarySession(t *testing.T) {
 	}
 	resp.Body.Close()
 	// A non-plan slash command must still work while ordinary chat runs.
-	reply := consumeMemoryAcceptanceSSE(t, env.Request(t, http.MethodPost, "/api/studio/chat", StudioChatRequest{SessionID: id, Message: "/fleet"}, memoryIdentityAdmin))
-	assertHasEvent(t, reply, "fleet_redirect")
+	reply := consumeMemoryAcceptanceSSE(t, env.Request(t, http.MethodPost, "/api/studio/chat", StudioChatRequest{SessionID: id, Message: "/drill"}, memoryIdentityAdmin))
+	assertHasEvent(t, reply, "drill_redirect")
 	p := execution.Principal{OrgSlug: "org", TeamSlug: "team-a", Subject: "user"}
 	unlock := lockPlanSession(p, "app", "id")
 	defer unlock()
@@ -336,7 +336,7 @@ func TestPlanRevisionValidationBeforeInitialization(t *testing.T) {
 		{PlanRevisionDecision: &valid},
 		{SessionID: "session", PlanRevisionDecision: &valid, PlanMode: true},
 		{SessionID: "session", PlanRevisionDecision: &valid, ApprovedPlanExecution: true},
-		{SessionID: "session", PlanRevisionDecision: &valid, Message: "/fleet"},
+		{SessionID: "session", PlanRevisionDecision: &valid, Message: "/drill"},
 	}
 	for _, mutate := range []func(*agent.TrustedPlanRevisionDecision){
 		func(d *agent.TrustedPlanRevisionDecision) { d.PlanID = " " },

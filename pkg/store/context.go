@@ -325,140 +325,6 @@ func A2AAgentStoresFromContext(ctx context.Context) *A2AAgentStores {
 	return as
 }
 
-const fleetTemplateStoreKey contextKey = "astonish_fleet_template_store"
-const fleetPlanStoreKey contextKey = "astonish_fleet_plan_store"
-const fleetSetupProfileStoreKey contextKey = "astonish_fleet_setup_profile_store"
-const fleetSetupDraftStoreKey contextKey = "astonish_fleet_setup_draft_store"
-const fleetRunStateStoreKey contextKey = "astonish_fleet_run_state_store"
-const fleetMailboxStoreKey contextKey = "astonish_fleet_mailbox_store"
-const fleetTaskBoardStoreKey contextKey = "astonish_fleet_task_board_store"
-const fleetTaskEventHandlerKey contextKey = "astonish_fleet_task_event_handler"
-
-// FleetTaskEventHandler notifies listeners when a task board entry changes.
-type FleetTaskEventHandler func(event string, task FleetTask)
-
-// WithFleetTaskEventHandler attaches a task-board event callback to ctx.
-func WithFleetTaskEventHandler(ctx context.Context, h FleetTaskEventHandler) context.Context {
-	return context.WithValue(ctx, fleetTaskEventHandlerKey, h)
-}
-
-// FleetTaskEventHandlerFromContext returns the task event handler, if any.
-func FleetTaskEventHandlerFromContext(ctx context.Context) FleetTaskEventHandler {
-	if ctx == nil {
-		return nil
-	}
-	h, _ := ctx.Value(fleetTaskEventHandlerKey).(FleetTaskEventHandler)
-	return h
-}
-
-// WithFleetTemplateStore returns a new context containing a tenant-scoped FleetTemplateStore.
-// Used to propagate the PG fleet template store into the ADK runner context so that
-// fleet tools can resolve templates from the database in platform mode.
-func WithFleetTemplateStore(ctx context.Context, fs FleetTemplateStore) context.Context {
-	return context.WithValue(ctx, fleetTemplateStoreKey, fs)
-}
-
-// FleetTemplateStoreFromContext retrieves the FleetTemplateStore from a context.
-// Returns nil if no FleetTemplateStore is present (personal mode or tests).
-func FleetTemplateStoreFromContext(ctx context.Context) FleetTemplateStore {
-	if ctx == nil {
-		return nil
-	}
-	fs, _ := ctx.Value(fleetTemplateStoreKey).(FleetTemplateStore)
-	return fs
-}
-
-// WithFleetPlanStore returns a new context containing a tenant-scoped FleetPlanStore.
-// Used to propagate the PG fleet plan store into the ADK runner context so that
-// fleet tools can read/write plans from the database in platform mode.
-func WithFleetPlanStore(ctx context.Context, fs FleetPlanStore) context.Context {
-	return context.WithValue(ctx, fleetPlanStoreKey, fs)
-}
-
-// FleetPlanStoreFromContext retrieves the FleetPlanStore from a context.
-// Returns nil if no FleetPlanStore is present (personal mode or tests).
-func FleetPlanStoreFromContext(ctx context.Context) FleetPlanStore {
-	if ctx == nil {
-		return nil
-	}
-	fs, _ := ctx.Value(fleetPlanStoreKey).(FleetPlanStore)
-	return fs
-}
-
-// WithFleetSetupProfileStore returns a new context containing a tenant-scoped FleetSetupProfileStore.
-// Used to propagate setup profile stores into ADK tool contexts during fleet plan setup.
-func WithFleetSetupProfileStore(ctx context.Context, fs FleetSetupProfileStore) context.Context {
-	return context.WithValue(ctx, fleetSetupProfileStoreKey, fs)
-}
-
-// FleetSetupProfileStoreFromContext retrieves the FleetSetupProfileStore from a context.
-// Returns nil if no FleetSetupProfileStore is present.
-func FleetSetupProfileStoreFromContext(ctx context.Context) FleetSetupProfileStore {
-	if ctx == nil {
-		return nil
-	}
-	fs, _ := ctx.Value(fleetSetupProfileStoreKey).(FleetSetupProfileStore)
-	return fs
-}
-
-// WithFleetSetupDraftStore returns a new context containing a tenant-scoped FleetSetupDraftStore.
-// Used to propagate setup draft stores into ADK tool contexts during fleet plan setup.
-func WithFleetSetupDraftStore(ctx context.Context, fs FleetSetupDraftStore) context.Context {
-	return context.WithValue(ctx, fleetSetupDraftStoreKey, fs)
-}
-
-// FleetSetupDraftStoreFromContext retrieves the FleetSetupDraftStore from a context.
-// Returns nil if no FleetSetupDraftStore is present.
-func FleetSetupDraftStoreFromContext(ctx context.Context) FleetSetupDraftStore {
-	if ctx == nil {
-		return nil
-	}
-	fs, _ := ctx.Value(fleetSetupDraftStoreKey).(FleetSetupDraftStore)
-	return fs
-}
-
-// WithFleetRunStateStore returns a new context containing a tenant-scoped FleetRunStateStore.
-func WithFleetRunStateStore(ctx context.Context, fs FleetRunStateStore) context.Context {
-	return context.WithValue(ctx, fleetRunStateStoreKey, fs)
-}
-
-// FleetRunStateStoreFromContext retrieves the FleetRunStateStore from a context.
-func FleetRunStateStoreFromContext(ctx context.Context) FleetRunStateStore {
-	if ctx == nil {
-		return nil
-	}
-	fs, _ := ctx.Value(fleetRunStateStoreKey).(FleetRunStateStore)
-	return fs
-}
-
-// WithFleetMailboxStore returns a new context containing a tenant-scoped FleetMailboxStore.
-func WithFleetMailboxStore(ctx context.Context, fs FleetMailboxStore) context.Context {
-	return context.WithValue(ctx, fleetMailboxStoreKey, fs)
-}
-
-// FleetMailboxStoreFromContext retrieves the FleetMailboxStore from a context.
-func FleetMailboxStoreFromContext(ctx context.Context) FleetMailboxStore {
-	if ctx == nil {
-		return nil
-	}
-	fs, _ := ctx.Value(fleetMailboxStoreKey).(FleetMailboxStore)
-	return fs
-}
-
-// WithFleetTaskBoardStore returns a new context containing a tenant-scoped FleetTaskBoardStore.
-func WithFleetTaskBoardStore(ctx context.Context, fs FleetTaskBoardStore) context.Context {
-	return context.WithValue(ctx, fleetTaskBoardStoreKey, fs)
-}
-
-// FleetTaskBoardStoreFromContext retrieves the FleetTaskBoardStore from a context.
-func FleetTaskBoardStoreFromContext(ctx context.Context) FleetTaskBoardStore {
-	if ctx == nil {
-		return nil
-	}
-	fs, _ := ctx.Value(fleetTaskBoardStoreKey).(FleetTaskBoardStore)
-	return fs
-}
-
 const sandboxTemplateKey contextKey = "astonish_sandbox_template"
 const sandboxLayerChainKey contextKey = "astonish_sandbox_layer_chain"
 const sandboxImageKey contextKey = "astonish_sandbox_image"
@@ -562,8 +428,8 @@ func UserIDFromContext(ctx context.Context) string {
 	return id
 }
 
-// SystemUserID is the nil UUID used for system-initiated sessions (fleet plans
-// without an owner, scheduler jobs, and other headless execution contexts).
+// SystemUserID is the nil UUID used for system-initiated sessions (scheduler
+// jobs and other headless execution contexts).
 // It represents "the platform acting autonomously" when no human user is
 // associated with the action. Universally recognizable as a system identity.
 const SystemUserID = "00000000-0000-0000-0000-000000000000"

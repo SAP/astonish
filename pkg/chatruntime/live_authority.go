@@ -78,8 +78,7 @@ func hasTeamResources(s *store.Services) bool {
 	return s.Sessions != nil ||
 		s.Memory != nil || s.MemorySearcher != nil || s.Credentials != nil || s.Docs != nil ||
 		s.Apps != nil || s.AppState != nil || s.AppStateSQL != nil || s.Flows != nil || s.Scheduler != nil ||
-		s.FleetTemplates != nil || s.FleetPlans != nil || s.FleetSetupProfiles != nil || s.FleetSetupDrafts != nil ||
-		s.FleetRunStates != nil || s.FleetMailbox != nil || s.FleetTaskBoard != nil || s.DrillReports != nil ||
+		s.DrillReports != nil ||
 		s.TeamSkills != nil || s.TeamMCPServers != nil || s.TeamA2AAgents != nil || s.TeamNetworkPolicies != nil || s.Settings != nil
 }
 

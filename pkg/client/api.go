@@ -21,8 +21,6 @@ type SessionMeta struct {
 	CreatedAt    string `json:"createdAt"`
 	UpdatedAt    string `json:"updatedAt"`
 	ParentID     string `json:"parentId,omitempty"`
-	FleetKey     string `json:"fleetKey,omitempty"`
-	FleetName    string `json:"fleetName,omitempty"`
 }
 
 // ListSessions returns all chat sessions.
@@ -584,24 +582,6 @@ func (c *Client) ListSchedulerJobs() ([]SchedulerJob, error) {
 		return nil, err
 	}
 	return jobs, nil
-}
-
-// --- Fleet API ---
-
-// FleetPlan represents a fleet plan.
-type FleetPlan struct {
-	Key    string `json:"key"`
-	Name   string `json:"name"`
-	Active bool   `json:"active"`
-}
-
-// ListFleetPlans returns all fleet plans.
-func (c *Client) ListFleetPlans() ([]FleetPlan, error) {
-	var plans []FleetPlan
-	if err := c.DoJSON("GET", "/api/fleet-plans", nil, &plans); err != nil {
-		return nil, err
-	}
-	return plans, nil
 }
 
 // --- Drill API ---

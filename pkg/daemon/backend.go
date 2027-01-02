@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/SAP/astonish/pkg/agent"
-	"github.com/SAP/astonish/pkg/fleet"
 	"github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -36,8 +35,4 @@ type platformDB interface {
 	// NewLinkCodeStore creates a link code store for channel verification.
 	// PG: backed by pending_link_codes table. SQLite: same table in platform.db.
 	NewLinkCodeStore() store.LinkCodeStore
-
-	// NewMonitorStateStore creates a monitor state store for fleet plan monitors.
-	// Scoped to a specific org+team for state isolation.
-	NewMonitorStateStore(orgSlug, teamSlug string) fleet.MonitorStateStore
 }

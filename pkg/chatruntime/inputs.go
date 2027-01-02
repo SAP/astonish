@@ -416,18 +416,6 @@ func (in *Inputs) Bind(ctx context.Context) (context.Context, error) {
 		if o.ResourceScope == ResourceScopePersonal && s.PersonalScheduler != nil {
 			ctx = store.WithPersonalSchedulerStore(ctx, s.PersonalScheduler)
 		}
-		if s.FleetTemplates != nil {
-			ctx = store.WithFleetTemplateStore(ctx, s.FleetTemplates)
-		}
-		if s.FleetPlans != nil {
-			ctx = store.WithFleetPlanStore(ctx, s.FleetPlans)
-		}
-		if s.FleetSetupProfiles != nil {
-			ctx = store.WithFleetSetupProfileStore(ctx, s.FleetSetupProfiles)
-		}
-		if s.FleetSetupDrafts != nil {
-			ctx = store.WithFleetSetupDraftStore(ctx, s.FleetSetupDrafts)
-		}
 		if o.ResourceScope == ResourceScopePersonal && s.PersonalSessions != nil {
 			ctx = store.WithSessionService(ctx, s.PersonalSessions)
 		}

@@ -12,10 +12,9 @@
 // mutations. It is called from:
 //
 //   - buildPodManifest (session.go)
-//   - buildFleetPodManifest (fleet.go)
 //   - buildTemplateBuilderPodManifest (template.go)
 //
-// Keeping the logic here (rather than duplicating it in three builders)
+// Keeping the logic here (rather than duplicating it in each builder)
 // guarantees that a future addition — a new env var, a new resource
 // request, a new security-context knob — lands in one place and applies
 // uniformly to every sandbox-pod flavour.
@@ -72,8 +71,8 @@ const (
 // multiple times and idempotent (env vars with the same name are
 // deduplicated, overwriting the prior value).
 //
-// Called from every buildXxxPodManifest helper to keep session, fleet,
-// and template-builder pods consistent with the overlay strategy.
+// Called from every buildXxxPodManifest helper to keep session and
+// template-builder pods consistent with the overlay strategy.
 func (b *K8sBackend) applyPodSecurityHardening(pod *corev1.Pod) {
 	if pod == nil {
 		return

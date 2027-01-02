@@ -34,10 +34,6 @@ func (Session) Fields() []ent.Field {
 		field.String("parent_id").
 			Optional().
 			Nillable(),
-		field.String("fleet_key").
-			Default(""),
-		field.String("fleet_name").
-			Default(""),
 		field.Int("issue_number").
 			Default(0),
 		field.String("repo").
@@ -92,7 +88,6 @@ func (Session) Edges() []ent.Edge {
 func (Session) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("parent_id"),
-		index.Fields("fleet_key"),
 		index.Fields("updated_at"),
 	}
 }

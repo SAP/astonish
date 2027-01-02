@@ -4,7 +4,7 @@ import { AlertCircle, GitBranch, Loader2, Pause } from 'lucide-react'
 
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
-import { formatTimeAgo } from '@/components/fleet/fleetUtils'
+import { formatTimeAgo } from '@/lib/formatTimeAgo'
 import type { CodeProject, CodeSession } from '@/api/code'
 import { isBusy, isPendingSession, ROW, ROW_ACTIVE, ROW_IDLE, sessionStatusLabel, SUCCESS_DOT } from './codeSidebarStatus'
 

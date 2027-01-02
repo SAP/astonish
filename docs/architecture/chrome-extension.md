@@ -172,7 +172,7 @@ No install-time `host_permissions`, no `<all_urls>`, no remotely hosted code.
 
 - Embedding the Studio SPA or stealing cookies
 - CORS wildcards or new `/api/studio` routes
-- Fleet, drills, apps, slides, report harness
+- Drills, apps, slides, report harness
 - Chrome Web Store publication
 - Automated GitHub form clicks
 

@@ -187,7 +187,7 @@ func TestK8sBackendConfigDefaults(t *testing.T) {
 // session_test.go; Exec and ExecInteractive by exec_test.go; PushFile
 // and PullFile by files_test.go; networking by network_test.go;
 // BuildTemplate / SaveSessionAsTemplate / RefreshTemplate happy paths
-// by template_test.go; EnsureFleetContainer by fleet_test.go.
+// by template_test.go.
 // DeleteTemplate is a no-op on K8s (bytes reclaimed by the GC
 // reconciler, §5.12) so it is not part of this matrix.
 func TestK8sBackendPendingSlicesReturnNotImplemented(t *testing.T) {
@@ -211,10 +211,6 @@ func TestK8sBackendPendingSlicesReturnNotImplemented(t *testing.T) {
 		}},
 		{"RefreshTemplate", func() error {
 			_, err := b.RefreshTemplate(ctx, "t")
-			return err
-		}},
-		{"EnsureFleetContainer", func() error {
-			_, err := b.EnsureFleetContainer(ctx, sandbox.FleetSpec{FleetKey: "f", TemplateID: "t"})
 			return err
 		}},
 	}

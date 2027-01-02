@@ -21,7 +21,6 @@ type TemplateInfo struct {
 	Description string `json:"description,omitempty"`
 	CreatedAt   string `json:"created_at"`
 	SnapshotAt  string `json:"snapshot_at,omitempty"`
-	FleetPlans  string `json:"fleet_plans,omitempty"`
 	BasedOn     string `json:"based_on,omitempty"`
 }
 
@@ -105,9 +104,6 @@ func listSandboxTemplates(_ tool.Context, args ListSandboxTemplatesArgs, registr
 		}
 		if !meta.SnapshotAt.IsZero() {
 			info.SnapshotAt = meta.SnapshotAt.Format("2006-01-02 15:04:05")
-		}
-		if len(meta.FleetPlans) > 0 {
-			info.FleetPlans = fmt.Sprintf("%v", meta.FleetPlans)
 		}
 		templates = append(templates, info)
 	}

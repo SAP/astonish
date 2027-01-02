@@ -2,7 +2,7 @@
 
 ## Overview
 
-Astonish is transitioning from a single-user personal assistant to a multi-tenant AI Operations Platform. In its current form, Astonish runs as a local daemon with all data stored under `~/.config/astonish/` — sessions, memories, credentials, apps, flows, and fleet configurations are all file-based and scoped to a single user (the hardcoded `studio_user` identity).
+Astonish is transitioning from a single-user personal assistant to a multi-tenant AI Operations Platform. In its current form, Astonish runs as a local daemon with all data stored under `~/.config/astonish/` — sessions, memories, credentials, apps, and flows are all file-based and scoped to a single user (the hardcoded `studio_user` identity).
 
 The platform evolution enables multiple organizations (companies), each with multiple teams and users, to share a single Astonish deployment. The core value proposition: **knowledge learned by one team member is shared with the entire team**, turning Astonish from a personal tool into an organizational knowledge multiplier.
 
@@ -68,8 +68,6 @@ Personal mode is 100% backward compatible. Platform mode activates when `storage
 │   app_state         │ │   app_state         │ │   app_state         │
 │   flows             │ │   flows             │ │   flows             │
 │   scheduled_jobs    │ │   scheduled_jobs    │ │   scheduled_jobs    │
-│   fleet_templates   │ │   fleet_templates   │ │   fleet_templates   │
-│   fleet_plans       │ │   fleet_plans       │ │   fleet_plans       │
 │   team_audit_log    │ │   team_audit_log    │ │   team_audit_log    │
 │                     │ │                     │ │                     │
 │ personal_{uid}:     │ │ personal_{uid}:     │ │ personal_{uid}:     │
@@ -210,8 +208,6 @@ type TeamDataStore interface {
     AppState() AppStateStore
     Flows() FlowStore
     ScheduledJobs() SchedulerStore
-    FleetTemplates() FleetStore
-    FleetPlans() FleetPlanStore
     Audit() AuditStore
 }
 
@@ -458,8 +454,6 @@ CREATE TABLE sessions (
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     message_count   INT DEFAULT 0,
     parent_id       TEXT,
-    fleet_key       TEXT,
-    fleet_name      TEXT,
     workspace_dir   TEXT,
     metadata        JSONB DEFAULT '{}'
 );
@@ -525,26 +519,10 @@ CREATE TABLE scheduled_jobs (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name        TEXT NOT NULL,
     schedule    TEXT NOT NULL,       -- cron expression
-    mode        TEXT NOT NULL,       -- routine, adaptive, fleet_poll
+    mode        TEXT NOT NULL,       -- routine, adaptive, bot_routine
     payload     JSONB NOT NULL,
     status      TEXT NOT NULL DEFAULT 'active',
     last_run    TIMESTAMPTZ,
-    created_by  UUID NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE TABLE fleet_templates (
-    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name        TEXT NOT NULL UNIQUE,
-    definition  JSONB NOT NULL,
-    created_by  UUID NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE TABLE fleet_plans (
-    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name        TEXT NOT NULL UNIQUE,
-    definition  JSONB NOT NULL,
     created_by  UUID NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -865,7 +843,6 @@ Within an organization, all team containers share the org's network. Teams withi
 ```
 Personal mode:    astn-sess-{sessionID}             (unchanged)
 Platform mode:    astn-{orgSlug}-{teamSlug}-{userShort}-{sessionShort}
-Fleet mode:       astn-{orgSlug}-{teamSlug}-fleet-{planKey}-{agentKey}
 ```
 
 ### Credential Injection
@@ -1093,14 +1070,13 @@ Each phase is tracked below. Update status as work progresses.
 | # | Task | Package/Files | Status | Notes |
 |---|------|--------------|--------|-------|
 | 1.1 | Define all Store interfaces | `pkg/store/store.go` | `DONE` | PlatformStore, TenantRouter, OrgDataStore, TeamDataStore, PersonalDataStore |
-| 1.2 | Define sub-store interfaces | `pkg/store/` | `DONE` | SessionStore, MemoryStore, CredentialStore, AppStore, FlowStore, SchedulerStore, FleetStore, AuditStore, SkillStore + Services struct |
+| 1.2 | Define sub-store interfaces | `pkg/store/` | `DONE` | SessionStore, MemoryStore, CredentialStore, AppStore, FlowStore, SchedulerStore, AuditStore, SkillStore + Services struct |
 | 1.3 | Implement FileStore wrapper for sessions | `pkg/store/filestore/sessions.go` | `DONE` | Wrap `pkg/session/FileStore` behind SessionStore interface |
 | 1.4 | Implement FileStore wrapper for memory | `pkg/store/filestore/memory.go` | `DONE` | Wrap `pkg/memory/Manager` + `Store` behind MemoryStore/MemoryManager |
 | 1.5 | Implement FileStore wrapper for credentials | `pkg/store/filestore/credentials.go` | `DONE` | Wrap `pkg/credentials/Store` behind CredentialStore interface |
 | 1.6 | Implement FileStore wrapper for apps | `pkg/store/filestore/apps.go` | `DONE` | Wrap `pkg/apps/` types behind AppStore interface |
 | 1.7 | Implement FileStore wrapper for flows | `pkg/store/filestore/flows.go` | `DONE` | Wrap `pkg/flowstore/` behind FlowStore interface |
 | 1.8 | Implement FileStore wrapper for scheduler | `pkg/store/filestore/scheduler.go` | `DONE` | Wrap `pkg/scheduler/Store` behind SchedulerStore interface |
-| 1.9 | Implement FileStore wrapper for fleets | `pkg/store/filestore/fleets.go` | `DONE` | Wrap `pkg/fleet/` registries behind FleetTemplateStore + FleetPlanStore |
 | 1.10 | Implement FileStore wrapper for skills | `pkg/store/filestore/skills.go` | `DONE` | Wrap `pkg/skills/` behind SkillStore interface |
 | 1.11 | Wire FileStore into daemon/launcher startup | `pkg/daemon/run.go`, `pkg/launcher/` | `DONE` | Services constructed in daemon.Run(), passed via WithServices option to StudioServer, standalone RunStudio creates its own |
 | 1.12 | Wire FileStore into all API handlers | `pkg/api/` | `DONE` | `store.Middleware` applied via `RegisterRoutes(router, svc)`, context injection + fallback pattern proven with app_handlers.go |
@@ -1119,7 +1095,7 @@ Each phase is tracked below. Update status as work progresses.
 | 2.1 | Create migration system | `pkg/store/pgstore/migrate.go` | `DONE` | Embed-based, forward-only, schema_migrations tracking, `{{schema}}` placeholder |
 | 2.2 | Write platform DB migrations | `pkg/store/pgstore/migrations/platform/001_init.sql` | `DONE` | organizations, users, org_memberships, oidc_providers, login_sessions |
 | 2.3 | Write org DB migrations | `pkg/store/pgstore/migrations/org/001_init.sql` | `DONE` | teams, team_memberships, org_memories, org_skills, org_apps, org_audit_log, RLS |
-| 2.4 | Write team schema migrations | `pkg/store/pgstore/migrations/team/001_init.sql` | `DONE` | sessions, memories, credentials, apps, flows, scheduled_jobs, fleet_templates, fleet_plans, team_audit_log |
+| 2.4 | Write team schema migrations | `pkg/store/pgstore/migrations/team/001_init.sql` | `DONE` | sessions, memories, credentials, apps, flows, scheduled_jobs, team_audit_log |
 | 2.5 | Write personal schema migrations | `pkg/store/pgstore/migrations/personal/001_init.sql` | `DONE` | memories, apps, sessions, app_state, session_events |
 | 2.6 | Implement org provisioning | `pkg/store/pgstore/provision.go` | `DONE` | CREATE DATABASE, run migrations, set up roles/grants |
 | 2.7 | Implement team provisioning | `pkg/store/pgstore/provision.go` | `DONE` | CREATE SCHEMA, run migrations, GRANT USAGE |
@@ -1131,7 +1107,6 @@ Each phase is tracked below. Update status as work progresses.
 | 2.13 | Implement PGStore for apps | `pkg/store/pgstore/apps.go` | `DONE` | AppStore + AppStateStore |
 | 2.14 | Implement PGStore for flows | `pkg/store/pgstore/flows.go` | `DONE` | DB-only (no taps in PG mode) |
 | 2.15 | Implement PGStore for scheduler | `pkg/store/pgstore/scheduler.go` | `DONE` | Combined JSON payload storage |
-| 2.16 | Implement PGStore for fleets | `pkg/store/pgstore/fleets.go` | `DONE` | FleetTemplateStore + FleetPlanStore |
 | 2.17 | Implement PGStore for skills | `pkg/store/pgstore/skills.go` | `DONE` | |
 | 2.18 | Implement PGStore for audit | `pkg/store/pgstore/audit.go` | `DONE` | Append-only, TeamManagementStore included |
 | 2.19 | Set up RLS policies on shared tables | `migrations/org/001_init.sql` | `DONE` | team_memberships RLS policy |
@@ -1185,13 +1160,12 @@ Each phase is tracked below. Update status as work progresses.
 | # | Task | Package/Files | Status | Notes |
 |---|------|--------------|--------|-------|
 | 4.1 | Update session handlers for scoped access | `pkg/api/session_handlers.go` | `DONE` | Platform mode branches use `svc.Sessions` + `effectiveUserID(r)`, personal falls back to `cm.fileStore()` |
-| 4.2 | Update chat handlers for scoped access | `pkg/api/chat_handlers.go`, `chat_runner.go`, `chat_utils.go` | `DONE` | `ChatRunner.UserID` field, `userID` param threaded through `persistRunError`, `persistSessionMessage`, `readArtifactContentFromSession`, `persistDistillPreview/Saved`, `persistAppPreview`, `handleSlashCommand`; fleet handlers updated with `effectiveUserID(r)` and `DefaultUserID()` |
+| 4.2 | Update chat handlers for scoped access | `pkg/api/chat_handlers.go`, `chat_runner.go`, `chat_utils.go` | `DONE` | `ChatRunner.UserID` field, `userID` param threaded through `persistRunError`, `persistSessionMessage`, `readArtifactContentFromSession`, `persistDistillPreview/Saved`, `persistAppPreview`, `handleSlashCommand` |
 | 4.3 | Update memory handlers for scoped access | `pkg/api/` memory handlers | `DONE` | No code changes needed — `store.Services.Memory/MemoryMgr` already wired through context middleware; memory data accessed via agent tool context, not HTTP handlers directly |
 | 4.4 | Update credential handlers for scoped access | `pkg/api/credentials_handlers.go`, `request_helpers.go` | `DONE` | CRUD handlers use `effectiveCredentialStore(r)` (checks `svc.Credentials` from context, falls back to file-based singleton); master key handlers personal-mode only (`isPlatformMode` guard); response types use `store.Credential/CredentialType` |
 | 4.5 | Update app handlers for scoped access | `pkg/api/app_handlers.go` | `DONE` | CRUD already had dual-path (`svc.Apps` → `apps.*` fallback); data/state handlers deferred (require per-tenant SQLite management) |
 | 4.6 | Update flow handlers for scoped access | `pkg/api/handlers.go`, `flowstore_handler.go` | `DEFERRED` | Requires per-tenant flowstore instances; flow handlers deeply coupled to filesystem scanning. Store interface exists but insufficient for full dual-path |
 | 4.7 | Update scheduler handlers for scoped access | `pkg/api/scheduler_handlers.go` | `DEFERRED` | Requires per-tenant scheduler instances (runtime + store); uses package-level global `schedulerInstance` |
-| 4.8 | Update fleet handlers for scoped access | `pkg/api/fleet_handlers.go` | `DONE` | Fleet template CRUD uses `svc.FleetTemplates` dual-path; fleet plan and lifecycle handlers deferred (require per-tenant plan registries + activators) |
 | 4.9 | Implement TenantMiddleware wiring | `pkg/api/handlers.go`, `pkg/store/pgstore/platform_services.go` | `DONE` | `TenantMiddleware` applied via `router.Use()` inside `RegisterRoutes()` after `store.Middleware`; reads `TenantContext` + base `Services`, resolves per-tenant stores |
 | 4.10 | Implement audit logging middleware | `pkg/api/audit_middleware.go` | `DONE` | `AuditMiddleware` logs all API requests in platform mode; captures user, team, action, resource, IP, status; async writes; wired after auth and tenant middleware in `RegisterRoutes()` |
 | 4.11 | Write cross-tenant isolation test suite | `pkg/api/data_scoping_test.go` | `DONE` | Unit tests for `effectiveUserID`, `isPlatformMode`, `effectiveCredentialStore`, `ChatRunner.UserID`; live PG integration tests deferred |
@@ -1205,7 +1179,7 @@ When a user switches from personal mode (`storage.backend: "file"`) to platform 
 
 The user is prompted (in Studio UI or CLI) to either migrate or start fresh. Migration creates a platform user account (email from identity config, password set by user), provisions the default org/team, then transfers all data.
 
-**Migration sequence:** credentials → sessions → apps → flows → scheduler → fleets → skills → memory (memory last because re-embedding is slowest)
+**Migration sequence:** credentials → sessions → apps → flows → scheduler → skills → memory (memory last because re-embedding is slowest)
 
 **After migration:** Data directories are renamed (e.g., `sessions/` → `sessions.pre-migration/`) so the check doesn't trigger again.
 
@@ -1217,7 +1191,6 @@ The user is prompted (in Studio UI or CLI) to either migrate or start fresh. Mig
 | 4.16 | Migration: apps handler | `pkg/migration/apps.go` | `DONE` | Read `*.yaml` from apps dir, insert as rows |
 | 4.17 | Migration: flows handler | `pkg/migration/flows.go` | `DONE` | Read `store.json` + installed flow YAMLs, store as JSONB |
 | 4.18 | Migration: scheduler handler | `pkg/migration/scheduler.go` | `DONE` | Read `jobs.json`, insert each job |
-| 4.19 | Migration: fleet templates + plans handler | `pkg/migration/fleets.go` | `DONE` | Read `fleets/*.yaml` + `fleet_plans/*.yaml`, store as JSONB |
 | 4.20 | Migration: skills handler | `pkg/migration/skills.go` | `DONE` | Read `memory/skills/*/SKILL.md`, parse frontmatter, insert into `org_skills` |
 | 4.21 | Migration: memory handler | `pkg/migration/memory.go` | `DONE` | Read `.md` files, chunk, re-embed with all-MiniLM-L6-v2, insert into pgvector |
 | 4.22 | Migration API handlers + SSE progress | `pkg/api/migration_handlers.go` | `DONE` | `GET /api/migration/status`, `POST /api/migration/start`, `GET /api/migration/progress` (SSE) |
@@ -1262,7 +1235,7 @@ The user is prompted (in Studio UI or CLI) to either migrate or start fresh. Mig
 | 6.4 | Implement per-user app state for shared apps | `pkg/store/pgstore/apps.go` | `DONE` | pgAppStateStore.userID scopes (app_id, user_id) |
 | 6.5 | Create per-org bridge networks in Incus | `pkg/sandbox/org_network.go` | `DONE` | org-{slug}-br0 with isolated subnet, org profile |
 | 6.6 | Update container creation for org-scoped networking | `pkg/sandbox/overlay.go` | `DONE` | CreateOverlayContainerWithProfiles + org profile |
-| 6.7 | Update container naming convention | `pkg/sandbox/incus.go` | `DONE` | OrgSessionContainerName, OrgFleetContainerName |
+| 6.7 | Update container naming convention | `pkg/sandbox/incus.go` | `DONE` | OrgSessionContainerName |
 | 6.8 | Update credential injection for team scope | `pkg/sandbox/node.go` | `DONE` | SetOrgContext propagated to LazyNodeClient |
 | 6.9 | Test app sharing lifecycle | `pkg/api/app_sharing_handlers_test.go` | `DONE` | 12 tests: publish, fork, promote, RBAC, full lifecycle |
 | 6.10 | Test sandbox network isolation between orgs | `pkg/sandbox/org_network_test.go` | `DONE` | 11 tests: naming, subnets, bridge limits, pool context |
@@ -1410,7 +1383,6 @@ This design touches many existing subsystems. See these docs for current archite
 - [Sandbox & Containerization](sandbox.md) — container isolation being extended with per-org networking
 - [Generative UI / Apps](generative-ui.md) — app system being extended with publish/fork
 - [Flows](flows.md) — flow storage being abstracted (handler scoping deferred, see Known Deferred Work)
-- [Fleet](fleet.md) — fleet system being scoped to teams
 - [Daemon & Scheduler](daemon-scheduler.md) — scheduler being scoped to teams (handler scoping deferred)
 - [API & Studio](api-studio.md) — API layer being extended with auth and team context
 - [Skills](skills.md) — skills being extended with org-level sharing

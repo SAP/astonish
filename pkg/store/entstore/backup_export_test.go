@@ -130,7 +130,6 @@ func TestExportPlatformBackup(t *testing.T) {
 	}
 	assertArchiveContains(t, files, "orgs/acme/teams/sre/apps.jsonl", "backup-app")
 	assertArchiveContains(t, files, "orgs/acme/teams/sre/flows.jsonl", "backup-flow")
-	assertArchiveContains(t, files, "orgs/acme/teams/sre/fleet_templates.jsonl", "backup-template")
 	assertArchiveContains(t, files, "orgs/acme/teams/sre/drill_reports.jsonl", "backup-drill")
 }
 
@@ -184,7 +183,6 @@ func seedTeamBackupRows(t *testing.T, dbPath string) {
 	statements := []string{
 		`INSERT INTO apps (id, slug, name, description, code, version, created_at, updated_at) VALUES ('` + uuid.NewString() + `', 'backup-app', 'Backup App', 'app for backup', '{"name":"Backup App"}', 1, datetime('now'), datetime('now'))`,
 		`INSERT INTO flows (id, name, definition, yaml_content, type, created_at, updated_at) VALUES ('` + uuid.NewString() + `', 'backup-flow', '{"nodes":[]}', 'nodes: []', '', datetime('now'), datetime('now'))`,
-		`INSERT INTO fleet_templates (id, key, name, definition, created_at, updated_at) VALUES ('` + uuid.NewString() + `', 'backup-template', 'Backup Template', '{"agents":[]}', datetime('now'), datetime('now'))`,
 		`INSERT INTO drill_reports (id, suite, status, summary, duration_ms, report_data, started_at, finished_at, created_at) VALUES ('` + uuid.NewString() + `', 'backup-drill', 'passed', 'summary', 10, '{}', datetime('now'), datetime('now'), datetime('now'))`,
 	}
 	for _, stmt := range statements {

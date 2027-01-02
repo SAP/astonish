@@ -56,7 +56,6 @@ These commands are available within the Telegram chat:
 | `/org <slug>` | Switch active organization |
 | `/team <slug>` | Switch active team |
 | `/context` | Show current routing context |
-| `/fleet` | Start a fleet session |
 
 ## Multi-Tenant Routing (PostgreSQL)
 

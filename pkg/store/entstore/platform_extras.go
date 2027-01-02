@@ -11,7 +11,6 @@ import (
 
 	platformmigrate "github.com/SAP/astonish/ent/platform/migrate"
 	"github.com/SAP/astonish/pkg/agent"
-	"github.com/SAP/astonish/pkg/fleet"
 	"github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -41,12 +40,6 @@ func (s *Store) NewThreadIndex() session.ThreadIndexer {
 // NewLinkCodeStore creates a link code store for channel verification.
 func (s *Store) NewLinkCodeStore() store.LinkCodeStore {
 	return s.LinkCodes()
-}
-
-// NewMonitorStateStore creates a monitor state store for fleet plan monitors.
-func (s *Store) NewMonitorStateStore(orgSlug, teamSlug string) fleet.MonitorStateStore {
-	dir := filepath.Join(s.dataDir, "fleet_state", orgSlug, teamSlug)
-	return fleet.NewFileMonitorStateStore(dir)
 }
 
 // TeamSchemaName returns the conventional schema/database name for a team.
@@ -202,13 +195,6 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 				reqSvc.Apps = teamStore.Apps()
 				reqSvc.Flows = teamStore.Flows()
 				reqSvc.Scheduler = teamStore.ScheduledJobs()
-				reqSvc.FleetTemplates = teamStore.FleetTemplates()
-				reqSvc.FleetPlans = teamStore.FleetPlans()
-				reqSvc.FleetSetupProfiles = teamStore.FleetSetupProfiles()
-				reqSvc.FleetSetupDrafts = teamStore.FleetSetupDrafts()
-				reqSvc.FleetRunStates = teamStore.FleetRunStates()
-				reqSvc.FleetMailbox = teamStore.FleetMailbox()
-				reqSvc.FleetTaskBoard = teamStore.FleetTaskBoard()
 				reqSvc.DrillReports = teamStore.DrillReports()
 				reqSvc.TeamSkills = teamStore.Skills()
 				reqSvc.TeamMCPServers = teamStore.MCPServers()

@@ -6,8 +6,8 @@
  * 2. Renders StudioChat with required props
  * 3. Provides utilities for sending messages and waiting for events
  *
- * IMPORTANT: Tests using this helper must NOT use vi.mock() for studioChat
- * or fleetChat APIs — the mockFetch intercepts fetch() at the network level,
+ * IMPORTANT: Tests using this helper must NOT use vi.mock() for the studioChat
+ * API — the mockFetch intercepts fetch() at the network level,
  * so the real API client code runs (including SSE parsing).
  */
 

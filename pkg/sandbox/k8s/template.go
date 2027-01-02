@@ -408,7 +408,7 @@ func (b *K8sBackend) buildTemplateBuilderPodManifest(spec sandbox.TemplateBuildS
 	// RuntimeClassName, SecurityContext, HostUsers, FUSE device
 	// resource, and overlay-mode env vars are owned by
 	// applyPodSecurityHardening at the bottom of this function so the
-	// rules stay aligned across session / fleet / template pods.
+	// rules stay aligned across session / template pods.
 	//
 	// The builder pod mirrors a session pod's overlay composition: the
 	// image's ENTRYPOINT (astonish-sandbox-entrypoint) runs, composes

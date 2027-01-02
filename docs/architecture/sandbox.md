@@ -246,6 +246,5 @@ On Docker Desktop / Colima the VM is an additional boundary. Nested Docker
 - **MCP**: `ContainerMCPTransport` runs MCP servers inside the overlay.
 - **Sessions**: `SessionRegistry` maps session IDs to container names.
   Deletion destroys the container and overlay volume.
-- **Fleet**: Dedicated node clients per fleet agent.
 - **Daemon**: `BackendFromAppConfig` selects Docker / K8s / OpenShell.
   Empty `sandbox.backend` and legacy `incus` both become Docker.

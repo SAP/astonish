@@ -87,7 +87,6 @@ Treating A2A as something entirely different from channels would mean:
 - Duplicating the routing logic
 - Duplicating session management
 - Duplicating credential redaction
-- Duplicating fleet integration
 - Duplicating the ChatAgent invocation pipeline
 
 The channel pattern gives us all of this for free. The A2A-specific concerns (task state machine, push notifications, Agent Card) are additive layers, not replacements.

@@ -175,7 +175,7 @@ func effectiveMCPStore(r *http.Request) store.MCPServerStore {
 }
 
 // DefaultUserID returns the default user ID used in personal mode and for
-// system-initiated operations (scheduled fleet sessions, recovery, etc.).
+// system-initiated operations (scheduled jobs, recovery, etc.).
 // External packages that need the default user ID should call this instead of
 // hardcoding the string.
 func DefaultUserID() string {
@@ -190,8 +190,6 @@ func storeMetaToResponse(m store.SessionMeta) StudioSessionResponse {
 		CreatedAt:    m.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:    m.UpdatedAt.Format(time.RFC3339),
 		MessageCount: m.MessageCount,
-		FleetKey:     m.FleetKey,
-		FleetName:    m.FleetName,
 		IssueNumber:  m.IssueNumber,
 		Repo:         m.Repo,
 	}

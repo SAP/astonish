@@ -164,8 +164,7 @@ func sandboxBackendForAuthorizedRequest(r *http.Request) (sandbox.Backend, func(
 // mutation) are a separate check and may return 403 before any ID lookup.
 //
 // Ownership is not team membership. A Studio chat sandbox is allowed only for
-// the user who owns the linked chat session. A fleet sandbox is allowed for a
-// member of that fleet's team. Personal mode has one user and is always allowed
+// the user who owns the linked chat session. Personal mode has one user and is always allowed
 // once the row exists.
 func authorizeSandboxSession(w http.ResponseWriter, r *http.Request, registry *sandbox.SessionRegistry, sessionID string) *store.SandboxSession {
 	sess, ok := lookupSandboxSession(registry, sessionID)
@@ -194,9 +193,6 @@ func sandboxSessionVisible(r *http.Request, registry *sandbox.SessionRegistry, s
 	if allowed, synthetic := syntheticSandboxVisible(r, sess.SessionID); synthetic {
 		return allowed
 	}
-	if sandboxSessionIsFleet(r, sess) {
-		return fleetSandboxVisible(r, sess)
-	}
 	return chatSandboxVisible(r, sess)
 }
 
@@ -217,7 +213,7 @@ func lookupSandboxSession(registry *sandbox.SessionRegistry, sessionID string) (
 
 // syntheticSandboxVisible handles server-derived sandbox IDs that are not chat
 // sessions. The second return is false when the ID is not synthetic, so the
-// caller falls through to chat or fleet ownership.
+// caller falls through to chat ownership.
 func syntheticSandboxVisible(r *http.Request, sessionID string) (allowed bool, synthetic bool) {
 	switch {
 	case strings.HasPrefix(sessionID, "team-template-"):
@@ -231,21 +227,6 @@ func syntheticSandboxVisible(r *http.Request, sessionID string) (allowed bool, s
 	default:
 		return false, false
 	}
-}
-
-func sandboxSessionIsFleet(r *http.Request, sess *store.SandboxSession) bool {
-	if sess == nil {
-		return false
-	}
-	if reg := getFleetSessionRegistry(); reg != nil && reg.IsFleetSession(sess.SessionID) {
-		return true
-	}
-	chatID := sess.ChatSessionID
-	if chatID == "" {
-		chatID = sess.SessionID
-	}
-	meta := chatSessionMeta(r, chatID)
-	return meta != nil && meta.FleetKey != ""
 }
 
 func chatSandboxVisible(r *http.Request, sess *store.SandboxSession) bool {
@@ -262,24 +243,6 @@ func chatSandboxVisible(r *http.Request, sess *store.SandboxSession) bool {
 	// Chat row is gone. The owner may still delete a dead container when
 	// CreatedBy was recorded. A teammate with a different ID is not the owner.
 	return sess.CreatedBy != "" && sess.CreatedBy == caller
-}
-
-func fleetSandboxVisible(r *http.Request, sess *store.SandboxSession) bool {
-	if CanManageOrg(GetPlatformUser(r)) {
-		return true
-	}
-	team := effectiveTeamSlug(r)
-	if team == "" {
-		return false
-	}
-	if reg := getFleetSessionRegistry(); reg != nil {
-		if fs := reg.Get(sess.SessionID); fs != nil && fs.TeamSlug != "" && fs.TeamSlug != team {
-			return false
-		}
-	}
-	// PlatformAuthMiddleware already rejected a caller who is not a member of
-	// the request team. Matching that team is the fleet ownership check.
-	return true
 }
 
 type sandboxAccessMetaKey struct{}

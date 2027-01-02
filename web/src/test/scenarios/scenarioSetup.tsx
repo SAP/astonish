@@ -25,8 +25,6 @@ vi.mock('remark-gfm', () => ({ default: () => {} }))
 vi.mock('../../components/HomePage', () => ({
   default: () => <div data-testid="home-page">HomePage</div>,
 }))
-vi.mock('../../components/chat/FleetStartDialog', () => ({ default: () => null }))
-vi.mock('../../components/chat/FleetTemplatePicker', () => ({ default: () => null }))
 vi.mock('../../components/chat/MermaidBlock', () => ({
   default: ({ chart }: { chart: string }) => <pre data-testid="mermaid">{chart}</pre>,
 }))

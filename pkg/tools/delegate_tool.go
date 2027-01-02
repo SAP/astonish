@@ -22,7 +22,7 @@ func SetSubAgentManager(mgr *agent.SubAgentManager) {
 }
 
 // GetSubAgentManager returns the sub-agent manager.
-// Used by the fleet session API handlers to create fleet sessions.
+// Used by callers that need to run sub-agent delegations outside chat.
 func GetSubAgentManager() *agent.SubAgentManager {
 	return subAgentManagerVar
 }

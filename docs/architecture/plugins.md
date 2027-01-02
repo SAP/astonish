@@ -158,7 +158,7 @@ Enabling or disabling a plugin resets the user's chat agent, so the next message
   - **Stdio servers run only in the sandbox.** If the sandbox is disabled they are left out, and the UI marks them "Requires sandbox". The runtime config carries a non-persisted `config.MCPServerConfig.Bundle` (`config.PluginBundle{Digest, Root, DataDir, Cwd, Load}`). Before the server starts, `backendMCPTransport.Connect` calls `sandbox.MaterializePluginBundle`. That function pushes the package to `/tmp`, unpacks it atomically to `/opt/astonish/plugins/<hex>` (with a `.ready` marker), and creates the per-user data directory `/var/lib/astonish/plugin-data/<hash>`. It only does this once per session and digest. `PLUGIN_ROOT` and `PLUGIN_DATA`, and the format-specific placeholders, are expanded in args and env. A `./` command and `cwd` are resolved against the plugin root.
   - `opt/astonish/plugins` is in `sandbox.DefaultSnapshotExcludes`, so plugin packages never end up in environment snapshots.
 - **Cached tools.** Discovered tool schemas let later sessions know the tools without starting the server. Servers without sign-in store them on the catalog entry (`cached_tools`, through `PluginCatalogStore.SetCachedTools`). Signed-in (OAuth) servers are discovered with the user's own token and may return personalised lists (workspace, project or account names), so their tools are stored in that user's enablement (`plugin_enablements.cached_tools`) and never on the shared record (`service.cachedToolsFor`, `pluginUserToolCacheStore`). A new sign-in or a disconnect clears them, and a discovery finishing after the user disconnected or switched credential is dropped.
-- **Who gets plugins.** Only interactive executions for a user get them: Studio chat, channels and progressive skill APIs. Team-owned runtimes (team bots, scheduled jobs, fleets) get no plugins, because enablement is per user. Local Code-mode TUI sessions without the daemon have no plugins.
+- **Who gets plugins.** Only interactive executions for a user get them: Studio chat, channels and progressive skill APIs. Team-owned runtimes (team bots, scheduled jobs) get no plugins, because enablement is per user. Local Code-mode TUI sessions without the daemon have no plugins.
 
 ## REST API
 
@@ -271,7 +271,7 @@ These are shown as "Not supported" in the detail sheet and never run:
 - Copilot agents and canvas extensions.
 - Remote MCP servers that declare headers. They are listed but not mounted. (OAuth servers are supported; see [Sign-in](#sign-in).)
 - Admin force-enable, `default_on` and `required` modes.
-- Team-owned runtimes (team bots, scheduled jobs, fleets).
+- Team-owned runtimes (team bots, scheduled jobs).
 
 ## Breaking changes (MCP Store removal)
 

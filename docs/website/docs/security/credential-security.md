@@ -24,7 +24,7 @@ Credentials are stored encrypted using [envelope encryption](./envelope-encrypti
 | `openstack_keystone` | OpenStack Keystone v3 token authentication |
 | `raw_content` | Encrypted JSON, YAML, dotenv, or text payload for sandbox file injection; not HTTP auth |
 
-Use `raw_content` when a fleet or drill needs to materialize a configuration file in the sandbox at run time. The content stays encrypted in the credential store and is injected as `field: content` only when needed.
+Use `raw_content` when a drill needs to materialize a configuration file in the sandbox at run time. The content stays encrypted in the credential store and is injected as `field: content` only when needed.
 
 ## Output Redaction
 
@@ -46,7 +46,7 @@ When an agent invokes a tool that requires credentials:
 
 1. The credential is resolved (personal-first, team fallback).
 2. The encrypted ciphertext is decrypted in memory using the org's DEK.
-3. The plaintext is injected as an **environment variable** or, for `raw_content`, materialized as a sandbox file requested by the fleet/drill configuration.
+3. The plaintext is injected as an **environment variable** or, for `raw_content`, materialized as a sandbox file requested by the drill suite configuration.
 4. The tool reads the credential from its environment or file path.
 5. After execution, the environment/container state is destroyed.
 

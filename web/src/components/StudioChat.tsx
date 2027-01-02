@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react'
-import { Plus, Trash2, MessageSquare, ChevronRight, ChevronDown, Loader, Copy, Check, Code, RotateCcw, Clock, Search, Users, Info, FileText, Globe, ListChecks, AppWindow, Bug } from 'lucide-react'
+import { Plus, Trash2, MessageSquare, ChevronRight, ChevronDown, Loader, Copy, Check, Code, RotateCcw, Clock, Search, Info, FileText, Globe, ListChecks, AppWindow, Bug } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
@@ -9,18 +9,12 @@ import { Switch } from '@/components/ui/switch'
 import { markdownComponents } from './chat/markdownComponents'
 import { fetchSessions, fetchSessionHistory, deleteSession, connectChat, stopChat, fetchSessionStatus, connectChatStream, fetchNetworkDenials, fetchSessionModelStatus, patchSessionModel, fetchAvailableProviders } from '../api/studioChat'
 import type { ChatSession, AttachmentPayload, SessionModelStatus } from '../api/studioChat'
-import { startFleetSession, connectFleetStream, sendFleetMessage, stopFleetSession, fetchFleetSessions } from '../api/fleetChat'
-import type { FleetSession } from '../api/fleetChat'
 import HomePage from './HomePage'
-import type { FleetMessageItem, ChatMsg, FleetInfo, FleetStateInfo, DeferredPrompt, FleetExecutionMessage, FleetEvent, AgentMessage, ToolResultMessage, BrowserHandoffMessage, SubTaskExecutionMessage, SubTaskEvent, SubTaskInfo, PlanMessage, PlanStepInfo, SessionArtifact, ArtifactMessage, AppPreviewMessage, AppSavedMessage, DistillPreviewMessage, DistillSavedMessage, ChatQuestionMessage, TutorialBlueprintPreviewMessage, TutorialBlueprintApprovedMessage, TutorialSceneSlideshowMessage, UserMessage, AttachmentInfo, NetworkDenialMessage, ImageMessage, DocsUpdateMessage } from './chat/chatTypes'
+import type { ChatMsg, DeferredPrompt, AgentMessage, ToolResultMessage, BrowserHandoffMessage, SubTaskExecutionMessage, SubTaskEvent, SubTaskInfo, PlanMessage, PlanStepInfo, SessionArtifact, ArtifactMessage, AppPreviewMessage, AppSavedMessage, DistillPreviewMessage, DistillSavedMessage, ChatQuestionMessage, TutorialBlueprintPreviewMessage, TutorialBlueprintApprovedMessage, TutorialSceneSlideshowMessage, UserMessage, AttachmentInfo, NetworkDenialMessage, ImageMessage, DocsUpdateMessage } from './chat/chatTypes'
 import { isChatQuestionAnswered } from './chat/chatQuestions'
 import { deriveDelegationTasks, interruptActiveDelegations, reduceDelegationProgress, normalizeDelegationHistory, buildChronologicalActivityRenderIndex, liveActivityHint } from './chat/toolActivity'
 import ToolActivityBlock from './chat/ToolActivityBlock'
-import { getAgentColor } from './chat/chatTypes'
 import { appendStreamingAgentText, finalizeStreamingAgentText, validAgentTimestamp } from './chat/streamingText'
-import FleetStartDialog from './chat/FleetStartDialog'
-import FleetTemplatePicker from './chat/FleetTemplatePicker'
-import FleetExecutionPanel from './chat/FleetExecutionPanel'
 import TaskPlanPanel from './chat/TaskPlanPanel'
 import { isPlanEvent, reducePlanProgress, normalizePlanHistory, planFromSnapshot } from './chat/planState'
 import type { PlanSnapshot } from './chat/chatTypes'
@@ -131,11 +125,7 @@ function slideshowVideoPaths(messages: ChatMsg[]): Set<string> {
   return paths
 }
 
-// Extended ChatSession with optional fleet fields coming from the sidebar
-interface SidebarSession extends ChatSession {
-  fleetKey?: string
-  fleetName?: string
-}
+type SidebarSession = ChatSession
 
 // Web search tool name patterns (matches tool results from search MCP servers)
 const WEB_SEARCH_PATTERNS = ['search', 'web_search', 'web-search', 'web_fetch', 'scrape', 'crawl', 'extract', 'browse']
@@ -279,7 +269,7 @@ interface StudioChatProps {
   userDisplayName?: string | null
   platformRole?: string
   isPlatformMode?: boolean
-  /** Where the chat runs; the desktop app hides Fleet and Drill. */
+  /** Where the chat runs; the desktop app hides Drill. */
   surface?: StudioChatSurfaceId
   /** Each change starts a new chat (the host's "New chat" button). */
   newChatSignal?: number
@@ -301,7 +291,7 @@ export const StudioChatSurface = {
 } as const
 export type StudioChatSurfaceId = typeof StudioChatSurface[keyof typeof StudioChatSurface]
 
-/** Slash commands the desktop app offers (no Fleet or Drill there). */
+/** Slash commands the desktop app offers (no Drill there). */
 const DESKTOP_SLASH_COMMANDS = new Set(['/help', '/status', '/new', '/compact', '/distill'])
 
 
@@ -311,7 +301,7 @@ const TEXT_BOUNDARY_EVENTS = new Set([
   'docs_update', 'flow_output', 'system', 'error', 'error_info', 'done', 'new_session',
   'distill_preview', 'distill_saved', 'tutorial_blueprint_preview', 'tutorial_blueprint_approved',
   'tutorial_scene_slideshow', 'app_preview', 'app_done', 'app_saved', 'chat_question',
-  'network_denial_hint', 'subtask_progress', 'fleet_progress',
+  'network_denial_hint', 'subtask_progress',
 ])
 
 const DEBUG_STORAGE_KEY = 'astonish-studio-cache-debug'
@@ -365,15 +355,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
   const [isStreaming, setIsStreaming] = useState(false)
   const [activeAppId, setActiveAppId] = useState<string | null>(null) // ID of app currently being refined
 
-  // Fleet state
-  const [isFleetMode, setIsFleetMode] = useState(false)
-  const [fleetSessionId, setFleetSessionId] = useState<string | null>(null)
-  const [fleetInfo, setFleetInfo] = useState<FleetInfo | null>(null) // { fleet_key, fleet_name, agents }
-  const [fleetState, setFleetState] = useState<FleetStateInfo | null>(null) // { state, active_agent }
-  const [showFleetDialog, setShowFleetDialog] = useState(false)
-  const [fleetDialogMessage, setFleetDialogMessage] = useState('') // pre-populated from /fleet command
-  const [showTemplatePicker, setShowTemplatePicker] = useState(false) // /fleet-plan without template key
-  const [pendingFleetPlanPrompt, setPendingFleetPlanPrompt] = useState<DeferredPrompt | null>(null) // deferred plan creation message
   const [pendingDrillPrompt, setPendingDrillPrompt] = useState<DeferredPrompt | null>(null) // deferred drill creation message
   const [activeWizardContext, setActiveWizardContext] = useState<string | null>(null) // persisted wizard system prompt for multi-turn sessions
   const [activePinnedToolGroups, setActivePinnedToolGroups] = useState<string[] | null>(null) // persisted pinned tool groups for wizard sessions
@@ -488,8 +469,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     { cmd: '/new', desc: 'Start a fresh conversation' },
     { cmd: '/compact', desc: 'Show context window usage' },
     { cmd: '/distill', desc: 'Distill last task into a flow' },
-    { cmd: '/fleet', desc: 'Start a fleet-based task with specialized agents' },
-    { cmd: '/fleet-plan', desc: 'Create a reusable fleet plan' },
     { cmd: '/drill', desc: 'Create a drill suite with guided wizard' },
     { cmd: '/drill-add', desc: 'Add new drills to an existing suite' },
     { cmd: '/tutorial-drill', desc: 'Create a tutorial (narrated) drill with guided wizard' },
@@ -712,101 +691,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     }
   }, [onSessionChange])
 
-  const connectToFleetStream = useCallback((sessionId: string) => {
-    const streamGen = ++streamGenRef.current
-    const controller = connectFleetStream({
-      sessionId,
-      onEvent: (eventType, data) => {
-        // Discard events from a stale stream (session was switched)
-        if (streamGenRef.current !== streamGen) return
-        switch (eventType) {
-          case 'fleet_session':
-            setFleetInfo({ fleet_key: data.fleet_key as string, fleet_name: data.fleet_name as string, agents: data.agents })
-            break
-
-          case 'fleet_message':
-            setMessages((prev: ChatMsg[]) => {
-              // Deduplicate by message ID
-              if (data.id && prev.some(m => (m as FleetMessageItem).id === data.id)) {
-                return prev
-              }
-              // Skip human messages from the stream since we add them optimistically.
-              // Match by sender + text to detect the duplicate.
-              if (data.sender === 'customer' && prev.some(m => (m as FleetMessageItem).sender === 'customer' && (m as FleetMessageItem).text === data.text && !(m as FleetMessageItem).id)) {
-                // Replace the optimistic message (no id) with the server version (has id)
-                return prev.map(m =>
-                  (m as FleetMessageItem).sender === 'customer' && (m as FleetMessageItem).text === data.text && !(m as FleetMessageItem).id
-                    ? { ...m, id: data.id, timestamp: (data.timestamp as number) || (m as FleetMessageItem).timestamp } as ChatMsg
-                    : m
-                )
-              }
-              return [...prev, { type: 'fleet_message', ...data, timestamp: (data.timestamp as number) || Date.now() } as ChatMsg]
-            })
-            break
-
-          case 'fleet_state':
-            setFleetState({ state: data.state as string, active_agent: data.active_agent as string })
-            break
-
-          case 'fleet_agent_started':
-          case 'fleet_agent_finished':
-          case 'fleet_task_posted':
-          case 'fleet_task_claimed':
-          case 'fleet_task_completed':
-          case 'fleet_mailbox_delivered':
-            setMessages((prev: ChatMsg[]) => {
-              const event: FleetEvent = {
-                ...data,
-                type: eventType,
-                timestamp: Date.now(),
-              }
-              const existing = prev.find(m => m.type === 'fleet_execution') as FleetExecutionMessage | undefined
-              if (existing) {
-                const maxParallelAgents = Number(data.max_parallel_agents || data.maxParallelAgents || existing.maxParallelAgents || 1)
-                return prev.map(m => m.type === 'fleet_execution'
-                  ? { ...existing, events: [...existing.events, event], maxParallelAgents }
-                  : m)
-              }
-              return [...prev, {
-                type: 'fleet_execution',
-                events: [event],
-                currentPhase: (data.phase as string) || null,
-                currentAgent: (data.agent as string) || null,
-                status: 'running',
-                maxParallelAgents: Number(data.max_parallel_agents || data.maxParallelAgents || 1),
-              } as FleetExecutionMessage]
-            })
-            break
-
-          case 'fleet_done':
-            setIsStreaming(false)
-            break
-
-          case 'error':
-            setMessages(interruptActiveDelegations)
-            setMessages((prev: ChatMsg[]) => [...prev, { type: 'error', content: (data.error as string) || 'Unknown error' }])
-            break
-
-          default:
-            break
-        }
-      },
-      onError: (err) => {
-        console.error('Fleet stream error:', err)
-        setMessages((prev: ChatMsg[]) => [...prev, { type: 'error', content: err.message }])
-        setIsStreaming(false)
-      },
-      onDone: () => {
-        setIsStreaming(false)
-      },
-    })
-
-    abortRef.current = controller
-    return controller
-  }, [])
-
   // Load sessions on mount (and initial session if URL specifies one)
-  // Also check for active fleet sessions that we should reconnect to.
   // Load provider names once for pre-chat picker and as a fallback for the
   // in-session picker when model-status returns an empty list.
   useEffect(() => {
@@ -818,23 +703,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
 
     const init = async () => {
       if (initialSessionId) {
-        // Check if this is an active fleet session (no Fleet in the desktop app)
-        if (!desktop) try {
-          const data = await fetchFleetSessions()
-          const activeFleet = (data.sessions || []).find((s: FleetSession) => s.id === initialSessionId)
-          if (activeFleet) {
-            setIsFleetMode(true)
-            setFleetSessionId(initialSessionId)
-            setFleetState({ state: activeFleet.state, active_agent: activeFleet.active_agent })
-            setMessages([])
-            setIsStreaming(true)
-            changeSession(initialSessionId)
-            connectToFleetStream(initialSessionId)
-            return
-          }
-        } catch {
-          // fetchFleetSessions may fail if fleet system not initialized; that's ok
-        }
         // Check if this session has an active background chat runner
         try {
           const status = await fetchSessionStatus(initialSessionId)
@@ -846,7 +714,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         } catch {
           // Status endpoint may fail; fall through to history
         }
-        // Not a fleet session or active runner, load as regular history
+        // Not an active runner, load as regular history
         loadSessionHistory(initialSessionId)
       }
     }
@@ -994,128 +862,114 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         setTokenUsage({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })
       }
 
-      // If the response includes fleet messages, convert them to the fleet_message format
-      if (dataAny.fleetMessages && dataAny.fleetMessages.length > 0) {
-        const fleetMsgs: ChatMsg[] = dataAny.fleetMessages.map((m: any) => ({
-          type: 'fleet_message' as const,
-          id: m.id,
-          sender: m.sender,
-          text: m.text,
-          mentions: m.mentions,
-          timestamp: m.timestamp ? new Date(m.timestamp).getTime() : Date.now(),
-          metadata: m.metadata,
-        }))
-        setMessages(fleetMsgs)
-      } else {
-        // Map API messages to frontend ChatMsg types.
-        // The API uses StudioMessage with generic fields (content, toolName);
-        // some message types need field remapping for the frontend types.
-        const apiMessages = (data.messages || []) as Array<Record<string, any>>
-        const restored: ChatMsg[] = apiMessages.map(m => {
-          const invocation = { invocationId: m.invocationId as string | undefined }
-          if (m.type === 'artifact' && m.content) {
-            return { ...invocation, type: 'artifact', path: m.content, toolName: m.toolName || 'write_file' } as ArtifactMessage
-          }
-          if (m.type === 'docs_update' && m.docsUpdate) {
-            return { ...m.docsUpdate, ...invocation, type: 'docs_update', docType: m.docsUpdate.type || 'slides' } as DocsUpdateMessage
-          }
-          if (m.type === 'distill_preview') {
-            return {
-              ...invocation,
-              type: 'distill_preview',
-              yaml: m.yaml || '',
-              flowName: m.flowName || '',
-              description: m.description || '',
-              tags: m.tags || [],
-              explanation: m.explanation || '',
-            } as DistillPreviewMessage
-          }
-          if (m.type === 'distill_saved') {
-            return {
-              ...invocation,
-              type: 'distill_saved',
-              filePath: m.filePath || '',
-              runCommand: m.runCommand || '',
-            } as DistillSavedMessage
-          }
-          if (m.type === 'tutorial_blueprint_preview') {
-            return {
-              ...invocation,
-              type: 'tutorial_blueprint_preview',
-              title: m.blueprintTitle || m.title || '',
-              suite: m.blueprintSuite || m.suite || '',
-              blueprintYaml: m.blueprintYaml || '',
-              scenes: normalizeBlueprintScenes(m.blueprintScenes || m.scenes),
-            } as TutorialBlueprintPreviewMessage
-          }
-          if (m.type === 'tutorial_blueprint_approved') {
-            return {
-              ...invocation,
-              type: 'tutorial_blueprint_approved',
-              title: m.blueprintTitle || m.title || '',
-              suite: m.blueprintSuite || m.suite || '',
-              blueprintYaml: m.blueprintYaml || '',
-              drillYaml: m.drillYaml || '',
-              drillName: m.drillName || '',
-              content: m.content || '',
-            } as TutorialBlueprintApprovedMessage
-          }
-          if (m.type === 'tutorial_scene_slideshow') {
-            return {
-              ...invocation,
-              type: 'tutorial_scene_slideshow',
-              title: m.tutorialTitle || m.title || '',
-              suite: m.tutorialSuite || m.suite || '',
-              drill: m.tutorialDrill || m.drill || '',
-              manifestPath: m.manifestPath || '',
-              scenes: normalizeTutorialScenes(m.tutorialScenes || m.scenes),
-            } as TutorialSceneSlideshowMessage
-          }
-          if (m.type === 'app_preview') {
-            return {
-              ...invocation,
-              type: 'app_preview',
-              code: m.code || '',
-              title: m.title || 'App Preview',
-              description: m.description || '',
-              version: m.version || 1,
-              appId: m.appId || undefined,
-            } as AppPreviewMessage
-          }
-          if (m.type === 'chat_question') {
-            // Reload: pkg/api reconstructs a StudioMessage with QuestionID/QuestionKind/Prompt/Options.
-            return {
-              ...invocation,
-              type: 'chat_question',
-              questionId: m.questionId || m.QuestionID || '',
-              kind: (m.kind || m.questionKind || m.QuestionKind || 'yesno') as ChatQuestionMessage['kind'],
-              prompt: m.prompt || m.Prompt || '',
-              allow_custom_answer: m.allow_custom_answer as boolean | undefined,
-              options: (m.options || m.Options || []) as ChatQuestionMessage['options'],
-            } as ChatQuestionMessage
-          }
-          if (m.type === 'flow_output') {
-            return { type: 'agent', content: m.content || '' } as AgentMessage
-          }
-          if (m.type === 'image' && m.data && m.mimeType) {
-            return { type: 'image', data: m.data, mimeType: m.mimeType } as ImageMessage
-          }
-          if ((m.type === 'plan' || m.type === 'plan_snapshot') && m.snapshot) {
-            return planFromSnapshot(m.snapshot as PlanSnapshot)
-          }
-          if (m.type === 'plan') {
-            return { type: 'plan', goal: m.goal || '', steps: m.steps ?? [], context: m.context, whatNotToDo: m.whatNotToDo, verification: m.verification } as PlanMessage
-          }
-          return m as unknown as ChatMsg
-        })
-        const mapped = restored
-        setMessages(collapseDocsUpdates(normalizePlanHistory(normalizeDelegationHistory(mapped))))
-        // Restore active app state from session history
-        const appPreviews = mapped.filter((m): m is AppPreviewMessage => m.type === 'app_preview')
-        if (appPreviews.length > 0) {
-          const lastApp = appPreviews[appPreviews.length - 1]
-          if (lastApp.appId) setActiveAppId(lastApp.appId)
+      // Map API messages to frontend ChatMsg types.
+      // The API uses StudioMessage with generic fields (content, toolName);
+      // some message types need field remapping for the frontend types.
+      const apiMessages = (data.messages || []) as Array<Record<string, any>>
+      const restored: ChatMsg[] = apiMessages.map(m => {
+        const invocation = { invocationId: m.invocationId as string | undefined }
+        if (m.type === 'artifact' && m.content) {
+          return { ...invocation, type: 'artifact', path: m.content, toolName: m.toolName || 'write_file' } as ArtifactMessage
         }
+        if (m.type === 'docs_update' && m.docsUpdate) {
+          return { ...m.docsUpdate, ...invocation, type: 'docs_update', docType: m.docsUpdate.type || 'slides' } as DocsUpdateMessage
+        }
+        if (m.type === 'distill_preview') {
+          return {
+            ...invocation,
+            type: 'distill_preview',
+            yaml: m.yaml || '',
+            flowName: m.flowName || '',
+            description: m.description || '',
+            tags: m.tags || [],
+            explanation: m.explanation || '',
+          } as DistillPreviewMessage
+        }
+        if (m.type === 'distill_saved') {
+          return {
+            ...invocation,
+            type: 'distill_saved',
+            filePath: m.filePath || '',
+            runCommand: m.runCommand || '',
+          } as DistillSavedMessage
+        }
+        if (m.type === 'tutorial_blueprint_preview') {
+          return {
+            ...invocation,
+            type: 'tutorial_blueprint_preview',
+            title: m.blueprintTitle || m.title || '',
+            suite: m.blueprintSuite || m.suite || '',
+            blueprintYaml: m.blueprintYaml || '',
+            scenes: normalizeBlueprintScenes(m.blueprintScenes || m.scenes),
+          } as TutorialBlueprintPreviewMessage
+        }
+        if (m.type === 'tutorial_blueprint_approved') {
+          return {
+            ...invocation,
+            type: 'tutorial_blueprint_approved',
+            title: m.blueprintTitle || m.title || '',
+            suite: m.blueprintSuite || m.suite || '',
+            blueprintYaml: m.blueprintYaml || '',
+            drillYaml: m.drillYaml || '',
+            drillName: m.drillName || '',
+            content: m.content || '',
+          } as TutorialBlueprintApprovedMessage
+        }
+        if (m.type === 'tutorial_scene_slideshow') {
+          return {
+            ...invocation,
+            type: 'tutorial_scene_slideshow',
+            title: m.tutorialTitle || m.title || '',
+            suite: m.tutorialSuite || m.suite || '',
+            drill: m.tutorialDrill || m.drill || '',
+            manifestPath: m.manifestPath || '',
+            scenes: normalizeTutorialScenes(m.tutorialScenes || m.scenes),
+          } as TutorialSceneSlideshowMessage
+        }
+        if (m.type === 'app_preview') {
+          return {
+            ...invocation,
+            type: 'app_preview',
+            code: m.code || '',
+            title: m.title || 'App Preview',
+            description: m.description || '',
+            version: m.version || 1,
+            appId: m.appId || undefined,
+          } as AppPreviewMessage
+        }
+        if (m.type === 'chat_question') {
+          // Reload: pkg/api reconstructs a StudioMessage with QuestionID/QuestionKind/Prompt/Options.
+          return {
+            ...invocation,
+            type: 'chat_question',
+            questionId: m.questionId || m.QuestionID || '',
+            kind: (m.kind || m.questionKind || m.QuestionKind || 'yesno') as ChatQuestionMessage['kind'],
+            prompt: m.prompt || m.Prompt || '',
+            allow_custom_answer: m.allow_custom_answer as boolean | undefined,
+            options: (m.options || m.Options || []) as ChatQuestionMessage['options'],
+          } as ChatQuestionMessage
+        }
+        if (m.type === 'flow_output') {
+          return { type: 'agent', content: m.content || '' } as AgentMessage
+        }
+        if (m.type === 'image' && m.data && m.mimeType) {
+          return { type: 'image', data: m.data, mimeType: m.mimeType } as ImageMessage
+        }
+        if ((m.type === 'plan' || m.type === 'plan_snapshot') && m.snapshot) {
+          return planFromSnapshot(m.snapshot as PlanSnapshot)
+        }
+        if (m.type === 'plan') {
+          return { type: 'plan', goal: m.goal || '', steps: m.steps ?? [], context: m.context, whatNotToDo: m.whatNotToDo, verification: m.verification } as PlanMessage
+        }
+        return m as unknown as ChatMsg
+      })
+      const mapped = restored
+      setMessages(collapseDocsUpdates(normalizePlanHistory(normalizeDelegationHistory(mapped))))
+      // Restore active app state from session history
+      const appPreviews = mapped.filter((m): m is AppPreviewMessage => m.type === 'app_preview')
+      if (appPreviews.length > 0) {
+        const lastApp = appPreviews[appPreviews.length - 1]
+        if (lastApp.appId) setActiveAppId(lastApp.appId)
       }
     } catch (err: any) {
       console.error('Failed to load session history:', err)
@@ -1184,8 +1038,8 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         } else {
           setMessages((prev: ChatMsg[]) => [...prev, { type: 'tool_result', toolName: data.name, toolResult: data.result }])
         }
-        // Clear wizard context once the fleet plan or drill suite has been saved
-        if (context.allowCommands && (data.name === 'save_fleet_plan' || data.name === 'save_drill')) {
+        // Clear wizard context once the drill suite has been saved
+        if (context.allowCommands && data.name === 'save_drill') {
           setActiveWizardContext(null)
         }
         break
@@ -1351,59 +1205,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         if (data.text) setGenerationProgress(data.text as string)
         break
 
-      case 'fleet_redirect':
-        if (!context.allowCommands || desktopRef.current) break
-        // /fleet [task] command opens the fleet dialog, optionally pre-populated
-        setIsStreaming(false)
-        setFleetDialogMessage((data.task as string) || '')
-        setShowFleetDialog(true)
-        break
-
-      case 'fleet_plan_redirect':
-        if (!context.allowCommands || desktopRef.current) break
-        // /fleet-plan [hint] command: start plan creation in a fresh conversation.
-        // If the backend found a plan_wizard in the template, use it as system context.
-        // If no hint, show a template picker dialog so the user selects one first.
-        setIsStreaming(false)
-        {
-          const hint = (data.hint as string) || ''
-          const wizardSystemPrompt = (data.wizard_system_prompt as string) || ''
-          const pinnedGroups = (data.pinned_tool_groups as string[]) || null
-          const setupDraftId = (data.setup_draft_id as string) || ''
-          const setupProfileKey = (data.setup_profile_key as string) || ''
-          const currentStepTitle = (data.current_setup_step_title as string) || ''
-
-          if (wizardSystemPrompt) {
-            setActiveWizardContext(wizardSystemPrompt)
-            if (pinnedGroups && pinnedGroups.length > 0) {
-              setActivePinnedToolGroups(pinnedGroups)
-            }
-            const kickoff = currentStepTitle
-              ? `Help me set up a fleet plan. Let's start with ${currentStepTitle.toLowerCase()}.`
-              : 'Help me set up a fleet plan.'
-            const agentOps = setupDraftId
-              ? `\n\nSETUP SESSION:\n- draft_id: ${setupDraftId}\n- profile_key: ${setupProfileKey || hint || 'generic'}\n- Call get_setup_profile with draft_id and profile_key before asking questions.\n- Work ONLY on the current step.\n- Call update_setup_draft when the step is complete.\n- Follow the profile step order; do not skip ahead.`
-              : ''
-            setPendingFleetPlanPrompt({
-              message: kickoff,
-              systemContext: wizardSystemPrompt + agentOps,
-              pinnedToolGroups: pinnedGroups || undefined,
-            })
-          } else if (hint) {
-            // Profile resolution failed — still avoid hardcoding identity-first ordering.
-            const genericSystemPrompt = `You are helping the user create a fleet plan based on the "${hint}" fleet template. The base_fleet_key is "${hint}". Call get_setup_profile to load the setup profile and current step, then follow that step order strictly. Do not ask for plan identity unless the current setup step is identity. Before saving, call validate_fleet_plan with all config including credentials. Only call save_fleet_plan after validation passes.`
-            setActiveWizardContext(genericSystemPrompt)
-            setPendingFleetPlanPrompt({
-              message: `Help me create a fleet plan from the "${hint}" template.`,
-              systemContext: genericSystemPrompt,
-            })
-          } else {
-            // No hint: show template picker so user selects one, then re-issue /fleet-plan <key>
-            setShowTemplatePicker(true)
-          }
-        }
-        break
-
       case 'drill_redirect':
         if (!context.allowCommands || desktopRef.current) break
         // /drill or /tutorial-drill [hint]: start drill/tutorial suite creation wizard
@@ -1459,47 +1260,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
             })
           }
         }
-        break
-
-      case 'fleet_progress':
-        // Accumulate fleet progress events into a structured fleet_execution message.
-        // Each event is appended to the phases array; the UI renders a collapsible panel.
-        setMessages((prev: ChatMsg[]) => {
-          const existing = prev.find(m => m.type === 'fleet_execution') as FleetExecutionMessage | undefined
-          const event: FleetEvent = {
-            ...data,
-            type: data.type as string,
-            timestamp: Date.now(),
-            // Preserve rich data fields from SSE payload
-            args: data.args || null,
-            result: data.result !== undefined ? data.result : null,
-            text: (data.text as string) || '',
-          }
-          const maxParallelAgents = Number(data.max_parallel_agents || data.maxParallelAgents || existing?.maxParallelAgents || 1)
-
-          if (existing) {
-            const updated: FleetExecutionMessage = { ...existing, events: [...existing.events, event], maxParallelAgents }
-            // Update current phase/status
-            if (data.type === 'phase_start' || data.type === 'conversation_start') {
-              updated.currentPhase = data.phase as string
-              updated.currentAgent = data.agent as string
-            } else if (data.type === 'fleet_complete') {
-              updated.status = 'complete'
-              updated.currentPhase = null
-            }
-            return prev.map(m => m.type === 'fleet_execution' ? updated : m)
-          }
-
-          // First event: create the fleet_execution message
-          return [...prev, {
-            type: 'fleet_execution',
-            events: [event],
-            currentPhase: (data.type === 'phase_start' || data.type === 'conversation_start') ? data.phase as string : null,
-            currentAgent: (data.type === 'phase_start' || data.type === 'conversation_start') ? data.agent as string : null,
-            status: 'running',
-            maxParallelAgents,
-          } as FleetExecutionMessage]
-        })
         break
 
       case 'subtask_progress': {
@@ -1758,45 +1518,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     setTokenUsage({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })
     setSessionStartTime(null)
 
-    // Check if this is a fleet session (from sidebar data)
-    const session = sessions.find(s => s.id === sessionId)
-    if (!desktop && session && session.fleetKey) {
-      // Check if this fleet session is still active in the registry
-      try {
-        const data = await fetchFleetSessions()
-        const activeFleet = (data.sessions || []).find((s: FleetSession) => s.id === sessionId)
-        if (activeFleet) {
-          // Reconnect to the active fleet session
-          setIsFleetMode(true)
-           setFleetSessionId(sessionId)
-          setFleetState({ state: activeFleet.state, active_agent: activeFleet.active_agent })
-          setMessages([])
-          setIsStreaming(true)
-          changeSession(sessionId, { userInitiated: true })
-          connectToFleetStream(sessionId)
-          return
-        }
-      } catch (err: any) {
-        console.error('Failed to check fleet session status:', err)
-      }
-      // Fleet session is no longer active; enter fleet mode as read-only history
-      setIsFleetMode(true)
-      setFleetSessionId(sessionId)
-      setFleetInfo({ fleet_key: session.fleetKey, fleet_name: session.fleetName || '' })
-      setFleetState({ state: 'stopped', active_agent: '' })
-      changeSession(sessionId, { userInitiated: true })
-      await loadSessionHistory(sessionId)
-      return
-    } else {
-      // Exit fleet mode if switching to a regular session
-      if (isFleetMode) {
-        setIsFleetMode(false)
-        setFleetSessionId(null)
-        setFleetInfo(null)
-        setFleetState(null)
-      }
-    }
-
     changeSession(sessionId, { userInitiated: true })
 
     // Check if this session has an active background runner — if so, reconnect
@@ -1812,19 +1533,12 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     }
 
     await loadSessionHistory(sessionId)
-  }, [desktop, sessions, isFleetMode, connectToFleetStream, changeSession, reconnectToChatRunner, loadSessionHistory])
+  }, [changeSession, reconnectToChatRunner, loadSessionHistory])
 
   const handleNewSession = useCallback(() => {
     if (abortRef.current) {
       abortRef.current.abort()
       abortRef.current = null
-    }
-    // If in fleet mode, just disconnect the SSE stream (don't stop the fleet session)
-    if (isFleetMode) {
-      setIsFleetMode(false)
-      setFleetSessionId(null)
-      setFleetInfo(null)
-      setFleetState(null)
     }
     setIsStreaming(false)
     changeSession(null, { userInitiated: true })
@@ -1836,7 +1550,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     setTokenUsage({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })
     setSessionStartTime(null)
     if (inputRef.current) inputRef.current.focus()
-  }, [isFleetMode, changeSession])
+  }, [changeSession])
 
   // External selection (URL, host sidebar) goes through the same paths as
   // the built-in sidebar; read through a ref by the effects above.
@@ -1846,36 +1560,16 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
   const handleDeleteSession = useCallback(async (e: React.MouseEvent, sessionId: string) => {
     e.stopPropagation()
     try {
-      // If this is an active fleet session, stop it first
-      const session = sessions.find(s => s.id === sessionId)
-      if (session && session.fleetKey) {
-        try {
-          await stopFleetSession(sessionId)
-        } catch {
-          // Fleet session may already be stopped
-        }
-      }
       await deleteSession(sessionId)
       setSessions(prev => prev.filter(s => s.id !== sessionId))
       if (activeSessionId === sessionId) {
-        if (isFleetMode) {
-          setIsFleetMode(false)
-          setFleetSessionId(null)
-          setFleetInfo(null)
-          setFleetState(null)
-          setIsStreaming(false)
-          if (abortRef.current) {
-            abortRef.current.abort()
-            abortRef.current = null
-          }
-        }
         changeSession(null, { userInitiated: true })
         setMessages([])
       }
     } catch (err: any) {
       console.error('Failed to delete session:', err)
     }
-  }, [activeSessionId, sessions, isFleetMode, changeSession])
+  }, [activeSessionId, changeSession])
 
   const handleStop = useCallback(() => {
     streamGenRef.current += 1
@@ -1887,84 +1581,11 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
       abortRef.current = null
     }
     // Stop the background runner (this is the actual kill switch)
-    if (isFleetMode && fleetSessionId) {
-      stopFleetSession(fleetSessionId)
-    } else if (activeSessionId) {
+    if (activeSessionId) {
       stopChat(activeSessionId) // calls POST /api/studio/sessions/{id}/stop which stops the background runner
     }
     setIsStreaming(false)
-  }, [activeSessionId, isFleetMode, fleetSessionId])
-
-  // Start a fleet session
-  const handleFleetStart = useCallback(async (fleetKey: string | null, initialMessage: string, planKey: string) => {
-    setShowFleetDialog(false)
-    setFleetDialogMessage('')
-    setIsFleetMode(true)
-    setMessages([])
-    setIsStreaming(true)
-
-    // Add the initial human message to the UI if provided
-    if (initialMessage) {
-      setMessages([{ type: 'fleet_message', sender: 'customer', text: initialMessage, timestamp: Date.now() }])
-    }
-
-    try {
-      // Create the fleet session (returns JSON with session info)
-      const sessionInfo = await startFleetSession({ fleetKey: fleetKey || undefined, planKey, message: initialMessage })
-      setFleetSessionId(sessionInfo.session_id)
-      setFleetInfo({ fleet_key: sessionInfo.fleet_key, fleet_name: sessionInfo.fleet_name, agents: sessionInfo.agents })
-      changeSession(sessionInfo.session_id)
-
-      // Refresh sidebar to show the new fleet session
-      loadSessions()
-
-      // Connect to the SSE stream for real-time events
-      connectToFleetStream(sessionInfo.session_id)
-    } catch (err: any) {
-      console.error('Failed to start fleet session:', err)
-      setMessages((prev: ChatMsg[]) => [...prev, { type: 'error', content: 'Failed to start fleet: ' + err.message }])
-      setIsStreaming(false)
-      setIsFleetMode(false)
-    }
-  }, [connectToFleetStream, changeSession])
-
-  // Send a human message to the fleet session
-  const sendFleetHumanMessage = useCallback(async (text: string) => {
-    if (!text.trim() || !fleetSessionId) return
-    // Reset scroll position — user expects to see the conversation flow
-    isNearBottomRef.current = true
-    setShowScrollButton(false)
-    // Add human message to UI immediately
-    setMessages((prev: ChatMsg[]) => [...prev, { type: 'fleet_message', sender: 'customer', text, timestamp: Date.now() }])
-    setInput('')
-    if (inputRef.current) inputRef.current.style.height = 'auto'
-    try {
-      await sendFleetMessage(fleetSessionId, text)
-    } catch (err: any) {
-      console.error('Failed to send fleet message:', err)
-      setMessages((prev: ChatMsg[]) => [...prev, { type: 'error', content: 'Failed to send message: ' + err.message }])
-    }
-  }, [fleetSessionId])
-
-  // Exit fleet mode
-  const handleExitFleet = useCallback(() => {
-    if (abortRef.current) {
-      abortRef.current.abort()
-      abortRef.current = null
-    }
-    if (fleetSessionId) {
-      stopFleetSession(fleetSessionId)
-    }
-    setIsFleetMode(false)
-    setFleetSessionId(null)
-    setFleetInfo(null)
-    setFleetState(null)
-    setIsStreaming(false)
-    changeSession(null, { userInitiated: true })
-    setMessages([])
-    loadSessions()
-  }, [fleetSessionId, changeSession])
-
+  }, [activeSessionId])
 
   const sendMessage = useCallback(async (text: string, options: { systemContext?: string, pinnedToolGroups?: string[], approvedPlanExecution?: boolean } = {}) => {
     const planAction = !!options.approvedPlanExecution
@@ -2130,15 +1751,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     abortRef.current = controller
   }, [activeSessionId, activeWizardContext, activePinnedToolGroups, attachments, prepareAttachmentPayloads, clearAttachments, preChatProvider, preChatModel, preChatProviders, changeSession, applyChatEvent, reconnectToChatRunner, memoryScope, canDebug, debugEnabled])
 
-  // Process deferred fleet plan prompt (set by fleet_plan_redirect SSE event)
-  useEffect(() => {
-    if (pendingFleetPlanPrompt && !isStreaming) {
-      const { message, systemContext, pinnedToolGroups } = pendingFleetPlanPrompt
-      setPendingFleetPlanPrompt(null)
-      sendMessage(message, { systemContext, pinnedToolGroups })
-    }
-  }, [pendingFleetPlanPrompt, isStreaming, sendMessage])
-
   // Process deferred drill prompt (set by drill_redirect SSE event)
   useEffect(() => {
     if (pendingDrillPrompt && !isStreaming) {
@@ -2148,7 +1760,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     }
   }, [pendingDrillPrompt, isStreaming, sendMessage])
 
-  // Process pending chat message passed from another view (e.g., Fleet UI "Create Plan with AI Guide", Apps "Improve with AI")
+  // Process pending chat message passed from another view (e.g., Apps "Improve with AI")
   useEffect(() => {
     if (pendingChatMessage && !isStreaming) {
       // If there's an active session and the pending message needs a fresh session
@@ -2183,13 +1795,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault()
     if (composerDisabled) return
-    if (isStreaming && !isFleetMode) return
-
-    // In fleet mode, send as human message to the fleet
-    if (isFleetMode && input.trim()) {
-      sendFleetHumanMessage(input)
-      return
-    }
+    if (isStreaming) return
 
     // If slash popup is open, send the highlighted or only matching command
     if (showSlashPopup && filteredSlashCommands.length > 0) {
@@ -2513,7 +2119,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         onSelectSession={(session) => { void handleSelectSession(session.id) }}
         onNewSession={() => { handleNewSession() }}
         onDeleteSession={handleDeleteSession}
-        onStartFleet={() => { setFleetDialogMessage(''); setShowFleetDialog(true) }}
         theme={theme}
       />}
 
@@ -2674,31 +2279,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
           </>}
         />
         {banner}
-        {/* Fleet session header */}
-        {isFleetMode && fleetInfo && (
-          <div className="flex items-center justify-between px-4 py-2" style={{ borderBottom: '1px solid var(--border-color)', background: 'rgba(6, 182, 212, 0.05)' }}>
-            <div className="flex items-center gap-3">
-              <Users size={16} className="text-cyan-400" />
-              <span className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{fleetInfo.fleet_name}</span>
-              {fleetState && (
-                <span className="flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full" style={{
-                  background: fleetState.state === 'waiting_for_customer' ? 'rgba(234, 179, 8, 0.15)' : fleetState.state === 'processing' ? 'rgba(6, 182, 212, 0.15)' : 'rgba(107, 114, 128, 0.15)',
-                  color: fleetState.state === 'waiting_for_customer' ? '#facc15' : fleetState.state === 'processing' ? '#22d3ee' : '#9ca3af',
-                }}>
-                  {fleetState.state === 'processing' && <Loader size={10} className="animate-spin" />}
-                  {fleetState.state === 'waiting_for_customer' && '? '}
-                  {fleetState.active_agent ? `@${fleetState.active_agent}` : fleetState.state}
-                </span>
-              )}
-            </div>
-            <button
-              onClick={handleExitFleet}
-              className="text-xs px-2 py-1 rounded hover:bg-red-500/10 text-red-400 transition-colors"
-            >
-              Exit Fleet
-            </button>
-          </div>
-        )}
         {/* Messages Area (with scroll-to-bottom button) */}
         <div className="flex-1 relative overflow-hidden">
         <div ref={scrollRef} data-testid="message-area" className="absolute inset-0 overflow-y-auto py-4 px-[max(1rem,calc((100%-48rem)/2))] space-y-4">
@@ -2903,10 +2483,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                 )
               }
 
-              if (msg.type === 'fleet_execution') {
-                return <FleetExecutionPanel key={index} data={msg as FleetExecutionMessage} />
-              }
-
               if (msg.type === 'plan') {
                 return <PlanPanel key={`${activeSessionId}-plan-${msg.snapshot?.plan_id || index}`} data={msg} disabled={isStreaming || !activeSessionId}
                   onApprove={() => { void sendMessage('', { approvedPlanExecution: true }) }}
@@ -2915,56 +2491,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
 
               if (msg.type === 'subtask_execution') {
                 return <TaskPlanPanel key={index} data={msg as SubTaskExecutionMessage} sessionId={activeSessionId || undefined} />
-              }
-
-              if (msg.type === 'fleet_message') {
-                const fMsg = msg as FleetMessageItem
-                const isHuman = fMsg.sender === 'customer'
-                const isSystem = fMsg.sender === 'system'
-                const color = getAgentColor(fMsg.sender)
-
-                if (isHuman) {
-                  return (
-                    <div key={index} className="flex justify-end">
-                      <div className="space-y-1 max-w-[80%]">
-                        <div className="text-xs font-medium text-right" style={{ color: 'var(--text-muted)' }}>You</div>
-                        <div className="chat-bubble-user p-3 rounded-lg">
-                          <p className="text-sm whitespace-pre-wrap">{fMsg.text}</p>
-                        </div>
-                      </div>
-                    </div>
-                  )
-                }
-
-                return (
-                  <div key={index} className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="text-xs font-bold px-1.5 py-0.5 rounded"
-                        style={{ background: color.bg, color: color.text, border: `1px solid ${color.border}` }}
-                      >
-                        @{fMsg.sender}
-                      </span>
-                      {isSystem && <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>system</span>}
-                      {fMsg.mentions && fMsg.mentions.length > 0 && (
-                        <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                          &rarr; {fMsg.mentions.map(m => `@${m}`).join(', ')}
-                        </span>
-                      )}
-                    </div>
-                    <div
-                      className="p-4 rounded-lg max-w-[90%]"
-                      style={{
-                        background: color.bg,
-                        border: `1px solid ${color.border}`,
-                      }}
-                    >
-                      <div style={{ color: 'var(--text-primary)' }} className="markdown-body text-sm">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{fMsg.text}</ReactMarkdown>
-                      </div>
-                    </div>
-                  </div>
-                )
               }
 
               if (msg.type === 'system') {
@@ -3221,7 +2747,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
           )}
 
           {/* Streaming indicator — brand tokens so pack switch updates color */}
-          {liveStreamStatus && !isFleetMode && messages[messages.length - 1]?.type !== 'fleet_execution' && (
+          {liveStreamStatus && (
             <div
               className="thinking-indicator flex items-center gap-2 px-3 py-2 w-fit max-w-full"
               data-testid="thinking-indicator"
@@ -3254,15 +2780,13 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
           onChange={handleInputChange}
           onSubmit={() => handleSubmit()}
           onKeyDown={(e) => {
-            // Enter without Shift submits (slash selection, fleet, or a turn)
+            // Enter without Shift submits (slash selection or a turn)
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               if (composerDisabled) return
               if (showSlashPopup && filteredSlashCommands.length > 0) {
                 const selected = filteredSlashCommands[slashIndex] || filteredSlashCommands[0]
                 handleSlashSelect(selected.cmd)
-              } else if (isFleetMode && input.trim()) {
-                sendFleetHumanMessage(input)
               } else if (!isStreaming && (input.trim() || attachments.length > 0)) {
                 // Reuse slash validation from handleSubmit
                 if (input.startsWith('/') && !input.includes(' ')) return
@@ -3277,23 +2801,16 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
           textareaRef={inputRef}
           streaming={isStreaming}
           onStop={handleStop}
-          allowSendWhileStreaming={isFleetMode}
           onOpenMemories={hasSessionMemories ? () => setShowMemoryPanel(true) : undefined}
           slashCommands={showSlashPopup ? filteredSlashCommands : []}
           slashIndex={slashIndex}
           onSlashSelect={handleSlashSelect}
           placeholder={
-            isFleetMode
-              ? fleetState?.state === 'waiting_for_customer'
-                ? `${fleetState.active_agent || 'An agent'} is waiting for your response...`
-                : fleetState?.state === 'processing'
-                  ? `${fleetState.active_agent || 'Agent'} is working... You can still type.`
-                  : 'Type a message to the team...'
-              : isStreaming
-                ? 'Agent is responding...'
-                : attachments.length > 0
-                  ? 'Add a message or press Enter to send attachments...'
-                  : 'Say hi, or drop a task in here…'
+            isStreaming
+              ? 'Agent is responding...'
+              : attachments.length > 0
+                ? 'Add a message or press Enter to send attachments...'
+                : 'Say hi, or drop a task in here…'
           }
         />
       </div>
@@ -3370,26 +2887,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
       )}
       </div>
     </div>
-
-    {/* Fleet start dialog */}
-    {!desktop && showFleetDialog && (
-      <FleetStartDialog
-        onStart={handleFleetStart}
-        onCancel={() => { setFleetDialogMessage(''); setShowFleetDialog(false) }}
-        defaultMessage={fleetDialogMessage}
-      />
-    )}
-
-    {/* Fleet template picker for bare /fleet-plan command */}
-    {!desktop && showTemplatePicker && (
-      <FleetTemplatePicker
-        onSelect={(templateKey) => {
-          setShowTemplatePicker(false)
-          sendMessage(`/fleet-plan ${templateKey}`)
-        }}
-        onCancel={() => setShowTemplatePicker(false)}
-      />
-    )}
 
     {/* Session Memory Panel */}
     {showMemoryPanel && activeSessionId && (

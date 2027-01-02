@@ -9,7 +9,8 @@
 //  3. Reclaims orphan upper directories from the uppers PVC.
 //  4. Reclaims stale evicted session uppers after the configured retention window.
 //  5. Cleans up __staging-* directories from crashed template builders (skipping active ones).
-//  6. Prunes orphan session/fleet pods whose session no longer exists in any team DB.
+//  6. Prunes orphan session pods (plus legacy fleet-labelled pods left by the
+//     removed Fleet feature) whose session no longer exists in any team DB.
 //  7. Cleans up stale (Succeeded/Failed) gc-ls/gc-rm pods older than 1h.
 //
 // The reconciler is leader-elected via pg_try_advisory_lock so it's safe
@@ -69,8 +70,8 @@ type GCReconcilerConfig struct {
 	Layers store.LayerStore
 
 	// SandboxSessionsQuerier returns all known sandbox session IDs (across all teams).
-	// If non-nil, the reconciler periodically prunes orphan session/fleet pods
-	// whose session no longer exists in any team schema.
+	// If non-nil, the reconciler periodically prunes orphan session pods (and
+	// legacy fleet-labelled pods) whose session no longer exists in any team schema.
 	SandboxSessionsQuerier func(ctx context.Context) (map[string]bool, error)
 
 	// SandboxSessionsMetadataQuerier returns all known sandbox sessions with
@@ -386,7 +387,7 @@ func gcLiveSandboxSessions(ctx context.Context, cfg GCReconcilerConfig) map[stri
 	if cfg.Client == nil {
 		return live
 	}
-	selector := labelType + " in (" + typeSession + "," + typeFleet + ")"
+	selector := labelType + " in (" + typeSession + "," + legacyTypeFleet + ")"
 	list, err := cfg.Client.CoreV1().Pods(cfg.Namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
 		slog.Warn("gc-reconciler: failed to list live sandbox pods for stale upper cleanup", "error", err)
@@ -529,8 +530,8 @@ func gcReclaimOrphanLayerDirs(ctx context.Context, cfg GCReconcilerConfig) int {
 	return len(orphans)
 }
 
-// gcPruneOrphanPods lists session/fleet pods and deletes those whose session ID
-// is no longer present in any team schema (and older than 1h).
+// gcPruneOrphanPods lists session pods (and legacy fleet-labelled pods) and
+// deletes those whose session ID is no longer present in any team schema (and older than 1h).
 func gcPruneOrphanPods(ctx context.Context, cfg GCReconcilerConfig) int {
 	if cfg.Client == nil || cfg.SandboxSessionsQuerier == nil {
 		return 0
@@ -545,10 +546,10 @@ func gcPruneOrphanPods(ctx context.Context, cfg GCReconcilerConfig) int {
 		return 0
 	}
 
-	selector := labelType + " in (" + typeSession + "," + typeFleet + ")"
+	selector := labelType + " in (" + typeSession + "," + legacyTypeFleet + ")"
 	list, err := cfg.Client.CoreV1().Pods(cfg.Namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
-		slog.Warn("gc-reconciler: failed to list session/fleet pods", "error", err)
+		slog.Warn("gc-reconciler: failed to list session pods", "error", err)
 		return 0
 	}
 

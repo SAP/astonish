@@ -103,7 +103,7 @@ Slack does not support custom app slash commands inside thread reply composers. 
 
 You can also include the slash or Slack alias after the mention, for example `@Astonish /status` or `@Astonish /astonish-status`. Astonish normalizes these forms to the same shared command registry and replies in that Slack thread.
 
-Slack conversation history is scoped by thread: a new top-level DM or channel mention starts a new Astonish session, and replies in that Slack thread continue the same session. For that reason, session-scoped commands such as `/new`, `/distill`, `/fleet`, and `/fleet_stop` are not registered as Slack slash commands; use a new Slack thread to start fresh.
+Slack conversation history is scoped by thread: a new top-level DM or channel mention starts a new Astonish session, and replies in that Slack thread continue the same session. For that reason, session-scoped commands such as `/new` and `/distill` are not registered as Slack slash commands; use a new Slack thread to start fresh.
 
 | Command | Description |
 |---------|-------------|

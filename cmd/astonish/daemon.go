@@ -9,7 +9,6 @@ import (
 
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/daemon"
-	"github.com/SAP/astonish/pkg/fleet"
 	"github.com/SAP/astonish/pkg/sandbox"
 )
 
@@ -107,28 +106,6 @@ func handleDaemonInstall(args []string) error {
 	}
 	if path := os.Getenv("PATH"); path != "" {
 		envVars["PATH"] = path
-	}
-
-	// Capture delegate env vars from the current shell (e.g. BIFROST_API_KEY).
-	// Fleet configs declare which env vars their delegates need. We snapshot
-	// the current values so the daemon service has them from the start.
-	// In platform mode, fleet data lives in the database — skip file-based bootstrapping.
-	if appCfg == nil || !appCfg.Storage.IsPostgres() {
-		fleetsDir, flErr := config.GetFleetsDir()
-		if flErr == nil {
-			// Ensure bundled fleets are on disk before loading
-			_, bundleErr := fleet.EnsureBundled(fleetsDir)
-			if bundleErr != nil {
-				slog.Warn("failed to ensure bundled fleets", "error", bundleErr)
-			}
-			if fleets, loadErr := fleet.LoadFleets(fleetsDir); loadErr == nil {
-				for _, name := range fleet.CollectDelegateEnvVars(fleets) {
-					if val := os.Getenv(name); val != "" {
-						envVars[name] = val
-					}
-				}
-			}
-		}
 	}
 
 	svc, err := daemon.NewService()

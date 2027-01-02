@@ -6,7 +6,7 @@ import (
 )
 
 func TestIndexReparentExact(t *testing.T) {
-	for _, mode := range []string{"success", "changed-user", "changed-app", "changed-fleet", "changed-title", "changed-provenance", "changed-edge", "changed-owner", "duplicate"} {
+	for _, mode := range []string{"success", "changed-user", "changed-app", "changed-title", "changed-provenance", "changed-edge", "changed-owner", "duplicate"} {
 		t.Run(mode, func(t *testing.T) {
 			idx := NewSessionIndex(t.TempDir() + "/index.json")
 			owner := SessionMeta{ID: "owner", AppName: "astonish_code", UserID: "user"}
@@ -23,13 +23,11 @@ func TestIndexReparentExact(t *testing.T) {
 				if err := idx.Update(child.ID, func(m *SessionMeta) { m.UserID = "other" }); err != nil {
 					t.Fatal(err)
 				}
-			case "changed-app", "changed-fleet", "changed-title":
+			case "changed-app", "changed-title":
 				if err := idx.Update(child.ID, func(m *SessionMeta) {
 					switch mode {
 					case "changed-app":
 						m.AppName = "foreign"
-					case "changed-fleet":
-						m.FleetKey = "foreign-fleet"
 					case "changed-title":
 						m.Title = "other delegate"
 					}

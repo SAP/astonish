@@ -82,8 +82,6 @@ type StudioSessionResponse struct {
 	CreatedAt    string `json:"createdAt"`
 	UpdatedAt    string `json:"updatedAt"`
 	MessageCount int    `json:"messageCount"`
-	FleetKey     string `json:"fleetKey,omitempty"`
-	FleetName    string `json:"fleetName,omitempty"`
 	IssueNumber  int    `json:"issueNumber,omitempty"`
 	Repo         string `json:"repo,omitempty"`
 }
@@ -91,11 +89,10 @@ type StudioSessionResponse struct {
 // StudioSessionDetailResponse is the response for GET /api/studio/sessions/{id}.
 type StudioSessionDetailResponse struct {
 	StudioSessionResponse
-	PresentationEvents *[]ChatEvent          `json:"presentationEvents,omitempty"` // canonical Bot-linked restore; nil for ordinary Chat
-	Messages           []StudioMessage       `json:"messages"`
-	FleetMessages      []FleetMessageSummary `json:"fleetMessages,omitempty"`
-	Artifacts          []ArtifactInfo        `json:"artifacts,omitempty"`  // files generated during the session
-	TotalUsage         *UsageSummary         `json:"totalUsage,omitempty"` // cumulative token usage across all LLM calls
+	PresentationEvents *[]ChatEvent    `json:"presentationEvents,omitempty"` // canonical Bot-linked restore; nil for ordinary Chat
+	Messages           []StudioMessage `json:"messages"`
+	Artifacts          []ArtifactInfo  `json:"artifacts,omitempty"`  // files generated during the session
+	TotalUsage         *UsageSummary   `json:"totalUsage,omitempty"` // cumulative token usage across all LLM calls
 }
 
 // UsageSummary holds cumulative token usage for a session, derived from
@@ -124,16 +121,6 @@ type ArtifactInfo struct {
 	// fence's frontmatter (e.g., "Q4 Revenue Analysis"). May be empty even
 	// when IsReport is true; the frontend falls back to the file basename.
 	ReportTitle string `json:"reportTitle,omitempty"`
-}
-
-// FleetMessageSummary is a fleet message returned when loading fleet session history.
-type FleetMessageSummary struct {
-	ID        string         `json:"id,omitempty"`
-	Sender    string         `json:"sender"`
-	Text      string         `json:"text"`
-	Mentions  []string       `json:"mentions,omitempty"`
-	Timestamp string         `json:"timestamp,omitempty"`
-	Metadata  map[string]any `json:"metadata,omitempty"`
 }
 
 // StudioMessage is a simplified message for the frontend.
@@ -1037,7 +1024,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Resolve session service per-request:
 	// Platform mode: regular chat uses personal sessions (private-first);
-	// fleet sub-sessions use team sessions (shared).
+	// shared team sessions use the team store.
 	// Personal mode falls back to the singleton file-based session service.
 	var sessionService session.Service
 	var titleSetter SessionTitleSetter
@@ -1070,16 +1057,6 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 	msg := strings.TrimSpace(req.Message)
 	if (msg == "__distill_save__" || msg == "__distill_cancel__" || msg == "__distill_test_run__") && !chatAgent.HasPendingDistillReview(req.SessionID) {
 		SendErrorSSE(w, flusher, "Distill review has expired or was cancelled")
-		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
-		return
-	}
-
-	// /fleet [task]: open fleet dialog, optionally pre-populated with the task
-	if msg == "/fleet" || strings.HasPrefix(msg, "/fleet ") {
-		task := strings.TrimSpace(strings.TrimPrefix(msg, "/fleet"))
-		SendSSE(w, flusher, "fleet_redirect", map[string]interface{}{
-			"task": task,
-		})
 		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
 		return
 	}
@@ -1145,53 +1122,6 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 			"pinned_tool_groups":   []string{"drill"},
 		}
 		SendSSE(w, flusher, "drill_add_redirect", eventData)
-		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
-		return
-	}
-
-	// /fleet-plan: start a fleet plan creation conversation
-	if msg == "/fleet-plan" || strings.HasPrefix(msg, "/fleet-plan ") {
-		rawHint := strings.TrimSpace(strings.TrimPrefix(msg, "/fleet-plan"))
-		draftID := ""
-		hint := rawHint
-		if idx := strings.Index(rawHint, " --draft="); idx >= 0 {
-			hint = strings.TrimSpace(rawHint[:idx])
-			draftID = strings.TrimSpace(rawHint[idx+len(" --draft="):])
-		}
-		if draftID == "" {
-			draftID = strings.TrimSpace(r.URL.Query().Get("draft_id"))
-		}
-		eventData := map[string]interface{}{
-			"hint": hint,
-		}
-		if hint != "" && draftID == "" {
-			if newDraftID, err := ensureSetupDraft(r, hint, ""); err == nil {
-				draftID = newDraftID
-			}
-		}
-		if draftID != "" {
-			eventData["setup_draft_id"] = draftID
-		}
-		if hint != "" {
-			profileKey, desc, prompt, pinned, currentStepID, currentStepTitle, err := ResolveSetupWizardContext(r, hint, draftID)
-			if err == nil && prompt != "" {
-				if desc != "" {
-					eventData["wizard_description"] = desc
-				}
-				eventData["wizard_system_prompt"] = prompt
-				if profileKey != "" {
-					eventData["setup_profile_key"] = profileKey
-				}
-				if len(pinned) > 0 {
-					eventData["pinned_tool_groups"] = pinned
-				}
-				if currentStepID != "" {
-					eventData["current_setup_step"] = currentStepID
-					eventData["current_setup_step_title"] = currentStepTitle
-				}
-			}
-		}
-		SendSSE(w, flusher, "fleet_plan_redirect", eventData)
 		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
 		return
 	}
@@ -1414,8 +1344,6 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 	var runtimeServices *store.Services
 	if svc := store.FromRequest(r); svc != nil {
 		copy := *svc
-		copy.FleetSetupProfiles = getSetupProfileStore(svc)
-		copy.FleetSetupDrafts = getSetupDraftStore(svc)
 		runtimeServices = &copy
 	}
 	pu := GetPlatformUser(r)
@@ -2132,8 +2060,6 @@ func handleSlashCommand(r *http.Request, w io.Writer, flusher http.Flusher, cm *
 				"- `/new` — Start a fresh conversation\n" +
 				"- `/compact` — Show context window usage and compaction status\n" +
 				"- `/distill` — Distill the last task into a reusable flow\n" +
-				"- `/fleet [task]` — Start a fleet session with an autonomous agent team\n" +
-				"- `/fleet-plan [hint]` — Create a reusable fleet plan through guided conversation\n" +
 				"- `/drill [hint]` — Create a drill suite with guided wizard\n" +
 				"- `/drill-add <suite>` — Add new drills to an existing suite\n" +
 				"- `/tutorial-drill [hint]` — Create a tutorial (narrated) drill with guided wizard\n" +
@@ -2350,8 +2276,8 @@ func buildMergedSkillIndex(ctx context.Context, filesystem, pluginSkills []skill
 
 // readSessionPin returns the persisted provider/model pin for a session, or
 // empty strings when unpinned/unavailable. Personal-first, team fallback —
-// mirrors readAppPin. Studio chat sessions live in the personal store; fleet
-// sub-sessions live in the team store.
+// mirrors readAppPin. Studio chat sessions live in the personal store; shared
+// team sessions live in the team store.
 func readSessionPin(r *http.Request, sessionID string) (pinnedProvider, pinnedModel string) {
 	svc := store.FromRequest(r)
 	if svc == nil || svc.TenantRouter == nil {
@@ -2720,7 +2646,7 @@ func PatchSessionModelHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	// Persist the pin on the store that owns the session (personal-first for
-	// studio chat, team for fleet). Personal mode (no tenant context) skips
+	// studio chat, team for shared sessions). Personal mode (no tenant context) skips
 	// silently — the hot-swap below still runs.
 	if err := persistSessionModePin(r, sessionID, mode, req.Provider, req.Model); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "not found") {

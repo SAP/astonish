@@ -227,10 +227,9 @@ type LazyNodeClient struct {
 	Env map[string]string
 
 	// OverrideSessionID, when set, is used instead of the ADK child session ID
-	// for container lookup and creation. Fleet sessions set this to the fleet
-	// session ID so that recovered sessions reuse the same container — the ADK
-	// child session ID changes on every RunTask() call, but the fleet session
-	// ID is stable across recovery cycles.
+	// for container lookup and creation. Callers set this to a stable session
+	// ID so that recovered sessions reuse the same container even when the ADK
+	// child session ID changes between runs.
 	OverrideSessionID string
 
 	// containerReady is closed when the container is created and running,
@@ -272,10 +271,10 @@ func (lnc *LazyNodeClient) BindSession(sessionID string) {
 		return
 	}
 
-	// Fleet sessions set OverrideSessionID to the fleet session ID (stable
-	// across recovery), so the sandbox registry lookup finds the original
-	// container. Without this, each RunTask() would use a fresh ADK child
-	// session ID that doesn't match the registry entry.
+	// OverrideSessionID (when set) is stable across recovery, so the sandbox
+	// registry lookup finds the original container. Without this, each run
+	// would use a fresh ADK child session ID that doesn't match the registry
+	// entry.
 	if lnc.OverrideSessionID != "" {
 		sessionID = lnc.OverrideSessionID
 	}
@@ -734,10 +733,6 @@ func (lnc *LazyNodeClient) RestartNode() error {
 // NodeClientPool manages a set of LazyNodeClient instances, one per session.
 // When a tool call arrives for a session that doesn't have a client yet, the
 // pool creates one. This gives every chat/Studio session its own container.
-//
-// Fleet sessions bypass the pool — they create LazyNodeClient directly via
-// wireFleetSandbox(), which is correct because each fleet session already
-// has its own lifecycle.
 type NodeClientPool struct {
 	backend      Backend
 	sessRegistry *SessionRegistry

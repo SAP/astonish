@@ -25,7 +25,7 @@ platform connection and Studio areas arrive in later phases.
 | D7 | Local Code uses the local providers in the shared `config.yaml` first; a connected server as model gateway is optional and later. |
 | D8 | Run location (This Mac / Cloud) is chosen per session at start. |
 | D9 | Repositories are matched across locations by normalized git remote. |
-| D10 | **Code** is the main section: one Code UI for Code Local and Code Cloud (D5, D8), which behaves according to where the work runs. The other platform features (Chat, Flows, Bots, Apps, Slides) are sections of the same window, tabs in the title bar next to Code, shown only while a platform is signed in. Fleet and Drill are not part of the desktop app for now. |
+| D10 | **Code** is the main section: one Code UI for Code Local and Code Cloud (D5, D8), which behaves according to where the work runs. The other platform features (Chat, Flows, Bots, Apps, Slides) are sections of the same window, tabs in the title bar next to Code, shown only while a platform is signed in. Drill is not part of the desktop app for now. |
 
 ## Process model
 
@@ -1206,7 +1206,6 @@ writes and reads back a file.
   artifact events and platform file access through the gateway), and slash
   commands (P5b).
 - The team switcher (P5b).
-- Fleet is not planned for the desktop app (D10).
 
 Known risk: the gateway's 30 s response-header limit is unchanged. A cold
 platform's first chat can exceed it and answer `platform_unreachable`; Retry
@@ -1304,7 +1303,7 @@ and slash commands behave as on the web.
 
 | Prop | Desktop use |
 |---|---|
-| `surface` | `StudioChatSurface.Desktop`: slash commands are `/help /status /new /compact /distill` only; no fleet lookups; the `fleet_*` / `drill_*` redirects are ignored and their dialogs not rendered (D10) |
+| `surface` | `StudioChatSurface.Desktop`: slash commands are `/help /status /new /compact /distill` only; the `drill_*` redirects are ignored and their dialogs not rendered (D10) |
 | `hideSidebar`, `initialSessionId` | the desktop sidebar owns the list; a change of `initialSessionId` opens the chat like a sidebar click (re-attaching to a running turn) |
 | `newChatSignal` | each change starts a new chat ("+") |
 | `onSessionChange`, `onSessionListChanged` | select the row of the chat shown; refresh the list (a new chat, a title) |
@@ -1339,7 +1338,7 @@ and aliases"), so the gateway still reaches `/api/studio/` only. Token
 refresh in `teamFetch` is off in the app: the engine owns the sign-in.
 
 Not wired in the app, so their calls get the local 404 and the UI degrades as
-on any error: the session memories panel, Slides, the browser handoff, Fleet
+on any error: the session memories panel, Slides, the browser handoff
 and Drill. The Apps API is wired since P5c (see "Apps (Phase 5c)"), the
 Bots API since P5d (see "Bots (Phase 5d)").
 
@@ -2131,7 +2130,7 @@ Not verified in Phase 0:
      engine VNC tickets — done, see "Bots (Phase 5d)".
    - Next: Slides and Flows, one per phase, each with its gateway routes,
      smoke modes and a live check.
-   - Not planned: Fleet and Drill (D10).
+   - Not planned: Drill (D10).
 6. One Code window for Code Local and Code Cloud (D5, D8): run location
    chosen per session ("This Mac" / "Cloud"), repositories matched by git
    remote (D9), the same transcript and workbench UI, behaving according to

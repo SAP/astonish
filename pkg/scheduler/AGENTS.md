@@ -9,7 +9,7 @@ Scheduled-job models, stores, cron lifecycle, execution modes, and result delive
 - `RunNow` and tick execution share the same execution/state-update path. Do not create a manual path that skips timeout, scope, sandbox, or persistence rules.
 - Execution receives the correct scoped flow, credentials, stores, gateway/network policy, and delivery context. Personal jobs and team jobs must not share the wrong credential/store bundle.
 - Adaptive/ephemeral sandboxes are readied before execution and destroyed/invalidation-safe afterward, including timeout/error paths. Lifecycle cleanup remains idempotent.
-- Delivery resolves the live channel manager at delivery time. Fleet-poll jobs own their communication and bypass ordinary scheduler delivery.
+- Delivery resolves the live channel manager at delivery time. Bot-routine jobs answer in the Bot's session and bypass ordinary scheduler delivery.
 
 ## When editing
 - New job modes require model validation, executor routing, API/tools, persistence, and tests.
@@ -28,4 +28,3 @@ Include daemon/API tests when changing registration or multi-tenant wiring.
 ## References
 - [`pkg/store/AGENTS.md`](../store/AGENTS.md)
 - [`pkg/sandbox/AGENTS.md`](../sandbox/AGENTS.md)
-- [`pkg/fleet/AGENTS.md`](../fleet/AGENTS.md)

@@ -20,12 +20,12 @@ type Services struct {
 	Mode DeploymentMode
 
 	// Sessions provides access to the team-scoped session store.
-	// In platform mode this holds fleet sub-sessions (team-shared).
+	// In platform mode this holds team-shared sessions.
 	// Regular chat sessions use PersonalSessions instead.
 	Sessions SessionStore
 
 	// PersonalSessions provides access to the user's private session store.
-	// Regular chat sessions are always created here. Fleet sub-sessions
+	// Regular chat sessions are always created here. Team-shared sessions
 	// remain in the team-scoped Sessions store.
 	PersonalSessions SessionStore
 
@@ -107,27 +107,6 @@ type Services struct {
 	// Nil when no user context is established.
 	PersonalScheduler SchedulerStore
 
-	// FleetTemplates provides access to fleet template definitions.
-	FleetTemplates FleetTemplateStore
-
-	// FleetPlans provides access to fleet plan definitions.
-	FleetPlans FleetPlanStore
-
-	// FleetSetupProfiles provides reusable plan setup profile definitions.
-	FleetSetupProfiles FleetSetupProfileStore
-
-	// FleetSetupDrafts stores in-progress plan setup state.
-	FleetSetupDrafts FleetSetupDraftStore
-
-	// FleetRunStates persists fleet session runtime state for recovery.
-	FleetRunStates FleetRunStateStore
-
-	// FleetMailbox persists per-recipient fleet handoff messages.
-	FleetMailbox FleetMailboxStore
-
-	// FleetTaskBoard persists fleet session task-board entries.
-	FleetTaskBoard FleetTaskBoardStore
-
 	// Skills provides access to org-level skill definitions.
 	// In platform mode, these are skills shared across all teams in the org.
 	Skills SkillStore
@@ -165,7 +144,7 @@ type Services struct {
 
 	// PluginEnablements provides access to the requesting user's plugin
 	// enablements. Personal scope only: nil for team-owned executions
-	// (team bots, scheduled team jobs, fleets), which get no plugins.
+	// (team bots, scheduled team jobs), which get no plugins.
 	PluginEnablements PluginEnablementStore
 
 	// PlatformPluginOAuthClients provides access to admin sign-in client

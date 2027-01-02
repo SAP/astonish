@@ -444,7 +444,7 @@ The agent emits heartbeat metadata while blocked on provider output. Tool calls/
 - **Tool time limit** (`tool_timeout_sec`, default 30 minutes, `SubAgentConfig.ToolTimeout`): a running tool call counts as activity only up to this limit; a call running longer (a hung tool) stops the child. Stopping cancels the child's context: a local `shell_command` then kills its process group (`waitForShellSession` → `ProcessManager.Kill`), but a call already dispatched to a sandbox node is not interrupted and ends at its own `timeout` (at most 3600 s).
 - **Maximum task duration** (`max_task_duration_sec`, default 90 minutes, `SubAgentConfig.MaxTaskDuration`): an absolute backstop per attempt for a child that keeps varying its calls without finishing. A child stopped by it is not retried.
 
-Either stop interrupts the child runner, releases its semaphore slot, and returns the reason in the final `delegate_tasks` result; the existing outer retry occurs once only if the failed attempt had meaningful progress. Parent cancellation (Stop) always ends children immediately, and fleet agents keep their explicit execution timeout (`TimeoutOverride`).
+Either stop interrupts the child runner, releases its semaphore slot, and returns the reason in the final `delegate_tasks` result; the existing outer retry occurs once only if the failed attempt had meaningful progress. Parent cancellation (Stop) always ends children immediately.
 
 ### Sessions
 

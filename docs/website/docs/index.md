@@ -29,7 +29,7 @@ Same binary, same 90+ tools, same platform. Your choice of database backend.
 
 **Multi-Channel Access.** Studio (web UI), CLI, Remote CLI, Telegram, Email, and Slack. All channels connect to the same platform with consistent context.
 
-**Fleet.** Multi-agent collaboration for complex missions. Delegate work across parallel sub-agents with isolated sessions and filtered tool access.
+**Code Cloud and Bots.** Multi-agent collaboration for complex missions. Delegate work across parallel sub-agents with isolated sessions and filtered tool access.
 
 ## The Platform Differentiator
 

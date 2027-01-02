@@ -41,7 +41,7 @@
 //   - Layer-chain composition reverses the comma-separated
 //     $ASTONISH_LAYER_CHAIN so the top-most (last element) becomes the
 //     first lowerdir — overlayfs expects the layer closest to upper
-//     first. This mirrors buildFleetPodManifest's / buildPodManifest's
+//     first. This mirrors buildPodManifest's
 //     conventional oldest-first slice order.
 //   - The handoff is `exec chroot` so PID 1 semantics transfer to the
 //     workload (signal propagation, reaping).

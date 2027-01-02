@@ -11,7 +11,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { act, waitFor, screen } from '@testing-library/react'
 import revisionFixture from '../fixtures/scenarios/planning/plan-revisions.json'
 import type { PlanSnapshot } from '../../components/chat/chatTypes'
-// Shared mocks (react-markdown, remark-gfm, HomePage, FleetStartDialog, FleetTemplatePicker, MermaidBlock)
+// Shared mocks (react-markdown, remark-gfm, HomePage, MermaidBlock)
 import './scenarioSetup'
 import { renderChat } from '../helpers/renderChat'
 import type { RenderChatResult } from '../helpers/renderChat'

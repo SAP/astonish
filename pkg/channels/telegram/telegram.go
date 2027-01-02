@@ -582,7 +582,7 @@ func (t *TelegramChannel) registerBotCommands(bot *tgbotapi.BotAPI) {
 }
 
 // RefreshCommands implements channels.CommandRefresher. It re-registers bot
-// commands with Telegram after new commands have been added (e.g., fleet commands).
+// commands with Telegram after new commands have been added.
 func (t *TelegramChannel) RefreshCommands(commands *channels.CommandRegistry) {
 	t.mu.RLock()
 	bot := t.botAPI

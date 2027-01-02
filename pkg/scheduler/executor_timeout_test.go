@@ -13,17 +13,14 @@ func TestExecutor_Timeout(t *testing.T) {
 	t.Cleanup(func() { jobTimeout = prev })
 
 	e := &Executor{
-		FleetPoll: func(ctx context.Context, _ string) (string, error) {
+		BotRoutine: func(ctx context.Context, _ *Job) (string, error) {
 			<-ctx.Done()
 			return "", ctx.Err()
 		},
 	}
 	job := &Job{
-		Name: "slow-poll",
-		Mode: ModeFleetPoll,
-		Payload: JobPayload{
-			Flow: "fleet-plan-key",
-		},
+		Name: "slow-routine",
+		Mode: ModeBotRoutine,
 	}
 	_, err := e.Execute(context.Background(), job)
 	if err == nil {

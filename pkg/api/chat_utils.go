@@ -887,49 +887,6 @@ func truncateResult(s string) string {
 	return s[:maxLen] + "\n\n... (truncated)"
 }
 
-// fleetEventsToMessages converts ADK events from a fleet transcript back into
-// fleet-style message summaries for the frontend.
-func fleetEventsToMessages(events []*session.Event) []FleetMessageSummary {
-	var messages []FleetMessageSummary
-	for _, event := range events {
-		if event.LLMResponse.Content == nil {
-			continue
-		}
-		// Extract text from all parts
-		var text string
-		for _, part := range event.LLMResponse.Content.Parts {
-			if part.Text != "" {
-				text += part.Text
-			}
-		}
-		if text == "" {
-			continue
-		}
-
-		// Determine sender from Author field (set by fleetMessageToEvent)
-		sender := event.Author
-		if sender == "" {
-			// Fallback: infer from role
-			if event.LLMResponse.Content.Role == genai.RoleUser {
-				sender = "customer"
-			} else {
-				sender = "agent"
-			}
-		}
-		if sender == "user" {
-			sender = "customer"
-		}
-
-		messages = append(messages, FleetMessageSummary{
-			ID:        event.ID,
-			Sender:    sender,
-			Text:      text,
-			Timestamp: event.Timestamp.Format(time.RFC3339Nano),
-		})
-	}
-	return messages
-}
-
 // titleRefineTimeout bounds the best-effort LLM title polish. Kept under the
 // production SSE titleWaitTimeout (30s) so a successful refine can still flush
 // before subscribers close. The provisional fallback title is already on screen.

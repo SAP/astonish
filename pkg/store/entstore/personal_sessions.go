@@ -454,8 +454,6 @@ func (ss *personalSessionStore) AddSessionMeta(ctx context.Context, meta store.S
 		SetTitle(meta.Title).
 		SetMessageCount(meta.MessageCount).
 		SetNillableParentID(nilStrPtr(meta.ParentID)).
-		SetFleetKey(meta.FleetKey).
-		SetFleetName(meta.FleetName).
 		SetIssueNumber(meta.IssueNumber).
 		SetRepo(meta.Repo).
 		SetWorkspaceDir(meta.WorkspaceDir).
@@ -504,8 +502,6 @@ func (ss *personalSessionStore) UpdateSessionMeta(ctx context.Context, sessionID
 		SetTitle(meta.Title).
 		SetMessageCount(meta.MessageCount).
 		SetNillableParentID(nilStrPtr(meta.ParentID)).
-		SetFleetKey(meta.FleetKey).
-		SetFleetName(meta.FleetName).
 		SetIssueNumber(meta.IssueNumber).
 		SetRepo(meta.Repo).
 		SetWorkspaceDir(meta.WorkspaceDir).
@@ -565,10 +561,6 @@ func (ss *personalSessionStore) ReadTranscriptEvents(ctx context.Context, _, _, 
 		adkEvents = append(adkEvents, adkEv)
 	}
 	return adkEvents, nil
-}
-
-func (ss *personalSessionStore) AppendFleetEvent(ctx context.Context, sessionID string, event *adksession.Event) error {
-	return ss.appendEventInternal(ctx, sessionID, event)
 }
 
 func (ss *personalSessionStore) AppendCacheDiagnostic(ctx context.Context, sessionID string, diagnostic store.CacheDiagnostic) error {
@@ -800,8 +792,6 @@ func personalEntSessionToMeta(e *personalent.Session) store.SessionMeta {
 		UpdatedAt:    e.UpdatedAt,
 		Title:        e.Title,
 		MessageCount: e.MessageCount,
-		FleetKey:     e.FleetKey,
-		FleetName:    e.FleetName,
 		IssueNumber:  e.IssueNumber,
 		Repo:         e.Repo,
 		WorkspaceDir: e.WorkspaceDir,

@@ -41,9 +41,6 @@ func GetAllFlowToolDeclarations() []ToolDeclaration {
 	// Drill tools (7)
 	decls = append(decls, drillToolDeclarations()...)
 
-	// Fleet tools (2)
-	decls = append(decls, fleetToolDeclarations()...)
-
 	// Memory tools (4)
 	decls = append(decls, memoryToolDeclarations()...)
 
@@ -198,15 +195,6 @@ func drillToolDeclarations() []ToolDeclaration {
 		{Name: "validate_tutorial_blueprint", Description: "Validate a tutorial video blueprint", Category: "drill"},
 		{Name: "present_tutorial_blueprint", Description: "Present a tutorial blueprint for in-chat approval", Category: "drill"},
 		{Name: "blueprint_to_tutorial_drill", Description: "Convert approved blueprint screen scenes to tutorial drill YAML", Category: "drill"},
-	}
-}
-
-func fleetToolDeclarations() []ToolDeclaration {
-	return []ToolDeclaration{
-		{Name: "save_fleet_plan", Description: "Save a fleet plan configuration for parallel agent execution", Category: "fleet"},
-		{Name: "validate_fleet_plan", Description: "Validate fleet plan connections and dependencies", Category: "fleet"},
-		{Name: "update_setup_draft", Description: "Update in-progress fleet setup draft collected values", Category: "fleet"},
-		{Name: "get_setup_profile", Description: "Load fleet setup profile definition and draft progress", Category: "fleet"},
 	}
 }
 

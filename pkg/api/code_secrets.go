@@ -27,8 +27,8 @@ import (
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 
+	"github.com/SAP/astonish/pkg/credinject"
 	"github.com/SAP/astonish/pkg/envbuilder"
-	"github.com/SAP/astonish/pkg/fleet"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/store"
 )
@@ -376,10 +376,10 @@ func codePushSessionSecrets(ctx context.Context, b sandbox.Backend, sessionID, w
 			continue
 		}
 		for _, e := range r.Req.Env {
-			fleet.LogInjectionAudit("code:"+projectID, sessionID, r.Req.Name, "env", e.Var, "")
+			credinject.LogAudit("code:"+projectID, sessionID, r.Req.Name, "env", e.Var, "")
 		}
 		for _, f := range r.Req.Files {
-			fleet.LogInjectionAudit("code:"+projectID, sessionID, r.Req.Name, "file", f.Path, "raw")
+			credinject.LogAudit("code:"+projectID, sessionID, r.Req.Name, "file", f.Path, "raw")
 		}
 	}
 	codeSessionSecrets.Store(sessionID, labels)

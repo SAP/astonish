@@ -262,41 +262,6 @@ func TestAuthorizeSandboxSession(t *testing.T) {
 			t.Fatalf("teammate CreatedBy mismatch must be 404, got row/status %d", rec.Code)
 		}
 	})
-
-	t.Run("fleet teammate allowed and other team denied", func(t *testing.T) {
-		st, err := sandbox.NewLocalSessionStore(t.TempDir())
-		if err != nil {
-			t.Fatalf("store: %v", err)
-		}
-		reg := sandbox.NewSessionRegistryFromStore(st)
-		if err := reg.PutSession(&store.SandboxSession{
-			SessionID:     "fleet-1",
-			ChatSessionID: "fleet-1",
-			Backend:       "docker",
-			ContainerName: "astonish-session-fleet",
-			TemplateID:    sandbox.BaseTemplateID,
-			State:         store.SandboxSessionStateRunning,
-		}); err != nil {
-			t.Fatalf("PutSession: %v", err)
-		}
-		sessions := &memSessionStore{metas: map[string]*store.SessionMeta{
-			"fleet-1": {ID: "fleet-1", UserID: "user-owner", FleetKey: "bugs", AppName: "astonish"},
-		}}
-		sameTeam := platformSandboxRequest(t, "user-mate", "member", sessions)
-		if !sandboxSessionVisible(sameTeam, reg, "fleet-1") {
-			t.Fatal("fleet teammate must see the fleet sandbox")
-		}
-		// Org admin may act on a fleet sandbox even when the request team differs.
-		admin := platformSandboxRequest(t, "user-admin", "admin", sessions)
-		admin = admin.WithContext(WithPlatformUser(store.WithTenantContext(admin.Context(), &store.TenantContext{
-			OrgSlug: "acme", TeamSlug: "other-team", UserID: "user-admin",
-		}), &PlatformUser{
-			ID: "user-admin", OrgSlug: "acme", TeamSlug: "other-team", Role: "admin",
-		}))
-		if !sandboxSessionVisible(admin, reg, "fleet-1") {
-			t.Fatal("org admin must see a fleet sandbox")
-		}
-	})
 }
 
 // portRouteRequest builds a request for one of the

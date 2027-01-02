@@ -17,7 +17,7 @@ import (
 // localSessionStore is the personal-mode implementation of
 // store.SandboxSessionStore that pkg/sandbox uses directly. It lives here
 // (rather than in pkg/store/filestore) to avoid an import cycle:
-// pkg/store/filestore transitively imports pkg/sandbox via pkg/fleet +
+// pkg/store/filestore transitively imports pkg/sandbox via
 // pkg/agent, so pkg/sandbox cannot import pkg/store/filestore.
 //
 // The behavior is intentionally identical to filestore.SandboxSessionStore

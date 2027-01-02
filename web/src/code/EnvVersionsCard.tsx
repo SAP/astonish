@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import type { CodeEnvVersion, CodeEnvVersionStatus, CodeProject } from '@/api/code'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { formatTimeAgo } from '@/components/fleet/fleetUtils'
+import { formatTimeAgo } from '@/lib/formatTimeAgo'
 import { cn } from '@/lib/utils'
 import { formatBytes } from './projectFormat'
 

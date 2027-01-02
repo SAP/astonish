@@ -16,7 +16,6 @@ make scenario-coverage
 tests/scenarios/
 ├── chat.yaml       # Chat view E2E scenarios
 ├── flows.yaml      # Flow Canvas E2E scenarios
-├── fleet.yaml      # Fleet view E2E scenarios
 ├── drill.yaml      # Drill view E2E scenarios
 ├── apps.yaml       # Apps view E2E scenarios
 ├── report.mjs      # Reconciler script

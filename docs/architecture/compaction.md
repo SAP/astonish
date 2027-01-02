@@ -85,7 +85,7 @@ Rendered as a visually distinct card in the TUI (not a fleeting system message).
 
 ## Design Decisions
 
-1. **Strategy pattern over mode flag**: Allows future strategies (e.g., flow-mode, fleet-mode) without modifying the Compactor core.
+1. **Strategy pattern over mode flag**: Allows future strategies (e.g., flow-mode, code-mode) without modifying the Compactor core.
 2. **SessionNotes as pre-built summary**: Inspired by Claude Code's Session Memory — amortizes summarization cost across the session rather than doing expensive LLM work at compaction time.
 3. **Tool-pair safety**: The split/preserve logic ensures FunctionCall/FunctionResponse pairs are never orphaned across the compaction boundary.
 4. **Plan file inlining**: PLAN.md is always appended to summaries because prose summarization cannot faithfully preserve phase-level completion status.

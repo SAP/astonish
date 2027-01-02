@@ -57,7 +57,6 @@ const SettingsPage = lazy(() => import('./components/SettingsPage'))
 const StudioChat = lazy(() => import('./components/StudioChat'))
 const CodeApp = lazy(() => import('./code/CodeApp'))
 const BotsApp = lazy(() => import('./bots/BotsApp'))
-const FleetView = lazy(() => import('./components/FleetView'))
 const DrillView = lazy(() => import('./components/DrillView'))
 const AppsView = lazy(() => import('./components/AppsView'))
 const SlidesView = lazy(() => import('./components/SlidesView'))
@@ -777,8 +776,6 @@ function App() {
       setView('code')
     } else if (path.view === 'canvas') {
       setView('canvas')
-    } else if (path.view === 'fleet') {
-      setView('fleet')
     } else if (path.view === 'drill') {
       setView('drill')
     } else if (path.view === 'apps') {
@@ -1705,22 +1702,6 @@ layout:
               subView={path.view === 'code' ? (path.params.subView || '') : ''}
               subKey={path.view === 'code' ? (path.params.subKey || '') : ''}
               onNavigate={(hashPath: string) => navigate(hashPath)}
-            />
-            </Suspense>
-          ) : view === 'fleet' ? (
-            <Suspense fallback={null}>
-            <FleetView
-              key={activeTeam || 'personal'}
-              theme={theme}
-              path={path}
-              onNavigate={(hashPath: string) => navigate(hashPath)}
-              onCreatePlan={(templateKey: string, draftId?: string) => {
-                const msg = draftId
-                  ? `/fleet-plan ${templateKey} --draft=${draftId}`
-                  : `/fleet-plan ${templateKey}`
-                setPendingChatMessage({ message: msg })
-                navigate(buildPath('chat'))
-              }}
             />
             </Suspense>
           ) : view === 'drill' ? (

@@ -156,7 +156,7 @@ type TeamSettings struct {
 	MemoryModel string `json:"memory_model,omitempty"`
 
 	// TemplateName is the sandbox container template name for this team.
-	// When set, all fleet sessions for this team use this template instead of @base.
+	// When set, team sandbox sessions use this template instead of @base.
 	// Format: "team-<slug>" (e.g., "team-general").
 	TemplateName string `json:"template_name,omitempty"`
 

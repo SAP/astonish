@@ -11,7 +11,7 @@
 //
 // The intent is that a cluster admin can run this once after installing
 // the Helm chart (deploy/helm/astonish) and confirm the plumbing end-to-end
-// BEFORE wiring any real chat / fleet traffic to the new backend. Any
+// BEFORE wiring any real chat traffic to the new backend. Any
 // failure surfaces as a non-zero exit with a contextual message.
 //
 // The command is intentionally conservative: it never writes to the

@@ -37,7 +37,7 @@ const history = [
   { type: 'agent', content: 'Found two.' },
 ]
 const strip = (msgs: ChatMsg[]) => msgs.map(m => {
-  const { _streaming, invocationId, ...rest } = m as Record<string, unknown>
+  const { _streaming, invocationId, ...rest } = m as unknown as Record<string, unknown>
   void _streaming; void invocationId
   return rest
 })

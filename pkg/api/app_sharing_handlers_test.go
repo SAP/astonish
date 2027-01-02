@@ -145,24 +145,11 @@ func (m *mockTeamDataStore) ScheduledJobs() store.SchedulerStore {
 func (m *mockTeamDataStore) Skills() store.SkillStore                  { return nil }
 func (m *mockTeamDataStore) MCPServers() store.MCPServerStore          { return nil }
 func (m *mockTeamDataStore) NetworkPolicies() store.NetworkPolicyStore { return nil }
-func (m *mockTeamDataStore) FleetTemplates() store.FleetTemplateStore  { return nil }
-func (m *mockTeamDataStore) FleetPlans() store.FleetPlanStore          { return nil }
-func (m *mockTeamDataStore) FleetSetupProfiles() store.FleetSetupProfileStore {
-	return nil
-}
-func (m *mockTeamDataStore) FleetSetupDrafts() store.FleetSetupDraftStore {
-	return nil
-}
-func (m *mockTeamDataStore) FleetRunStates() store.FleetRunStateStore { return nil }
-func (m *mockTeamDataStore) FleetMailbox() store.FleetMailboxStore    { return nil }
-func (m *mockTeamDataStore) FleetTaskBoard() store.FleetTaskBoardStore {
-	return nil
-}
-func (m *mockTeamDataStore) DrillReports() store.DrillReportStore { return nil }
-func (m *mockTeamDataStore) Settings() store.SettingsStore        { return nil }
-func (m *mockTeamDataStore) Audit() store.AuditStore              { return nil }
-func (m *mockTeamDataStore) AppStateSQL() store.AppStateSQLStore  { return nil }
-func (m *mockTeamDataStore) A2AAgents() store.A2AAgentStore       { return nil }
+func (m *mockTeamDataStore) DrillReports() store.DrillReportStore      { return nil }
+func (m *mockTeamDataStore) Settings() store.SettingsStore             { return nil }
+func (m *mockTeamDataStore) Audit() store.AuditStore                   { return nil }
+func (m *mockTeamDataStore) AppStateSQL() store.AppStateSQLStore       { return nil }
+func (m *mockTeamDataStore) A2AAgents() store.A2AAgentStore            { return nil }
 
 func (m *mockTeamDataStore) SessionPin(_ context.Context, sessionID string) (*store.SessionPin, error) {
 	if pin, ok := m.modePins[sessionID][store.ModelModeNormal]; ok {

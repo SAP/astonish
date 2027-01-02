@@ -222,7 +222,7 @@ func TestWrapTools_LoadFile(t *testing.T) {
 		wrapped []tool.Tool
 	}{
 		{"pool", WrapToolsWithPool([]tool.Tool{load, host}, pool)},
-		{"fleet", WrapToolsWithNodeClient([]tool.Tool{load, host}, client)},
+		{"pinned", WrapToolsWithNodeClient([]tool.Tool{load, host}, client)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			nt, ok := tc.wrapped[0].(*NodeTool)
@@ -232,7 +232,7 @@ func TestWrapTools_LoadFile(t *testing.T) {
 			if nt.Tool != load || !reflect.DeepEqual(nt.Declaration(), load.Declaration()) {
 				t.Error("wrapper did not preserve tool/schema")
 			}
-			if tc.name == "pool" && nt.pool != pool || tc.name == "fleet" && nt.lazyClient != client {
+			if tc.name == "pool" && nt.pool != pool || tc.name == "pinned" && nt.lazyClient != client {
 				t.Error("wrapper lost routing client")
 			}
 			if tc.wrapped[1] != host {
@@ -699,7 +699,7 @@ func TestGetClientFromContext_ImageOnly(t *testing.T) {
 }
 
 func TestGetClientFromContext_LazyClientTakesPriority(t *testing.T) {
-	// When a lazyClient is set (fleet sessions), it takes priority
+	// When a lazyClient is set (pinned sessions), it takes priority
 	// regardless of context values.
 	spy := &spyPool{}
 	lnc := &LazyNodeClient{}

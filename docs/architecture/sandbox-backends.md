@@ -253,9 +253,7 @@ must remain stable across restarts.
 > **Sandbox access control.** A chat sandbox is authorized by the owning
 > chat session's user_id, not by team membership. Two users on the same
 > team cannot list, read, proxy, VNC, expose/unexpose ports, pin, or
-> delete each other's chat sandboxes; a foreign ID is 404, not 403. Fleet
-> sandboxes (a chat session with a fleet key, or a live fleet session)
-> are authorized by team membership. Team-template editor sessions
+> delete each other's chat sandboxes; a foreign ID is 404, not 403. Team-template editor sessions
 > (`team-template-<team>`) require team-admin permission on both
 > dedicated and generic sandbox routes and use a server-derived ID. Prune,
 > init, refresh, and template create/snapshot/promote/delete require a
@@ -337,7 +335,7 @@ A single `SandboxBackend` interface abstracts all sandbox operations. Three prod
 
 ```mermaid
 graph TB
-    Callers["Astonish Callers<br/>pkg/api/sandbox_handlers.go<br/>pkg/api/team_template_handlers.go<br/>pkg/agent (flow/tool exec)<br/>pkg/chat (chat runner)<br/>pkg/fleet (monitors)"]
+    Callers["Astonish Callers<br/>pkg/api/sandbox_handlers.go<br/>pkg/api/team_template_handlers.go<br/>pkg/agent (flow/tool exec)<br/>pkg/chat (chat runner)"]
 
     Callers --> Interface["SandboxBackend<br/>(interface)"]
 
@@ -375,8 +373,8 @@ the caller's argument map is not mutated. Calls without a session ID retain
 the original tool's local fallback unchanged. Request-time sandbox warming
 in `ProcessRequest` remains independent of this per-call validation.
 
-`load_file`, like `read_file`, is a container tool: pool-backed chat/flow and
-fleet wrappers route it to the session filesystem. The `run_drill` composite
+`load_file`, like `read_file`, is a container tool: pool-backed chat/flow
+wrappers route it to the session filesystem. The `run_drill` composite
 executor uses the same routing rule when a sandbox is active, rather than
 inspecting the host filesystem. No-sandbox drill execution remains local.
 These dispatch rules do not change backend interfaces or lifecycle behavior.
@@ -503,13 +501,10 @@ type SandboxBackend interface {
     UnexposePort(ctx context.Context, sessionID string, port int) error
 ```
 
-### 3.5 Fleet containers
+### 3.5 Container listing
 
 ```go
-    // Create (idempotent) a fleet-scoped container.
-    EnsureFleetContainer(ctx context.Context, spec FleetSpec) error
-
-    // List all sandbox containers visible to the backend (sessions + fleet).
+    // List all sandbox session containers visible to the backend.
     ListSessionContainers(ctx context.Context, filter ContainerFilter) ([]Session, error)
 ```
 
@@ -526,7 +521,7 @@ type SandboxBackend interface {
 
 ### 3.7 Shared types
 
-All `SessionSpec`, `TemplateSpec`, `FleetSpec`, `ExecOpts`, `PTYOpts`, `ExecResult`, `ExecStream`, `Session`, `TemplateMeta`, `SessionState`, `ExposedAddr`, `BackendCapabilities`, `BackendHealth`, `ContainerFilter` live in `pkg/sandbox/types.go`. They are deliberately backend-neutral. Backend-specific fields (Incus snapshot names, K8s pod names) go into an opaque `backend_ref` string and are not interpreted by callers.
+All `SessionSpec`, `TemplateSpec`, `ExecOpts`, `PTYOpts`, `ExecResult`, `ExecStream`, `Session`, `TemplateMeta`, `SessionState`, `ExposedAddr`, `BackendCapabilities`, `BackendHealth`, `ContainerFilter` live in `pkg/sandbox/types.go`. They are deliberately backend-neutral. Backend-specific fields (Incus snapshot names, K8s pod names) go into an opaque `backend_ref` string and are not interpreted by callers.
 
 ### 3.7.1 Nested Docker (`SupportsNestedDocker`)
 
@@ -589,8 +584,6 @@ Scope is an enum:
 | `team` | Visible to one team within an org | team `admin` |
 | `personal` | Visible only to the owning user | the user |
 
-Fleet templates are not a separate scope: they are `scope='team'` rows with `purpose='fleet'` set. This keeps RBAC aligned with team admin authority and avoids duplicating the scope machinery. The `fleet_plans.template_slug` column continues to reference templates by slug.
-
 Each template owns a **top layer** (`top_layer_id`) and inherits all ancestor layers. A session from template `T` composes the full chain from the bottom layer of the root ancestor to `T.top_layer_id` as ordered `lowerdir`s (see §5.3). Layers are content-addressed and shared (see §5.11).
 
 The runtime carries the chain oldest-first: literal seed `@base`, configured platform ancestor layers, then team ancestor/top layers. The entrypoint translates that order into overlay precedence; team files override platform/base files, and the session writable upper overrides all template layers. Studio must acquire its first pooled client through `GetPoolClientFromContext` using the bound scoped runtime inputs—even when acquisition is for email catalog construction or drill credential readiness. A plain `GetOrCreate` at those boundaries pins an empty recipe before browser, shell or MCP can supply the resolved chain. Existing clients and retained session recipes remain pinned; this rule does not authorize automatic rebasing.
@@ -647,7 +640,7 @@ This keeps the K8s backend free of database-schema knowledge: the backend speaks
    - Decrement ref_count on the old layer
    - Insert audit row (`base_template_updated`, old/new layer IDs, actor_id, actor_pod)
 3. Running sessions are **unaffected** (the kernel holds the old lowerdir inodes; overlay still works). New session creations pick up the new chain.
-4. Team and fleet templates that inherit from `@base` stay pinned to the old `@base.top_layer_id` until they are **explicitly rebuilt** via `RefreshTemplate` by a team admin (decision: no automatic cascade).
+4. Team templates that inherit from `@base` stay pinned to the old `@base.top_layer_id` until they are **explicitly rebuilt** via `RefreshTemplate` by a team admin (decision: no automatic cascade).
 
 This lazy-refresh model is a deliberate safety property: a single `@base` edit cannot accidentally disrupt every running session and every team template. The old layer stays alive as long as anything references it (ref_count > 0); GC reclaims it only after all references drop and the grace period elapses.
 
@@ -706,7 +699,6 @@ graph TB
         subgraph NS2["Namespace: astonish-sandbox"]
             Sess1["astn-sess-...<br/>Privilege path from §10<br/>Labels: org=my-org, team=general"]
             Sess2["astn-sess-...<br/>Privilege path from §10<br/>Labels: org=other, team=ops"]
-            Fleet1["astn-fleet-...<br/>Privilege path from §10<br/>Labels: type=fleet"]
         end
 
         subgraph Storage["Storage"]
@@ -723,14 +715,11 @@ graph TB
 
     API1 -->|K8s API| Sess1
     API2 -->|K8s API| Sess2
-    Worker -->|K8s API| Fleet1
 
     Sess1 --- Layers
     Sess1 --- Uppers
     Sess2 --- Layers
     Sess2 --- Uppers
-    Fleet1 --- Layers
-    Fleet1 --- Uppers
 
     SeedJob --> Layers
 ```
@@ -742,27 +731,26 @@ for `fuse-overlayfs` `renameat` to work).
 **Pod-name conventions** (deterministic, exposed in `kubectl get pods`):
 
 - Chat sessions: `astn-sess-<sessionID>` (truncated to 27 chars after the prefix; DNS-1123 sanitized).
-- Fleet members: `astn-fleet-<plan>-<instance>`.
 - Template editor sessions: `astn-sess-<sessionID>` with label `astonish.io/purpose=team-template-editor`.
 - Layer-GC pods: `astn-layer-gc-<layerID-prefix>` (short-lived; see §5.6).
 - Helm seed Job pods: `{release}-sandbox-seed-...`.
 
 ### 5.2 Namespace model (decision Q2 = single namespace + labels)
 
-All sandbox pods — sessions, fleet members, and template editors — live in a single namespace. The Helm chart derives the name from `namespaces.prefix` (default `astonish`), yielding `astonish-sandbox`. Operators can override `namespaces.sandbox` directly when they need a non-derived name; the Go runtime accepts whatever the chart writes into `config.sandbox.kubernetes.namespace`.
+All sandbox pods — sessions and template editors — live in a single namespace. The Helm chart derives the name from `namespaces.prefix` (default `astonish`), yielding `astonish-sandbox`. Operators can override `namespaces.sandbox` directly when they need a non-derived name; the Go runtime accepts whatever the chart writes into `config.sandbox.kubernetes.namespace`.
 
 Isolation is via **labels + NetworkPolicy**:
 
 - `astonish.io/org` — organization slug
 - `astonish.io/team` — team slug
 - `astonish.io/session-id` — session identifier (for session pods)
-- `astonish.io/type` — `session` | `fleet` | `template-builder`
+- `astonish.io/type` — `session` | `template-builder` (pods from removed Fleet releases may still carry the legacy value `fleet`)
 - `astonish.io/template` — source template slug
 - `astonish.io/purpose` — `team-template-editor` (only set on team-template editor sessions; controls RW vs RO mount of the layers PVC)
 
 NetworkPolicy rules (applied namespace-wide):
 
-- Ingress: only from the `astonish` namespace (API/Worker pods) or from matching `astonish.io/org` labels (intra-org traffic between fleet members and sessions).
+- Ingress: only from the `astonish` namespace (API/Worker pods) or from matching `astonish.io/org` labels (intra-org traffic between sessions).
 - Egress: DNS; registry for base image pulls; configured LLM/tool endpoints; explicit allow-list per org.
 - Cross-org ingress/egress denied by default.
 
@@ -908,7 +896,7 @@ Implemented in `pkg/sandbox/k8s/files.go`. Matches capability of Incus Files API
   - `top_layer_id` -- the content-addressed layer containing this template's own additions
   - `version` (optimistic concurrency)
   - `is_default_for_scope` (at most one per scope, scope_ref_id)
-  - `purpose` (`NULL` or `'fleet'`)
+  - `purpose` (free-form; legacy rows may still hold `'fleet'`, now treated as a plain template)
 - Layers live on the RWX layers PVC at `/mnt/astonish-layers/<sha256>/rootfs/` and are indexed in `sandbox_layers` (§5.11). A session composes the full chain as ordered lowerdirs (§5.3).
 - No template ever owns its layers exclusively -- layer lifetime is governed by reference counting (§5.12).
 
@@ -936,7 +924,7 @@ Input: `parent_template_slug`, new `slug`, `scope`, `scope_ref_id`, optional `cu
    - Privilege path from §10, label `astonish.io/type=template-builder`.
    - Overlay composed from the parent's full layer chain as lowerdirs + fresh `emptyDir` upper.
    - `/mnt/astonish-layers` mounted RW (builder is trusted).
-3. Exec customization commands in the builder pod (apt install, file copies, project clone, build steps — typical "ready-to-code" fleet template setup falls here).
+3. Exec customization commands in the builder pod (apt install, file copies, project clone, build steps — typical "ready-to-code" template setup falls here).
 4. On success: run the in-pod tar-to-layer pipeline (see below), yielding a new content-addressed layer.
 5. In a single PG transaction: insert layer row, insert template row, increment ref_count on the new layer.
 6. Delete the builder pod.
@@ -1036,13 +1024,9 @@ The application-layer `reclaimLayerBytes` helper (`pkg/api/team_template_handler
 - `socat STDIO TCP:127.0.0.1:<port>` via exec stream.
 - Works identically on K8s backend; no change needed in calling code.
 
-### 5.8 Fleet containers
+### 5.8 Legacy Fleet pods
 
-Naming: `astn-fleet-<plan>-<instance>`.
-
-Lifecycle is session-like (create pod, exec, destroy) with label `astonish.io/type=fleet`. `EnsureFleetContainer` is idempotent: check-then-create with optimistic concurrency.
-
-`ListSessionContainers` filters pods by labels across `session` and `fleet` types.
+Fleet containers were removed (no `EnsureFleetContainer`/`FleetSpec`); the K8s GC reconciler still reaps leftover pods labelled `astonish.io/type=fleet` from older releases via the `legacyTypeFleet` constant in `pkg/sandbox/k8s/session.go`.
 
 ### 5.9 RBAC
 
@@ -1147,7 +1131,7 @@ Some reclamation patterns benefit from background batching: orphan detection (§
 - Reclaims stale evicted or terminated session uppers after `sandbox.kubernetes.gc.evicted_upper_retention_hours` (default 336 / 14 days; set `evicted_upper_retention_disabled: true` to disable this retention sweep). This policy deletes `/mnt/astonish-uppers/<session-id>/` first and deletes the owning `sandbox_sessions` row only after the directory deletion succeeds.
 - Bounds upper cleanup with `sandbox.kubernetes.gc.max_upper_reclaims_per_cycle` (default 500) and batches stale upper directory deletion so one cycle cannot spawn one pod per stale session.
 - Skips pinned sessions, active states (`creating`, `running`, `resuming`, `evicting`), rows with a pod name, rows with live Running/Pending/Unknown K8s pods, non-K8s backend rows, and unsafe session IDs.
-- Cleans crashed template-builder staging directories, orphan session/fleet pods whose registry row disappeared, and old completed GC helper pods.
+- Cleans crashed template-builder staging directories, orphan session pods whose registry row disappeared, and old completed GC helper pods.
 
 **Retention semantics.** Stale evicted upper cleanup removes sandbox resumability, not chat history. The chat transcript, artifact metadata, and transcript fallback content remain in the session store. If the user later interacts with an old chat after its upper was reclaimed, Astonish creates a fresh sandbox from the template rather than restoring the old writable filesystem.
 
@@ -1290,7 +1274,7 @@ In a multi-replica API deployment, any pod must be able to read and update sandb
 - `pkg/api/sandbox_backend.go::sandboxBackendForTeamTemplate` and `buildPGSessionRegistry` are the API-layer constructors that wire this up.
 - `template_id == "@base"` is rewritten to the well-known UUID at the pgstore boundary (§3.9) so the K8s backend never has to know about the schema's UUID requirement.
 
-**Scope of the fix.** The team-template editor path is converted; the chat session and fleet handler paths are not yet on the shared registry (a small Phase E follow-up — the same pattern, applied to `pkg/api/fleet_session_handlers.go` and the chat session creation handler).
+**Scope of the fix.** The team-template editor path is converted; the chat session handler path is not yet on the shared registry (a small Phase E follow-up — the same pattern, applied to the chat session creation handler).
 
 **Why pgstore (not LISTEN/NOTIFY).** Sessions are catalog state, not streaming events. A simple read-after-write store is enough; LISTEN/NOTIFY is reserved for the chat event journal (§5.14) where sub-second latency between producer and consumer matters.
 
@@ -1528,13 +1512,12 @@ CREATE TABLE platform.sandbox_templates (
     top_layer_id         TEXT NOT NULL REFERENCES platform.sandbox_layers(layer_id),
 
     is_default_for_scope BOOLEAN NOT NULL DEFAULT FALSE,
-    purpose              TEXT,                      -- NULL | 'fleet'
+    purpose              TEXT,                      -- free-form (legacy 'fleet' = plain template)
     version              INT NOT NULL DEFAULT 1,    -- optimistic concurrency
     build_spec           JSONB,                     -- customization recipe for RefreshTemplate
 
     backend              TEXT NOT NULL,             -- 'docker' | 'k8s' | 'openshell'
     binary_hash          TEXT,
-    fleet_plans          TEXT[] NOT NULL DEFAULT '{}',
     created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     refreshed_at         TIMESTAMPTZ,
     created_by           UUID REFERENCES platform.users(id),
@@ -1664,7 +1647,7 @@ Implementations:
 - `pkg/store/filestore/sandbox_state.go` -- file-backed (personal mode; existing JSON-file behavior preserved). Layers and event-journal operations return `ErrUnsupported`; personal mode uses Docker OverlayFS layers on disk and does not have multi-pod requirements.
 - `pkg/store/pgstore/sandbox_state.go` -- PG-backed (platform mode). Layer ops, event-journal ops, and default-template resolution all live here.
 
-The existing `sandbox.TemplateRegistry` / `sandbox.SessionRegistry` types become thin wrappers over `SandboxStateStore`. Same pattern as fleets, credentials, sessions, memory (see `docs/architecture/multi-tenant-platform.md`).
+The existing `sandbox.TemplateRegistry` / `sandbox.SessionRegistry` types become thin wrappers over `SandboxStateStore`. Same pattern as credentials, sessions, memory (see `docs/architecture/multi-tenant-platform.md`).
 
 ## 8. Capability Parity Matrix
 
@@ -1687,7 +1670,6 @@ The existing `sandbox.TemplateRegistry` / `sandbox.SessionRegistry` types become
 | ExposePort | Docker published ports | Service + Ingress |
 | UnexposePort | remove device | delete Service |
 | Tunnel to service in container | socat via exec | socat via exec (identical) |
-| Fleet containers | `astn-fleet-` prefix | `astonish.io/type=fleet` label |
 | Session pinning | Registry field | Registry field (pgstore-backed; §5.16) |
 | Orphan pruning | registry vs `docker ps` | registry vs K8s list |
 | Idle timeout | Prune logic | Prune logic + evict-to-uppers-PVC via tar stream (eviction concurrency: §10) |
@@ -1835,7 +1817,7 @@ Extract `SandboxBackend` interface (historical: wrapped Incus; Incus has since b
 
 - New `pkg/sandbox/backend.go` (interface + shared types).
 - Docker OverlayFS (`pkg/sandbox/docker/`) is the local default; K8s and OpenShell remain separate backends.
-- Update all callers to consume the interface: `pkg/api/sandbox_handlers.go`, `pkg/agent/*`, `pkg/chat/*`, `pkg/fleet/*`, `pkg/launcher/studio.go`, `pkg/daemon/run.go`.
+- Update all callers to consume the interface: `pkg/api/sandbox_handlers.go`, `pkg/agent/*`, `pkg/chat/*`, `pkg/launcher/studio.go`, `pkg/daemon/run.go`.
 - Unit tests for interface contract compliance.
 - Ship with `sandbox.backend: docker` as default (`incus` aliases to docker).
 
@@ -1851,7 +1833,6 @@ Build `K8sBackend` plus the layer store, GC, default-template resolver, event jo
 - `pkg/sandbox/k8s/layer_store.go` -- content-addressed layer writes, sha256 during tar stream, dedup via `ON CONFLICT DO NOTHING`, meta.json writer
 - `pkg/sandbox/k8s/layer_gc.go` -- GC reconciler with advisory lock, grace-period sweep, orphan detection
 - `pkg/sandbox/k8s/network.go` -- NetworkPolicy, Service, Ingress
-- `pkg/sandbox/k8s/fleet.go` -- fleet container lifecycle (template-by-slug with `purpose='fleet'`)
 - `pkg/sandbox/k8s/overlay_entrypoint.go` -- in-main-container entrypoint script (layer-chain mount, resume-from-upper.tar.zst)
 - `pkg/chat/event_journal.go` -- producer (INSERT + NOTIFY + batching), consumer (LISTEN + replay), per-chat advisory lock leadership, pod-death recovery
 - `pkg/chat/default_template.go` -- cascading default resolver (§5.13)
@@ -1897,7 +1878,7 @@ artefacts:
   `astonish node` server. `SetupFlowSandbox` branches on
   `sandbox.backend`: the Incus path is unchanged; k8s/mock paths
   build the backend through `BackendFromAppConfig` and wrap the
-  tool set with `WrapToolsWithPool`. Chat and fleet keep the
+  tool set with `WrapToolsWithPool`. Chat keeps the
   concrete Incus pool verbatim (out of scope for this pass).
   The per-call response parser (`parseNodeResponse`) accepts NDJSON lines up
   to **10 MiB (10,485,760 bytes)**, excluding LF/CRLF delimiters, including a
@@ -1970,7 +1951,7 @@ Status: shipped on `feature/sandbox-k8s-backend` (commits `4fa7ed6`, `cee00c8`, 
 
 **Still open (Phase F+ / E):**
 
-- Cross-replica consistency for the **fleet** session path (`pkg/api/fleet_session_handlers.go:341-357`) and the chat-session creation handler. The pattern from §5.16 applies; small follow-up.
+- Cross-replica consistency for the chat-session creation handler. The pattern from §5.16 applies; small follow-up.
 - Admin dry-run/preview endpoint for K8s uppers GC (the background reconciler now handles orphan and stale evicted upper cleanup; operators still need a friendly preview surface).
 - Cascading default-template resolution (§5.13 — currently resolves directly to `@base`).
 - `RefreshTemplate` implementation (§5.6 — currently returns "not yet implemented").
@@ -1997,7 +1978,6 @@ Status: shipped on `feature/sandbox-k8s-backend` (commits `4fa7ed6`, `cee00c8`, 
   - template create / save-as-template / delete
   - idle eviction + resume (tar-stream round-trip)
   - org network isolation (pod-to-pod traffic honoring NetworkPolicy)
-  - fleet container lifecycle
   - orphan pruning
   - eviction backpressure (simulated latency spike)
 
@@ -2027,7 +2007,7 @@ Explicitly out of scope for this design:
 - **gVisor, Kata Containers, Firecracker, KubeVirt.** Considered and rejected in favor of Sysbox (see §1).
 - **Namespace-per-org isolation.** Deferred; v1 uses single namespace + labels (decision Q2b). May be added later without changing the interface contract.
 - **Ingress sticky-session requirement.** Earlier design drafts required Ingress affinity for SSE/ChatRunner continuity. The PG event journal (§5.14) eliminates this as a correctness requirement; stickiness may still be enabled for latency optimization but is not part of the architecture contract.
-- **Automatic cascade of template refreshes.** When `@base` (or any parent template) is updated, descendants are **not** automatically rebuilt. Team/fleet templates remain pinned to the parent layer they were built against. A team admin explicitly invokes `RefreshTemplate` to pull in parent changes. Rationale: safety (an admin edit to `@base` cannot silently disrupt every team) and predictability (rebuilds are never implicit).
+- **Automatic cascade of template refreshes.** When `@base` (or any parent template) is updated, descendants are **not** automatically rebuilt. Team templates remain pinned to the parent layer they were built against. A team admin explicitly invokes `RefreshTemplate` to pull in parent changes. Rationale: safety (an admin edit to `@base` cannot silently disrupt every team) and predictability (rebuilds are never implicit).
 
 ## 13.5. Rejected Alternatives
 
@@ -2048,7 +2028,7 @@ A ledger of options considered and declined, with reasoning, so future readers u
 | **Namespace-per-org in v1** | Correct long-term isolation model but not required for security parity (labels + NetworkPolicy suffice). Adds operational complexity to the first cut. Deferred; interface contract is compatible with future migration. |
 | **Per-org duplicated `@base` layers** | Each org could clone `@base` on creation for strict per-org isolation. Rejected: storage overhead scales linearly with org count; superadmin `@base` updates would require propagating to every org's copy; dedup benefits across orgs vanish. Shared `@base` in `platform.sandbox_layers` with RLS as defense-in-depth is simpler and strictly better on storage economics. Cross-org sharing is limited to `scope='global'` layers only; org/team/personal layers remain strictly scoped. |
 | **Per-sandbox-session advisory lock for chat producer affinity** | Broader than needed: multiple chats on the same sandbox would serialize through a single lock even though they are logically independent streams. Per-chat advisory lock (hashtext('chat-' \|\| chat_id)) gives the correct granularity. |
-| **Automatic cascade of template refreshes when a parent changes** | Considered for convenience, rejected for safety: a single `@base` edit could simultaneously rebuild dozens of team/fleet templates, potentially breaking carefully-tuned customizations. Explicit `RefreshTemplate` invocation by a scope-appropriate admin keeps the propagation model predictable. Layer ref-counting ensures the old parent layer stays alive as long as any descendant references it. |
+| **Automatic cascade of template refreshes when a parent changes** | Considered for convenience, rejected for safety: a single `@base` edit could simultaneously rebuild dozens of team templates, potentially breaking carefully-tuned customizations. Explicit `RefreshTemplate` invocation by a scope-appropriate admin keeps the propagation model predictable. Layer ref-counting ensures the old parent layer stays alive as long as any descendant references it. |
 
 ## 14. Open Items for Implementation Time
 

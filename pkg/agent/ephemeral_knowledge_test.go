@@ -249,7 +249,7 @@ func TestBuildTurnContextContent(t *testing.T) {
 	content := buildTurnContextContent(&PromptOverrides{
 		ChannelHints:   "Use plain text.",
 		SchedulerHints: "Return only the result.",
-		SessionContext: "Continue the fleet wizard.",
+		SessionContext: "Continue the setup wizard.",
 		SkillIndex:     "- deploy: Deploy services",
 		PlanMode:       true,
 	}, "- send_email", "Host is 10.0.0.4")
@@ -261,7 +261,7 @@ func TestBuildTurnContextContent(t *testing.T) {
 		"[Astonish Per-Turn Context — not user-authored]",
 		"## Output Constraints\n\nUse plain text.",
 		"## Execution Context\n\nReturn only the result.",
-		"## Session Task\n\nContinue the fleet wizard.",
+		"## Session Task\n\nContinue the setup wizard.",
 		"## Available Skills For This Request\n\n- deploy: Deploy services",
 		"## Runtime Mode\n\nPlan mode is active.",
 		"## Relevant Tools For This Request",

@@ -212,9 +212,13 @@ func (b *OpenShellBackend) Sessions() *sandbox.SessionRegistry { return b.sessio
 // Networking — implemented in network.go
 // ---------------------------------------------------------------------------
 
-// ---------------------------------------------------------------------------
-// Fleet — implemented in fleet.go
-// ---------------------------------------------------------------------------
+// truncateID returns the first n characters of s.
+func truncateID(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
 
 // Ensure compile-time interface compliance.
 var _ sandbox.Backend = (*OpenShellBackend)(nil)

@@ -15,7 +15,6 @@ Astonish provides 90+ built-in tools across multiple categories, plus unlimited 
 | [Scheduler & Agent](./scheduler-agent.md) | 10+ | Scheduling, delegation, flows, planning |
 | Memory | 4 | Save, search, retrieve, and delete memories |
 | Drill & Testing | 7 | Create, validate, run test suites |
-| Fleet | 2 | Multi-agent collaboration plans |
 | Sandbox | 3 | Sandbox template management |
 
 ## Confirmation System

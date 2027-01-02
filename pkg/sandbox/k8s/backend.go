@@ -11,7 +11,7 @@
 //                  DestroySession, SessionState, ListSessions.
 //   - exec.go    — SPDY exec (Exec, ExecInteractive). TODO.
 //   - files.go   — tar-over-exec (PushFile, PullFile). TODO.
-//   - template.go, layer_store.go, layer_gc.go, network.go, fleet.go,
+//   - template.go, layer_store.go, layer_gc.go, network.go,
 //     overlay_entrypoint.go — per §11 Phase C.
 //
 // Design invariants:
@@ -522,8 +522,4 @@ func (b *K8sBackend) Health(ctx context.Context) (*sandbox.BackendHealth, error)
 // ---------------------------------------------------------------------------
 // Networking — EnsureOrgNetwork / DeleteOrgNetwork / ExposePort /
 // UnexposePort live in network.go.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Fleet — EnsureFleetContainer lives in fleet.go.
 // ---------------------------------------------------------------------------

@@ -472,7 +472,7 @@ type SandboxKubernetesConfig struct {
 	GC KubernetesGCConfig `yaml:"gc,omitempty" json:"gc,omitempty"`
 
 	// QPS / Burst tune the client-go rate limiter. Zero → defaults
-	// (50 / 100). Busier fleets want higher values.
+	// (50 / 100). Busier clusters want higher values.
 	QPS   float32 `yaml:"qps,omitempty" json:"qps,omitempty"`
 	Burst int     `yaml:"burst,omitempty" json:"burst,omitempty"`
 }
@@ -1414,16 +1414,16 @@ func (c *SchedulerConfig) IsSchedulerEnabled() bool {
 // Daemon mode constants control the runtime role of the binary.
 // ASTONISH_MODE env var selects which subsystems are active.
 const (
-	// DaemonModeDefault runs everything: HTTP + scheduler + channels + fleet.
+	// DaemonModeDefault runs everything: HTTP + scheduler + channels.
 	// This is the standard single-instance mode (personal or platform).
 	DaemonModeDefault = "default"
 
 	// DaemonModeAPI runs only the HTTP server and chat execution.
-	// No scheduler, no channels, no fleet monitors, no PID file.
+	// No scheduler, no channels, no PID file.
 	// Designed for horizontally-scaled Kubernetes API pods.
 	DaemonModeAPI = "api"
 
-	// DaemonModeWorker runs scheduler + channels + fleet monitors.
+	// DaemonModeWorker runs scheduler + channels.
 	// HTTP is still active (health probes, internal APIs) but not externally exposed.
 	// Single replica. No PID file.
 	DaemonModeWorker = "worker"
@@ -1883,26 +1883,6 @@ func GetModelsDir() (string, error) {
 	return filepath.Join(configDir, "models"), nil
 }
 
-// GetFleetsDir returns the directory for fleet YAML definitions.
-// Defaults to ~/.config/astonish/fleets/.
-func GetFleetsDir() (string, error) {
-	configDir, err := GetConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(configDir, "fleets"), nil
-}
-
-// GetFleetPlansDir returns the directory for custom fleet plan YAML definitions.
-// Defaults to ~/.config/astonish/fleet_plans/.
-func GetFleetPlansDir() (string, error) {
-	configDir, err := GetConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(configDir, "fleet_plans"), nil
-}
-
 // GetReportsDir returns the directory for drill/test report artifacts.
 // Defaults to ~/.config/astonish/reports/.
 func GetReportsDir() (string, error) {
@@ -1932,17 +1912,6 @@ func SessionsDirFromBase(base string, cfg *SessionConfig) (string, error) {
 		return "", err
 	}
 	return filepath.Join(configDir, "sessions"), nil
-}
-
-// GetWorkspacesDir returns the directory for per-session fleet workspaces.
-// Fleet sessions create isolated git clones here (one per session).
-// Defaults to ~/.config/astonish/workspaces/.
-func GetWorkspacesDir() (string, error) {
-	configDir, err := GetConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(configDir, "workspaces"), nil
 }
 
 func LoadAppConfig() (*AppConfig, error) {

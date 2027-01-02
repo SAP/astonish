@@ -33,7 +33,7 @@ func MaterializeBootstrapFiles(ctx context.Context, backend Backend, sessionID s
 }
 
 // MaterializeBootstrapFilesIncus writes bootstrap files via shell exec
-// (used when PushFile is unavailable on the Incus fleet path).
+// (used when PushFile is unavailable on the Incus path).
 func MaterializeBootstrapFilesIncus(ctx context.Context, execFn func(command []string, env map[string]string) (stdout, stderr []byte, exitCode int, err error), files []store.BootstrapFile) error {
 	if execFn == nil || len(files) == 0 {
 		return nil

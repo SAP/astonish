@@ -8,7 +8,7 @@
 
 import { describe, it, expect, afterEach } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
-// Shared mocks (react-markdown, remark-gfm, HomePage, FleetStartDialog, FleetTemplatePicker, MermaidBlock)
+// Shared mocks (react-markdown, remark-gfm, HomePage, MermaidBlock)
 import './scenarioSetup'
 import { renderChat } from '../helpers/renderChat'
 import type { RenderChatResult } from '../helpers/renderChat'
@@ -35,7 +35,7 @@ describe('Slash Command Scenarios', () => {
       await result.user.type(textarea, '/')
 
       // The popup should show slash command entries
-      // Slash commands include: /help, /status, /new, /compact, /distill, /fleet, etc.
+      // Slash commands include: /help, /status, /new, /compact, /distill, /drill, etc.
       await waitFor(() => {
         const text = result.container.textContent || ''
         expect(text).toContain('/help')

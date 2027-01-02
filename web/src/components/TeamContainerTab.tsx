@@ -26,7 +26,7 @@ const btnBase = 'flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium round
 /**
  * TeamContainerTab manages the per-team sandbox template container.
  * Allows admins to create, customize (via terminal), save, restore, and delete
- * the team template that fleet sessions will use.
+ * the team template that team sessions will use.
  */
 export default function TeamContainerTab({ teamSlug, theme, canManage }: TeamContainerTabProps) {
   const [status, setStatus] = useState<TeamTemplateStatus | null>(null)
@@ -136,7 +136,7 @@ export default function TeamContainerTab({ teamSlug, theme, canManage }: TeamCon
     setError('')
     try {
       await saveTeamTemplate(teamSlug)
-      setSuccess('Template saved — all new fleet sessions will use this environment')
+      setSuccess('Template saved — all new team sessions will use this environment')
       await loadStatus()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save template')
@@ -163,7 +163,7 @@ export default function TeamContainerTab({ teamSlug, theme, canManage }: TeamCon
   }
 
   const handleDelete = async () => {
-    if (!confirm('Delete the team template? Fleet sessions will revert to using @base.')) return
+    if (!confirm('Delete the team template? Team sessions will revert to using @base.')) return
     setActionLoading('delete')
     setError('')
     setShowTerminal(false)
@@ -459,7 +459,7 @@ export default function TeamContainerTab({ teamSlug, theme, canManage }: TeamCon
             Team Container Environment
           </h3>
           <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-            Customize the sandbox environment for this team. Installed packages and tools will be available in all fleet sessions.
+            Customize the sandbox environment for this team. Installed packages and tools will be available in all team sessions.
           </p>
         </div>
 
@@ -619,7 +619,7 @@ export default function TeamContainerTab({ teamSlug, theme, canManage }: TeamCon
             <p className="text-sm font-medium mb-2">No team container configured</p>
             <p className="text-xs">
               Create a team container to pre-install packages, configure tools, and set up the environment
-              that all fleet sessions for this team will inherit.
+              that all team sessions for this team will inherit.
             </p>
           </div>
         </div>

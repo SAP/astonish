@@ -23,7 +23,7 @@ type codeDeletionLegacyDelegation struct {
 }
 
 func deletionMetaIdentityEqual(a, b persistentsession.SessionMeta) bool {
-	return a.ID == b.ID && a.AppName == b.AppName && a.UserID == b.UserID && a.ParentID == b.ParentID && a.RollbackParentID == b.RollbackParentID && a.Title == b.Title && a.FleetKey == b.FleetKey && a.WorkspaceDir == b.WorkspaceDir
+	return a.ID == b.ID && a.AppName == b.AppName && a.UserID == b.UserID && a.ParentID == b.ParentID && a.RollbackParentID == b.RollbackParentID && a.Title == b.Title && a.WorkspaceDir == b.WorkspaceDir
 }
 
 func (b *localAgentBackend) captureDeletionLegacy(ctx context.Context, meta persistentsession.SessionMeta, parent, owner string) (codeDeletionLegacyDelegation, error) {
@@ -53,7 +53,7 @@ func (b *localAgentBackend) captureDeletionLegacy(ctx context.Context, meta pers
 	}
 	found := false
 	for _, member := range lineage {
-		if !codeDeletionComponent.MatchString(member.ID) || member.AppName != "astonish" || member.UserID != meta.UserID || member.FleetKey != "" || member.WorkspaceDir != "" {
+		if !codeDeletionComponent.MatchString(member.ID) || member.AppName != "astonish" || member.UserID != meta.UserID || member.WorkspaceDir != "" {
 			return fail()
 		}
 		found = found || deletionMetaIdentityEqual(member, meta)
@@ -95,7 +95,7 @@ func (b *localAgentBackend) validateDeletionLegacy(ctx context.Context, proof co
 	seen := map[string]bool{}
 	for i, meta := range proof.Metas {
 		saved, ok := tree[meta.ID]
-		if !codeDeletionComponent.MatchString(meta.ID) || !ok || !deletionMetaIdentityEqual(saved, meta) || seen[meta.ID] || meta.AppName != tip.AppName || meta.UserID != tip.UserID || meta.FleetKey != "" || meta.WorkspaceDir != "" {
+		if !codeDeletionComponent.MatchString(meta.ID) || !ok || !deletionMetaIdentityEqual(saved, meta) || seen[meta.ID] || meta.AppName != tip.AppName || meta.UserID != tip.UserID || meta.WorkspaceDir != "" {
 			return fail
 		}
 		seen[meta.ID] = true

@@ -10,13 +10,12 @@ Communication-channel adapters (Slack, Telegram, Email) plus routing and channel
   - `slack/slack.go` — `SlackChannel`.
   - `telegram/telegram.go` — `TelegramChannel`.
 - `commands.go` — `Command`, `CommandRegistry`, `CommandContext` (in-channel `/org`, `/team`, etc.).
-- `fleet_commands.go` — command hooks that talk to `pkg/fleet`.
 
 ## Key rules
 1. **Adapters implement `Channel`, nothing more.** Cross-cutting concerns (routing, rate limits, allowlists) live in `manager.go` and `commands.go`.
 2. **Allowlists are DB-backed** — configured in platform mode via the tenant DB. Do not add file-based allowlists.
 3. **Email plus-addressing**: `bot+orgname@domain.com` routes to `orgname`. The routing logic is centralized — do not re-implement it per-adapter.
-4. **Do not couple to `pkg/fleet` directly** from an adapter. Adapters expose messages; `ChannelManager` and `fleet_commands.go` bridge to fleet.
+4. **Do not couple adapters to product subsystems directly.** Adapters expose messages; `ChannelManager` and `commands.go` bridge to the rest of the system.
 5. **Follow the root domain-agnostic abstraction rule.** Channel adapters are general-purpose infrastructure. They may map generic message structure to platform-native primitives, but they must not special-case one domain, provider, customer dataset, resource type, or example response.
 
 ## When editing

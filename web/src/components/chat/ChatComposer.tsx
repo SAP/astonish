@@ -24,8 +24,6 @@ export interface ChatComposerProps {
   /** A turn is running: shows Stop and blocks sending. */
   streaming?: boolean
   onStop?: () => void
-  /** Sending is allowed while streaming (fleet). */
-  allowSendWhileStreaming?: boolean
   /** The whole composer is off (e.g. an expired sign-in); the text is kept. */
   disabled?: boolean
   /** Shows the session-memories button. */
@@ -49,12 +47,12 @@ export interface ChatComposerProps {
  */
 export default function ChatComposer({
   value, onChange, onSubmit, onKeyDown, attachments, placeholder, streaming = false, onStop,
-  allowSendWhileStreaming = false, disabled = false, onOpenMemories, slashCommands = [], slashIndex = 0,
+  disabled = false, onOpenMemories, slashCommands = [], slashIndex = 0,
   onSlashSelect, textareaRef, above, ariaLabel, autoFocus,
 }: ChatComposerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const { attachments: files, isDragOver, addFiles, remove, clear, dragProps } = attachments
-  const canSend = !disabled && !(streaming && !allowSendWhileStreaming) && (value.trim() !== '' || files.length > 0)
+  const canSend = !disabled && !streaming && (value.trim() !== '' || files.length > 0)
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -177,7 +175,7 @@ export default function ChatComposer({
           type="button"
           variant="ghost"
           onClick={() => fileInputRef.current?.click()}
-          disabled={disabled || (streaming && !allowSendWhileStreaming)}
+          disabled={disabled || streaming}
           className="size-8 shrink-0 rounded-full p-0"
           title="Attach files (images, PDFs, text files)"
         >

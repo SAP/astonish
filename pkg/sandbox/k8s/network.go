@@ -55,7 +55,7 @@ func orgNetworkPolicyName(orgSlug string) string {
 // EnsureOrgNetwork creates or updates the NetworkPolicy that isolates
 // sandbox pods belonging to orgSlug. The policy:
 //
-//   - Selects pods with astonish.io/type in {session, fleet,
+//   - Selects pods with astonish.io/type in {session,
 //     template-builder} AND astonish.io/org = <slug>.
 //
 //   - Ingress: allows traffic from (a) any pod in the control-plane
@@ -131,7 +131,7 @@ func (b *K8sBackend) DeleteOrgNetwork(ctx context.Context, orgSlug string) error
 // policy is deterministic: repeated calls with the same inputs produce
 // bit-identical output (important for idempotent update).
 func (b *K8sBackend) buildOrgNetworkPolicy(orgSlug string) *networkingv1.NetworkPolicy {
-	// matchExpressions: type in (session, fleet, template-builder)
+	// matchExpressions: type in (session, template-builder)
 	// AND org = <slug>
 	podSelector := metav1.LabelSelector{
 		MatchLabels: map[string]string{
@@ -141,7 +141,7 @@ func (b *K8sBackend) buildOrgNetworkPolicy(orgSlug string) *networkingv1.Network
 			{
 				Key:      labelType,
 				Operator: metav1.LabelSelectorOpIn,
-				Values:   []string{typeSession, typeFleet, typeTemplateBuilder},
+				Values:   []string{typeSession, typeTemplateBuilder},
 			},
 		},
 	}

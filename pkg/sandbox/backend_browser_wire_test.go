@@ -204,10 +204,10 @@ func TestWireBackendBrowserManager_AliasedRegistryAndExecHandle(t *testing.T) {
 
 func TestWireBackendBrowserManager_PinnedSingleClientOwnership(t *testing.T) {
 	reg := newTestRegistry(t)
-	if err := reg.PutSession(&store.SandboxSession{SessionID: "fleet-owner", ContainerName: "fleet-container", Backend: string(BackendKindDocker)}); err != nil {
+	if err := reg.PutSession(&store.SandboxSession{SessionID: "pinned-owner", ContainerName: "pinned-container", Backend: string(BackendKindDocker)}); err != nil {
 		t.Fatal(err)
 	}
-	client := &browserOwnerReadyClient{owner: "fleet-owner"}
+	client := &browserOwnerReadyClient{owner: "pinned-owner"}
 	backend := &browserOwnerExecBackend{}
 	pool := NewSingleClientPool(client, backend)
 	mgr := browser.NewManager(browser.DefaultConfig())
@@ -217,11 +217,11 @@ func TestWireBackendBrowserManager_PinnedSingleClientOwnership(t *testing.T) {
 	if err := mgr.ContainerEnsureReadyFunc(ctx, "logical-agent"); err != nil {
 		t.Fatal(err)
 	}
-	if client.ctx != ctx || client.sessionID != "fleet-owner" {
+	if client.ctx != ctx || client.sessionID != "pinned-owner" {
 		t.Fatalf("readiness lost context or owner: %q", client.sessionID)
 	}
 	handle, _, err := mgr.ContainerResolveFunc("logical-agent")
-	if err != nil || handle != "fleet-owner" {
+	if err != nil || handle != "pinned-owner" {
 		t.Fatalf("resolve = %q, %v", handle, err)
 	}
 	cancel()

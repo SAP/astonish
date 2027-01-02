@@ -21,7 +21,6 @@ import (
 	"github.com/SAP/astonish/pkg/apps"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
-	"github.com/SAP/astonish/pkg/fleet"
 	"github.com/SAP/astonish/pkg/pdfgen"
 	"github.com/SAP/astonish/pkg/sandbox"
 	persistentsession "github.com/SAP/astonish/pkg/session"
@@ -47,7 +46,7 @@ var validAppName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 // resolveSessionStore returns the session store that contains the given session.
 // It checks the personal store first (private-first model), then falls back to
-// the team store (for fleet sub-sessions and pre-migration data).
+// the team store (for shared team sessions and pre-migration data).
 // Returns nil if the session is not found in any store.
 func resolveSessionStore(svc *store.Services, sessionID string, requests ...*http.Request) store.SessionStore {
 	if svc == nil {
@@ -123,7 +122,7 @@ func requireSessionIDOwner(w http.ResponseWriter, r *http.Request, sessionID str
 		respondError(w, http.StatusNotFound, "Session not found")
 		return false
 	}
-	if fs := getFleetFileStore(); fs != nil {
+	if fs := studioFileStore(); fs != nil {
 		meta, err := fs.GetSessionMeta(sessionID)
 		if err != nil || meta == nil {
 			respondError(w, http.StatusNotFound, "Session not found")
@@ -213,8 +212,6 @@ func StudioSessionsHandler(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:    m.CreatedAt.Format(time.RFC3339),
 			UpdatedAt:    m.UpdatedAt.Format(time.RFC3339),
 			MessageCount: m.MessageCount,
-			FleetKey:     m.FleetKey,
-			FleetName:    m.FleetName,
 			IssueNumber:  m.IssueNumber,
 			Repo:         m.Repo,
 		})
@@ -244,7 +241,7 @@ func StudioSessionHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Platform mode: try personal session store first, fall back to team
-	// (for fleet sub-sessions or pre-migration data).
+	// (for shared team sessions or pre-migration data).
 	svc := store.FromRequest(r)
 	if svc != nil && (svc.PersonalSessions != nil || svc.Sessions != nil) {
 		// Resolve which store has this session: personal first, then team.
@@ -267,23 +264,6 @@ func StudioSessionHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !requireSessionOwner(w, r, meta.UserID) || !requireAppAllowed(w, r, meta.AppName) {
-			return
-		}
-
-		// Fleet sessions: read transcript events from store
-		if meta.FleetKey != "" {
-			events, readErr := sessionStore.ReadTranscriptEvents(r.Context(), appName, userID, sessionID)
-			var fleetMessages []FleetMessageSummary
-			if readErr == nil && len(events) > 0 {
-				fleetMessages = fleetEventsToMessages(events)
-			}
-			resp := StudioSessionDetailResponse{
-				StudioSessionResponse: storeMetaToResponse(*meta),
-				Messages:              []StudioMessage{},
-				FleetMessages:         fleetMessages,
-			}
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(resp)
 			return
 		}
 
@@ -351,37 +331,6 @@ func StudioSessionHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !requireSessionOwner(w, r, meta.UserID) || !requireAppAllowed(w, r, meta.AppName) {
-		return
-	}
-
-	// Fleet sessions: read transcript and return fleet-style messages
-	if meta.FleetKey != "" {
-		transcriptPath := filepath.Join(fs.BaseDir(), appName, userID, sessionID+".jsonl")
-		transcript := persistentsession.NewTranscript(transcriptPath)
-		events, readErr := transcript.ReadEvents()
-
-		var fleetMessages []FleetMessageSummary
-		if readErr == nil && len(events) > 0 {
-			fleetMessages = fleetEventsToMessages(events)
-		}
-
-		resp := StudioSessionDetailResponse{
-			StudioSessionResponse: StudioSessionResponse{
-				ID:           meta.ID,
-				Title:        meta.Title,
-				CreatedAt:    meta.CreatedAt.Format(time.RFC3339),
-				UpdatedAt:    meta.UpdatedAt.Format(time.RFC3339),
-				MessageCount: meta.MessageCount,
-				FleetKey:     meta.FleetKey,
-				FleetName:    meta.FleetName,
-				IssueNumber:  meta.IssueNumber,
-				Repo:         meta.Repo,
-			},
-			Messages:      []StudioMessage{},
-			FleetMessages: fleetMessages,
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(resp)
 		return
 	}
 
@@ -515,7 +464,7 @@ func StudioSessionTraceHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Personal mode: read from file store.
-	fileStore := getFleetFileStore()
+	fileStore := studioFileStore()
 	if fileStore == nil {
 		respondError(w, http.StatusServiceUnavailable, "Session storage not available")
 		return
@@ -1015,7 +964,7 @@ func StudioDeleteSessionHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteStudioSession deletes an owned chat session of the given app namespace
-// together with its sandbox, fleet state and session-scoped data, and writes
+// together with its sandbox and session-scoped data, and writes
 // the HTTP response (204 on success). Shared by Studio Chat and Code Cloud.
 func deleteStudioSession(w http.ResponseWriter, r *http.Request, sessionID, appName string) {
 	userID := effectiveUserID(r)
@@ -1035,7 +984,7 @@ func deleteStudioSession(w http.ResponseWriter, r *http.Request, sessionID, appN
 		}
 
 		// Defense-in-depth: verify the session belongs to the requested app
-		// namespace BEFORE any destructive action (fleet stop, workspace cleanup).
+		// namespace BEFORE any destructive action.
 		// Fail closed: if GetSessionMeta errors, treat as not found rather than
 		// skipping the namespace check.
 		meta, metaErr := sessionStore.GetSessionMeta(r.Context(), sessionID)
@@ -1054,19 +1003,6 @@ func deleteStudioSession(w http.ResponseWriter, r *http.Request, sessionID, appN
 		GetChatManager().cancelStream(sessionID)
 		GetChatManager().ForgetContinuation(r.Context(), appName, sessionID)
 		GetChatManager().forgetConversationState(sessionID)
-		// Namespace and ownership verified — now safe to stop any active fleet session.
-		registry := getFleetSessionRegistry()
-		if fs := registry.Get(sessionID); fs != nil {
-			fs.Stop()
-			fs.Cleanup()
-			registry.Unregister(sessionID)
-		}
-
-		if meta.WorkspaceDir != "" {
-			if cleanErr := fleet.CleanupSessionWorkspace(meta.WorkspaceDir); cleanErr != nil {
-				slog.Warn("could not clean up workspace", "component", "fleet", "workspace", meta.WorkspaceDir, "error", cleanErr)
-			}
-		}
 
 		err := sessionStore.Delete(r.Context(), &session.DeleteRequest{
 			AppName:   appName,
@@ -1110,8 +1046,8 @@ func deleteStudioSession(w http.ResponseWriter, r *http.Request, sessionID, appN
 	// Defense-in-depth: verify the session belongs to the requested app
 	// namespace via the file store metadata BEFORE any destructive action.
 	// Fail closed: if GetSessionMeta errors, treat as not found rather than
-	// skipping the namespace check (which would orphan fleet sandboxes/workspaces).
-	if fileStore := getFleetFileStore(); fileStore != nil {
+	// skipping the namespace check (which would orphan sandboxes).
+	if fileStore := studioFileStore(); fileStore != nil {
 		meta, metaErr := fileStore.GetSessionMeta(sessionID)
 		if metaErr != nil || meta == nil {
 			respondError(w, http.StatusNotFound, "Session not found")
@@ -1127,18 +1063,6 @@ func deleteStudioSession(w http.ResponseWriter, r *http.Request, sessionID, appN
 		GetChatManager().cancelStream(sessionID)
 		GetChatManager().ForgetContinuation(r.Context(), appName, sessionID)
 		GetChatManager().forgetConversationState(sessionID)
-		// Namespace and ownership verified — now safe to stop any active fleet session.
-		registry := getFleetSessionRegistry()
-		if fs := registry.Get(sessionID); fs != nil {
-			fs.Stop()
-			fs.Cleanup()
-			registry.Unregister(sessionID)
-		}
-		if meta.WorkspaceDir != "" {
-			if cleanErr := fleet.CleanupSessionWorkspace(meta.WorkspaceDir); cleanErr != nil {
-				slog.Warn("could not clean up workspace", "component", "fleet", "workspace", meta.WorkspaceDir, "error", cleanErr)
-			}
-		}
 	}
 
 	sessionService := cm.components.SessionService
@@ -1654,4 +1578,67 @@ func StudioArtifactPDFHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", pdfName))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(pdfData)))
 	w.Write(pdfData)
+}
+
+// studioFileStore returns the ChatManager's file-backed session store used in
+// personal mode, or nil when it is not initialized.
+func studioFileStore() *persistentsession.FileStore {
+	cm := GetChatManager()
+	if cm == nil {
+		return nil
+	}
+	return cm.fileStore()
+}
+
+// collectChildEntriesFromStore replicates the child session traversal logic
+// from persistentsession.collectChildSessions but reads from a store.SessionStore
+// instead of the filesystem. This is used in platform mode where session
+// data lives in PostgreSQL.
+func collectChildEntriesFromStore(ss store.SessionStore, parentID string, opts persistentsession.TraceOpts, titleFilter func(string) bool) ([]persistentsession.TraceEntry, int, int) {
+	children, err := ss.ListChildren(context.TODO(), parentID)
+	if err != nil || len(children) == 0 {
+		return nil, 0, 0
+	}
+
+	sort.Slice(children, func(i, j int) bool {
+		return children[i].CreatedAt.Before(children[j].CreatedAt)
+	})
+
+	var (
+		allEntries     []persistentsession.TraceEntry
+		totalToolCalls int
+		totalErrors    int
+	)
+
+	for _, child := range children {
+		label := child.Title
+		if label == "" {
+			label = child.ID
+			if len(label) > 12 {
+				label = label[:12]
+			}
+		}
+
+		if titleFilter != nil && !titleFilter(label) {
+			continue
+		}
+
+		events, readErr := ss.ReadTranscriptEvents(context.TODO(), child.AppName, child.UserID, child.ID)
+		if readErr != nil || len(events) == 0 {
+			continue
+		}
+
+		entries, tc, te := persistentsession.CollectTraceEntries(events, label, opts)
+		allEntries = append(allEntries, entries...)
+		totalToolCalls += tc
+		totalErrors += te
+
+		// Recurse into grandchildren
+		grandEntries, grandTC, grandTE := collectChildEntriesFromStore(ss, child.ID, opts, nil)
+		allEntries = append(allEntries, grandEntries...)
+		totalToolCalls += grandTC
+		totalErrors += grandTE
+	}
+
+	return allEntries, totalToolCalls, totalErrors
 }

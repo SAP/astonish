@@ -8,8 +8,8 @@
 //
 // Scope (slice 2):
 //
-//   - Only the tool-call hot path is wired here. Template build, fleet
-//     provisioning, org networking etc. remain the caller's job (they
+//   - Only the tool-call hot path is wired here. Template build, org
+//     networking etc. remain the caller's job (they
 //     live on Backend directly).
 //   - Per-call execution model: each Call() spawns a fresh
 //     `astonish node` process inside the sandbox via Backend.Exec,
@@ -972,12 +972,12 @@ var (
 )
 
 // NewPinnedBackendClient creates a backend node client with optional session env
-// for fleet sessions that pin to a single sandbox session ID.
+// for callers that pin to a single sandbox session ID.
 func NewPinnedBackendClient(b Backend, templateID string, sessionEnv map[string]string, limits ResourceLimits) ToolNodeClient {
 	return newBackendNodeClient(b, templateID, nil, "", limits, sessionEnv)
 }
 
-// singleClientPool implements ToolNodePool with one pre-bound client (fleet sessions).
+// singleClientPool implements ToolNodePool with one pre-bound client (pinned sessions).
 type singleClientPool struct {
 	client  ToolNodeClient
 	backend Backend
@@ -1021,12 +1021,12 @@ func (p *singleClientPool) Cleanup() {
 
 func (p *singleClientPool) Alias(_, _ string) {}
 
-// Remove is a no-op for fleet single-client pools (the client is pinned).
+// Remove is a no-op for single-client pools (the client is pinned).
 func (p *singleClientPool) Remove(_ string) {}
 
-// SetSessionScope is a no-op for fleet single-client pools. Fleet sessions bind
-// their own registry and org/team at wiring time (wireFleetSandbox), so there
-// is no per-session tenant resolution to perform here.
+// SetSessionScope is a no-op for single-client pools. The pinned client is
+// bound to its registry and org/team at wiring time, so there is no
+// per-session tenant resolution to perform here.
 func (p *singleClientPool) SetSessionScope(_, _, _ string) {}
 
 func cloneSessionWorkspace(w *SessionWorkspace) *SessionWorkspace {

@@ -27,10 +27,6 @@ const (
 	FieldMessageCount = "message_count"
 	// FieldParentID holds the string denoting the parent_id field in the database.
 	FieldParentID = "parent_id"
-	// FieldFleetKey holds the string denoting the fleet_key field in the database.
-	FieldFleetKey = "fleet_key"
-	// FieldFleetName holds the string denoting the fleet_name field in the database.
-	FieldFleetName = "fleet_name"
 	// FieldIssueNumber holds the string denoting the issue_number field in the database.
 	FieldIssueNumber = "issue_number"
 	// FieldRepo holds the string denoting the repo field in the database.
@@ -91,8 +87,6 @@ var Columns = []string{
 	FieldTitle,
 	FieldMessageCount,
 	FieldParentID,
-	FieldFleetKey,
-	FieldFleetName,
 	FieldIssueNumber,
 	FieldRepo,
 	FieldWorkspaceDir,
@@ -120,10 +114,6 @@ var (
 	DefaultTitle string
 	// DefaultMessageCount holds the default value on creation for the "message_count" field.
 	DefaultMessageCount int
-	// DefaultFleetKey holds the default value on creation for the "fleet_key" field.
-	DefaultFleetKey string
-	// DefaultFleetName holds the default value on creation for the "fleet_name" field.
-	DefaultFleetName string
 	// DefaultIssueNumber holds the default value on creation for the "issue_number" field.
 	DefaultIssueNumber int
 	// DefaultRepo holds the default value on creation for the "repo" field.
@@ -231,16 +221,6 @@ func ByMessageCount(opts ...sql.OrderTermOption) OrderOption {
 // ByParentID orders the results by the parent_id field.
 func ByParentID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldParentID, opts...).ToFunc()
-}
-
-// ByFleetKey orders the results by the fleet_key field.
-func ByFleetKey(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldFleetKey, opts...).ToFunc()
-}
-
-// ByFleetName orders the results by the fleet_name field.
-func ByFleetName(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldFleetName, opts...).ToFunc()
 }
 
 // ByIssueNumber orders the results by the issue_number field.

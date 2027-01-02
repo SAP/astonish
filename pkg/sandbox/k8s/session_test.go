@@ -112,7 +112,7 @@ func TestBuildPodManifest_RuntimeClassAndVolumes(t *testing.T) {
 	// Phase F: default backend has RuntimeClassName=="" so the pod's
 	// RuntimeClassName must be nil (cluster default). Operators who
 	// need a specialised runtime set Config.RuntimeClassName
-	// explicitly; see fleet_test.go / a dedicated test for that path.
+	// explicitly; a dedicated test covers that path.
 	if pod.Spec.RuntimeClassName != nil {
 		t.Errorf("RuntimeClassName = %v, want nil (empty config → cluster default)", pod.Spec.RuntimeClassName)
 	}
@@ -1109,7 +1109,6 @@ func TestLabelSelector(t *testing.T) {
 		want string
 	}{
 		{sandbox.SessionFilter{}, "astonish.io/type=session"},
-		{sandbox.SessionFilter{Type: sandbox.SessionTypeFleet}, "astonish.io/type=fleet"},
 		{sandbox.SessionFilter{OrgSlug: "acme"}, "astonish.io/type=session,astonish.io/org=acme"},
 		{sandbox.SessionFilter{TeamSlug: "data"}, "astonish.io/type=session,astonish.io/team=data"},
 	}

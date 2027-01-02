@@ -856,8 +856,6 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 		emailToolsSlice = emailTools
 	}
 
-	var fleetOnlyTools []tool.Tool
-
 	// --- 2h. Initialize skills system → deferred category ---
 	var skillIndex string
 	var filesystemSkills []skills.Skill
@@ -1475,20 +1473,6 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 	// on-demand via run_flow tool, not injected as knowledge.
 	flowsDir, _ := flowstore.GetFlowsDir()
 
-	// --- 5b. Initialize fleet registry ---
-	// Fleet data lives in the database (per-team).
-	// Register fleet tools (they use context-based stores at runtime)
-	// and fleet-only tools for sub-agents.
-	if cfg.AppConfig != nil && cfg.AppConfig.SubAgents.IsSubAgentsEnabled() {
-		var ftErr error
-		fleetOnlyTools, ftErr = tools.GetFleetTools()
-		if ftErr != nil {
-			if cfg.DebugMode {
-				slog.Warn("failed to create fleet internal tools", "error", ftErr)
-			}
-		}
-	}
-
 	if err := addChatExtendedGroups(cfg, toolGroups, backendSandboxPool, sandboxNodePool, backendSandbox,
 		sandboxTplRegistry, backendSessRegistry, browserMgr, llm); err != nil {
 		return nil, err
@@ -1504,7 +1488,7 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 		Config: cfg, LLM: llm, Sessions: sessionService, Catalog: catalog,
 		Prompt: promptBuilder, Toolsets: codeModeMainThreadToolsets,
 		Redactor: redactor, Credentials: credentialResolver,
-		FleetTools: fleetOnlyTools, Cleanup: cleanup,
+		Cleanup: cleanup,
 	}
 	// Legacy host registrations below capture this pointer; scoped construction
 	// does not install globals. No callback executes during bootstrap.

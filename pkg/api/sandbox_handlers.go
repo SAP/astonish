@@ -101,11 +101,10 @@ type ContainerListResponse struct {
 
 // TemplateInfo represents a template in the list.
 type TemplateInfo struct {
-	Name         string   `json:"name"`
-	Description  string   `json:"description"`
-	Created      string   `json:"created"`
-	LastSnapshot string   `json:"last_snapshot,omitempty"`
-	FleetPlans   []string `json:"fleet_plans,omitempty"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Created      string `json:"created"`
+	LastSnapshot string `json:"last_snapshot,omitempty"`
 }
 
 // TemplateListResponse is the JSON response for GET /api/sandbox/templates.
@@ -115,16 +114,15 @@ type TemplateListResponse struct {
 
 // TemplateDetailResponse is the JSON response for GET /api/sandbox/templates/{name}.
 type TemplateDetailResponse struct {
-	Name            string   `json:"name"`
-	Description     string   `json:"description"`
-	Created         string   `json:"created"`
-	LastSnapshot    string   `json:"last_snapshot,omitempty"`
-	FleetPlans      []string `json:"fleet_plans,omitempty"`
-	BasedOn         string   `json:"based_on,omitempty"`
-	BinaryHash      string   `json:"binary_hash,omitempty"`
-	ContainerName   string   `json:"container_name"`
-	ContainerStatus string   `json:"container_status"`
-	SnapshotReady   bool     `json:"snapshot_ready"`
+	Name            string `json:"name"`
+	Description     string `json:"description"`
+	Created         string `json:"created"`
+	LastSnapshot    string `json:"last_snapshot,omitempty"`
+	BasedOn         string `json:"based_on,omitempty"`
+	BinaryHash      string `json:"binary_hash,omitempty"`
+	ContainerName   string `json:"container_name"`
+	ContainerStatus string `json:"container_status"`
+	SnapshotReady   bool   `json:"snapshot_ready"`
 }
 
 // CreateTemplateRequest is the JSON body for POST /api/sandbox/templates.
@@ -550,7 +548,6 @@ func SandboxTemplateListHandler(w http.ResponseWriter, r *http.Request) {
 			Name:        t.Name,
 			Description: t.Description,
 			Created:     t.CreatedAt.Format("2006-01-02 15:04:05"),
-			FleetPlans:  t.FleetPlans,
 		}
 		if !t.SnapshotAt.IsZero() {
 			info.LastSnapshot = t.SnapshotAt.Format("2006-01-02 15:04:05")
@@ -586,7 +583,6 @@ func SandboxTemplateInfoHandler(w http.ResponseWriter, r *http.Request) {
 		Name:        meta.Name,
 		Description: meta.Description,
 		Created:     meta.CreatedAt.Format("2006-01-02 15:04:05"),
-		FleetPlans:  meta.FleetPlans,
 		BasedOn:     meta.BasedOn,
 	}
 	if !meta.SnapshotAt.IsZero() {

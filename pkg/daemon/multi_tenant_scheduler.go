@@ -332,8 +332,6 @@ func (mts *MultiTenantScheduler) buildTeamExecContext(
 		Team:     teamStore.MCPServers(),
 	})
 	execCtx = store.WithMemoryStore(execCtx, teamStore.Memories())
-	execCtx = store.WithFleetTemplateStore(execCtx, teamStore.FleetTemplates())
-	execCtx = store.WithFleetPlanStore(execCtx, teamStore.FleetPlans())
 	execCtx = mts.withNetworkPolicyStores(execCtx, orgStore, teamStore)
 
 	if mts.executor.ChatAgent != nil && mts.executor.ChatAgent.PlatformReflector != nil {
@@ -371,8 +369,6 @@ func (mts *MultiTenantScheduler) buildPersonalExecContext(
 			Team:     teamStore.MCPServers(),
 		})
 		execCtx = store.WithMemoryStore(execCtx, teamStore.Memories())
-		execCtx = store.WithFleetTemplateStore(execCtx, teamStore.FleetTemplates())
-		execCtx = store.WithFleetPlanStore(execCtx, teamStore.FleetPlans())
 		if ts := teamStore.Settings(); ts != nil {
 			if settings, err := ts.Get(ctx); err == nil && len(settings.DisabledTools) > 0 {
 				execCtx = store.WithDisabledTools(execCtx, settings.DisabledTools)

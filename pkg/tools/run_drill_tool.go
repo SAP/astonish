@@ -72,15 +72,15 @@ func WithDrillExecutionContext(ctx context.Context, execution *ScopedDrillExecut
 
 // runDrillDeps holds sandbox dependencies for the run_drill tool.
 // For chat sessions, nodePool is set and lazyClient is resolved at runtime.
-// For fleet sessions, lazyClient and sessionID are set directly.
+// For dedicated-client sessions, lazyClient/toolClient and sessionID are set directly.
 type runDrillDeps struct {
 	nodePool         *sandbox.NodeClientPool   // Chat/Studio Incus sessions (nil when no sandbox)
 	toolPool         sandbox.ToolNodePool      // Chat/Studio Docker/K8s/OpenShell sessions
 	templateRegistry *sandbox.TemplateRegistry // Optional; retained for wiring compatibility
-	browserMgr       *browser.Manager          // Shared in-container browser (chat/fleet); never host Chrome
-	lazyClient       *sandbox.LazyNodeClient   // Fleet Incus sessions
-	toolClient       sandbox.ToolNodeClient    // Fleet backend-agnostic sessions
-	sessionID        string                    // Fleet session ID (empty for chat sessions)
+	browserMgr       *browser.Manager          // Shared in-container browser; never host Chrome
+	lazyClient       *sandbox.LazyNodeClient   // Dedicated Incus client
+	toolClient       sandbox.ToolNodeClient    // Dedicated backend-agnostic client
+	sessionID        string                    // Dedicated session ID (empty for chat sessions)
 	llmProvider      adrill.LLMProvider        // Optional LLM for semantic assertions
 }
 
@@ -113,8 +113,8 @@ func NewRunDrillToolWithPool(pool sandbox.ToolNodePool, tplRegistry *sandbox.Tem
 	return newRunDrillToolFromDeps(deps)
 }
 
-// NewRunDrillToolWithClient creates the run_drill tool for fleet sessions
-// with a dedicated LazyNodeClient that routes into the fleet's container.
+// NewRunDrillToolWithClient creates the run_drill tool for a session
+// with a dedicated LazyNodeClient that routes into that session's container.
 // browserMgr must be wired for in-container Chromium (same session as lazyClient).
 func NewRunDrillToolWithClient(lazyClient *sandbox.LazyNodeClient, sessionID string, browserMgr *browser.Manager, llmProvider adrill.LLMProvider) (tool.Tool, error) {
 	deps := &runDrillDeps{
@@ -126,8 +126,8 @@ func NewRunDrillToolWithClient(lazyClient *sandbox.LazyNodeClient, sessionID str
 	return newRunDrillToolFromDeps(deps)
 }
 
-// NewRunDrillToolWithToolClient creates run_drill for fleet sessions using a
-// backend-agnostic ToolNodeClient (OpenShell/K8s fleet path).
+// NewRunDrillToolWithToolClient creates run_drill for a session using a
+// dedicated backend-agnostic ToolNodeClient (Docker/K8s/OpenShell).
 // browserMgr must be wired for in-container Chromium when browser steps are used.
 func NewRunDrillToolWithToolClient(client sandbox.ToolNodeClient, sessionID string, browserMgr *browser.Manager, llmProvider adrill.LLMProvider) (tool.Tool, error) {
 	deps := &runDrillDeps{
@@ -151,7 +151,7 @@ func newRunDrillToolFromDeps(deps *runDrillDeps) (tool.Tool, error) {
 			"Assumes the sandbox is already on the right template, code is updated, and services " +
 			"are ready — it does NOT switch templates, git-pull, start services, or run ready_check/teardown. " +
 			"In Studio, follow the suite run_instructions (template switch, git sync, start script) first. " +
-			"In fleet, call run_drill alone when the stack is already live. " +
+			"When the stack is already live, call run_drill alone. " +
 			"Injects suite credentials, then executes drill steps. Shell, file, and browser tool steps " +
 			"run inside the sandbox (browser via Chromium+KasmVNC). Use localhost in URLs. " +
 			"Returns the full report with pass/fail status for each drill and step.",
@@ -859,7 +859,7 @@ func (b *testBrowserExecutor) warmCDP() error {
 }
 
 func (b *testBrowserExecutor) Close() {
-	// Manager is owned by chat/fleet/CLI wiring — do not Cleanup here.
+	// Manager is owned by chat/CLI wiring — do not Cleanup here.
 }
 
 func (b *testBrowserExecutor) Execute(_ context.Context, name string, args map[string]interface{}) (any, error) {
@@ -1397,8 +1397,8 @@ func normalizeSandboxTemplateName(t string) string {
 	return t
 }
 
-// injectDrillCredentials materializes suite credential_injection (or a fleet-plan
-// fallback) into the active sandbox. Called from inject_drill_credentials (Studio
+// injectDrillCredentials materializes the suite-declared credential_injection
+// into the active sandbox. Called from inject_drill_credentials (Studio
 // prep, before start-services) and again from run_drill before tests.
 func injectDrillCredentials(ctx tool.Context, deps *runDrillDeps, suiteName string, suite *adrill.LoadedSuite) error {
 	if suite == nil || suite.Config == nil {
@@ -1429,8 +1429,7 @@ func injectDrillCredentials(ctx tool.Context, deps *runDrillDeps, suiteName stri
 		goCtx = ctx
 	}
 
-	planStore := store.FleetPlanStoreFromContext(goCtx)
-	spec, err := adrill.ResolveInjectionSpec(goCtx, suiteName, sc, planStore)
+	spec, err := adrill.ResolveInjectionSpec(goCtx, suiteName, sc)
 	if err != nil {
 		return err
 	}
@@ -1792,14 +1791,14 @@ func preflightDrillStartServices(ctx tool.Context, deps *runDrillDeps, suiteName
 }
 
 // ensureDrillSandboxTemplate switches the chat sandbox to the suite's required
-// template only when safe. Fleet / no-sandbox sessions are no-ops. force=true
+// template only when safe. Dedicated-client / no-sandbox sessions are no-ops. force=true
 // skips the switch so the suite can run on the current container.
 func ensureDrillSandboxTemplate(ctx tool.Context, deps *runDrillDeps, suiteName, suiteTemplate string, sc *config.DrillSuiteConfig, force bool) error {
 	required := normalizeSandboxTemplateName(suiteTemplate)
 	if required == "" || force {
 		return nil
 	}
-	// Fleet sessions already have a provisioned container.
+	// Dedicated-client sessions already have a provisioned container.
 	if deps.lazyClient != nil || deps.toolClient != nil || deps.nodePool == nil {
 		return nil
 	}

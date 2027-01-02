@@ -1,5 +1,5 @@
 // Package scheduler implements a job scheduler for Astonish.
-// It supports routine flows, adaptive chat, fleet polling, and Bot routines.
+// It supports routine flows, adaptive chat, and Bot routines.
 package scheduler
 
 import (
@@ -25,11 +25,6 @@ const (
 	// stored instructions and can reason, adapt, and use tools dynamically.
 	ModeAdaptive JobMode = "adaptive"
 
-	// ModeFleetPoll polls an external channel (e.g., GitHub Issues) for a fleet plan
-	// and starts headless fleet sessions for new work items. The job's Payload.Flow
-	// field holds the fleet plan key.
-	ModeFleetPoll JobMode = "fleet_poll"
-
 	// ModeBotRoutine wakes a Bot's Orchestrator with a routine instruction
 	// through a trusted callback. The Bot's agent team does the work and
 	// answers in the Bot's own session; the scheduler never delivers its
@@ -38,11 +33,10 @@ const (
 )
 
 // UsesChannelDelivery reports whether the scheduler delivers a job's result
-// to channels. Fleet polls talk through their fleet channel; Bot routines
-// answer in the Bot's session, and a Bot that is configured to notify
+// to channels. Bot routines answer in the Bot's session, and a Bot that is configured to notify
 // channels does so itself when its team delivers the routine's result.
 func (m JobMode) UsesChannelDelivery() bool {
-	return m != ModeFleetPoll && m != ModeBotRoutine
+	return m != ModeBotRoutine
 }
 
 // JobSchedule defines when a job runs.

@@ -2,7 +2,7 @@
 
 ## Overview
 
-Channels provide bidirectional communication between the AI agent and external platforms. Users can interact with Astonish through Telegram, email, or the Studio web UI, with each channel maintaining persistent per-conversation sessions. The channel system supports slash commands, fleet integration, real-time streaming, and credential redaction on all outbound messages.
+Channels provide bidirectional communication between the AI agent and external platforms. Users can interact with Astonish through Telegram, email, or the Studio web UI, with each channel maintaining persistent per-conversation sessions. The channel system supports slash commands, real-time streaming, and credential redaction on all outbound messages.
 
 ## Key Design Decisions
 
@@ -16,7 +16,6 @@ Each unique conversation (identified by `<channelID>:<chatType>:<chatID>`) maps 
 
 - A Telegram user can close the app, come back days later, and continue the same conversation with full context.
 - Multiple users on the same platform each get their own session.
-- Fleet sessions can run across channels with their own conversation threads.
 
 ### Why Allowlist-Based Access Control
 
@@ -50,7 +49,7 @@ Before channel accounts can be provisioned, both PostgreSQL and SQLite setup end
 
 ### Slack workspace compatibility and migration
 
-- Platform `user_channels.external_id` and inbound `SenderID` are canonical `T…:U…` (or `T…:W…`). Inbound `ChatID` is `T…:D…`/`T…:C…`/`T…:G…`, preserving workspace isolation in sessions, slash commands, mentions, fleet routing and replies. Slack `Send` selects only the matching registered client or the default client whose `auth.test` team matches; an unknown workspace is an error, never a default-client fallback.
+- Platform `user_channels.external_id` and inbound `SenderID` are canonical `T…:U…` (or `T…:W…`). Inbound `ChatID` is `T…:D…`/`T…:C…`/`T…:G…`, preserving workspace isolation in sessions, slash commands, mentions and replies. Slack `Send` selects only the matching registered client or the default client whose `auth.test` team matches; an unknown workspace is an error, never a default-client fallback.
 - Scheduled linked-user delivery and broadcasts use qualified member targets. `conversations.open` receives the **bare member ID** using that workspace's token; text and attachments then use the returned bare conversation ID. Qualified conversation replies are stripped only after workspace client selection.
 - Personal-mode configured bare allowlist entries remain compatible **only within the default workspace authenticated by `auth.test`**. They never authorize a sender from another workspace, and a bare outbound target without an authenticated default workspace fails. OAuth-only deployments must use qualified targets.
 - Existing verified **platform links** that store only a member ID (`U…`/`W…`) remain valid. Inbound events are workspace-qualified (`T…:U…`); lookup matches the stored member ID when an exact `T…:U…` row is not present. New links still persist Slack's authenticated `T…:member` principal from the `/link` event. Users never type a workspace ID in Settings; they enter their member ID and redeem `/link` in a DM with the bot.
@@ -72,9 +71,8 @@ Channel Adapter:
     v
 ChannelManager.handleInbound():
   Priority chain:
-  1. Slash commands (/status, /new, /distill, /fleet, etc.)
-  2. Active fleet sessions (route to fleet agent)
-  3. Regular ChatAgent (standard conversation)
+  1. Slash commands (/status, /new, /distill, etc.)
+  2. Regular ChatAgent (standard conversation)
     |
     v
 For regular messages:
@@ -104,20 +102,8 @@ ChannelManager -> Channel Adapter:
 | `/jobs` | List scheduled jobs |
 | `/authorize` | Add a new user to the allowlist |
 | `/help` | List available commands |
-| `/fleet` | List fleet plans, start a fleet session |
-| `/fleet_plan` | Start fleet plan creation wizard |
-| `/fleet_stop` | Stop the active fleet session |
 
 Commands are registered in a thread-safe `CommandRegistry` and can be refreshed dynamically via the `CommandRefresher` interface (e.g., updating Telegram's bot command menu).
-
-### Fleet Integration
-
-When a fleet session is active in a channel conversation:
-
-1. All user messages are routed to the fleet's `PostHumanMessage()` instead of the ChatAgent.
-2. Fleet agent responses are forwarded back to the channel via the `OnMessagePosted` callback.
-3. Session completion triggers automatic cleanup and notification.
-4. Fleet commands (`/fleet_stop`) can control the session lifecycle.
 
 ### Telegram Adapter
 
@@ -143,7 +129,7 @@ When a fleet session is active in a channel conversation:
 
 - **Transport**: Socket Mode is the default WebSocket transport; Events API mode uses `POST /api/slack/events` for webhooks.
 - **Slash commands and thread commands**: Slack slash commands are delivered separately from message events. `/link <code>` is handled through Socket Mode `slash_commands` envelopes or `POST /api/slack/commands` for HTTP mode, and the adapter returns an ephemeral Slack response immediately. Other registered Astonish commands are normalized back into `InboundMessage` and routed through `ChannelManager`, so Slack reuses the same `CommandRegistry` implementation as Telegram. Slack does not support custom app slash commands inside thread reply composers, so Astonish supports app-mention commands in threads instead: `@Astonish status`, `@Astonish /status`, and `@Astonish /astonish-status` are normalized to `/status`. Because these are normal `app_mention` events, Slack includes `thread_ts`, and command responses stay in the originating thread.
-- **Command registration**: When Slack App Manifest credentials are configured (`app_id` plus an app configuration token), the adapter exports the current Slack app manifest, merges Astonish-owned commands, validates the manifest, and updates it best-effort. In Socket Mode it sets `settings.socket_mode_enabled=true` and omits slash-command URLs; in Events API mode each command uses the configured HTTPS command URL. `/link` keeps its bare name because it is part of the account-linking UX; shared registry commands use Slack-safe app-prefixed aliases such as `/astonish-status` because Slack reserves many generic slash command names. Session-scoped commands such as `/new`, `/distill`, and fleet session commands are not exposed as Slack slash commands because Slack slash-command payloads do not carry `thread_ts`; users start fresh by creating a new Slack thread. The exported manifest is preserved outside the owned command entries because Slack manifest updates are exhaustive.
+- **Command registration**: When Slack App Manifest credentials are configured (`app_id` plus an app configuration token), the adapter exports the current Slack app manifest, merges Astonish-owned commands, validates the manifest, and updates it best-effort. In Socket Mode it sets `settings.socket_mode_enabled=true` and omits slash-command URLs; in Events API mode each command uses the configured HTTPS command URL. `/link` keeps its bare name because it is part of the account-linking UX; shared registry commands use Slack-safe app-prefixed aliases such as `/astonish-status` because Slack reserves many generic slash command names. Session-scoped commands such as `/new` and `/distill` are not exposed as Slack slash commands because Slack slash-command payloads do not carry `thread_ts`; users start fresh by creating a new Slack thread. The exported manifest is preserved outside the owned command entries because Slack manifest updates are exhaustive.
 - **Linking before allowlist**: `/link <code>` is accepted before the sender is in the dynamic allowlist so first-time users can connect their Slack identity to their Astonish account.
 - **Conversation routing**: DMs use `message.im`; channel conversations use `app_mention`; replies stay in the originating Slack thread. Slack normal messages set `ThreadID` to the Slack `thread_ts` or the top-level message timestamp, so each Slack thread maps to a distinct Astonish session.
 - **Rendering**: Agent responses arrive from `ChannelManager` as generic rich text. The Slack adapter owns Slack-specific rendering in `pkg/channels/slack/render.go`: it normalizes Markdown/HTML-like output to Slack `mrkdwn`, preserves plain text and code-heavy messages as chunked text, and selectively uses Block Kit for structured summaries.
@@ -166,7 +152,6 @@ Each channel injects platform-specific hints into the agent's system prompt so t
 | `pkg/channels/channel.go` | Channel interface definition |
 | `pkg/channels/router.go` | Session key derivation for per-conversation persistence |
 | `pkg/channels/commands.go` | CommandRegistry and built-in slash commands |
-| `pkg/channels/fleet_commands.go` | Fleet-specific slash commands |
 | `pkg/channels/telegram/telegram.go` | Telegram adapter: polling, HTML formatting, chunking |
 | `pkg/channels/email/email.go` | Email adapter: IMAP polling, SMTP sending, threading |
 | `pkg/channels/slack/slack.go` | Slack adapter: Socket Mode, Events API dispatch, slash-command linking |
@@ -179,6 +164,5 @@ Each channel injects platform-specific hints into the agent's system prompt so t
 - **Agent Engine**: Regular messages go through ChatAgent with a dedicated session per conversation.
 - **Sessions**: Per-conversation persistent sessions in the FileStore.
 - **Credentials**: All outbound messages pass through the Redactor.
-- **Fleet**: Active fleet sessions intercept messages for fleet agent routing.
 - **Scheduler**: Scheduled jobs can send results to channel targets via `Send()`.
 - **Daemon**: ChannelManager is initialized during daemon startup with hot-reload support for configuration changes.

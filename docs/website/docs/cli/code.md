@@ -219,7 +219,7 @@ Each mode maintains its own session, transcript, and plan state independently. T
 
 This lets you:
 - Use code mode for local development tasks
-- Switch to platform mode for team memory, fleet orchestration, or sandboxed execution
+- Switch to platform mode for team memory, Code Cloud, Bots, or sandboxed execution
 - Switch back without losing your place in either conversation
 
 ## Provider Management

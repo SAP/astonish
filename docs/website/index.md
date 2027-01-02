@@ -36,7 +36,7 @@ features:
     details: Describe any dashboard or tool in plain English and get a live React app. Persistent state, MCP data connections, embedded AI calls — no frontend setup required.
     link: /docs/
   - icon:
-      src: /highlights/fleet.svg
+      src: /highlights/platform.svg
     title: Multi-Tenant Platform
     details: Organizations, teams, and personal workspaces with cascading defaults. Role-based access, publish/fork resources. Same binary — scales from local to enterprise.
     link: /docs/

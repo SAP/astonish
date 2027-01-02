@@ -12,16 +12,6 @@ In Chat, the agent executes interactively. Each message triggers a single agent 
 
 Flows execute nodes in sequence following their connections. Execution begins at the Start node and progresses through connections until reaching the End node or encountering an error. Input nodes pause execution and prompt for user input.
 
-## Plan Auto-Progression
-
-When running [fleet plans](../fleet/plans.md), Studio supports auto-progression:
-
-- The hub agent automatically assigns the next task when a spoke completes
-- Tasks with satisfied dependencies begin without manual intervention
-- Human checkpoints pause progression and prompt for approval in the UI
-
-Toggle auto-progression in the plan settings. When disabled, each task transition requires manual approval.
-
 ## Token Usage Tracking
 
 Studio tracks token consumption per session:

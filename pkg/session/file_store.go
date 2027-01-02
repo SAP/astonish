@@ -901,8 +901,8 @@ func (s *FileStore) AncestorChain(sessionID string) []string {
 }
 
 // AddSessionMeta adds a metadata entry to the session index directly.
-// This is used by fleet sessions that need to appear in the session list
-// without creating a full ADK session or transcript file.
+// It lets callers list a session without creating a full ADK session or
+// transcript file.
 func (s *FileStore) AddSessionMeta(meta SessionMeta) error {
 	return s.index.Add(meta)
 }

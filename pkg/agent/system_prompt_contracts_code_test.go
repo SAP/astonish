@@ -25,10 +25,9 @@ func maximalCodeBuilder() *CodeSystemPromptBuilder {
 		WebExtractToolName:  "tavily-extract",
 		Timezone:            "America/New_York",
 		SkillIndex:          "## Available Skills\n\n- **docker** — Docker container management\n- **git** — Git workflow helpers\n",
-		FleetSection:        "\n## Available Fleets\n\n- **infra-fleet** — Infrastructure management fleet\n",
 		ChannelHints:        "Format as plain text. No markdown.",
 		SchedulerHints:      "This is a scheduled daily check.",
-		SessionContext:      "You are in fleet wizard mode.",
+		SessionContext:      "You are in setup wizard mode.",
 		RelevantKnowledge:   "**infra/portainer.md** (53%)\nPortainer runs at 192.168.1.223:9000",
 		RelevantTools:       "**browser** group:\n  - `browser_take_screenshot` — Capture a screenshot\n",
 		Identity: &AgentIdentity{

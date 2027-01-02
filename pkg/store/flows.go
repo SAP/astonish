@@ -71,7 +71,7 @@ const (
 type ScheduledJob struct {
 	ID                  string      `json:"id"`
 	Name                string      `json:"name"`
-	Mode                string      `json:"mode"` // routine, adaptive, fleet_poll
+	Mode                string      `json:"mode"` // routine, adaptive, bot_routine
 	Schedule            JobSchedule `json:"schedule"`
 	Payload             JobPayload  `json:"payload"`
 	Delivery            JobDelivery `json:"delivery"`

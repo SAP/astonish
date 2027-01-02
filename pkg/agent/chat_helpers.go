@@ -99,7 +99,7 @@ const shortQueryThreshold = 40
 // when the user's message is too short to be meaningful for search
 // (e.g., "looks good", "use it"). The tail is where the LLM's question
 // or action prompt typically lives (e.g., "shall I proceed with the
-// fleet plan?"), which carries the semantic signal we need.
+// migration plan?"), which carries the semantic signal we need.
 //
 // Returns at most maxLen characters from the end of the combined model
 // text parts. Returns "" if no model response is found.

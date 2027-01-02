@@ -75,7 +75,7 @@ type CommandContext struct {
 	RawText string
 
 	// Manager is the ChannelManager that processed this command.
-	// Used by fleet commands to manage fleet sessions and route messages.
+	// Lets commands access manager state (e.g. pending session context).
 	Manager *ChannelManager
 
 	// Presenter optionally adapts command display for a specific channel.

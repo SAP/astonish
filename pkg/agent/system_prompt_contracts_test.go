@@ -33,10 +33,9 @@ func maximalBuilder() *SystemPromptBuilder {
 		WebExtractToolName:    "tavily-extract",
 		Timezone:              "America/New_York",
 		SkillIndex:            "## Available Skills\n\n- **docker** — Docker container management\n- **git** — Git workflow helpers\n",
-		FleetSection:          "\n## Available Fleets\n\n- **infra-fleet** — Infrastructure management fleet\n",
 		ChannelHints:          "Format as plain text. No markdown.",
 		SchedulerHints:        "This is a scheduled daily check.",
-		SessionContext:        "You are in fleet wizard mode.",
+		SessionContext:        "You are in setup wizard mode.",
 		RelevantKnowledge:     "**infra/portainer.md** (53%)\nPortainer runs at 192.168.1.223:9000",
 		RelevantTools:         "**browser** group:\n  - `browser_take_screenshot` — Capture a screenshot\n",
 		Identity: &AgentIdentity{
@@ -356,7 +355,6 @@ func TestSystemPromptContracts_Capabilities(t *testing.T) {
 		"flow execution",
 		"persistent memory",
 		"email",
-		"fleet agents",
 	} {
 		assertContains(t, prompt, cap, fmt.Sprintf("capability %q listed", cap))
 	}
@@ -382,7 +380,7 @@ func TestSystemPromptContracts_DynamicSections(t *testing.T) {
 
 	// Session context
 	assertContains(t, prompt, "## Session Task", "Session Task section — present when SessionContext set")
-	assertContains(t, prompt, "fleet wizard mode", "session context content rendered")
+	assertContains(t, prompt, "setup wizard mode", "session context content rendered")
 
 	// Custom prompt
 	assertContains(t, prompt, "You are a helpful assistant.", "custom prompt content rendered")
@@ -419,7 +417,6 @@ func TestSystemPromptContracts_Conditional_Minimal(t *testing.T) {
 	assertNotContains(t, prompt, "## Behavior Instructions", "no instructions when InstructionsContent empty")
 	assertNotContains(t, prompt, "## Knowledge For This Task", "no knowledge when RelevantKnowledge empty")
 	assertNotContains(t, prompt, "## Relevant Tools For This Request", "no relevant tools when RelevantTools empty")
-	assertNotContains(t, prompt, "## Available Fleets", "no fleets when FleetSection empty")
 	assertNotContains(t, prompt, `search_tools(query="*")`, "no search_tools guidance when tool not present")
 
 	// Built-in skills (e.g. generative-ui) are ALWAYS present in the Available
@@ -495,15 +492,6 @@ func TestSystemPromptContracts_Conditional_WebTools(t *testing.T) {
 	assertContains(t, prompt, "**Web search tool:** `my-search`", "web search tool hint when configured")
 	assertContains(t, prompt, "**Web extract tool:** `my-extract`", "web extract tool hint when configured")
 	assertContains(t, prompt, "web search via `my-search`", "named search capability in capabilities line")
-}
-
-func TestSystemPromptContracts_Conditional_FleetOnly(t *testing.T) {
-	builder := minimalBuilder()
-	builder.FleetSection = "\n## Available Fleets\n\n- **my-fleet** — My test fleet\n"
-	prompt := builder.Build()
-
-	assertContains(t, prompt, "## Available Fleets", "fleet section rendered when FleetSection set")
-	assertContains(t, prompt, "fleet agents", "fleet agents capability listed")
 }
 
 func TestSystemPromptContracts_Conditional_MemorySearch(t *testing.T) {

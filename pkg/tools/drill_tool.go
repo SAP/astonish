@@ -26,15 +26,14 @@ func getEffectiveFlowStore(ctx context.Context) store.FlowStore {
 
 // getDrillFlowStore returns the team-scoped FlowStore for drill operations.
 // Drills are always team-scoped artifacts (platform mode required).
-// Falls back to the general FlowStore for backward compatibility with fleet
-// sessions where the team store IS the primary flow store.
+// Falls back to the general FlowStore when no team store is in context.
 func getDrillFlowStore(ctx context.Context) store.FlowStore {
 	if ctx != nil {
 		if fs := store.TeamFlowStoreFromContext(ctx); fs != nil {
 			return fs
 		}
 	}
-	// Fallback: fleet sessions inject team store directly as the primary flow store
+	// Fallback: use the primary flow store.
 	return getEffectiveFlowStore(ctx)
 }
 
@@ -75,8 +74,14 @@ type ValidateDrillArgs struct {
 	TestYAMLs []string `json:"test_yamls" jsonschema:"Array of YAML content strings, one per drill file to validate."`
 }
 
+// ValidationCheck is a single named validation result.
+type ValidationCheck struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"` // "passed", "failed", "skipped"
+	Message string `json:"message"`
+}
+
 // ValidateDrillResult is the result of the validate_drill tool.
-// It reuses ValidationCheck from fleet_plan_validate_tool.go.
 type ValidateDrillResult struct {
 	Status string            `json:"status"` // "passed" or "failed"
 	Checks []ValidationCheck `json:"checks"`

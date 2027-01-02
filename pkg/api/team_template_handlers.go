@@ -185,7 +185,7 @@ func TeamTemplateCreateHandler(w http.ResponseWriter, r *http.Request) {
 
 // TeamTemplateSaveHandler handles POST /api/team/template/save.
 // Captures the editor session's upper layer as a template and sets it as
-// the team's default for fleet sessions.
+// the team's default for team sessions.
 //
 // Architecture (K8s):
 //  1. Runs the capture pipeline → produces a content-addressed layer on the PVC.
@@ -610,7 +610,7 @@ func TeamTemplateDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	// remove the layer row from the DB.
 	reclaimLayerBytes(r.Context(), backend, layerID)
 
-	// Clear from team settings so fleet sessions revert to @base.
+	// Clear from team settings so team sessions revert to @base.
 	svc := store.FromRequest(r)
 	if svc != nil && svc.Settings != nil {
 		settings, err := svc.Settings.Get(r.Context())

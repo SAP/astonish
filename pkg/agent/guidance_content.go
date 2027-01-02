@@ -203,7 +203,6 @@ delegate_tasks(tasks: [{
 - ` + "`web`" + ` — web fetching and HTTP requests
 - ` + "`credentials`" + ` — credential store access (list, resolve, test)
 - ` + "`sandbox_templates`" + ` — save, list, and use sandbox container templates
-- ` + "`fleet_plans`" + ` — create and validate fleet plans
 - ` + "`process`" + ` — background processes, interactive commands
 
 You can combine groups: ` + "`tools: [\"core\", \"web\"]`" + ` or request individual tools by name.
@@ -382,7 +381,7 @@ When you discover NEW durable facts during an interaction, save them using **mem
 - ` + "`kind=\"tools\"`" + ` — tool quirks, CLI syntax, API access patterns, credential usage
 - ` + "`kind=\"workarounds\"`" + ` — problems encountered and their solutions, error workarounds
 - ` + "`kind=\"infrastructure\"`" + ` — server configuration, networking, deployment, service architecture
-- ` + "`kind=\"projects\"`" + ` — project-specific knowledge (build commands, API endpoints, fleet plans)
+- ` + "`kind=\"projects\"`" + ` — project-specific knowledge (build commands, API endpoints, conventions)
 - ` + "`kind=\"others\"`" + ` — anything that doesn't fit the above categories
 
 **Behavior preferences:** If the user tells you to change how you behave (e.g., always use a certain tool, skip confirmations for certain operations), save that to INSTRUCTIONS.md rather than MEMORY.md.
@@ -410,7 +409,7 @@ Examples of when to search:
 
 const guidanceSandboxTemplates = `# Guidance: Sandbox Templates
 
-Sandbox templates are frozen container snapshots with a project's code, toolchains, and dependencies pre-installed. Fleet sessions clone from templates so each agent starts with a ready-to-use development environment instead of building from scratch.
+Sandbox templates are frozen container snapshots with a project's code, toolchains, and dependencies pre-installed. Sessions (including drills and sub-agents) clone from templates so they start with a ready-to-use development environment instead of building from scratch.
 
 **These tools run on the HOST, not inside the container.** You cannot manage templates from inside the sandbox — CLI commands like ` + "`astonish sandbox init`" + ` or API calls to ` + "`localhost`" + ` from within the container will not work. Always use ` + "`delegate_tasks`" + ` with ` + "`tools: [\"sandbox_templates\"]`" + `.
 
@@ -418,8 +417,8 @@ Sandbox templates are frozen container snapshots with a project's code, toolchai
 
 Access these tools by delegating with ` + "`tools: [\"sandbox_templates\"]`" + `:
 
-- ` + "`save_sandbox_template`" + ` — Freeze the current sandbox container as a reusable template. Call this after cloning the repo, installing dependencies, and verifying the build works inside the container. The tool stops the container, snapshots it, and restarts. Returns a ` + "`template_name`" + ` to pass to ` + "`save_fleet_plan`" + `'s template field.
-- ` + "`list_sandbox_templates`" + ` — List all saved templates with name, description, creation date, and associated fleet plans. Use this to check what templates exist before creating new ones or to verify a template was saved.
+- ` + "`save_sandbox_template`" + ` — Freeze the current sandbox container as a reusable template. Call this after cloning the repo, installing dependencies, and verifying the build works inside the container. The tool stops the container, snapshots it, and restarts. Returns a ` + "`template_name`" + ` to pass to ` + "`use_sandbox_template`" + `.
+- ` + "`list_sandbox_templates`" + ` — List all saved templates with name, description, and creation date. Use this to check what templates exist before creating new ones or to verify a template was saved.
 - ` + "`use_sandbox_template`" + ` — Switch the current sandbox session to a different template. Tears down the current container and creates a new one cloned from the specified template. All file and shell tools then operate inside the new container.
 
 ## Creating a template (typical workflow)
@@ -434,14 +433,14 @@ delegate_tasks(tasks: [{
   tools: ["sandbox_templates"]
 }])
 ` + "```" + `
-4. Use the returned ` + "`template_name`" + ` when calling ` + "`save_fleet_plan`" + `
+4. Use the returned ` + "`template_name`" + ` with ` + "`use_sandbox_template`" + ` (or a drill suite's ` + "`template`" + ` field)
 
 ## Key rules
 
 - **NEVER try to save templates from inside the container.** The ` + "`save_sandbox_template`" + ` tool operates on the host sandbox runtime — it cannot be called via shell commands or API requests from within the sandbox.
 - **Stop background processes first.** Running services (dev servers, file watchers) can cause snapshot corruption. Use ` + "`process_kill`" + ` to stop them before saving.
 - **Use the repo name as the template name.** For ` + "`acme/billing-api`" + `, use ` + "`billing-api`" + `. This keeps naming consistent and predictable.
-- **Verify before saving.** Run the build, run tests (or a drill suite), and confirm everything works before freezing the template. A broken template means every fleet session starts broken.
+- **Verify before saving.** Run the build, run tests (or a drill suite), and confirm everything works before freezing the template. A broken template means every session started from it starts broken.
 `
 
 const guidanceWebResearch = `# Guidance: Web Research & Information Gathering

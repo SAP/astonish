@@ -186,7 +186,7 @@ func (b *localAgentBackend) prepareCodeRollback(ctx context.Context, active, own
 			return fail(gitutil.ErrWorkspaceOwnership)
 		}
 		live, exists := index.Sessions[meta.ID]
-		if !exists || live.AppName != meta.AppName || live.UserID != meta.UserID || live.Title != meta.Title || live.FleetKey != meta.FleetKey || live.FleetName != meta.FleetName || live.IssueNumber != meta.IssueNumber || live.Repo != meta.Repo || live.WorkspaceDir != meta.WorkspaceDir || (live.ParentID != meta.ParentID && !(pending && live.ParentID == owner)) {
+		if !exists || live.AppName != meta.AppName || live.UserID != meta.UserID || live.Title != meta.Title || live.IssueNumber != meta.IssueNumber || live.Repo != meta.Repo || live.WorkspaceDir != meta.WorkspaceDir || (live.ParentID != meta.ParentID && !(pending && live.ParentID == owner)) {
 			return fail(gitutil.ErrWorkspaceOwnership)
 		}
 		// The journal captures the edge before this rollback, not necessarily
@@ -313,7 +313,7 @@ func rollbackBinding(meta persistentsession.SessionMeta) gitutil.SessionBinding 
 func (b *localAgentBackend) validateLegacyRollbackDelegate(ctx context.Context, meta persistentsession.SessionMeta, parent, owner string) error {
 	// A cross-app edge alone is not ownership. Only an exact same-user legacy
 	// delegate with durable immutable runner provenance can be preserved.
-	if !codeDeletionComponent.MatchString(meta.ID) || meta.AppName != "astonish" || meta.UserID != owner || meta.FleetKey != "" || meta.WorkspaceDir != "" {
+	if !codeDeletionComponent.MatchString(meta.ID) || meta.AppName != "astonish" || meta.UserID != owner || meta.WorkspaceDir != "" {
 		return gitutil.ErrWorkspaceOwnership
 	}
 	resp, err := b.fileStore.Get(ctx, &adksession.GetRequest{AppName: meta.AppName, UserID: meta.UserID, SessionID: meta.ID})
@@ -335,7 +335,7 @@ func (b *localAgentBackend) validateLegacyRollbackDelegate(ctx context.Context, 
 		return gitutil.ErrWorkspaceOwnership
 	}
 	for _, member := range lineage {
-		if !codeDeletionComponent.MatchString(member.ID) || member.FleetKey != "" || member.WorkspaceDir != "" {
+		if !codeDeletionComponent.MatchString(member.ID) || member.WorkspaceDir != "" {
 			return gitutil.ErrWorkspaceOwnership
 		}
 	}

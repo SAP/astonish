@@ -110,7 +110,6 @@ These test individual packages in isolation. Each package directory contains `*_
 | `pkg/tools` | 170+ | All 58+ built-in tools (shell, file ops, HTTP, credentials, etc.) |
 | `pkg/memory` | 100+ | Vector search, BM25, chunking, MEMORY.md, SELF.md |
 | `pkg/credentials` | 92+ | Encrypt/decrypt, secret scanning, redaction, credential store |
-| `pkg/fleet` | 76 | Fleet YAML parsing, validation, agent roles |
 | `pkg/session` | 73 | Session CRUD, compaction, transcript, thread indexing |
 | `pkg/drill` | 86 | Test runner, assertions, artifacts, reports |
 | `pkg/provider` | 80+ | Provider protocol tests (Anthropic, OpenAI, Vertex, Bedrock, SAP) |
@@ -221,7 +220,7 @@ The key insight: tests mock at the `fetch()` level, so the real `connectChat()` 
 | File | Purpose |
 |------|---------|
 | `web/src/test/helpers/sseSimulator.ts` | Converts JSON fixture arrays into SSE wire format (`ReadableStream`) |
-| `web/src/test/helpers/mockFetch.ts` | Routes 15+ URL patterns (chat, sessions, artifacts, fleet, etc.) to mocked responses |
+| `web/src/test/helpers/mockFetch.ts` | Routes 15+ URL patterns (chat, sessions, artifacts, etc.) to mocked responses |
 | `web/src/test/helpers/renderChat.tsx` | Wraps StudioChat with mocked APIs; provides `sendMessage()`, `waitForEvent()`, `getMessages()` |
 | `web/src/test/setup.ts` | Global setup: jest-dom matchers, matchMedia mock |
 
@@ -240,7 +239,6 @@ The key insight: tests mock at the `fetch()` level, so the real `connectChat()` 
 | Error handling | `error-handling.test.tsx` | 4 | Simple errors, structured error info, retry events |
 | Distill flow | `distill-flow.test.tsx` | 5 | Flow preview, save actions |
 | Downloads | `downloads-artifacts.test.tsx` | 3 | Artifact cards, agent text after artifacts |
-| Fleet mode | `fleet-mode.test.tsx` | 2 | Fleet execution progress, redirect events |
 | Browser handoff | `browser-handoff.test.tsx` | 1 | VNC iframe, page title, reason text |
 | Slash commands | `slash-commands.test.tsx` | 4 | Popup activation, filtering, command execution |
 | Session mgmt | `session-management.test.tsx` | 4 | Session list, search, sidebar, new session |
@@ -414,7 +412,6 @@ Beyond the golden file, targeted assertions verify ~60 specific strings that oth
 - With SkillIndex → skill-first rule appears
 - With search_tools tool → search_tools guidance appears
 - With WebSearch/WebExtract → named tool hints appear
-- With FleetSection → fleet section appears
 - With MemorySearch → persistent memory capability listed
 - Code and platform modes both describe MCP tools as deferred behind `search_tools`, `describe_tools`, and `execute_tool` (`TestCodeSystemPromptContracts_MCPUsesFixedBridge`)
 - With BrowserAvailable → browser automation capability listed
@@ -441,7 +438,7 @@ go test ./pkg/agent -run TestSystemPromptBuilder_Golden -update
 
 ## Layer 4: E2E Tests
 
-E2E tests bootstrap a complete Astonish platform (fresh DB, real `StudioServer`, real auth, real LLM provider) and run real user journeys against it. They live under `tests/e2e/<feature>/` and run via `make test-e2e`. The current suite has ~35 passing scenarios across chat, sandbox layer chains, MCP install, fleet, and the flow assistant.
+E2E tests bootstrap a complete Astonish platform (fresh DB, real `StudioServer`, real auth, real LLM provider) and run real user journeys against it. They live under `tests/e2e/<feature>/` and run via `make test-e2e`. The current suite has ~35 passing scenarios across chat, sandbox layer chains, MCP install, drills, and the flow assistant.
 
 This layer is **operational, not future**. For the harness contract (`e2eboot.Bootstrap(t)`), the K8s sandbox infra (`make e2e-k8s-up`), the inspector mode for browsing failed runs (`make test-e2e-inspect` on port 9394), and the package-scoped seeding model, see [`docs/architecture/testing.md`](architecture/testing.md). For the user-journey scenario catalog and `// COVERS:` contract, see [`tests/scenarios/`](../tests/scenarios/).
 
@@ -545,7 +542,7 @@ go run ./tests/modeleval -accept .model-eval/latest   # when the run is valid an
 Several libraries require mocking in jsdom:
 
 - **`react-markdown` + `remark-gfm`**: ESM-only modules that don't work in jsdom. Mocked with `vi.mock()` to render children as `<div>`.
-- **Heavy sub-components** (`HomePage`, `FleetStartDialog`, `FleetTemplatePicker`, `MermaidBlock`): Mocked in scenario test files to reduce complexity and speed up tests.
+- **Heavy sub-components** (`HomePage`, `MermaidBlock`): Mocked in scenario test files to reduce complexity and speed up tests.
 - **`window.matchMedia`**: Mocked globally in `setup.ts` for components using media queries.
 - **`navigator.clipboard`**: Mocked in clipboard test file.
 

@@ -399,61 +399,11 @@ func TestFriendlyErrorMessage(t *testing.T) {
 	})
 }
 
-func TestFleetSessionTracking(t *testing.T) {
-	t.Parallel()
-	logger := log.Default()
-	m := &ChannelManager{
-		channels:        make(map[string]Channel),
-		activeFleets:    make(map[string]string),
-		pendingContexts: make(map[string]string),
-		logger:          logger,
-	}
-
-	t.Run("get returns empty for unset key", func(t *testing.T) {
-		got := m.GetActiveFleet("nonexistent")
-		if got != "" {
-			t.Errorf("GetActiveFleet for unset key = %q, want empty", got)
-		}
-	})
-
-	t.Run("set and get", func(t *testing.T) {
-		m.SetActiveFleet("chat1", "fleet-session-123")
-		got := m.GetActiveFleet("chat1")
-		if got != "fleet-session-123" {
-			t.Errorf("GetActiveFleet = %q, want %q", got, "fleet-session-123")
-		}
-	})
-
-	t.Run("clear removes mapping", func(t *testing.T) {
-		m.SetActiveFleet("chat2", "fleet-session-456")
-		m.ClearActiveFleet("chat2")
-		got := m.GetActiveFleet("chat2")
-		if got != "" {
-			t.Errorf("GetActiveFleet after Clear = %q, want empty", got)
-		}
-	})
-
-	t.Run("clear non-existent is safe", func(t *testing.T) {
-		m.ClearActiveFleet("never-set")
-		// Should not panic
-	})
-
-	t.Run("overwrite existing", func(t *testing.T) {
-		m.SetActiveFleet("chat3", "first")
-		m.SetActiveFleet("chat3", "second")
-		got := m.GetActiveFleet("chat3")
-		if got != "second" {
-			t.Errorf("GetActiveFleet after overwrite = %q, want %q", got, "second")
-		}
-	})
-}
-
 func TestSessionContext(t *testing.T) {
 	t.Parallel()
 	logger := log.Default()
 	m := &ChannelManager{
 		channels:        make(map[string]Channel),
-		activeFleets:    make(map[string]string),
 		pendingContexts: make(map[string]string),
 		logger:          logger,
 	}

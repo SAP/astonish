@@ -34,10 +34,6 @@ func (Session) Fields() []ent.Field {
 		field.String("parent_id").
 			Optional().
 			Nillable(),
-		field.String("fleet_key").
-			Default(""),
-		field.String("fleet_name").
-			Default(""),
 		field.Int("issue_number").
 			Default(0),
 		field.String("repo").

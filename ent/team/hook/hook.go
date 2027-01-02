@@ -177,18 +177,6 @@ func (f DeckVersionFunc) Mutate(ctx context.Context, m team.Mutation) (team.Valu
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *team.DeckVersionMutation", m)
 }
 
-// The DrillReportFunc type is an adapter to allow the use of ordinary
-// function as DrillReport mutator.
-type DrillReportFunc func(context.Context, *team.DrillReportMutation) (team.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f DrillReportFunc) Mutate(ctx context.Context, m team.Mutation) (team.Value, error) {
-	if mv, ok := m.(*team.DrillReportMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *team.DrillReportMutation", m)
-}
-
 // The FlowFunc type is an adapter to allow the use of ordinary
 // function as Flow mutator.
 type FlowFunc func(context.Context, *team.FlowMutation) (team.Value, error)

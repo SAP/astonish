@@ -448,37 +448,6 @@ var (
 			},
 		},
 	}
-	// DrillReportsColumns holds the columns for the "drill_reports" table.
-	DrillReportsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeUUID},
-		{Name: "suite", Type: field.TypeString},
-		{Name: "status", Type: field.TypeString},
-		{Name: "summary", Type: field.TypeString, Default: ""},
-		{Name: "duration_ms", Type: field.TypeInt64, Default: 0},
-		{Name: "report_data", Type: field.TypeJSON},
-		{Name: "started_at", Type: field.TypeTime},
-		{Name: "finished_at", Type: field.TypeTime},
-		{Name: "created_by", Type: field.TypeUUID, Nullable: true},
-		{Name: "created_at", Type: field.TypeTime, Default: map[string]schema.Expr{"postgres": "now()", "sqlite3": "(datetime('now'))"}},
-	}
-	// DrillReportsTable holds the schema information for the "drill_reports" table.
-	DrillReportsTable = &schema.Table{
-		Name:       "drill_reports",
-		Columns:    DrillReportsColumns,
-		PrimaryKey: []*schema.Column{DrillReportsColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "drillreport_suite",
-				Unique:  false,
-				Columns: []*schema.Column{DrillReportsColumns[1]},
-			},
-			{
-				Name:    "drillreport_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{DrillReportsColumns[9]},
-			},
-		},
-	}
 	// FlowsColumns holds the columns for the "flows" table.
 	FlowsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -894,7 +863,6 @@ var (
 		CredentialsTable,
 		DecksTable,
 		DeckVersionsTable,
-		DrillReportsTable,
 		FlowsTable,
 		McpServersTable,
 		MemoriesTable,
@@ -949,9 +917,6 @@ func init() {
 	}
 	CredentialsTable.Annotation = &entsql.Annotation{
 		Table: "credentials",
-	}
-	DrillReportsTable.Annotation = &entsql.Annotation{
-		Table: "drill_reports",
 	}
 	FlowsTable.Annotation = &entsql.Annotation{
 		Table: "flows",

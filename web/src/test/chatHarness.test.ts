@@ -49,7 +49,6 @@ function slideshow(title: string): ChatMsg {
     type: 'tutorial_scene_slideshow',
     title,
     suite: 'suite',
-    drill: 'drill',
     manifestPath: '/manifest.json',
     scenes: [],
   }

@@ -5,13 +5,13 @@ Astonish's end-to-end and integration test infrastructure. Read this before addi
 ## Layout
 - `tests/e2e/` — grouped e2e packages (one dir per group):
   - `chat_core/`, `chat_auth/`, `chat_credentials/`
-  - `drill/`, `flows/`, `flow_assistant/`
+  - `flows/`, `flow_assistant/`
   - `sandbox_layerchain/`
   - `apps/`
   - …plus additional packages for narrower scenarios.
 - `tests/e2eboot/` — the **custom test harness**. Owns DB creation/seed, provider-key gating, sandbox helpers, SSE helpers, HTTP client, inspector state.
 - `tests/testtiers/` — Python selector/self-tests and `manifest.json`, the exact package-qualified manifest of untagged controlled integration roots.
-- `tests/scenarios/` — YAML scenario catalog (`chat.yaml`, `apps.yaml`, `drill.yaml`, `flows.yaml`, `sandbox.yaml`) + Node reporter scripts (`stream.mjs`, `parse-run.mjs`, `report.mjs`).
+- `tests/scenarios/` — YAML scenario catalog (`chat.yaml`, `apps.yaml`, `flows.yaml`, `sandbox.yaml`) + Node reporter scripts (`stream.mjs`, `parse-run.mjs`, `report.mjs`).
 - `tools/e2e-inspector/` — long-lived `StudioServer` binary for post-run inspection (`make test-e2e-inspect`).
 
 ## How tests run

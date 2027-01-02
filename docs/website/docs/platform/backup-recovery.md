@@ -33,7 +33,6 @@ For SQLite and PostgreSQL deployments, the current `create` command exports logi
 
 - Flows.
 - Apps and app state.
-- Drill reports.
 - Sessions and session events.
 - Memories.
 - Settings and MCP servers.

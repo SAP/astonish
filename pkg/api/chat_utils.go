@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -15,9 +14,9 @@ import (
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/credentials"
-	adrill "github.com/SAP/astonish/pkg/drill"
 	"github.com/SAP/astonish/pkg/provider/usage"
 	persistentsession "github.com/SAP/astonish/pkg/session"
+	"github.com/SAP/astonish/pkg/tutorial"
 	"google.golang.org/adk/model"
 	"google.golang.org/adk/session"
 	"google.golang.org/genai"
@@ -736,7 +735,7 @@ func collectArtifacts(events session.Events) []ArtifactInfo {
 						}
 					}
 				}
-				if name == "browser_stop_recording" || name == "run_drill" {
+				if name == "browser_stop_recording" {
 					// Path(s) are only known after the tool responds; mark pending
 					// and fill from FunctionResponse.
 					pending[part.FunctionCall.ID] = pendingWrite{
@@ -766,12 +765,6 @@ func collectArtifacts(events session.Events) []ArtifactInfo {
 						}
 					}
 					addArtifact(pw.path, pw.toolName)
-				case "run_drill":
-					if resp != nil {
-						for _, p := range extractArtifactPathsFromRunDrillResponse(resp) {
-							addArtifact(p, "run_drill")
-						}
-					}
 				default:
 					addArtifact(pw.path, pw.toolName)
 				}
@@ -780,36 +773,6 @@ func collectArtifacts(events session.Events) []ArtifactInfo {
 	}
 
 	return artifacts
-}
-
-// extractArtifactPathsFromRunDrillResponse reads artifact_paths / manifest_path
-// from a persisted run_drill FunctionResponse (values may be []any or []string).
-func extractArtifactPathsFromRunDrillResponse(resp map[string]any) []string {
-	seen := make(map[string]bool)
-	var out []string
-	add := func(p string) {
-		if p == "" || seen[p] {
-			return
-		}
-		seen[p] = true
-		out = append(out, p)
-	}
-	switch v := resp["artifact_paths"].(type) {
-	case []string:
-		for _, p := range v {
-			add(p)
-		}
-	case []any:
-		for _, item := range v {
-			if p, ok := item.(string); ok {
-				add(p)
-			}
-		}
-	}
-	if p, ok := resp["manifest_path"].(string); ok {
-		add(p)
-	}
-	return out
 }
 
 // extractFilePath gets the file path from a write_file or edit_file tool call args.
@@ -1656,17 +1619,11 @@ func studioMessageFromBlueprintPayload(msgType string, payload map[string]any) *
 	if v, ok := payload["title"].(string); ok {
 		msg.BlueprintTitle = v
 	}
-	if v, ok := payload["suite"].(string); ok {
-		msg.BlueprintSuite = v
-	}
-	if v, ok := payload["blueprint_yaml"].(string); ok {
+	if v, ok := payload["script_markdown"].(string); ok && v != "" {
 		msg.BlueprintYAML = v
-	}
-	if v, ok := payload["drill_yaml"].(string); ok {
-		msg.DrillYAML = v
-	}
-	if v, ok := payload["drill_name"].(string); ok {
-		msg.DrillName = v
+	} else if v, ok := payload["blueprint_yaml"].(string); ok {
+		// Legacy markers persisted before markdown scripts.
+		msg.BlueprintYAML = v
 	}
 	if v, ok := payload["message"].(string); ok {
 		msg.Content = v
@@ -1680,6 +1637,9 @@ func studioMessageFromBlueprintPayload(msgType string, payload map[string]any) *
 // --- Tutorial scene slideshow persistence ---
 
 const tutorialSceneSlideshowPrefix = "[tutorial_scene_slideshow]"
+
+// toolSaveTutorialManifest is the tool whose result drives the scene slideshow.
+const toolSaveTutorialManifest = "save_tutorial_manifest"
 
 func persistTutorialSceneSlideshow(ctx context.Context, svc session.Service, userID, sessionID string, payload map[string]any) {
 	if svc == nil || sessionID == "" || payload == nil {
@@ -1713,11 +1673,9 @@ func studioMessageFromSlideshowPayload(payload map[string]any) *StudioMessage {
 	if v, ok := payload["title"].(string); ok {
 		msg.TutorialTitle = v
 	}
-	if v, ok := payload["suite"].(string); ok {
-		msg.TutorialSuite = v
-	}
-	if v, ok := payload["drill"].(string); ok {
-		msg.TutorialDrill = v
+	// Legacy markers persisted by the drill runner may carry only a drill name.
+	if v, ok := payload["drill"].(string); ok && msg.TutorialTitle == "" {
+		msg.TutorialTitle = v
 	}
 	if v, ok := payload["manifest_path"].(string); ok {
 		msg.ManifestPath = v
@@ -1728,21 +1686,12 @@ func studioMessageFromSlideshowPayload(payload map[string]any) *StudioMessage {
 	return msg
 }
 
-func buildTutorialSceneSlideshowPayload(manifestPath string) (map[string]any, error) {
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return nil, err
-	}
-	var manifest adrill.SceneManifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return nil, err
-	}
-	title := manifest.Drill
-	if title == "" {
-		title = filepath.Base(strings.TrimSuffix(manifestPath, filepath.Ext(manifestPath)))
-	}
-	scenes := make([]map[string]any, 0, len(manifest.Scenes))
-	for _, sc := range manifest.Scenes {
+// tutorialSlideshowPayload builds the tutorial_scene_slideshow SSE / marker
+// payload from a scene manifest. Legacy suite/drill keys are not emitted; old
+// persisted markers that carry them still parse via studioMessageFromSlideshowPayload.
+func tutorialSlideshowPayload(m tutorial.SceneManifest, manifestPath string) map[string]any {
+	scenes := make([]map[string]any, 0, len(m.Scenes))
+	for _, sc := range m.Scenes {
 		voice := sc.Voiceover
 		if voice == "" {
 			voice = sc.Narration
@@ -1763,22 +1712,41 @@ func buildTutorialSceneSlideshowPayload(manifestPath string) (map[string]any, er
 		}
 		scenes = append(scenes, row)
 	}
-	return map[string]any{
-		"title":         title,
-		"suite":         manifest.Suite,
-		"drill":         manifest.Drill,
-		"manifest_path": manifestPath,
-		"scenes":        scenes,
-	}, nil
+	payload := map[string]any{
+		"title":  m.DisplayTitle(),
+		"scenes": scenes,
+	}
+	if manifestPath != "" {
+		payload["manifest_path"] = manifestPath
+	}
+	return payload
 }
 
-func studioMessageFromManifestPath(manifestPath string) *StudioMessage {
-	payload, err := buildTutorialSceneSlideshowPayload(manifestPath)
-	if err != nil {
-		slog.Warn("failed to build tutorial scene slideshow from manifest", "path", manifestPath, "error", err)
-		return nil
+// tutorialSlideshowPayloadFromToolResponse decodes a save_tutorial_manifest
+// tool response into a slideshow payload. Returns false for error results or
+// responses without a manifest.
+func tutorialSlideshowPayloadFromToolResponse(resp map[string]any) (map[string]any, bool) {
+	if resp == nil {
+		return nil, false
 	}
-	return studioMessageFromSlideshowPayload(payload)
+	if status, _ := resp["status"].(string); status == "error" {
+		return nil, false
+	}
+	raw, ok := resp["manifest"]
+	if !ok || raw == nil {
+		return nil, false
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return nil, false
+	}
+	var m tutorial.SceneManifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		slog.Warn("tutorial scene slideshow: invalid manifest in tool result", "error", err)
+		return nil, false
+	}
+	manifestPath, _ := resp["manifest_path"].(string)
+	return tutorialSlideshowPayload(m, manifestPath), true
 }
 
 type slideshowInsert struct {
@@ -1786,18 +1754,24 @@ type slideshowInsert struct {
 	msg      StudioMessage
 }
 
-// injectTutorialSceneSlideshows synthesizes slideshow messages for tutorial
-// run_drill results that predate persisted markers (page-refresh recovery).
+// injectTutorialSceneSlideshows synthesizes slideshow messages from
+// save_tutorial_manifest tool responses that lack a persisted marker
+// (page-refresh recovery).
 func injectTutorialSceneSlideshows(messages []StudioMessage, events session.Events) []StudioMessage {
 	covered := map[string]bool{}
 	for _, m := range messages {
-		if m.Type == "tutorial_scene_slideshow" && m.ManifestPath != "" {
-			covered[m.ManifestPath] = true
+		if m.Type == "tutorial_scene_slideshow" {
+			if m.ManifestPath != "" {
+				covered[m.ManifestPath] = true
+			}
+			if m.TutorialTitle != "" {
+				covered["title:"+m.TutorialTitle] = true
+			}
 		}
 	}
 
 	var pending []slideshowInsert
-	runDrillIdx := 0
+	resultIdx := 0
 	uiTools := newUIToolTracker()
 	for i := range events.Len() {
 		ev := events.At(i)
@@ -1808,38 +1782,34 @@ func injectTutorialSceneSlideshows(messages []StudioMessage, events session.Even
 			if part.FunctionCall != nil {
 				uiTools.call(part.FunctionCall)
 			}
-			if part.FunctionResponse == nil || uiTools.response(part.FunctionResponse) != "run_drill" {
+			if part.FunctionResponse == nil || uiTools.response(part.FunctionResponse) != toolSaveTutorialManifest {
 				continue
 			}
-			resp := part.FunctionResponse.Response
-			if resp == nil {
-				runDrillIdx++
+			n := resultIdx
+			resultIdx++
+			payload, ok := tutorialSlideshowPayloadFromToolResponse(part.FunctionResponse.Response)
+			if !ok {
 				continue
 			}
-			if status, _ := resp["status"].(string); status == "error" {
-				runDrillIdx++
+			key := ""
+			if p, _ := payload["manifest_path"].(string); p != "" {
+				key = p
+			} else {
+				title, _ := payload["title"].(string)
+				key = "title:" + title
+			}
+			if covered[key] {
 				continue
 			}
-			manifestPath, _ := resp["manifest_path"].(string)
-			if manifestPath == "" {
-				runDrillIdx++
-				continue
-			}
-			if covered[manifestPath] {
-				runDrillIdx++
-				continue
-			}
-			msg := studioMessageFromManifestPath(manifestPath)
+			msg := studioMessageFromSlideshowPayload(normalizeSlideshowPayload(payload))
 			if msg == nil {
-				runDrillIdx++
 				continue
 			}
-			afterIdx := findRunDrillToolResultIndex(messages, runDrillIdx)
+			afterIdx := findToolResultIndex(messages, toolSaveTutorialManifest, n)
 			if afterIdx >= 0 {
 				pending = append(pending, slideshowInsert{afterIdx: afterIdx, msg: *msg})
-				covered[manifestPath] = true
+				covered[key] = true
 			}
-			runDrillIdx++
 		}
 	}
 	if len(pending) == 0 {
@@ -1854,10 +1824,25 @@ func injectTutorialSceneSlideshows(messages []StudioMessage, events session.Even
 	return messages
 }
 
-func findRunDrillToolResultIndex(messages []StudioMessage, n int) int {
+// normalizeSlideshowPayload round-trips the payload through JSON so scene rows
+// become []any (the shape persisted markers decode into).
+func normalizeSlideshowPayload(payload map[string]any) map[string]any {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return payload
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return payload
+	}
+	return out
+}
+
+// findToolResultIndex returns the index of the nth tool_result for toolName.
+func findToolResultIndex(messages []StudioMessage, toolName string, n int) int {
 	count := 0
 	for i, m := range messages {
-		if m.Type == "tool_result" && m.ToolName == "run_drill" {
+		if m.Type == "tool_result" && m.ToolName == toolName {
 			if count == n {
 				return i
 			}

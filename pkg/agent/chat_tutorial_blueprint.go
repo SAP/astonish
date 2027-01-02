@@ -1,11 +1,10 @@
 package agent
 
-// TutorialBlueprintPending holds a blueprint awaiting creator approval in chat.
+// TutorialBlueprintPending holds a markdown tutorial script awaiting creator approval in chat.
 type TutorialBlueprintPending struct {
-	YAML   string
-	Title  string
-	Suite  string
-	Scenes []TutorialBlueprintSceneView
+	Markdown string
+	Title    string
+	Scenes   []TutorialBlueprintSceneView
 }
 
 // TutorialBlueprintSceneView is the card-facing scene row.
@@ -50,7 +49,7 @@ func (c *ChatAgent) CancelPendingTutorialBlueprint(sessionID string) {
 }
 
 // MarkTutorialBlueprintApproved records that the creator approved a blueprint this session.
-// validate_drill / save_drill for mode:tutorial require this flag.
+// save_tutorial_script / save_tutorial_manifest require this flag.
 func (c *ChatAgent) MarkTutorialBlueprintApproved(sessionID string) {
 	if c.lockConversationGeneration(sessionID, 0) != nil {
 		return

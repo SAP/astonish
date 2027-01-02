@@ -132,7 +132,6 @@ type TeamDataStore interface {
 	A2AAgents() A2AAgentStore
 	NetworkPolicies() NetworkPolicyStore
 	ScheduledJobs() SchedulerStore
-	DrillReports() DrillReportStore
 	Settings() SettingsStore
 	Audit() AuditStore
 

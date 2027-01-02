@@ -584,23 +584,6 @@ func (c *Client) ListSchedulerJobs() ([]SchedulerJob, error) {
 	return jobs, nil
 }
 
-// --- Drill API ---
-
-// DrillSuite represents a drill test suite.
-type DrillSuite struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-}
-
-// ListDrillSuites returns all drill suites.
-func (c *Client) ListDrillSuites() ([]DrillSuite, error) {
-	var suites []DrillSuite
-	if err := c.DoJSON("GET", "/api/drills", nil, &suites); err != nil {
-		return nil, err
-	}
-	return suites, nil
-}
-
 // InstallSkillResponse matches the server response from POST /api/skills/install
 type InstallSkillResponse struct {
 	Status           string `json:"status"`

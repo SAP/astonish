@@ -142,7 +142,7 @@ func sandboxBrowserErrorTip(mgr *browser.Manager, err error, navURL string) stri
 		return fmt.Sprintf(
 			"in-container Chromium could not reach %s (session=%q container=%q) — "+
 				"confirm the service listens on 0.0.0.0/127.0.0.1 inside the sandbox; "+
-				"do not rewrite drills to the container bridge IP",
+				"do not rewrite URLs to the container bridge IP",
 			navURL, shortID(sessionID), container,
 		)
 	}

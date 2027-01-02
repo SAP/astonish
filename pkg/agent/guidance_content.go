@@ -17,7 +17,7 @@ The browser uses a persistent profile — login sessions, cookies, and site data
 4. ` + "`browser_snapshot`" + ` again to see the result
 
 **Sandbox mode:**
-Browser tools work automatically in sandboxes — Chromium + KasmVNC run inside the session container (same network as shell tools). Use ` + "`localhost`" + ` in ` + "`browser_navigate`" + ` URLs to reach services running inside the container. Never rewrite drill or chat URLs to the container bridge IP — that is obsolete host-browser guidance.
+Browser tools work automatically in sandboxes — Chromium + KasmVNC run inside the session container (same network as shell tools). Use ` + "`localhost`" + ` in ` + "`browser_navigate`" + ` URLs to reach services running inside the container. Never rewrite test or chat URLs to the container bridge IP — that is obsolete host-browser guidance.
 
 **Authorization and login screens:**
 When a page requires login, check the credential store (` + "`list_credentials`" + ` / ` + "`resolve_credential`" + `) and fill the form. If the page shows a device authorization flow, OAuth consent, SSO redirect, MFA/TOTP, or any auth that CANNOT be solved by filling credentials — STOP immediately. Do NOT try to reverse-engineer auth APIs, run CLI commands, or programmatically bypass it. Instead: take a ` + "`browser_snapshot`" + `, relay the exact instructions to the user (code, steps, URL), and wait for them to confirm before continuing.
@@ -409,7 +409,7 @@ Examples of when to search:
 
 const guidanceSandboxTemplates = `# Guidance: Sandbox Templates
 
-Sandbox templates are frozen container snapshots with a project's code, toolchains, and dependencies pre-installed. Sessions (including drills and sub-agents) clone from templates so they start with a ready-to-use development environment instead of building from scratch.
+Sandbox templates are frozen container snapshots with a project's code, toolchains, and dependencies pre-installed. Sessions (including sub-agents and test harness runs) clone from templates so they start with a ready-to-use development environment instead of building from scratch.
 
 **These tools run on the HOST, not inside the container.** You cannot manage templates from inside the sandbox — CLI commands like ` + "`astonish sandbox init`" + ` or API calls to ` + "`localhost`" + ` from within the container will not work. Always use ` + "`delegate_tasks`" + ` with ` + "`tools: [\"sandbox_templates\"]`" + `.
 
@@ -433,14 +433,14 @@ delegate_tasks(tasks: [{
   tools: ["sandbox_templates"]
 }])
 ` + "```" + `
-4. Use the returned ` + "`template_name`" + ` with ` + "`use_sandbox_template`" + ` (or a drill suite's ` + "`template`" + ` field)
+4. Use the returned ` + "`template_name`" + ` with ` + "`use_sandbox_template`" + `
 
 ## Key rules
 
 - **NEVER try to save templates from inside the container.** The ` + "`save_sandbox_template`" + ` tool operates on the host sandbox runtime — it cannot be called via shell commands or API requests from within the sandbox.
 - **Stop background processes first.** Running services (dev servers, file watchers) can cause snapshot corruption. Use ` + "`process_kill`" + ` to stop them before saving.
 - **Use the repo name as the template name.** For ` + "`acme/billing-api`" + `, use ` + "`billing-api`" + `. This keeps naming consistent and predictable.
-- **Verify before saving.** Run the build, run tests (or a drill suite), and confirm everything works before freezing the template. A broken template means every session started from it starts broken.
+- **Verify before saving.** Run the build, run tests (or a repeatable harness such as Playwright, tui-test, or a shell smoke test), and confirm everything works before freezing the template. A broken template means every session started from it starts broken.
 `
 
 const guidanceWebResearch = `# Guidance: Web Research & Information Gathering

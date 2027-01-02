@@ -20,7 +20,6 @@ import (
 	"github.com/SAP/astonish/pkg/chatruntime"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/credentials"
-	adrill "github.com/SAP/astonish/pkg/drill"
 	"github.com/SAP/astonish/pkg/execution"
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/sandbox"
@@ -60,17 +59,16 @@ type ChatRuntimeDependencies struct {
 	ContextWindow int
 	FlowRegistry  *agent.FlowRegistry
 	FlowRunner    agent.FlowRunnerFunc
-	// FlowRunnerAccess and DrillExecution are explicit run_flow/run_drill
+	// FlowRunnerAccess is explicit run_flow
 	// authority, separate from the distillation callback above. Adapters must
 	// use the invocation's guarded request catalog and budget-bound model;
 	// do not supply the ambient InteractiveFlowRunner or a host executor.
-	// Missing dependencies disable these capabilities in a scoped runtime.
-	// UseScopedEngines explicitly enables request-owned flow/drill engines using
+	// A missing dependency disables this capability in a scoped runtime.
+	// UseScopedEngines explicitly enables request-owned flow engines using
 	// this runtime's guarded catalog and supplied model. No provider discovery.
 	UseScopedEngines   bool
 	flowContinuation   *scopedChatFlowContinuation
 	FlowRunnerAccess   tools.FlowRunnerAccess
-	DrillExecution     *tools.ScopedDrillExecution
 	KnowledgeRetrieval agent.KnowledgeRetrievalFunc
 	Reflector          *agent.PlatformReflector
 	MCPGroupResolver   func(context.Context, string) *agent.ToolGroup
@@ -101,7 +99,7 @@ type ChatPromptAddition interface {
 // Hooks augment Chat; they cannot replace ordinary executable tools by name.
 // Authorization executes outside the identical executable shared by all views.
 // ChatToolDispatch brackets the same executable with request-owned fencing and
-// settlement. next retains Chat's scoped plan/flow/drill dispatch.
+// settlement. next retains Chat's scoped plan/flow dispatch.
 type ChatToolDispatch interface {
 	Dispatch(tool.Context, tool.Tool, any, func(tool.Context, any) (map[string]any, error)) (map[string]any, error)
 }
@@ -434,7 +432,7 @@ var (
 	agentTeamBuiltinGroups = map[string]bool{
 		"core": true, "web": true, "process": true, "browser": true, "credentials": true, "scheduler": true,
 		"slides": true, "email": true, "distill": true, "skill": true, "sandbox_templates": true,
-		"drill": true, "flows": true, "runtime_extensions": true,
+		"tutorial": true, "flows": true, "runtime_extensions": true,
 		// configured_search holds the configured web search tool
 		// (perplexity_web_search, tavily-search); it belongs to the web group.
 		"configured_search": true,
@@ -720,7 +718,7 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 		if (cfg.CodeMode && !cfg.SandboxedCode) || d.Catalog != nil {
 			return nil, fmt.Errorf("scoped runtime cannot accept a host catalog or Code mode")
 		}
-		// All consumers below (main model, delegates, flow/drill and distillation)
+		// All consumers below (main model, delegates, flows and distillation)
 		// share the same per-generation live authority boundary.
 		d.LLM = d.Inputs.GuardModel(d.LLM)
 	}
@@ -858,11 +856,6 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 	}
 	binding := &chatRuntimeBinding{inputs: d.Inputs, hooks: hooks, flowRunner: d.FlowRunnerAccess, delegates: delegates}
 	binding.declarationObserver, _ = ctx.Value(chatDeclarationObserverKey{}).(func(string, bool))
-	if d.DrillExecution != nil {
-		// Capture configuration, not the caller's mutable dependency container.
-		execution := *d.DrillExecution
-		binding.drillExecution = &execution
-	}
 	directToolsets := append([]tool.Toolset(nil), d.Toolsets...)
 	if d.UseScopedEngines || d.Inputs != nil || hooks.Context != nil || hooks.Dispatch != nil || hooks.Authorization != nil || hooks.Accounting != nil || len(hooks.AdditionalTools) > 0 {
 		// Validate every concrete executable, not a name-deduplicated view.
@@ -983,7 +976,7 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 		redactor = credentials.NewRedactor()
 	}
 	if d.UseScopedEngines {
-		if d.FlowRunnerAccess != nil || d.DrillExecution != nil || d.FlowRunner != nil {
+		if d.FlowRunnerAccess != nil || d.FlowRunner != nil {
 			return nil, fmt.Errorf("scoped engines cannot replace explicit execution adapters")
 		}
 		ownedFlow = newScopedChatFlowRunner(d.LLM, engineTools, append(engineToolsets, directToolsets...), redactor)
@@ -994,38 +987,6 @@ func NewScopedChatRuntime(ctx context.Context, d ChatRuntimeDependencies, hooks 
 			d.flowContinuation.sessions = nil
 		}
 		binding.flowRunner = ownedFlow
-		injector := newChatDrillInjector(ctx, binding, d.Resources, d.SessionID, redactor)
-		binding.drillExecution = &tools.ScopedDrillExecution{
-			InjectCredentials: injector,
-			LLM:               adrill.NewLLMProviderFromModel(d.LLM),
-			SaveReport: func(invocation tool.Context, report *adrill.SuiteReport) error {
-				bound, release, err := binding.bind(invocation)
-				defer release()
-				if err != nil {
-					return err
-				}
-				svc := store.FromContext(bound)
-				if svc == nil || svc.DrillReports == nil {
-					return nil // optional persistence, never host disk
-				}
-				encoded, err := json.Marshal(report)
-				if err != nil {
-					return err
-				}
-				return svc.DrillReports.SaveReport(bound, &store.DrillReport{
-					Suite: report.Suite, Status: report.Status, Summary: redactor.Redact(report.Summary),
-					DurationMs: report.Duration, ReportData: []byte(redactor.Redact(string(encoded))),
-					StartedAt: report.StartedAt, FinishedAt: report.FinishedAt, CreatedBy: store.UserIDFromContext(bound),
-				})
-			},
-			NewExecutor: func(invocation tool.Context) (adrill.ToolExecutor, error) {
-				ts, err := ownedFlow.childTools(invocation)
-				if err != nil {
-					return nil, err
-				}
-				return &scopedChatDrillExecutor{invocation: invocation, tools: ts}, nil
-			},
-		}
 	}
 	chat := newSuppliedChatAgent(suppliedChatDependencies{LLM: d.LLM, Sessions: d.Sessions, Tools: providerTools, Toolsets: directToolsets, Prompt: prompt, Redactor: redactor, Credentials: d.Credentials, Debug: cfg.DebugMode, AutoApprove: cfg.AutoApprove})
 	chat.ToolIndex = index
@@ -1316,7 +1277,7 @@ func (f *scopedChatFlowRunner) childTools(ctx tool.Context) ([]tool.Tool, error)
 	for _, t := range directCodeTools(all, nil) {
 		// Composite recursion cannot acquire a fresh failure latch.
 		switch t.Name() {
-		case "run_flow", "run_drill", "inject_drill_credentials":
+		case "run_flow":
 			continue
 		}
 		if _, ok := t.(*chatRuntimeTool); !ok {
@@ -1488,9 +1449,6 @@ func (f *scopedChatFlowRunner) RunFlowFromYAML(ctx context.Context, yaml, _ stri
 			return nil, err
 		}
 	}
-	if cfg.Type == "drill" || cfg.Type == "drill_suite" {
-		return nil, fmt.Errorf("use run_drill for drills")
-	}
 	ts, err := f.childTools(invocation)
 	if err != nil {
 		return nil, err
@@ -1528,108 +1486,6 @@ func (f *scopedChatFlowRunner) RunFlowFromYAML(ctx context.Context, yaml, _ stri
 	return f.engine.executeFlowTurn(runCtx, sess, nil, params)
 }
 
-// newChatDrillInjector captures only explicitly supplied transport and identity.
-// Every secret read/write revalidates the current bound principal. It never asks a
-// host singleton for missing resources.
-func newChatDrillInjector(owner context.Context, binding *chatRuntimeBinding, resources *ChatCatalogResources, sessionID string, redactor *credentials.Redactor) func(tool.Context, *adrill.LoadedSuite) error {
-	principal, hasPrincipal := execution.PrincipalFromContext(owner)
-	var backend sandbox.Backend
-	var pool sandbox.ToolNodePool
-	if resources != nil {
-		backend, pool = resources.Backend, resources.Pool
-	}
-	return func(invocation tool.Context, suite *adrill.LoadedSuite) error {
-		// Empty suites must not resolve transport or start sandbox work.
-		if suite == nil || suite.Config == nil {
-			return nil
-		}
-		spec, err := adrill.SpecFromSuite(suite.Name, suite.Config.SuiteConfig)
-		if err != nil {
-			return fmt.Errorf("drill injection: %s", redactor.Redact(err.Error()))
-		}
-		if spec == nil || !spec.HasWork() {
-			return nil
-		}
-		bound, release, err := binding.bind(invocation)
-		defer release()
-		if err != nil {
-			return err
-		}
-		ctx := chatRuntimeToolContext{Context: invocation, bound: bound}
-		check := func(current context.Context) error {
-			if err := current.Err(); err != nil {
-				return err
-			}
-			p, ok := execution.PrincipalFromContext(current)
-			if !hasPrincipal || !ok || !reflect.DeepEqual(p, principal) || principal.Validate() != nil || sessionID == "" || invocation.SessionID() != sessionID {
-				return fmt.Errorf("%w: scoped drill credential principal or session mismatch", store.ErrSessionFileForbidden)
-			}
-			fresh, done, err := binding.bind(current)
-			defer done()
-			if err != nil {
-				return err
-			}
-			p, ok = execution.PrincipalFromContext(fresh)
-			if !ok || !reflect.DeepEqual(p, principal) {
-				return store.ErrSessionFileForbidden
-			}
-			return nil
-		}
-		authorize := func(current context.Context, action map[string]any) error {
-			// Nested injection is a separate effect: outer run_drill authorization
-			// does not authorize its payload. Hooks may further restrict Bot policy.
-			if auth := binding.hooks.Authorization; auth != nil {
-				if err := auth.Authorize(current, "inject_drill_credentials", action); err != nil {
-					return err
-				}
-			}
-			if err := check(current); err != nil {
-				return err
-			}
-			if pool != nil {
-				bound, release, err := binding.bind(current)
-				defer release()
-				if err != nil {
-					return err
-				}
-				client := sandbox.GetPoolClientFromContext(bound, pool, sessionID)
-				if client == nil {
-					return fmt.Errorf("scoped drill credential sandbox client unavailable")
-				}
-				if err := client.EnsureReady(sessionID); err != nil {
-					return fmt.Errorf("scoped drill credential sandbox readiness: %w", err)
-				}
-			}
-			return nil
-		}
-		if err := check(ctx); err != nil {
-			return err
-		}
-		target := backend
-		if target == nil && pool != nil {
-			target = pool.GetBackend()
-		}
-		return injectScopedDrillCredentials(ctx, suite, redactor, target, sessionID, check, authorize)
-	}
-}
-
-type scopedChatDrillExecutor struct {
-	invocation tool.Context
-	tools      []tool.Tool
-}
-
-func (e *scopedChatDrillExecutor) Execute(ctx context.Context, name string, args map[string]any) (any, error) {
-	for _, t := range e.tools {
-		if t.Name() == name {
-			// This is a fresh child invocation, not the outer run_drill leaf.
-			// Preserve owner/policy/budget, but never reuse its one-shot approval.
-			child := drillStepContext{Context: e.invocation, step: ctx}
-			return t.(chatRuntimeRunnable).Run(chatRuntimeToolContext{Context: e.invocation, bound: child}, args)
-		}
-	}
-	return nil, fmt.Errorf("scoped drill tool %q is unavailable", name)
-}
-
 type chatRuntimeBinding struct {
 	declarationObserver func(string, bool)
 	delegates           *scopedChatDelegates
@@ -1640,7 +1496,6 @@ type chatRuntimeBinding struct {
 	inputs              *chatruntime.Inputs
 	hooks               ChatRuntimeHooks
 	flowRunner          tools.FlowRunnerAccess
-	drillExecution      *tools.ScopedDrillExecution
 	plan                *scopedChatPlan
 }
 
@@ -1838,7 +1693,7 @@ type chatRuntimeIntersectionContext struct {
 	cancel      context.CancelFunc
 }
 
-// Derived contexts such as a drill's WithCancel have their own Err method. Carry
+// Derived contexts such as a flow step's WithCancel have their own Err method. Carry
 // the fence as a private value so the next shared binding can still check the
 // original lifetimes synchronously instead of relying on queued propagation.
 func (c *chatRuntimeIntersectionContext) Value(key any) any {
@@ -1928,7 +1783,6 @@ func (b *chatRuntimeBinding) bind(ctx context.Context) (context.Context, func(),
 	// inherited authority cannot escape this runtime's explicit configuration.
 	// The handlers receive the final guarded catalog on the current invocation.
 	ctx = tools.WithFlowRunnerContext(ctx, b.flowRunner)
-	ctx = tools.WithDrillExecutionContext(ctx, b.drillExecution)
 	if planBound {
 		ctx = agent.WithPlanRuntime(ctx, planRuntime)
 	}

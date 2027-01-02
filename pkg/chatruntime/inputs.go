@@ -393,12 +393,6 @@ func (in *Inputs) Bind(ctx context.Context) (context.Context, error) {
 		if in.flow != nil {
 			ctx = store.WithFlowStore(ctx, in.flow)
 		}
-		if s.Flows != nil {
-			ctx = store.WithTeamFlowStore(ctx, s.Flows)
-		}
-		if s.DrillReports != nil {
-			ctx = store.WithDrillReportStore(ctx, s.DrillReports)
-		}
 		if s.Mode == store.ModePlatform {
 			ctx = store.WithSkillStores(ctx, &store.SkillStores{Platform: s.PlatformSkills, Org: s.Skills, Team: s.TeamSkills, Plugin: in.pluginSkillStore()})
 		} else if ps := in.pluginSkillStore(); ps != nil {

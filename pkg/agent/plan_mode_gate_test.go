@@ -145,7 +145,7 @@ func TestPlanExecutionSystemContext_FocusedValidationPolicy(t *testing.T) {
 		"runtime owns authoritative phase verification", "audit captured evidence", "immediately before update_plan(complete)",
 		"continuation or compaction", "authoritative recorded phase evidence", "verified inputs and contract are unchanged",
 		"fresh focused checks", "user authorization for new scope", "Do not mark the phase complete",
-		"does not run new commands", "research caps", "are lifted", "run_drill",
+		"does not run new commands", "research caps", "are lifted", "run_flow",
 	} {
 		assertContains(t, ctx, want, "execution focus must retain verification gates")
 	}

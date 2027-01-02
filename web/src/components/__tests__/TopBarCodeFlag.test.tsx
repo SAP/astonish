@@ -16,7 +16,7 @@ describe('Code Cloud feature flag in the top bar', () => {
     expect(visibleNavItems(items, true).map(i => i.view)).toEqual(['chat', 'code'])
   })
 
-  it('orders the menu Chat, Flows, Bots, Code, Apps, Slides, Drill', () => {
-    expect(visibleNavItems(allCoreNavItemsAll, true).map(i => i.label)).toEqual(['Chat', 'Flows', 'Bots', 'Code', 'Apps', 'Slides', 'Drill', 'Settings'])
+  it('orders the menu Chat, Flows, Bots, Code, Apps, Slides', () => {
+    expect(visibleNavItems(allCoreNavItemsAll, true).map(i => i.label)).toEqual(['Chat', 'Flows', 'Bots', 'Code', 'Apps', 'Slides', 'Settings'])
   })
 })

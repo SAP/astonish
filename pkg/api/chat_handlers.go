@@ -160,16 +160,11 @@ type StudioMessage struct {
 
 	// tutorial_blueprint_preview / approved fields
 	BlueprintTitle  string `json:"blueprintTitle,omitempty"`
-	BlueprintSuite  string `json:"blueprintSuite,omitempty"`
 	BlueprintYAML   string `json:"blueprintYaml,omitempty"`
 	BlueprintScenes any    `json:"blueprintScenes,omitempty"`
-	DrillYAML       string `json:"drillYaml,omitempty"`
-	DrillName       string `json:"drillName,omitempty"`
 
 	// tutorial_scene_slideshow fields — post-run scene navigator
 	TutorialTitle  string `json:"tutorialTitle,omitempty"`
-	TutorialSuite  string `json:"tutorialSuite,omitempty"`
-	TutorialDrill  string `json:"tutorialDrill,omitempty"`
 	ManifestPath   string `json:"manifestPath,omitempty"`
 	TutorialScenes any    `json:"tutorialScenes,omitempty"`
 
@@ -1069,67 +1064,10 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// /drill: start a drill suite creation conversation
-	if msg == "/drill" || strings.HasPrefix(msg, "/drill ") {
-		hint := strings.TrimSpace(strings.TrimPrefix(msg, "/drill"))
-		eventData := map[string]interface{}{
-			"hint":                 hint,
-			"wizard_system_prompt": tools.GetDrillWizardPrompt(),
-			"pinned_tool_groups":   []string{"drill"},
-		}
-		SendSSE(w, flusher, "drill_redirect", eventData)
-		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
-		return
-	}
-
-	// /tutorial-drill-add <suite> (alias: /tutorial-add): add to an existing tutorial suite only.
-	// Match longer prefixes before /tutorial-drill and /tutorial.
-	if suiteName, ok := tutorialDrillAddSuite(msg); ok {
-		suiteName, suiteContext, err := resolveTutorialAddContext(r.Context(), flowStoreFromRequest(r), suiteName)
-		if err != nil {
-			SendSSE(w, flusher, "error", map[string]interface{}{"error": err.Error()})
-			SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
-			return
-		}
-		eventData := map[string]interface{}{
-			"suite_name":           suiteName,
-			"wizard_kind":          "tutorial",
-			"wizard_system_prompt": tools.GetTutorialAddPrompt(suiteName, suiteContext),
-			"pinned_tool_groups":   []string{"drill"},
-		}
-		SendSSE(w, flusher, "drill_add_redirect", eventData)
-		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
-		return
-	}
-
-	// /tutorial-drill [hint] (alias: /tutorial): start tutorial drill creation.
-	if hint, ok := tutorialDrillHint(msg); ok {
-		eventData := map[string]interface{}{
-			"hint":                 hint,
-			"wizard_kind":          "tutorial",
-			"wizard_system_prompt": tools.GetTutorialWizardPrompt(),
-			"pinned_tool_groups":   []string{"drill"},
-		}
-		SendSSE(w, flusher, "drill_redirect", eventData)
-		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
-		return
-	}
-
-	// /drill-add <suite>: add new drills to an existing suite
-	if strings.HasPrefix(msg, "/drill-add ") {
-		suiteName := strings.TrimSpace(strings.TrimPrefix(msg, "/drill-add"))
-		_, wizardPrompt, err := resolveDrillAddWizard(r.Context(), flowStoreFromRequest(r), suiteName)
-		if err != nil {
-			SendSSE(w, flusher, "error", map[string]interface{}{"error": err.Error()})
-			SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
-			return
-		}
-		eventData := map[string]interface{}{
-			"suite_name":           suiteName,
-			"wizard_system_prompt": wizardPrompt,
-			"pinned_tool_groups":   []string{"drill"},
-		}
-		SendSSE(w, flusher, "drill_add_redirect", eventData)
+	// /tutorial [hint] (legacy alias: /tutorial-drill): start the tutorial
+	// video wizard (markdown script → approval → browser recording).
+	if hint, ok := tutorialHint(msg); ok {
+		SendSSE(w, flusher, sseTutorialRedirect, tutorialRedirectPayload(hint))
 		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
 		return
 	}
@@ -1142,7 +1080,8 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Intercept tutorial blueprint approval / cancel / revise intents.
 	// Approve emits the approved card then rewrites msg so ChatRunner continues
-	// refine → validate_drill → save_drill in the same SSE stream.
+	// save_tutorial_script → record scenes → save_tutorial_manifest in the same
+	// SSE stream.
 	if req.PlanRevisionDecision == nil && !req.ApprovedPlanExecution && req.SessionID != "" && chatAgent.HasPendingTutorialBlueprint(req.SessionID) {
 		handled, rewrite := handleTutorialBlueprintIntent(r, w, flusher, chatAgent, sessionService, userID, req.SessionID, msg)
 		if handled {
@@ -2068,10 +2007,7 @@ func handleSlashCommand(r *http.Request, w io.Writer, flusher http.Flusher, cm *
 				"- `/new` — Start a fresh conversation\n" +
 				"- `/compact` — Show context window usage and compaction status\n" +
 				"- `/distill` — Distill the last task into a reusable flow\n" +
-				"- `/drill [hint]` — Create a drill suite with guided wizard\n" +
-				"- `/drill-add <suite>` — Add new drills to an existing suite\n" +
-				"- `/tutorial-drill [hint]` — Create a tutorial (narrated) drill with guided wizard\n" +
-				"- `/tutorial-drill-add <suite>` — Add tutorial drills to an existing *tutorial* suite\n" +
+				"- `/tutorial [hint]` — author and record a tutorial video\n" +
 				"- `/help` — Show this help message",
 		})
 
@@ -2775,4 +2711,34 @@ func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNode
 	// Orchestrator tools for a main session with an open run, role_report
 	// for a server-started role turn.
 	return append(ts, codeProcessTools(r, sessionID)...)
+}
+
+// sseTutorialRedirect is the SSE event that starts the tutorial wizard in Studio.
+const sseTutorialRedirect = "tutorial_redirect"
+
+// tutorialPinnedToolGroups are pinned for the tutorial wizard session.
+var tutorialPinnedToolGroups = []string{"tutorial", "browser"}
+
+// tutorialHint parses /tutorial [hint] and the legacy alias /tutorial-drill [hint].
+// It does not match other commands sharing the prefix (e.g. /tutorial-add).
+func tutorialHint(msg string) (hint string, ok bool) {
+	for _, cmd := range []string{"/tutorial-drill", "/tutorial"} {
+		if msg == cmd {
+			return "", true
+		}
+		if strings.HasPrefix(msg, cmd+" ") {
+			return strings.TrimSpace(strings.TrimPrefix(msg, cmd)), true
+		}
+	}
+	return "", false
+}
+
+// tutorialRedirectPayload builds the tutorial_redirect SSE payload.
+func tutorialRedirectPayload(hint string) map[string]interface{} {
+	return map[string]interface{}{
+		"hint":                 hint,
+		"wizard_system_prompt": tools.GetTutorialWizardPrompt(),
+		"wizard_kind":          "tutorial",
+		"pinned_tool_groups":   append([]string(nil), tutorialPinnedToolGroups...),
+	}
 }

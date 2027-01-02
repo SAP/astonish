@@ -16,7 +16,7 @@ func TestTutorialBlueprintApprovedLifecycle(t *testing.T) {
 	}
 
 	// Pending clear must not clear approved.
-	c.SetPendingTutorialBlueprint(sid, &TutorialBlueprintPending{YAML: "x", Title: "t", Suite: "s"})
+	c.SetPendingTutorialBlueprint(sid, &TutorialBlueprintPending{Markdown: "x", Title: "t"})
 	c.CancelPendingTutorialBlueprint(sid)
 	if !c.HasTutorialBlueprintApproved(sid) {
 		t.Fatal("CancelPending must not clear approved flag")
@@ -28,16 +28,11 @@ func TestTutorialBlueprintApprovedLifecycle(t *testing.T) {
 	}
 }
 
-func TestTutorialDrillGateUsesSessionApproval(t *testing.T) {
+func TestTutorialGateUsesSessionApproval(t *testing.T) {
 	c := &ChatAgent{}
 	const sid = "sess-gate"
-	args := map[string]any{
-		"tests": []any{
-			map[string]any{"name": "open", "yaml": tutorialModeYAML},
-		},
-	}
 
-	blocked, result := CheckTutorialDrillToolGate("save_drill", args, c.HasTutorialBlueprintApproved(sid))
+	blocked, result := CheckTutorialToolGate("save_tutorial_manifest", c.HasTutorialBlueprintApproved(sid))
 	if !blocked {
 		t.Fatal("expected gate to block without approval")
 	}
@@ -46,7 +41,7 @@ func TestTutorialDrillGateUsesSessionApproval(t *testing.T) {
 	}
 
 	c.MarkTutorialBlueprintApproved(sid)
-	blocked, _ = CheckTutorialDrillToolGate("save_drill", args, c.HasTutorialBlueprintApproved(sid))
+	blocked, _ = CheckTutorialToolGate("save_tutorial_manifest", c.HasTutorialBlueprintApproved(sid))
 	if blocked {
 		t.Fatal("expected gate to allow after MarkTutorialBlueprintApproved")
 	}

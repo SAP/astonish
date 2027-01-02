@@ -40,8 +40,6 @@ type Tx struct {
 	Deck *DeckClient
 	// DeckVersion is the client for interacting with the DeckVersion builders.
 	DeckVersion *DeckVersionClient
-	// DrillReport is the client for interacting with the DrillReport builders.
-	DrillReport *DrillReportClient
 	// Flow is the client for interacting with the Flow builders.
 	Flow *FlowClient
 	// McpServer is the client for interacting with the McpServer builders.
@@ -213,7 +211,6 @@ func (tx *Tx) init() {
 	tx.Credential = NewCredentialClient(tx.config)
 	tx.Deck = NewDeckClient(tx.config)
 	tx.DeckVersion = NewDeckVersionClient(tx.config)
-	tx.DrillReport = NewDrillReportClient(tx.config)
 	tx.Flow = NewFlowClient(tx.config)
 	tx.McpServer = NewMcpServerClient(tx.config)
 	tx.Memory = NewMemoryClient(tx.config)

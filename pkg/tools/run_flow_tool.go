@@ -98,7 +98,7 @@ func flowRunnerFromContext(ctx context.Context) (FlowRunnerAccess, bool) {
 			return scoped.runner, true
 		}
 	}
-	if requiresScopedFlowDrillExecution(ctx) {
+	if requiresScopedFlowExecution(ctx) {
 		return nil, true
 	}
 	return flowRunnerAccessVar, false
@@ -107,7 +107,7 @@ func flowRunnerFromContext(ctx context.Context) (FlowRunnerAccess, bool) {
 // Authenticated platform calls must explicitly supply execution authority. A
 // missing binding is not permission to use a daemon runner or host executor.
 // Legacy callers without an identity and local Code keep their host semantics.
-func requiresScopedFlowDrillExecution(ctx context.Context) bool {
+func requiresScopedFlowExecution(ctx context.Context) bool {
 	principal, present := execution.PrincipalFromContext(ctx)
 	return present && principal.Kind != execution.PrincipalKindLocal
 }
@@ -173,12 +173,12 @@ func runFlow(ctx tool.Context, args RunFlowArgs) (RunFlowResult, error) {
 		}, nil
 	}
 
-	// Reject drills — they have different execution semantics
+	// Reject legacy drill rows — drills were removed.
 	if agentCfg, loadErr := config.LoadAgent(flowPath); loadErr == nil {
 		if agentCfg.Type == "drill" || agentCfg.Type == "drill_suite" {
 			return RunFlowResult{
 				Status:  "error",
-				Message: fmt.Sprintf("%q is a drill, not a flow. Use the drill commands to run drills.", args.FlowName),
+				Message: fmt.Sprintf("%q: drills were removed; this flow type is no longer supported", args.FlowName),
 			}, nil
 		}
 	}
@@ -413,11 +413,11 @@ func runFlowFromStore(ctx tool.Context, fs store.FlowStore, args RunFlowArgs) (R
 		}, nil
 	}
 
-	// Reject drills — they have different execution semantics.
+	// Reject legacy drill rows — drills were removed.
 	if agentCfg.Type == "drill" || agentCfg.Type == "drill_suite" {
 		return RunFlowResult{
 			Status:  "error",
-			Message: fmt.Sprintf("%q is a drill, not a flow. Use the drill commands to run drills.", args.FlowName),
+			Message: fmt.Sprintf("%q: drills were removed; this flow type is no longer supported", args.FlowName),
 		}, nil
 	}
 
@@ -529,4 +529,15 @@ func NewRunFlowTool() (tool.Tool, error) {
 			"The output field is delivered directly to the user's screen — do NOT reproduce, summarize, or paraphrase it. " +
 			"Just present any input_options/input_prompt for the next step, or confirm the flow completed.",
 	}, runFlow)
+}
+
+// getEffectiveFlowStore returns the FlowStore from context, or nil when none
+// is bound.
+func getEffectiveFlowStore(ctx context.Context) store.FlowStore {
+	if ctx != nil {
+		if fs := store.FlowStoreFromContext(ctx); fs != nil {
+			return fs
+		}
+	}
+	return nil
 }

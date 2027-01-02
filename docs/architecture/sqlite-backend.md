@@ -483,18 +483,8 @@ CREATE TABLE scheduled_jobs (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE TABLE drill_reports (
-    id TEXT PRIMARY KEY,
-    suite TEXT NOT NULL,
-    status TEXT NOT NULL,
-    summary TEXT,
-    duration_ms INTEGER,
-    report_data TEXT,
-    started_at TEXT,
-    finished_at TEXT,
-    created_by TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
+-- drill_reports: removed. The drill report entity was dropped and the
+-- 2027-01-remove-drills upgrade step drops the table (see migrations.md).
 
 CREATE TABLE skills (
     id TEXT PRIMARY KEY,
@@ -1388,7 +1378,7 @@ Recommended migration triggers (documented, not enforced):
 
 1. Platform stores: `UserStore`, `OrganizationStore`, `LoginSessionStore`, `OIDCProviderStore`, `UserChannelStore`
 2. Org stores: `TeamManagementStore`, org-level `MemoryStore`, `SkillStore`, `MCPServerStore`, `AppStore`, `AuditStore`
-3. Team stores: `SessionStore`, `MemoryStore`, `CredentialStore`, `AppStore`, `AppStateStore`, `FlowStore`, `SchedulerStore`, `DrillReportStore`, `SkillStore`, `MCPServerStore`, `SettingsStore`, `AuditStore`
+3. Team stores: `SessionStore`, `MemoryStore`, `CredentialStore`, `AppStore`, `AppStateStore`, `FlowStore`, `SchedulerStore`, `SkillStore`, `MCPServerStore`, `SettingsStore`, `AuditStore`
 4. Personal stores: `MemoryStore`, `AppStore`, `AppStateStore`, `SessionStore`, `FlowStore`, `CredentialStore`
 5. `TenantRouter` implementation (`ForOrg`, `ForTeam`, `ForUser`)
 6. Provisioning functions (`ProvisionOrg`, `ProvisionTeam`, `ProvisionPersonalSchema`)

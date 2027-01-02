@@ -13,9 +13,8 @@ func TestMaybeEmitTutorialBlueprint_ReturnsTrueOnAwaitingApproval(t *testing.T) 
 	resp := map[string]any{
 		"status":                     "awaiting_approval",
 		"present_tutorial_blueprint": true,
-		"blueprint_yaml":             "type: tutorial_blueprint\nsuite: demo\ntitle: Open Studio\nscenes: []\n",
+		"script_markdown":            "# Tutorial: Open Studio\n",
 		"title":                      "Open Studio",
-		"suite":                      "demo",
 		"scenes": []any{
 			map[string]any{
 				"id": "hook", "title": "Hook", "voiceover": "Hi.",
@@ -41,6 +40,19 @@ func TestMaybeEmitTutorialBlueprint_ReturnsTrueOnAwaitingApproval(t *testing.T) 
 	if !found {
 		t.Fatalf("expected tutorial_blueprint_preview event, got %#v", events)
 	}
+	if got := chatAgent.GetPendingTutorialBlueprint("sess-bp"); got.Markdown != "# Tutorial: Open Studio\n" || got.Title != "Open Studio" {
+		t.Fatalf("pending = %+v", got)
+	}
+	for _, ev := range events {
+		if ev.Type == "tutorial_blueprint_preview" {
+			if _, ok := ev.Data["script_markdown"]; !ok {
+				t.Fatalf("preview payload missing script_markdown: %#v", ev.Data)
+			}
+			if _, ok := ev.Data["suite"]; ok {
+				t.Fatalf("preview payload must not carry suite: %#v", ev.Data)
+			}
+		}
+	}
 }
 
 func TestMaybeEmitTutorialBlueprint_ReturnsFalseOtherwise(t *testing.T) {
@@ -52,11 +64,11 @@ func TestMaybeEmitTutorialBlueprint_ReturnsFalseOtherwise(t *testing.T) {
 		toolName string
 		resp     map[string]any
 	}{
-		{"wrong tool", "run_drill", map[string]any{"status": "awaiting_approval", "present_tutorial_blueprint": true, "blueprint_yaml": "x"}},
+		{"wrong tool", "run_flow", map[string]any{"status": "awaiting_approval", "present_tutorial_blueprint": true, "script_markdown": "x"}},
 		{"nil resp", "present_tutorial_blueprint", nil},
-		{"error status", "present_tutorial_blueprint", map[string]any{"status": "error", "present_tutorial_blueprint": true, "blueprint_yaml": "x"}},
-		{"present false", "present_tutorial_blueprint", map[string]any{"status": "awaiting_approval", "present_tutorial_blueprint": false, "blueprint_yaml": "x"}},
-		{"empty yaml", "present_tutorial_blueprint", map[string]any{"status": "awaiting_approval", "present_tutorial_blueprint": true, "blueprint_yaml": ""}},
+		{"error status", "present_tutorial_blueprint", map[string]any{"status": "error", "present_tutorial_blueprint": true, "script_markdown": "x"}},
+		{"present false", "present_tutorial_blueprint", map[string]any{"status": "awaiting_approval", "present_tutorial_blueprint": false, "script_markdown": "x"}},
+		{"empty markdown", "present_tutorial_blueprint", map[string]any{"status": "awaiting_approval", "present_tutorial_blueprint": true, "script_markdown": ""}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,9 +85,8 @@ func TestMaybeEmitTutorialBlueprint_AcceptsLegacyOkStatus(t *testing.T) {
 	resp := map[string]any{
 		"status":                     "ok",
 		"present_tutorial_blueprint": true,
-		"blueprint_yaml":             "type: tutorial_blueprint\nsuite: s\ntitle: T\n",
+		"script_markdown":            "# Tutorial: T\n",
 		"title":                      "T",
-		"suite":                      "s",
 	}
 	if !cr.maybeEmitTutorialBlueprint(chatAgent, nil, "present_tutorial_blueprint", resp) {
 		t.Fatal("expected true for legacy status=ok")

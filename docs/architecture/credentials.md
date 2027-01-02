@@ -108,7 +108,7 @@ Minimum signature length is 8 characters to avoid false positives with short val
 | `openstack_keystone` | OpenStack Keystone v3 | `password` or `application_credential_secret` | `auth_url`, `username` / `application_credential_id`, project/domain fields |
 | `raw_content` | Arbitrary JSON/YAML/dotenv/text payloads for sandbox file materialization | `content` | `content_type` |
 
-Non-secret fields are returned as plaintext because the LLM needs them for decision-making (e.g., knowing which header name to use, which auth URL to call). `raw_content` is intentionally not an HTTP credential: `Resolve()` rejects it, and drill file injection should reference `field: content`. The `content` value is not normalized or trimmed because exact file bytes, whitespace, and trailing punctuation can be meaningful.
+Non-secret fields are returned as plaintext because the LLM needs them for decision-making (e.g., knowing which header name to use, which auth URL to call). `raw_content` is intentionally not an HTTP credential: `Resolve()` rejects it, and sandbox file injection (`pkg/credinject`, used by Code Cloud and Bots) should reference `field: content`. The `content` value is not normalized or trimmed because exact file bytes, whitespace, and trailing punctuation can be meaningful.
 
 ### OAuth Token Management
 
@@ -216,5 +216,5 @@ Do **not** publish a personal OAuth/API credential to the team just to schedule 
 - **Tools**: `resolve_credential` returns placeholders. `http_request` accepts credential names and resolves internally. `save_credential` triggers retroactive redaction.
 - **API/SSE**: The SSE streaming handler applies Redactor to all text events before sending to the browser.
 - **Channels**: Telegram and email adapters receive already-redacted text.
-- **Sandbox**: Credential resolution happens on the host side (in callbacks), before tool args reach the container. Raw secrets are never stored in container state. Drill file injection (`pkg/credinject`, driven by the suite's `credentials`/`credential_injection`) uses the same store for `raw_content` credentials and materializes the `content` field into the sandbox only when the run starts.
+- **Sandbox**: Credential resolution happens on the host side (in callbacks), before tool args reach the container. Raw secrets are never stored in container state. Sandbox file injection (`pkg/credinject`, used by Code Cloud and Bots for declared workspace secrets) uses the same store for `raw_content` credentials and materializes the `content` field into the sandbox only when the run starts.
 - **Scheduler**: Personal jobs use merged credentials; team jobs use team-only. See daemon-scheduler.md.

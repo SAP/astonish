@@ -1,5 +1,5 @@
 import type { ElementType } from 'react'
-import { AppWindow, Bot, Code2, Crosshair, Grid, MessageSquare, Presentation, Settings } from 'lucide-react'
+import { AppWindow, Bot, Code2, Grid, MessageSquare, Presentation, Settings } from 'lucide-react'
 
 /** Studio top-bar navigation, in menu order. */
 export interface NavItem {
@@ -18,7 +18,6 @@ export const secondaryNavItemsAll: NavItem[] = [
   { view: 'code', label: 'Code', Icon: Code2 },
   { view: 'apps', label: 'Apps', Icon: AppWindow },
   { view: 'slides', label: 'Slides', Icon: Presentation },
-  { view: 'drill', label: 'Drill', Icon: Crosshair },
 ]
 
 export const allCoreNavItemsAll: NavItem[] = [

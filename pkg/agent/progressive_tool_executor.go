@@ -154,7 +154,5 @@ func (c *ChatAgent) captureToolArtifacts(t tool.Tool, input, output map[string]a
 		if path, ok := output["path"].(string); ok && path != "" {
 			c.CaptureFileArtifact(resolveAbsPath(path), t.Name())
 		}
-	case "run_drill":
-		captureRunDrillArtifacts(c.CaptureFileArtifact, output)
 	}
 }

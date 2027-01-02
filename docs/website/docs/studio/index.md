@@ -8,7 +8,6 @@ Studio is Astonish's web-based UI, served locally at `http://localhost:9393`. It
 |-----|---------|
 | **Chat** | Interactive agent conversations with streaming responses |
 | **Flows** | Visual flow designer for multi-step agent pipelines |
-| **Drill** | Test suites for agent validation and quality assurance |
 | **Apps** | Preview and manage generated applications |
 | **Slides** | Manage presentations, templates, versions, sharing, and exports |
 

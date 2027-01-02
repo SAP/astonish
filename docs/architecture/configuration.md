@@ -377,7 +377,7 @@ Flow definitions use a separate schema defined in `yaml_loader.go`:
 
 ```yaml
 description: "Flow description"
-type: ""                       # "", "drill", "drill_suite"
+type: ""                       # "" (legacy "drill"/"drill_suite" rows are removed by the 2027-01-remove-drills upgrade step)
 template: ""                   # Sandbox template (optional)
 nodes:
   - name: step_name

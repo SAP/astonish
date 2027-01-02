@@ -35,7 +35,7 @@ describe('Slash Command Scenarios', () => {
       await result.user.type(textarea, '/')
 
       // The popup should show slash command entries
-      // Slash commands include: /help, /status, /new, /compact, /distill, /drill, etc.
+      // Slash commands include: /help, /status, /new, /compact, /distill, /tutorial, etc.
       await waitFor(() => {
         const text = result.container.textContent || ''
         expect(text).toContain('/help')

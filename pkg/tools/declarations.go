@@ -38,8 +38,8 @@ func GetAllFlowToolDeclarations() []ToolDeclaration {
 	// Distill tools (1)
 	decls = append(decls, distillToolDeclarations()...)
 
-	// Drill tools (7)
-	decls = append(decls, drillToolDeclarations()...)
+	// Tutorial tools
+	decls = append(decls, tutorialToolDeclarations()...)
 
 	// Memory tools (4)
 	decls = append(decls, memoryToolDeclarations()...)
@@ -151,7 +151,7 @@ func browserToolDeclarations() []ToolDeclaration {
 		{Name: "browser_set_locale", Description: "Override browser locale", Category: "browser"},
 		{Name: "browser_set_device", Description: "Emulate a mobile device", Category: "browser"},
 		{Name: "browser_request_human", Description: "Request human-in-the-loop browser interaction", Category: "browser"},
-		{Name: "browser_start_action_capture", Description: "Start DOM action capture for drill authoring", Category: "browser"},
+		{Name: "browser_start_action_capture", Description: "Start DOM action capture (clicks/typing) for authoring steps", Category: "browser"},
 		{Name: "browser_stop_action_capture", Description: "Stop DOM action capture", Category: "browser"},
 		{Name: "browser_get_action_log", Description: "Get captured DOM action log JSON", Category: "browser"},
 		{Name: "browser_clear_action_log", Description: "Clear the DOM action capture log", Category: "browser"},
@@ -180,21 +180,13 @@ func distillToolDeclarations() []ToolDeclaration {
 	}
 }
 
-func drillToolDeclarations() []ToolDeclaration {
+func tutorialToolDeclarations() []ToolDeclaration {
 	return []ToolDeclaration{
-		{Name: "save_drill", Description: "Save a drill suite with test files", Category: "drill"},
-		{Name: "validate_drill", Description: "Validate a drill suite configuration", Category: "drill"},
-		{Name: "delete_drill", Description: "Delete a drill suite or individual drill file", Category: "drill"},
-		{Name: "list_drills", Description: "List available drill suites", Category: "drill"},
-		{Name: "read_drill", Description: "Read drill YAML content", Category: "drill"},
-		{Name: "edit_drill", Description: "Edit an existing drill file", Category: "drill"},
-		{Name: "run_drill", Description: "Run a drill suite and return the test report", Category: "drill"},
-		{Name: "inject_drill_credentials", Description: "Inject suite credentials into the sandbox before start-services", Category: "drill"},
-		{Name: "draft_drill_from_action_log", Description: "Convert a browser action capture log into a mode-neutral drill YAML skeleton", Category: "drill"},
-		{Name: "draft_tutorial_blueprint", Description: "Draft a HeyGen-style Scene|Voiceover|Visual tutorial blueprint", Category: "drill"},
-		{Name: "validate_tutorial_blueprint", Description: "Validate a tutorial video blueprint", Category: "drill"},
-		{Name: "present_tutorial_blueprint", Description: "Present a tutorial blueprint for in-chat approval", Category: "drill"},
-		{Name: "blueprint_to_tutorial_drill", Description: "Convert approved blueprint screen scenes to tutorial drill YAML", Category: "drill"},
+		{Name: "draft_tutorial_blueprint", Description: "Draft a markdown Scene|Voiceover|Visual tutorial script", Category: "tutorial"},
+		{Name: "validate_tutorial_blueprint", Description: "Validate a markdown tutorial script", Category: "tutorial"},
+		{Name: "present_tutorial_blueprint", Description: "Present a tutorial script for in-chat approval", Category: "tutorial"},
+		{Name: "save_tutorial_script", Description: "Save an approved tutorial script as a tutorial-<slug> skill", Category: "tutorial"},
+		{Name: "save_tutorial_manifest", Description: "Save the recorded tutorial scene manifest and show the slideshow", Category: "tutorial"},
 	}
 }
 

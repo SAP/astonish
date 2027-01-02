@@ -15,8 +15,6 @@ const memorySearcherKey contextKey = "astonish_memory_searcher"
 const memoryStoresByScopeKey contextKey = "astonish_memory_stores_by_scope"
 const memoryDeleteAuthorizerKey contextKey = "astonish_memory_delete_authorizer"
 const flowStoreKey contextKey = "astonish_flow_store"
-const teamFlowStoreKey contextKey = "astonish_team_flow_store"
-const drillReportStoreKey contextKey = "astonish_drill_report_store"
 const sessionIDKey contextKey = "astonish_session_id"
 const chatFilesKey contextKey = "astonish_chat_files"
 const debugEnabledKey contextKey = "astonish_debug_enabled"
@@ -154,7 +152,7 @@ func MemoryDeleteAuthorizerFromContext(ctx context.Context) MemoryDeleteAuthoriz
 
 // WithFlowStore returns a new context containing a tenant-scoped FlowStore.
 // Used to propagate the PG flow store into the ADK runner context so that
-// drill tools (save_drill, list_drills, etc.) can read/write flows from the
+// flow tools (run_flow, search_flows, etc.) can read/write flows from the
 // database rather than the local filesystem in platform mode.
 func WithFlowStore(ctx context.Context, fs FlowStore) context.Context {
 	return context.WithValue(ctx, flowStoreKey, fs)
@@ -165,36 +163,6 @@ func WithFlowStore(ctx context.Context, fs FlowStore) context.Context {
 func FlowStoreFromContext(ctx context.Context) FlowStore {
 	fs, _ := ctx.Value(flowStoreKey).(FlowStore)
 	return fs
-}
-
-// WithTeamFlowStore returns a new context containing the team-scoped FlowStore.
-// Used by drill tools which are always team-scoped (drills are team-level
-// artifacts, never personal). This is separate from the general FlowStore
-// (which may be a composite personal+team store for regular flow tools).
-func WithTeamFlowStore(ctx context.Context, fs FlowStore) context.Context {
-	return context.WithValue(ctx, teamFlowStoreKey, fs)
-}
-
-// TeamFlowStoreFromContext retrieves the team-scoped FlowStore from a context.
-// Returns nil if not in platform mode. Drill tools use this to ensure they
-// always read/write from the team schema.
-func TeamFlowStoreFromContext(ctx context.Context) FlowStore {
-	fs, _ := ctx.Value(teamFlowStoreKey).(FlowStore)
-	return fs
-}
-
-// WithDrillReportStore returns a new context containing a tenant-scoped DrillReportStore.
-// Used to propagate the PG drill report store into the ADK runner context so that
-// the run_drill tool can persist execution results to the database in platform mode.
-func WithDrillReportStore(ctx context.Context, rs DrillReportStore) context.Context {
-	return context.WithValue(ctx, drillReportStoreKey, rs)
-}
-
-// DrillReportStoreFromContext retrieves the DrillReportStore from a context.
-// Returns nil if no DrillReportStore is present (personal mode or tests).
-func DrillReportStoreFromContext(ctx context.Context) DrillReportStore {
-	rs, _ := ctx.Value(drillReportStoreKey).(DrillReportStore)
-	return rs
 }
 
 const skillStoresKey contextKey = "astonish_skill_stores"

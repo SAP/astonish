@@ -27,7 +27,7 @@ flow:
 `))
 
 	f.Add([]byte(`
-description: drill suite
+description: legacy drill suite (must still decode)
 type: drill_suite
 suite_config:
   template: ubuntu
@@ -42,7 +42,7 @@ flow: []
 `))
 
 	f.Add([]byte(`
-description: legacy test config
+description: legacy test config (must still decode)
 type: test
 test_config:
   timeout: 60

@@ -26,7 +26,7 @@ type FlowRegistry struct {
 type FlowRegistryEntry struct {
 	FlowFile    string     `json:"flowFile"`
 	Description string     `json:"description"`
-	Type        string     `json:"type,omitempty"` // "drill", "drill_suite", or empty for regular flows
+	Type        string     `json:"type,omitempty"` // empty for regular flows; legacy rows may carry other types
 	Tags        []string   `json:"tags"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	UsedCount   int        `json:"usedCount"`

@@ -106,7 +106,7 @@ func TestChatContinuationConversationData(t *testing.T) {
 	owner := agent.NewChatAgent(provider.NewPlaceholderLLM(), nil, nil, session.InMemoryService(), &agent.SystemPromptBuilder{}, false, true)
 	attempt := agent.NewChatAgent(NewMockLLM(TextTurn("attempt")), nil, nil, session.InMemoryService(), &agent.SystemPromptBuilder{}, false, true)
 	attempt.ShareConversationState(owner)
-	attempt.SetPendingTutorialBlueprint("session", &agent.TutorialBlueprintPending{YAML: "retained"})
+	attempt.SetPendingTutorialBlueprint("session", &agent.TutorialBlueprintPending{Markdown: "retained"})
 	if !owner.HasPendingTutorialBlueprint("session") || owner.HasPendingTutorialBlueprint("other") {
 		t.Fatal("private data continuity/isolation lost")
 	}

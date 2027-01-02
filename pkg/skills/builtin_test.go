@@ -116,7 +116,7 @@ func TestBuiltinSkills_IncludesSlides(t *testing.T) {
 }
 
 func TestBuiltinSkills_IncludesLiveEvidenceSkills(t *testing.T) {
-	for _, name := range []string{"inspect-live-surface", "verify-live-with-drill", "watch-long-running"} {
+	for _, name := range []string{"inspect-live-surface", "verify-live-behavior", "watch-long-running"} {
 		sk, ok := findSkill(BuiltinSkills(), name)
 		if !ok {
 			t.Fatalf("BuiltinSkills() must contain %q (Studio + Code)", name)
@@ -147,11 +147,20 @@ func TestBuiltinSkills_IncludesLiveEvidenceSkills(t *testing.T) {
 		}
 	}
 
-	drill, _ := findSkill(BuiltinSkills(), "verify-live-with-drill")
-	for _, want := range []string{"run_drill", "verify_kind", "go test", "/usr/bin/chromium"} {
-		if !strings.Contains(drill.Content, want) {
-			t.Errorf("verify-live-with-drill content missing %q", want)
+	verify, _ := findSkill(BuiltinSkills(), "verify-live-behavior")
+	for _, want := range []string{"Playwright", "tui-test", "@microsoft/tui-test", "bats", "browser_navigate", "verify_kind", "go test", "/usr/bin/chromium"} {
+		if !strings.Contains(verify.Content, want) {
+			t.Errorf("verify-live-behavior content missing %q", want)
 		}
+	}
+	for _, banned := range []string{"run" + "_drill", "drill"} {
+		if strings.Contains(strings.ToLower(verify.Content), banned) || strings.Contains(strings.ToLower(verify.Description), banned) {
+			t.Errorf("verify-live-behavior must not mention %q", banned)
+		}
+	}
+	watchSkill, _ := findSkill(BuiltinSkills(), "watch-long-running")
+	if strings.Contains(strings.ToLower(watchSkill.Content), "drill") {
+		t.Error("watch-long-running must not mention drills")
 	}
 
 	watch, _ := findSkill(BuiltinSkills(), "watch-long-running")

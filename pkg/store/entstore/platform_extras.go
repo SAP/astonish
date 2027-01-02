@@ -195,7 +195,6 @@ func TenantMiddleware(s *Store) func(http.Handler) http.Handler {
 				reqSvc.Apps = teamStore.Apps()
 				reqSvc.Flows = teamStore.Flows()
 				reqSvc.Scheduler = teamStore.ScheduledJobs()
-				reqSvc.DrillReports = teamStore.DrillReports()
 				reqSvc.TeamSkills = teamStore.Skills()
 				reqSvc.TeamMCPServers = teamStore.MCPServers()
 				reqSvc.TeamA2AAgents = teamStore.A2AAgents()

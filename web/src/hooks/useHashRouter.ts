@@ -133,13 +133,6 @@ export function parseHash(hash: string): RouterPath {
     return { view: 'canvas', params: {} }
   }
 
-  if (view === 'drill') {
-    const subView = parts[1] || ''
-    const subKey = parts[2] ? decodeURIComponent(parts[2]) : ''
-    const subKey2 = parts[3] ? decodeURIComponent(parts[3]) : ''
-    return { view: 'drill', params: { subView, subKey, subKey2 } }
-  }
-
   if (view === 'apps') {
     return { view: 'apps', params: { appName: parts[1] ? decodeURIComponent(parts[1]) : '' } }
   }
@@ -277,14 +270,6 @@ export function buildPath(view: string, params: BuildPathParams = {}): string {
         return `/bots/${params.botScope}/${encodeURIComponent(params.botId)}`
       }
       return '/bots'
-    case 'drill':
-      if (params.subView === 'drill' && params.subKey && params.subKey2) {
-        return `/drill/drill/${encodeURIComponent(params.subKey)}/${encodeURIComponent(params.subKey2)}`
-      }
-      if (params.subView && params.subKey) {
-        return `/drill/${params.subView}/${encodeURIComponent(params.subKey)}`
-      }
-      return '/drill'
     case 'apps':
       if (params.subKey) {
         return `/apps/${encodeURIComponent(params.subKey)}`

@@ -39,9 +39,9 @@ func BuiltinSkills() []Skill {
 			Source:      "builtin",
 		},
 		{
-			Name:        "verify-live-with-drill",
-			Description: "MUST skill_lookup when proving a running surface (sandbox, daemon, browser, CLI, Studio UI) or writing a plan phase with verify_kind=behavior. Prefer a drill over go test as the live harness.",
-			Content:     BuiltinVerifyLiveWithDrill,
+			Name:        "verify-live-behavior",
+			Description: "MUST skill_lookup to prove a running surface (sandbox, daemon, browser, CLI/TUI, Studio) or verify_kind=behavior phases. Prefer a repo harness (Playwright/tui-test/bats/shell) to unrelated tests.",
+			Content:     BuiltinVerifyLiveBehavior,
 			Source:      "builtin",
 		},
 		{

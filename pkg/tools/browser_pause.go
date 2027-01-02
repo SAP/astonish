@@ -21,7 +21,7 @@ type BrowserPauseResult struct {
 }
 
 // BrowserPause sleeps for the requested duration. Timing primitive for tutorial
-// drills and demo scripts; does not require page interaction.
+// recordings and demo scripts; does not require page interaction.
 func BrowserPause(_ *browser.Manager) func(tool.Context, BrowserPauseArgs) (BrowserPauseResult, error) {
 	return func(_ tool.Context, args BrowserPauseArgs) (BrowserPauseResult, error) {
 		if args.Ms <= 0 {

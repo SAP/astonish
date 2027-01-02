@@ -25,7 +25,7 @@ See api-studio.md for the full resolution order. The smoke harness (`tests/codec
 | Code area in Studio (`#/code`, `#/code/s/:id`, `#/code/p/:id`, `#/code/import`, `#/code/processes[/:id]`) | Webhooks / GitHub App (changes are polled) |
 | Session = chat session + sandbox container from the base layer chain | Follow-up pushes / PRs from project sessions (P4) |
 | Normal and Plan per turn (Plan = codegraph-guided `graphPlanMode`, as in the TUI); plan approval | Multi-layer template chains |
-| In-container codegraph, tools, stdio MCP | Acceptance drills (P4d, postponed: the proof method is still to be decided) |
+| In-container codegraph, tools, stdio MCP | Acceptance proofs (P4d, postponed: the proof method is still to be decided) |
 | Token-gated live previews of any listening port | Standalone (non-Studio) shell |
 | Session terminal, files, container browser (KasmVNC) | |
 | Pause / resume (restarts the Makefile targets that were running) / delete | |
@@ -751,7 +751,7 @@ A separable module that only reuses exported chat primitives (`connectChat`, `co
 | Secret sidecar / proxy | Replaces the daemon-side push; containers still never see tokens |
 | P4b approval gates | Done: pack `gates:`, content-hash approvals, the owner-only decision route and the approval card |
 | P4c Delivery Dossier, escalation | Done: `Run.Dossier` built at delivery, the Dossier card and PR body, "Take it from here (Factory)" from the conversation |
-| P4d acceptance proofs | Postponed: the proof method is to be decided (drills or another check); the Dossier is where the results would show |
+| P4d acceptance proofs | Postponed: the proof method is to be decided (for example Playwright / `tui-test` E2E runs or another check); the Dossier is where the results would show |
 | P5a Process Studio, processes per project | Done: the team library (`code:library`), fork/edit/import/export/delete with digest CAS and version bump, projects' `packIds`/`packId`, the composer's process picker |
 | P5b approvals outside the session | The pack's `gates:` and approver labels, the gate decision route; to add: notifications and deciding from the bell or PR comments, approver labels mapped to people |
 | P5c chat-app approvals and policy | Gate decisions from Slack/Teams and team policy over which processes may skip approvals |

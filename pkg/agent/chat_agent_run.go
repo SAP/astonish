@@ -708,13 +708,11 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 			return nil, nil
 		})
 
-		// Hard-block validate_drill / save_drill / blueprint_to_tutorial_drill for
-		// mode:tutorial until the creator Approves a present_tutorial_blueprint card.
+		// Hard-block save_tutorial_script / save_tutorial_manifest until the
+		// creator Approves a present_tutorial_blueprint card.
 		beforeToolCallbacks = append(beforeToolCallbacks, func(ctx tool.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
-			t, args = c.effectiveToolCall(ctx, t, args)
-			blocked, result := CheckTutorialDrillToolGate(
-				t.Name(), args, c.HasTutorialBlueprintApproved(sessionID),
-			)
+			t, _ = c.effectiveToolCall(ctx, t, args)
+			blocked, result := CheckTutorialToolGate(t.Name(), c.HasTutorialBlueprintApproved(sessionID))
 			if blocked {
 				return result, nil
 			}
@@ -1426,47 +1424,6 @@ func resolveAbsPath(path string) string {
 		return abs
 	}
 	return path
-}
-
-// captureRunDrillArtifacts registers tutorial scene MP4s and scene_manifest.json
-// from a successful run_drill tool response onto the session Files list.
-func captureRunDrillArtifacts(capture func(path, toolName string), output map[string]any) {
-	if capture == nil || output == nil {
-		return
-	}
-	for _, p := range extractRunDrillArtifactPaths(output) {
-		capture(resolveAbsPath(p), "run_drill")
-	}
-}
-
-// extractRunDrillArtifactPaths reads artifact_paths and/or manifest_path from
-// a run_drill tool response map (JSON-decoded values may be []any or []string).
-func extractRunDrillArtifactPaths(output map[string]any) []string {
-	seen := make(map[string]bool)
-	var out []string
-	add := func(p string) {
-		if p == "" || seen[p] {
-			return
-		}
-		seen[p] = true
-		out = append(out, p)
-	}
-	switch v := output["artifact_paths"].(type) {
-	case []string:
-		for _, p := range v {
-			add(p)
-		}
-	case []any:
-		for _, item := range v {
-			if p, ok := item.(string); ok {
-				add(p)
-			}
-		}
-	}
-	if p, ok := output["manifest_path"].(string); ok {
-		add(p)
-	}
-	return out
 }
 
 // webToolReachable reports whether a configured web tool can be called this

@@ -4,11 +4,11 @@ Astonish Code already finds the right files quickly (codegraph, grep, definition
 
 ## Three layers
 
-1. **Always-on Work Policy + Live Evidence** in the code-mode system prompt (`pkg/agent/code_system_prompt_builder.go`, shared `LiveEvidenceSection` in `pkg/agent/live_evidence.go`): short bullets — keep every explicit requirement in view, user restatements are spec, drop a contradicted hypothesis, claim done only with current tool evidence (including authoritative recorded phase evidence when verified inputs and contracts are unchanged across continuation/compaction), two kinds of proof (library test vs live observation/drill), installed Chromium executable/PATH must be inspected inside the overlay, one ordered source of truth, `git log`/`blame`/`show` before more production edits on **code** regressions. Stop-exploring still applies to code edits; running surfaces are the exception.
+1. **Always-on Work Policy + Live Evidence** in the code-mode system prompt (`pkg/agent/code_system_prompt_builder.go`, shared `LiveEvidenceSection` in `pkg/agent/live_evidence.go`): short bullets — keep every explicit requirement in view, user restatements are spec, drop a contradicted hypothesis, claim done only with current tool evidence (including authoritative recorded phase evidence when verified inputs and contracts are unchanged across continuation/compaction), two kinds of proof (library test vs live observation / live E2E harness), installed Chromium executable/PATH must be inspected inside the overlay, one ordered source of truth, `git log`/`blame`/`show` before more production edits on **code** regressions. Stop-exploring still applies to code edits; running surfaces are the exception.
 2. **Builtin skills**:
    - `debug-regression` — git archaeology, failing-test-first, for code/UI logic regressions.
    - `inspect-live-surface` — live session/sandbox/browser. Product path then overlay/process then `browser_navigate`. Not a PATH probe.
-   - `verify-live-with-drill` — drills as the preferred `verify_kind=behavior` harness for running surfaces.
+   - `verify-live-behavior` — live proof for `verify_kind=behavior` on running surfaces: Playwright for browsers, `@microsoft/tui-test` / bats / `go test` / shell for terminals (tests live in the user's repo), plus curl and `browser_navigate` observation.
    - `watch-long-running` — starting a rebuild is not done; `process_*` until the artifact exists.
 3. **Follow-up injector** (`pkg/agent/followup_investigation.go`): live-surface needles inject `inspect-live-surface` in **Studio and Code** (the chromium PATH miss was Studio, which has no Work Policy of its own). Code-regression needles still inject `debug-regression` in Code. Live keywords win when both match. Plan-mode context is preserved and prepended.
 
@@ -111,7 +111,7 @@ Authorized detail readers expose the saved attempt record separately from execut
 
 Checkboxes are not proof. `update_plan(complete)` runs phase verification; failure records a failed phase. `announce_completion` requires an approved plan, no unfinished verification/delegates, and every phase complete with a verify command and current passing evidence. It writes `## Results` from those records without new commands; definition revision is not evidence. Execution acceptance requires all phases complete and Results (`IsFullyAccepted()`), never prose or an end-of-turn sweep. Running-surface acceptance belongs in a behavior phase, not a separate completion exam. Unchanged runtime-recorded evidence remains valid across continuation, compaction and restore; neither a review preference nor model narration creates a fresh-evidence requirement. The Incus→Docker session (2026-09-06) remains the regression story: checked phases did not mean a container existed.
 
-Execution mode may inspect a **running surface** (shell, docker, `browser_navigate`, `run_drill`) even when PLAN.md already named the files. That is verification, not rediscovery. GRAPH phase stays codegraph/`find_files` only.
+Execution mode may inspect a **running surface** (shell, docker, `browser_navigate`, Playwright / tui-test runs) even when PLAN.md already named the files. That is verification, not rediscovery. GRAPH phase stays codegraph/`find_files` only.
 
 ## Code consent is not execution cadence
 
@@ -155,7 +155,7 @@ step-patch protocol above retains its existing invalidation and approval semanti
 - Skill index tests in `pkg/skills`.
 - Detector and turn-context tests in `pkg/agent/followup_investigation_test.go` (live-surface vs failed-fix split).
 - Live Evidence section tests in `pkg/agent/live_evidence_test.go` and prompt goldens.
-- Skill index tests in `pkg/skills` for `inspect-live-surface`, `verify-live-with-drill`, `watch-long-running`.
+- Skill index tests in `pkg/skills` for `inspect-live-surface`, `verify-live-behavior`, `watch-long-running`.
 - `update_plan` miss payload in `pkg/tools/plan_tool_test.go`.
 - Code delegate baseline, guidance and permission/selection boundaries in `pkg/agent/code_delegate_tools_test.go`.
 - Streaming grep caps, large JSON records, context accounting, cancellation and exit distinctions in `pkg/tools/grep_search_stream_test.go`; actionable timeout guidance in `pkg/tools/search_tools_test.go`.

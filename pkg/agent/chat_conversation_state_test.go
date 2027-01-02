@@ -200,7 +200,7 @@ func TestConversationStateZeroValueConcurrentAccess(t *testing.T) {
 		wg.Go(func() {
 			c.HasPendingDistill("session")
 			c.HasPendingDistillReview("session")
-			c.SetPendingTutorialBlueprint("session", &TutorialBlueprintPending{YAML: "draft"})
+			c.SetPendingTutorialBlueprint("session", &TutorialBlueprintPending{Markdown: "draft"})
 			c.HasTutorialBlueprintApproved("session")
 		})
 	}

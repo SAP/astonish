@@ -194,9 +194,6 @@ type Services struct {
 	// Only superadmins can manage these. Nil in personal mode.
 	PlatformNetworkPolicies NetworkPolicyStore
 
-	// DrillReports provides access to drill test report persistence.
-	DrillReports DrillReportStore
-
 	// Settings provides access to team-level configuration overrides.
 	// In platform mode, this reads/writes the teams.settings JSONB column.
 	// Nil in personal mode (host config is used directly).

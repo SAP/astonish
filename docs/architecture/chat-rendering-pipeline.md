@@ -304,7 +304,7 @@ This contract is **frontend rendering and history folding only**. It does not al
 | Event | Data Shape | Frontend Action |
 |-------|-----------|----------------|
 | `artifact` | `{path, toolName, fileName, fileType}` | Add to `sessionArtifacts`, show ArtifactCard |
-| `tutorial_scene_slideshow` | `{title, suite, drill, manifest_path, scenes[]}` | Open HarnessPanel with TutorialSceneSlideshowCard; persists via `[tutorial_scene_slideshow]` session marker |
+| `tutorial_scene_slideshow` | `{title, manifest_path, scenes[]}` | Open HarnessPanel with TutorialSceneSlideshowCard; persists via `[tutorial_scene_slideshow]` session marker. Emitted when `save_tutorial_manifest` succeeds. Legacy markers may still carry `suite`/`drill`; `drill` is used as the title fallback. |
 | `image` | `{data, mimeType}` | Render inline `<img>` |
 
 ### App Preview Events
@@ -319,8 +319,7 @@ This contract is **frontend rendering and history folding only**. It does not al
 | Event | Data Shape | Frontend Action |
 |-------|-----------|----------------|
 | `subtask_progress` | `{tasks[], events[]}` | Update TaskPlanPanel |
-| `drill_redirect` | `{name, message}` | Switch to drill wizard |
-| `drill_add_redirect` | `{message}` | Switch to drill-add wizard |
+| `tutorial_redirect` | `{hint, wizard_system_prompt, wizard_kind: "tutorial", pinned_tool_groups: ["tutorial","browser"]}` | `/tutorial` (alias `/tutorial-drill`): start the tutorial wizard turn with the pinned groups. Studio-only; terminal chat soft-degrades it. See [tutorials.md](tutorials.md) |
 
 ### Planning & Flow Events
 
@@ -481,9 +480,9 @@ A markdown artifact is promoted to harness-panel `EmbeddedFileViewer` rendering 
 
 Any markdown artifact failing any of these conditions falls back to the compact `ArtifactCard` download tile.
 
-**Video (separate from the report gate):** last-turn artifacts with `fileType === 'Video'` (e.g. `browser_stop_recording` MP4s) open in `HarnessPanel` via `EmbeddedFileViewer` (`fillHeight`) **unless** a `tutorial_scene_slideshow` message owns that path — tutorial `run_drill` MP4s play inside the harnessed `TutorialSceneSlideshowCard` instead. The viewer loads bytes via `fetchArtifactBlob` (team-auth headers) into a blob URL and plays them with `<video controls>`. FilePanel uses the same player. Download labels use "Download Video" — never "Download as Markdown". Do not classify video as Markdown or set `isReport` for it.
+**Video (separate from the report gate):** last-turn artifacts with `fileType === 'Video'` (e.g. `browser_stop_recording` MP4s) open in `HarnessPanel` via `EmbeddedFileViewer` (`fillHeight`) **unless** a `tutorial_scene_slideshow` message owns that path — tutorial scene MP4s recorded by `browser_stop_recording` and listed by `save_tutorial_manifest` play inside the harnessed `TutorialSceneSlideshowCard` instead. The viewer loads bytes via `fetchArtifactBlob` (team-auth headers) into a blob URL and plays them with `<video controls>`. FilePanel uses the same player. Download labels use "Download Video" — never "Download as Markdown". Do not classify video as Markdown or set `isReport` for it.
 
-**Tutorial scene slideshow persistence:** after a successful tutorial `run_drill`, the backend reads `scene_manifest.json`, emits `tutorial_scene_slideshow` over SSE, and persists `[tutorial_scene_slideshow]{...}` in the session transcript (same pattern as `tutorial_blueprint_preview`). On reload, `eventsToMessages` reconstructs the card; sessions recorded before the marker shipped are backfilled by `injectTutorialSceneSlideshows` from persisted `run_drill` tool responses.
+**Tutorial scene slideshow persistence:** after a successful `save_tutorial_manifest` tool call, the backend builds the payload from the tool result's `manifest` / `manifest_path` (it does not read the host file), emits `tutorial_scene_slideshow` over SSE, and persists `[tutorial_scene_slideshow]{...}` in the session transcript (same pattern as `tutorial_blueprint_preview`). On reload, `eventsToMessages` reconstructs the card; sessions recorded before the marker shipped are backfilled by `injectTutorialSceneSlideshows` from persisted `save_tutorial_manifest` tool responses.
 
 ### Fence shape
 

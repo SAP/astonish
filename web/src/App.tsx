@@ -57,7 +57,6 @@ const SettingsPage = lazy(() => import('./components/SettingsPage'))
 const StudioChat = lazy(() => import('./components/StudioChat'))
 const CodeApp = lazy(() => import('./code/CodeApp'))
 const BotsApp = lazy(() => import('./bots/BotsApp'))
-const DrillView = lazy(() => import('./components/DrillView'))
 const AppsView = lazy(() => import('./components/AppsView'))
 const SlidesView = lazy(() => import('./components/SlidesView'))
 
@@ -776,8 +775,6 @@ function App() {
       setView('code')
     } else if (path.view === 'canvas') {
       setView('canvas')
-    } else if (path.view === 'drill') {
-      setView('drill')
     } else if (path.view === 'apps') {
       setView('apps')
     } else if (path.view === 'plugins') {
@@ -1702,26 +1699,6 @@ layout:
               subView={path.view === 'code' ? (path.params.subView || '') : ''}
               subKey={path.view === 'code' ? (path.params.subKey || '') : ''}
               onNavigate={(hashPath: string) => navigate(hashPath)}
-            />
-            </Suspense>
-          ) : view === 'drill' ? (
-            <Suspense fallback={null}>
-            <DrillView
-              key={activeTeam || 'personal'}
-              theme={theme}
-              path={path}
-              onNavigate={(hashPath: string) => navigate(hashPath)}
-              onRunSuite={(suiteName: string, instructions?: string) => {
-                setPendingChatMessage({
-                  message: instructions?.trim()
-                    || `Prepare then run the drill suite "${suiteName}". Follow its suite_config prep (template, git sync, start services), then call run_drill. run_drill only injects credentials and runs tests.`,
-                })
-                navigate(buildPath('chat'))
-              }}
-              onAddDrills={(suiteName: string) => {
-                setPendingChatMessage({ message: `/drill-add ${suiteName}` })
-                navigate(buildPath('chat'))
-              }}
             />
             </Suspense>
           ) : view === 'apps' ? (

@@ -269,7 +269,7 @@ interface StudioChatProps {
   userDisplayName?: string | null
   platformRole?: string
   isPlatformMode?: boolean
-  /** Where the chat runs; the desktop app hides Drill. */
+  /** Where the chat runs; the desktop app hides wizard commands. */
   surface?: StudioChatSurfaceId
   /** Each change starts a new chat (the host's "New chat" button). */
   newChatSignal?: number
@@ -291,7 +291,7 @@ export const StudioChatSurface = {
 } as const
 export type StudioChatSurfaceId = typeof StudioChatSurface[keyof typeof StudioChatSurface]
 
-/** Slash commands the desktop app offers (no Drill there). */
+/** Slash commands the desktop app offers (no wizard commands there). */
 const DESKTOP_SLASH_COMMANDS = new Set(['/help', '/status', '/new', '/compact', '/distill'])
 
 
@@ -355,7 +355,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
   const [isStreaming, setIsStreaming] = useState(false)
   const [activeAppId, setActiveAppId] = useState<string | null>(null) // ID of app currently being refined
 
-  const [pendingDrillPrompt, setPendingDrillPrompt] = useState<DeferredPrompt | null>(null) // deferred drill creation message
+  const [pendingWizardPrompt, setPendingWizardPrompt] = useState<DeferredPrompt | null>(null) // deferred wizard kickoff message (tutorial redirect)
   const [activeWizardContext, setActiveWizardContext] = useState<string | null>(null) // persisted wizard system prompt for multi-turn sessions
   const [activePinnedToolGroups, setActivePinnedToolGroups] = useState<string[] | null>(null) // persisted pinned tool groups for wizard sessions
 
@@ -469,10 +469,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     { cmd: '/new', desc: 'Start a fresh conversation' },
     { cmd: '/compact', desc: 'Show context window usage' },
     { cmd: '/distill', desc: 'Distill last task into a flow' },
-    { cmd: '/drill', desc: 'Create a drill suite with guided wizard' },
-    { cmd: '/drill-add', desc: 'Add new drills to an existing suite' },
-    { cmd: '/tutorial-drill', desc: 'Create a tutorial (narrated) drill with guided wizard' },
-    { cmd: '/tutorial-drill-add', desc: 'Add tutorial drills to an existing tutorial suite' },
+    { cmd: '/tutorial', desc: 'Author and record a tutorial video' },
   ].filter(c => !desktop || DESKTOP_SLASH_COMMANDS.has(c.cmd)), [desktop])
 
   // Pre-compute which artifact paths should be rendered as embedded file viewers
@@ -899,7 +896,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
             type: 'tutorial_blueprint_preview',
             title: m.blueprintTitle || m.title || '',
             suite: m.blueprintSuite || m.suite || '',
-            blueprintYaml: m.blueprintYaml || '',
+            blueprintYaml: m.scriptMarkdown || m.script_markdown || m.blueprintYaml || '',
             scenes: normalizeBlueprintScenes(m.blueprintScenes || m.scenes),
           } as TutorialBlueprintPreviewMessage
         }
@@ -910,8 +907,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
             title: m.blueprintTitle || m.title || '',
             suite: m.blueprintSuite || m.suite || '',
             blueprintYaml: m.blueprintYaml || '',
-            drillYaml: m.drillYaml || '',
-            drillName: m.drillName || '',
+            scriptMarkdown: m.scriptMarkdown || m.script_markdown || m.blueprintYaml || '',
             content: m.content || '',
           } as TutorialBlueprintApprovedMessage
         }
@@ -921,7 +917,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
             type: 'tutorial_scene_slideshow',
             title: m.tutorialTitle || m.title || '',
             suite: m.tutorialSuite || m.suite || '',
-            drill: m.tutorialDrill || m.drill || '',
             manifestPath: m.manifestPath || '',
             scenes: normalizeTutorialScenes(m.tutorialScenes || m.scenes),
           } as TutorialSceneSlideshowMessage
@@ -1043,10 +1038,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
           } as BrowserHandoffMessage])
         } else {
           setMessages((prev: ChatMsg[]) => [...prev, { type: 'tool_result', toolName: data.name, toolResult: data.result }])
-        }
-        // Clear wizard context once the drill suite has been saved
-        if (context.allowCommands && data.name === 'save_drill') {
-          setActiveWizardContext(null)
         }
         break
 
@@ -1211,55 +1202,22 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
         if (data.text) setGenerationProgress(data.text as string)
         break
 
-      case 'drill_redirect':
+      case 'tutorial_redirect':
         if (!context.allowCommands || desktopRef.current) break
-        // /drill or /tutorial-drill [hint]: start drill/tutorial suite creation wizard
+        // /tutorial [hint]: start the tutorial authoring + recording wizard
         setIsStreaming(false)
         {
           const hint = (data.hint as string) || ''
           const wizardSystemPrompt = (data.wizard_system_prompt as string) || ''
-          const wizardKind = (data.wizard_kind as string) || 'drill'
           const pinnedGroups = (data.pinned_tool_groups as string[]) || null
 
           if (wizardSystemPrompt) {
             setActiveWizardContext(wizardSystemPrompt)
             if (pinnedGroups) setActivePinnedToolGroups(pinnedGroups)
-            let kickoff: string
-            if (wizardKind === 'tutorial') {
-              kickoff = hint
-                ? `I'd like to create a tutorial drill. Here's the flow to teach: ${hint}`
-                : 'I\'d like to create a tutorial drill for my product UI.'
-            } else {
-              kickoff = hint
-                ? `I'd like to create a drill suite. Here's what I want to test: ${hint}`
-                : 'I\'d like to create a drill suite for my project.'
-            }
-            setPendingDrillPrompt({
-              message: kickoff,
-              systemContext: wizardSystemPrompt,
-              pinnedToolGroups: pinnedGroups || undefined,
-            })
-          }
-        }
-        break
-
-      case 'drill_add_redirect':
-        if (!context.allowCommands || desktopRef.current) break
-        // /drill-add or /tutorial-drill-add <suite>: add drills to an existing suite
-        setIsStreaming(false)
-        {
-          const suiteName = (data.suite_name as string) || ''
-          const wizardSystemPrompt = (data.wizard_system_prompt as string) || ''
-          const wizardKind = (data.wizard_kind as string) || 'drill'
-          const pinnedGroups = (data.pinned_tool_groups as string[]) || null
-
-          if (wizardSystemPrompt) {
-            setActiveWizardContext(wizardSystemPrompt)
-            if (pinnedGroups) setActivePinnedToolGroups(pinnedGroups)
-            const kickoff = wizardKind === 'tutorial'
-              ? `I'd like to add new tutorial drills to the "${suiteName}" suite.`
-              : `I'd like to add new drills to the "${suiteName}" suite.`
-            setPendingDrillPrompt({
+            const kickoff = hint
+              ? `I'd like to create a tutorial video. Here's the flow to teach: ${hint}`
+              : 'I\'d like to create a tutorial video for my product UI.'
+            setPendingWizardPrompt({
               message: kickoff,
               systemContext: wizardSystemPrompt,
               pinnedToolGroups: pinnedGroups || undefined,
@@ -1328,7 +1286,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
           type: 'tutorial_blueprint_preview',
           title: (data.title as string) || '',
           suite: (data.suite as string) || '',
-          blueprintYaml: (data.blueprint_yaml as string) || '',
+          blueprintYaml: (data.script_markdown as string) || (data.blueprint_yaml as string) || '',
           scenes: normalizeBlueprintScenes(data.scenes),
         } as TutorialBlueprintPreviewMessage])
         break
@@ -1338,9 +1296,8 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
           type: 'tutorial_blueprint_approved',
           title: (data.title as string) || '',
           suite: (data.suite as string) || '',
-          blueprintYaml: (data.blueprint_yaml as string) || '',
-          drillYaml: (data.drill_yaml as string) || '',
-          drillName: (data.drill_name as string) || '',
+          blueprintYaml: (data.script_markdown as string) || (data.blueprint_yaml as string) || '',
+          scriptMarkdown: (data.script_markdown as string) || '',
           content: (data.message as string) || '',
         } as TutorialBlueprintApprovedMessage])
         break
@@ -1350,7 +1307,6 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
           type: 'tutorial_scene_slideshow',
           title: (data.title as string) || '',
           suite: (data.suite as string) || '',
-          drill: (data.drill as string) || '',
           manifestPath: (data.manifest_path as string) || '',
           scenes: normalizeTutorialScenes(data.scenes),
         } as TutorialSceneSlideshowMessage])
@@ -1757,14 +1713,14 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
     abortRef.current = controller
   }, [activeSessionId, activeWizardContext, activePinnedToolGroups, attachments, prepareAttachmentPayloads, clearAttachments, preChatProvider, preChatModel, preChatProviders, changeSession, applyChatEvent, reconnectToChatRunner, memoryScope, canDebug, debugEnabled])
 
-  // Process deferred drill prompt (set by drill_redirect SSE event)
+  // Process deferred wizard prompt (set by the tutorial_redirect SSE event)
   useEffect(() => {
-    if (pendingDrillPrompt && !isStreaming) {
-      const { message, systemContext, pinnedToolGroups } = pendingDrillPrompt
-      setPendingDrillPrompt(null)
+    if (pendingWizardPrompt && !isStreaming) {
+      const { message, systemContext, pinnedToolGroups } = pendingWizardPrompt
+      setPendingWizardPrompt(null)
       sendMessage(message, { systemContext, pinnedToolGroups })
     }
-  }, [pendingDrillPrompt, isStreaming, sendMessage])
+  }, [pendingWizardPrompt, isStreaming, sendMessage])
 
   // Process pending chat message passed from another view (e.g., Apps "Improve with AI")
   useEffect(() => {
@@ -2656,7 +2612,7 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                     <HarnessPlaceholder
                       focus={focus}
                       title={previewMsg.title || 'Tutorial blueprint'}
-                      subtitle={previewMsg.suite || undefined}
+                      subtitle={previewMsg.scenes?.length ? `${previewMsg.scenes.length} scene${previewMsg.scenes.length === 1 ? '' : 's'}` : undefined}
                       isFocused={harnessOpen && harnessFocusEquals(effectiveHarnessFocus, focus)}
                       onOpen={openHarness}
                     />
@@ -2672,11 +2628,11 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                     <div className="flex items-center gap-2 mb-1">
                       <Check size={16} style={{ color: 'var(--success)' }} />
                       <span className="text-sm font-semibold" style={{ color: 'var(--success)' }}>
-                        Blueprint approved{approved.drillName ? `: ${approved.drillName}` : ''}
+                        Blueprint approved{approved.title ? `: ${approved.title}` : ''}
                       </span>
                     </div>
                     <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      {approved.content || 'Screen scenes converted to tutorial drill YAML. Refine selectors, then validate_drill / save_drill.'}
+                      {approved.content || 'Blueprint approved. Recording screen scenes…'}
                     </p>
                   </div>
                 )
@@ -2689,8 +2645,8 @@ export default function StudioChat({ theme, initialSessionId, pendingChatMessage
                   <div key={index}>
                     <HarnessPlaceholder
                       focus={focus}
-                      title={slideshowMsg.title || slideshowMsg.drill || 'Tutorial scenes'}
-                      subtitle={slideshowMsg.suite ? `Suite: ${slideshowMsg.suite}` : 'Open in side panel'}
+                      title={slideshowMsg.title || 'Tutorial scenes'}
+                      subtitle="Open in side panel"
                       isFocused={harnessOpen && harnessFocusEquals(effectiveHarnessFocus, focus)}
                       onOpen={openHarness}
                     />

@@ -1002,7 +1002,7 @@ func newWiredChatAgent(ctx context.Context, cfg *ChatFactoryConfig) (*ChatFactor
 	// container. Container creation is lazy — the first tool call triggers
 	// cloning from the template and starting the node process.
 	var sandboxNodePool *sandbox.NodeClientPool      // hoisted for leftover Incus-only tools
-	var sandboxTplRegistry *sandbox.TemplateRegistry // hoisted for template/drill tools
+	var sandboxTplRegistry *sandbox.TemplateRegistry // hoisted for template tools
 	var sandboxSessRegistry *sandbox.SessionRegistry // hoisted for leftover Incus-only tools
 	var backendSandboxPool sandbox.ToolNodePool      // hoisted for sub-agent alias and template tools
 	var backendSessRegistry *sandbox.SessionRegistry // hoisted for sub-agent alias

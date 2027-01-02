@@ -388,7 +388,7 @@ export interface TutorialBlueprintSceneRow {
 export interface TutorialBlueprintPreviewMessage {
   type: 'tutorial_blueprint_preview'
   title: string
-  suite: string
+  suite?: string
   blueprintYaml: string
   scenes: TutorialBlueprintSceneRow[]
 }
@@ -396,10 +396,8 @@ export interface TutorialBlueprintPreviewMessage {
 export interface TutorialBlueprintApprovedMessage {
   type: 'tutorial_blueprint_approved'
   title: string
-  suite: string
   blueprintYaml: string
-  drillYaml?: string
-  drillName?: string
+  scriptMarkdown?: string
   content?: string
 }
 
@@ -417,8 +415,7 @@ export interface TutorialSceneRow {
 export interface TutorialSceneSlideshowMessage {
   type: 'tutorial_scene_slideshow'
   title: string
-  suite: string
-  drill: string
+  suite?: string
   manifestPath: string
   scenes: TutorialSceneRow[]
 }

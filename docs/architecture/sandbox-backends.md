@@ -374,9 +374,7 @@ the original tool's local fallback unchanged. Request-time sandbox warming
 in `ProcessRequest` remains independent of this per-call validation.
 
 `load_file`, like `read_file`, is a container tool: pool-backed chat/flow
-wrappers route it to the session filesystem. The `run_drill` composite
-executor uses the same routing rule when a sandbox is active, rather than
-inspecting the host filesystem. No-sandbox drill execution remains local.
+wrappers route it to the session filesystem.
 These dispatch rules do not change backend interfaces or lifecycle behavior.
 
 ### Stable owner and readiness contract
@@ -586,7 +584,7 @@ Scope is an enum:
 
 Each template owns a **top layer** (`top_layer_id`) and inherits all ancestor layers. A session from template `T` composes the full chain from the bottom layer of the root ancestor to `T.top_layer_id` as ordered `lowerdir`s (see §5.3). Layers are content-addressed and shared (see §5.11).
 
-The runtime carries the chain oldest-first: literal seed `@base`, configured platform ancestor layers, then team ancestor/top layers. The entrypoint translates that order into overlay precedence; team files override platform/base files, and the session writable upper overrides all template layers. Studio must acquire its first pooled client through `GetPoolClientFromContext` using the bound scoped runtime inputs—even when acquisition is for email catalog construction or drill credential readiness. A plain `GetOrCreate` at those boundaries pins an empty recipe before browser, shell or MCP can supply the resolved chain. Existing clients and retained session recipes remain pinned; this rule does not authorize automatic rebasing.
+The runtime carries the chain oldest-first: literal seed `@base`, configured platform ancestor layers, then team ancestor/top layers. The entrypoint translates that order into overlay precedence; team files override platform/base files, and the session writable upper overrides all template layers. Studio must acquire its first pooled client through `GetPoolClientFromContext` using the bound scoped runtime inputs—even when acquisition is for email catalog construction. A plain `GetOrCreate` at those boundaries pins an empty recipe before browser, shell or MCP can supply the resolved chain. Existing clients and retained session recipes remain pinned; this rule does not authorize automatic rebasing.
 
 `TestStudioChatRuntimeFactoryPinsOrderedLayerChain` covers first acquisition for seed, platform, team and multiple ancestors. The opt-in `TestStudioChatOrderedLayersDockerLive` uses an existing configured platform layer and disposable team delta, invokes the real scoped `browser_navigate` tool first, and checks live chain order plus a team file override without installing packages.
 

@@ -145,7 +145,6 @@ func (m *mockTeamDataStore) ScheduledJobs() store.SchedulerStore {
 func (m *mockTeamDataStore) Skills() store.SkillStore                  { return nil }
 func (m *mockTeamDataStore) MCPServers() store.MCPServerStore          { return nil }
 func (m *mockTeamDataStore) NetworkPolicies() store.NetworkPolicyStore { return nil }
-func (m *mockTeamDataStore) DrillReports() store.DrillReportStore      { return nil }
 func (m *mockTeamDataStore) Settings() store.SettingsStore             { return nil }
 func (m *mockTeamDataStore) Audit() store.AuditStore                   { return nil }
 func (m *mockTeamDataStore) AppStateSQL() store.AppStateSQLStore       { return nil }

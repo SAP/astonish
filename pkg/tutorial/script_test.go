@@ -119,3 +119,37 @@ func TestEstimateHoldMs(t *testing.T) {
 		t.Fatalf("10 words = %d", got)
 	}
 }
+
+func TestParseScriptMarkdownEdgeCases(t *testing.T) {
+	md := "# Tutorial: Login\n" +
+		"## Scene: log-in - start — Log in\n" +
+		"Voiceover: \"Open the login page\n" +
+		"and type your name.\"\n" +
+		"Visual: screen — Show the well-known sign-in - form\n" +
+		"Steps:\n" +
+		"1. Open /login\n" +
+		"2) Type the name\n" +
+		"- Click Sign in\n"
+	s, err := ParseScriptMarkdown(md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := s.Scenes[0]
+	if sc.ID != "log-in - start" || sc.Title != "Log in" {
+		t.Fatalf("a plain hyphen must not split the heading: id=%q title=%q", sc.ID, sc.Title)
+	}
+	if sc.Voiceover != "Open the login page and type your name." {
+		t.Fatalf("multi-line voiceover = %q", sc.Voiceover)
+	}
+	if sc.VisualDescription != "Show the well-known sign-in - form" {
+		t.Fatalf("visual description = %q", sc.VisualDescription)
+	}
+	if len(sc.Steps) != 3 || sc.Steps[0] != "Open /login" || sc.Steps[1] != "Type the name" {
+		t.Fatalf("numbered steps = %#v", sc.Steps)
+	}
+
+	// Lines that are not part of the format are reported, not dropped.
+	if _, err := ParseScriptMarkdown("# Tutorial: x\n## Scene: a\nVisual: screen\nSome stray note\n"); err == nil || !strings.Contains(err.Error(), "unrecognized line") {
+		t.Fatalf("expected unrecognized line error, got %v", err)
+	}
+}

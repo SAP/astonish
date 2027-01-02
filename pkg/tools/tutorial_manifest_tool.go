@@ -1,18 +1,26 @@
 package tools
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/tutorial"
 	"google.golang.org/adk/tool"
 	"google.golang.org/adk/tool/functiontool"
 )
 
-// tutorialManifestRootDir resolves the directory under which
-// save_tutorial_manifest writes <slug>/scene_manifest.json. Tests override it.
+// tutorialManifestRootDir resolves the local (personal/code mode) directory
+// under which save_tutorial_manifest writes <slug>-<timestamp>/scene_manifest.json
+// when no session artifact sink is bound. Platform sessions always bind a sink,
+// so the manifest is a session artifact there and never lands in a shared
+// server directory. Tests override it.
 var tutorialManifestRootDir = func() (string, error) {
 	dir, err := config.GetConfigDir()
 	if err != nil {
@@ -38,12 +46,13 @@ type SaveTutorialManifestArgs struct {
 }
 
 type SaveTutorialManifestResult struct {
-	Status       string                  `json:"status"` // ok | error
-	Manifest     *tutorial.SceneManifest `json:"manifest,omitempty"`
-	ManifestPath string                  `json:"manifest_path,omitempty"`
-	Warnings     []string                `json:"warnings,omitempty"`
-	Errors       []string                `json:"errors,omitempty"`
-	Message      string                  `json:"message"`
+	Status       string                           `json:"status"` // ok | error
+	Manifest     *tutorial.SceneManifest          `json:"manifest,omitempty"`
+	ManifestPath string                           `json:"manifest_path,omitempty"`
+	Artifact     *common.GeneratedArtifactReceipt `json:"artifact,omitempty"`
+	Warnings     []string                         `json:"warnings,omitempty"`
+	Errors       []string                         `json:"errors,omitempty"`
+	Message      string                           `json:"message"`
 }
 
 // BuildTutorialManifest validates args and builds the scene manifest.
@@ -93,7 +102,10 @@ func BuildTutorialManifest(args SaveTutorialManifestArgs) (tutorial.SceneManifes
 	return m, warnings, errs
 }
 
-func saveTutorialManifest(_ tool.Context, args SaveTutorialManifestArgs) (SaveTutorialManifestResult, error) {
+// tutorialManifestNow is the clock used for unique local manifest directories.
+var tutorialManifestNow = time.Now
+
+func saveTutorialManifest(ctx tool.Context, args SaveTutorialManifestArgs) (SaveTutorialManifestResult, error) {
 	m, warnings, errs := BuildTutorialManifest(args)
 	if len(errs) > 0 {
 		return SaveTutorialManifestResult{
@@ -103,18 +115,54 @@ func saveTutorialManifest(_ tool.Context, args SaveTutorialManifestArgs) (SaveTu
 			Message:  "Manifest invalid: " + strings.Join(errs, "; "),
 		}, nil
 	}
+	msg := fmt.Sprintf("Saved tutorial manifest with %d scene(s); the scene slideshow is shown in chat.", len(m.Scenes))
+
+	// Session artifact sink (Studio/platform): the manifest becomes a
+	// session-owned artifact, like the recorded clips. Nothing is written to a
+	// shared server directory.
+	if ctx != nil {
+		if sink := common.GeneratedArtifactSinkFromContext(ctx); sink != nil {
+			data, err := json.MarshalIndent(m, "", "  ")
+			if err != nil {
+				return SaveTutorialManifestResult{}, err
+			}
+			receipt, err := sink.Produce(ctx, common.GeneratedArtifactInput{
+				Producer:  "save_tutorial_manifest",
+				CallID:    ctx.FunctionCallID(),
+				Basename:  "scene_manifest.json",
+				MediaType: "application/json",
+				SizeBytes: int64(len(data)),
+				Body:      bytes.NewReader(data),
+			})
+			if err != nil {
+				return SaveTutorialManifestResult{Status: "error", Warnings: warnings, Message: "failed to save scene_manifest.json: " + err.Error()}, nil
+			}
+			return SaveTutorialManifestResult{
+				Status:       "ok",
+				Manifest:     &m,
+				ManifestPath: receipt.Path,
+				Artifact:     receipt,
+				Warnings:     warnings,
+				Message:      msg,
+			}, nil
+		}
+	}
+
+	// Local (code/personal) mode: a unique directory per recording so repeated
+	// recordings of the same title never overwrite each other.
 	path := ""
 	if tutorialManifestRootDir != nil {
 		root, err := tutorialManifestRootDir()
 		if err != nil {
 			warnings = append(warnings, "could not resolve tutorials dir: "+err.Error())
-		} else if p, werr := tutorial.WriteSceneManifest(filepath.Join(root, tutorial.Slug(m.Title)), m); werr != nil {
+		} else if dir, derr := uniqueTutorialManifestDir(root, tutorial.Slug(m.Title)); derr != nil {
+			warnings = append(warnings, "could not create tutorial dir: "+derr.Error())
+		} else if p, werr := tutorial.WriteSceneManifest(dir, m); werr != nil {
 			warnings = append(warnings, "could not write scene_manifest.json: "+werr.Error())
 		} else {
 			path = p
 		}
 	}
-	msg := fmt.Sprintf("Saved tutorial manifest with %d scene(s); the scene slideshow is shown in chat.", len(m.Scenes))
 	return SaveTutorialManifestResult{
 		Status:       "ok",
 		Manifest:     &m,
@@ -124,12 +172,35 @@ func saveTutorialManifest(_ tool.Context, args SaveTutorialManifestArgs) (SaveTu
 	}, nil
 }
 
+// uniqueTutorialManifestDir creates and returns root/<slug>-<timestamp>[-n].
+func uniqueTutorialManifestDir(root, slug string) (string, error) {
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", err
+	}
+	base := slug + "-" + tutorialManifestNow().UTC().Format("20060102-150405")
+	for i := 0; i < 100; i++ {
+		name := base
+		if i > 0 {
+			name = fmt.Sprintf("%s-%d", base, i+1)
+		}
+		dir := filepath.Join(root, name)
+		err := os.Mkdir(dir, 0o755)
+		if err == nil {
+			return dir, nil
+		}
+		if !os.IsExist(err) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("too many recordings named %q", base)
+}
+
 // NewSaveTutorialManifestTool creates the save_tutorial_manifest tool.
 func NewSaveTutorialManifestTool() (tool.Tool, error) {
 	return functiontool.New(functiontool.Config{
 		Name: "save_tutorial_manifest",
 		Description: "After recording every screen scene (browser_start_recording → highlight/click/pause → " +
 			"browser_stop_recording), save the full ordered cut list (all scenes, with clip path and duration for " +
-			"screen scenes). Writes scene_manifest.json and shows the scene slideshow in chat.",
+			"screen scenes). Saves scene_manifest.json as a session artifact and shows the scene slideshow in chat.",
 	}, saveTutorialManifest)
 }

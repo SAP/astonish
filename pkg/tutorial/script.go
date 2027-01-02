@@ -63,9 +63,13 @@ const titleSep = " — "
 
 var durationRe = regexp.MustCompile(`^(\d+)\s*s?$`)
 
-// splitTitle splits "a — b" (also accepts " – " and " - ").
+// numberedStepRe matches "1. step" / "2) step" list items.
+var numberedStepRe = regexp.MustCompile(`^\d+[.)]\s+(.*)$`)
+
+// splitTitle splits "a — b" (also accepts an en dash). A plain hyphen is not a
+// separator, so ids and descriptions like "log-in - start" stay intact.
 func splitTitle(s string) (string, string) {
-	for _, sep := range []string{" — ", " – ", " - ", "—"} {
+	for _, sep := range []string{" — ", " – ", "—", "–"} {
 		if i := strings.Index(s, sep); i >= 0 {
 			return strings.TrimSpace(s[:i]), strings.TrimSpace(s[i+len(sep):])
 		}
@@ -113,6 +117,7 @@ func ParseScriptMarkdown(md string) (*Script, error) {
 	s := &Script{}
 	var cur *Scene
 	inSteps := false
+	inVoiceover := false // the previous line was Voiceover (or its continuation)
 	sawHeader := false
 	flush := func() {
 		if cur != nil {
@@ -152,13 +157,22 @@ func ParseScriptMarkdown(md string) (*Script, error) {
 			}
 			continue
 		}
-		if inSteps && (strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ")) {
-			cur.Steps = append(cur.Steps, strings.TrimSpace(line[2:]))
-			continue
+		if inSteps {
+			if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") {
+				cur.Steps = append(cur.Steps, strings.TrimSpace(line[2:]))
+				continue
+			}
+			if m := numberedStepRe.FindStringSubmatch(line); m != nil {
+				cur.Steps = append(cur.Steps, strings.TrimSpace(m[1]))
+				continue
+			}
 		}
+		wasVoiceover := inVoiceover
+		inVoiceover = false
 		if rest, ok := cutPrefixFold(line, "Voiceover:"); ok {
 			cur.Voiceover = unquote(rest)
 			inSteps = false
+			inVoiceover = true
 		} else if rest, ok := cutPrefixFold(line, "Visual:"); ok {
 			kind, desc := splitTitle(rest)
 			cur.Visual = VisualKind(strings.ToLower(kind))
@@ -173,6 +187,12 @@ func ParseScriptMarkdown(md string) (*Script, error) {
 			inSteps = false
 		} else if _, ok := cutPrefixFold(line, "Steps:"); ok {
 			inSteps = true
+		} else if wasVoiceover {
+			// A voiceover that wraps onto following lines.
+			cur.Voiceover = unquote(strings.TrimSpace(strings.Trim(cur.Voiceover, `"`) + " " + strings.Trim(line, `"`)))
+			inVoiceover = true
+		} else {
+			return nil, fmt.Errorf("line %d: unrecognized line %q in scene %q (expected Voiceover:, Visual:, Duration: or Steps:)", i+1, line, cur.ID)
 		}
 	}
 	flush()

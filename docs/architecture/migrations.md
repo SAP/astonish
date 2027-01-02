@@ -95,6 +95,11 @@ read `sessions.fleet_key` / `fleet_name` after the new pods dropped them, so
 their session requests fail until they are replaced; use `strategy: Recreate`
 or scale to 0 first to avoid it.
 
+`UpTo` is `v3.11.0`: the step runs on any database last opened by v3.11.0 or
+earlier. A v3.11.x patch release cut from a branch that still contains drills
+would record a newer opener version and skip the step; if such a release is
+ever cut, raise `UpTo` to that patch version in the release that removes drills.
+
 The remove-drills step deletes data that cannot be restored by the application
 (drill reports, saved drills and drill suites). Drills were discontinued
 without an export; back up the databases before upgrading from v3.11.0 or

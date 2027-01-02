@@ -49,9 +49,10 @@ func handleTutorialBlueprintIntent(
 			return true, ""
 		}
 		scriptMD := tutorial.RenderScriptMarkdown(script)
-		// Mark approved before clearing pending so save_tutorial_script /
+		// Record the approved script before clearing pending so
+		// save_tutorial_script (which must save exactly this script) and
 		// save_tutorial_manifest can proceed.
-		chatAgent.MarkTutorialBlueprintApproved(sessionID)
+		chatAgent.MarkTutorialBlueprintApproved(sessionID, scriptMD)
 		chatAgent.CancelPendingTutorialBlueprint(sessionID)
 		payload := map[string]any{
 			"title":           script.Title,
@@ -67,8 +68,8 @@ func handleTutorialBlueprintIntent(
 			"Approve & generate\n\n"+
 				"Tutorial script %q approved (%d screen scene(s) of %d).\n\n"+
 				"RECORDING CHECKLIST (do in order):\n"+
-				"1. save_tutorial_script with the approved script_markdown below (skill %q). "+
-				"status \"unavailable\" is fine — continue.\n"+
+				"1. save_tutorial_script with the approved script_markdown below, unchanged (default skill %q; "+
+				"a numbered name is used if that one is taken). status \"unavailable\" is fine — continue.\n"+
 				"2. Dry-run each screen scene WITHOUT recording: reach it via sidebar/nav clicks, "+
 				"perform the reveal interaction, browser_snapshot + browser_take_screenshot, and confirm "+
 				"key content is loaded — not \"Failed to load\" / empty / error banners.\n"+

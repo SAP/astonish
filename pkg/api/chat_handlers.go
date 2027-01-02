@@ -1072,6 +1072,13 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Removed drill commands get an explicit answer instead of "Unknown command".
+	if isRemovedDrillCommand(msg) {
+		SendSSE(w, flusher, "system", map[string]interface{}{"content": removedDrillCommandMessage})
+		SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
+		return
+	}
+
 	if strings.HasPrefix(msg, "/") && (msg != "/distill" || req.SessionID == "") {
 		// Use ctx for slash commands so they inherit the app name context
 		handleSlashCommand(r, w, flusher, cm, sessionService, msg, userID, req.SessionID, effectiveApp)
@@ -2715,6 +2722,19 @@ func codeCloudNativeTools(r *http.Request, codeCloud bool, pool sandbox.ToolNode
 
 // sseTutorialRedirect is the SSE event that starts the tutorial wizard in Studio.
 const sseTutorialRedirect = "tutorial_redirect"
+
+const removedDrillCommandMessage = "Drills were removed. For end-to-end tests, write Playwright, tui-test or shell tests in your repository. To record a tutorial video, use `/tutorial`."
+
+// isRemovedDrillCommand reports whether msg invokes a removed drill command
+// (/drill, /drill-add, /tutorial-drill-add, /tutorial-add).
+func isRemovedDrillCommand(msg string) bool {
+	for _, cmd := range []string{"/drill", "/drill-add", "/tutorial-drill-add", "/tutorial-add"} {
+		if msg == cmd || strings.HasPrefix(msg, cmd+" ") {
+			return true
+		}
+	}
+	return false
+}
 
 // tutorialPinnedToolGroups are pinned for the tutorial wizard session.
 var tutorialPinnedToolGroups = []string{"tutorial", "browser"}

@@ -326,7 +326,7 @@ type chatConversationState struct {
 	pendingDistill       map[string]*distillPreview
 	pendingDistillReview map[string]*DistillReview
 	pendingTutorialBP    map[string]*TutorialBlueprintPending
-	approvedTutorialBP   map[string]bool
+	approvedTutorialBP   map[string]string
 }
 
 // conversationState also preserves zero-value ChatAgent callers. Initialization
@@ -340,7 +340,7 @@ func (c *ChatAgent) conversationState() *chatConversationState {
 				pendingDistill:       make(map[string]*distillPreview),
 				pendingDistillReview: make(map[string]*DistillReview),
 				pendingTutorialBP:    make(map[string]*TutorialBlueprintPending),
-				approvedTutorialBP:   make(map[string]bool),
+				approvedTutorialBP:   make(map[string]string),
 			}
 		}
 	})
@@ -391,7 +391,7 @@ func NewChatAgent(llm model.LLM, internalTools []tool.Tool, toolsets []tool.Tool
 			pendingDistill:       make(map[string]*distillPreview),
 			pendingDistillReview: make(map[string]*DistillReview),
 			pendingTutorialBP:    make(map[string]*TutorialBlueprintPending),
-			approvedTutorialBP:   make(map[string]bool),
+			approvedTutorialBP:   make(map[string]string),
 		},
 		activeApps: make(map[string]*ActiveApp),
 	}

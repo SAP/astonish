@@ -35,6 +35,8 @@ later step. Do NOT treat every beat as a screen recording.
    markdown tables, emoji tables, or prose stand-ins — the card is the UI.
 6. save_tutorial_script and save_tutorial_manifest are REJECTED until the
    creator clicks Approve & generate. Do not start recording before approval.
+   save_tutorial_script only accepts the approved script, unchanged; to change
+   it, present_tutorial_blueprint again and wait for a new approval.
 7. Never film a broken page: if browser_snapshot shows an error banner,
    "Failed to load", or an empty table/page, stop and report it.
 
@@ -75,8 +77,9 @@ learn the click path. Still complete the explore pass.
 6. Creator clicks Approve & generate → the same chat turn resumes with a
    RECORDING CHECKLIST and the approved script. If they type revise feedback
    instead, update the script and present again.
-7. save_tutorial_script with the approved script_markdown (status
-   "unavailable" is fine — keep going).
+7. save_tutorial_script with the approved script_markdown, unchanged (status
+   "unavailable" is fine — keep going; the returned skill_name may carry a
+   number suffix if the default name is taken).
 8. Dry-run each screen scene WITHOUT recording: click to the view, perform the
    reveal, browser_snapshot + browser_take_screenshot, confirm data loaded.
 9. Warm-up (unrecorded): browser_navigate to the app home, then

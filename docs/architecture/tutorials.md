@@ -141,23 +141,28 @@ scripts)"). Recording tools come from the `browser` group.
 | `draft_tutorial_blueprint` | Normalizes `script_markdown`, or builds the script from `title`/`audience`/`tone` + `scenes_yaml`, into canonical markdown. It fills in missing scene ids and duration hints. |
 | `validate_tutorial_blueprint` | Parses the script and runs `ValidateScript`. Returns `valid` and `errors`. |
 | `present_tutorial_blueprint` | Shows the approval card and returns `status: awaiting_approval`. The turn ends after this tool. |
-| `save_tutorial_script` | Saves the approved script as the skill `tutorial-<slug>` (or a custom `name`). See below. |
-| `save_tutorial_manifest` | Builds and validates the manifest, then writes `<configDir>/tutorials/<slug>/scene_manifest.json`. Returns `manifest` and `manifest_path` plus warnings (for example, a screen scene with no clip path). |
+| `save_tutorial_script` | Saves the approved script as the skill `tutorial-<slug>` (numbered `-2`, `-3`, … if that name belongs to another skill). It takes no name argument. See below. |
+| `save_tutorial_manifest` | Builds and validates the manifest, then saves `scene_manifest.json` as a **session artifact** through the generated-artifact sink (code/personal mode without a sink: `<configDir>/tutorials/<slug>-<timestamp>/scene_manifest.json`, unique per recording). Returns `manifest`, `manifest_path` (and `artifact` when saved to the session) plus warnings (for example, a screen scene with no clip path). |
 
 ### Approval gate
 
 `agent.CheckTutorialToolGate` (`pkg/agent/tutorial_gate.go`) is called from the
 tool-execution path in `pkg/agent/chat_agent_run.go`. It rejects
 `save_tutorial_script` and `save_tutorial_manifest` with
-`{status: "error", message: ...}` until the session has an approved blueprint
-(`HasTutorialBlueprintApproved`). All other tools pass through.
+`{status: "error", message: ...}` until the session has an approved blueprint.
+On Approve, `MarkTutorialBlueprintApproved(sessionID, script)` stores the
+approved script in canonical form (`CanonicalTutorialScript`: parse + render).
+`save_tutorial_script` is also rejected unless its `script_markdown`
+canonicalizes to exactly that approved script, so the saved skill is always the
+script the creator approved. Changing the script needs a new
+`present_tutorial_blueprint` and a new approval. All other tools pass through.
 
 ## Storage
 
 | Artifact | Location |
 |---|---|
-| Script | Skill store, as a SKILL.md whose body is the rendered script (`TutorialScriptSkillContent`). In platform mode it goes to the team `SkillStore` (upsert). In personal mode it is written to the user skills dir through the same path as `create_skill`. With no store the tool returns `status: "unavailable"`, the script stays in the chat, and recording continues. |
-| Manifest | `<configDir>/tutorials/<slug>/scene_manifest.json` (`tutorial.WriteSceneManifest`). |
+| Script | Skill store, as a SKILL.md whose body is the rendered script (`TutorialScriptSkillContent`; YAML-marshalled frontmatter with `metadata.astonish_tutorial_script: true`). In platform mode it goes to the team `SkillStore`; in personal mode to the user skills dir. An existing skill is updated only when it is a tutorial script (marker set) and, in the team store, was created by the same user; any other skill with the name is never touched and the next free name `tutorial-<slug>-N` is used. With no store the tool returns `status: "unavailable"`, the script stays in the chat, and recording continues. |
+| Manifest | Session artifact `scene_manifest.json` (generated-artifact sink, session- and tenant-scoped). Without a sink (local code mode): `<configDir>/tutorials/<slug>-<timestamp>/scene_manifest.json`, a new directory per recording. |
 | Clips | MP4s from `browser_stop_recording`, registered as **session artifacts** (Studio Files list / download). |
 
 The skill store was chosen over a new table because it is team-scoped, is

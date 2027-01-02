@@ -72,6 +72,9 @@ func TestTutorialApproveSavesScript(t *testing.T) {
 	if !chatAgent.HasTutorialBlueprintApproved("sess-1") {
 		t.Fatal("approve should mark session blueprint as approved")
 	}
+	if got, want := chatAgent.ApprovedTutorialScript("sess-1"), agent.CanonicalTutorialScript(testTutorialScriptMD); got != want {
+		t.Fatalf("approved script = %q, want the canonical approved script %q", got, want)
+	}
 	body := rec.Body.String()
 	if !strings.Contains(body, "tutorial_blueprint_approved") {
 		t.Fatalf("expected tutorial_blueprint_approved SSE, got:\n%s", body)
@@ -115,7 +118,7 @@ func TestHandleTutorialBlueprintIntent_Cancel(t *testing.T) {
 		Markdown: testTutorialScriptMD,
 		Title:    "Open Studio",
 	})
-	chatAgent.MarkTutorialBlueprintApproved("sess-3")
+	chatAgent.MarkTutorialBlueprintApproved("sess-3", testTutorialScriptMD)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/studio/chat", nil)
 

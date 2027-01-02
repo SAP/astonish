@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/SAP/astonish/pkg/tutorial"
@@ -237,6 +238,22 @@ func TestTutorialSlashRedirect(t *testing.T) {
 				t.Fatalf("%s: unexpected drill event %s", msg, e.Type)
 			}
 		}
+	}
+}
+
+func TestRemovedDrillCommands(t *testing.T) {
+	for _, msg := range []string{"/drill", "/drill my-suite", "/drill-add s", "/tutorial-drill-add s", "/tutorial-add s"} {
+		if !isRemovedDrillCommand(msg) {
+			t.Errorf("%q should be recognized as a removed drill command", msg)
+		}
+	}
+	for _, msg := range []string{"/tutorial", "/tutorial-drill", "/drills", "/distill", "hello"} {
+		if isRemovedDrillCommand(msg) {
+			t.Errorf("%q must not be treated as a removed drill command", msg)
+		}
+	}
+	if !strings.Contains(removedDrillCommandMessage, "/tutorial") {
+		t.Fatal("message should point to /tutorial")
 	}
 }
 

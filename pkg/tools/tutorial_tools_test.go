@@ -1,13 +1,20 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/SAP/astonish/pkg/common"
+	"github.com/SAP/astonish/pkg/skills"
+	"github.com/SAP/astonish/pkg/store"
 	"github.com/SAP/astonish/pkg/tutorial"
+	"google.golang.org/adk/tool"
 )
 
 func TestPresentTutorialBlueprintMarkdown(t *testing.T) {
@@ -92,21 +99,154 @@ func TestSaveTutorialScriptWritesLocalSkill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Status != "ok" || res.SkillName != "tutorial-open-studio" {
+	if res.Status != "ok" || res.SkillName != "tutorial-open-studio" || res.Updated {
 		t.Fatalf("got %+v", res)
 	}
-	data, err := os.ReadFile(filepath.Join(root, "tutorial-open-studio", "SKILL.md"))
+	skillFile := filepath.Join(root, "tutorial-open-studio", "SKILL.md")
+	data, err := os.ReadFile(skillFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"name: tutorial-open-studio", "Tutorial video script: Open Studio", "# Tutorial: Open Studio"} {
-		if !strings.Contains(string(data), want) {
-			t.Fatalf("missing %q in %s", want, data)
-		}
+	parsed, err := skills.ParseSkillFile(skillFile, data)
+	if err != nil {
+		t.Fatalf("saved skill does not load: %v\n%s", err, data)
+	}
+	if parsed.Name != "tutorial-open-studio" || parsed.Description != "Tutorial video script: Open Studio" || !isTutorialSkillMetadata(parsed.Metadata) {
+		t.Fatalf("frontmatter: %+v", parsed)
+	}
+	if strings.Count(string(data), "\n---\n") != 1 || !strings.Contains(string(data), "# Tutorial: Open Studio") {
+		t.Fatalf("expected one frontmatter block then the script:\n%s", data)
 	}
 	invalid, _ := saveTutorialScript(nil, SaveTutorialScriptArgs{ScriptMarkdown: "# Tutorial: x\n"})
 	if invalid.Status != "error" {
 		t.Fatalf("expected error, got %+v", invalid)
+	}
+}
+
+func TestSaveTutorialScriptLocalResaveUpdates(t *testing.T) {
+	root := t.TempDir()
+	orig := tutorialLocalSkillsDir
+	defer func() { tutorialLocalSkillsDir = orig }()
+	tutorialLocalSkillsDir = func() string { return root }
+
+	if res, _ := saveTutorialScript(nil, SaveTutorialScriptArgs{ScriptMarkdown: testTutorialScript}); res.Status != "ok" {
+		t.Fatalf("first save: %+v", res)
+	}
+	revised := strings.Replace(testTutorialScript, "Click Studio.", "Now click Studio.", 1)
+	res, _ := saveTutorialScript(nil, SaveTutorialScriptArgs{ScriptMarkdown: revised})
+	if res.Status != "ok" || !res.Updated || res.SkillName != "tutorial-open-studio" {
+		t.Fatalf("re-save should update the same tutorial skill, got %+v", res)
+	}
+	data, _ := os.ReadFile(filepath.Join(root, "tutorial-open-studio", "SKILL.md"))
+	if !strings.Contains(string(data), "Now click Studio.") {
+		t.Fatalf("skill not updated:\n%s", data)
+	}
+}
+
+func TestSaveTutorialScriptLocalNeverOverwritesOtherSkill(t *testing.T) {
+	root := t.TempDir()
+	orig := tutorialLocalSkillsDir
+	defer func() { tutorialLocalSkillsDir = orig }()
+	tutorialLocalSkillsDir = func() string { return root }
+
+	// A hand-written skill that happens to use the tutorial's default name.
+	other := "---\nname: tutorial-open-studio\ndescription: mine\n---\n\nkeep me\n"
+	if err := os.MkdirAll(filepath.Join(root, "tutorial-open-studio"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "tutorial-open-studio", "SKILL.md"), []byte(other), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, _ := saveTutorialScript(nil, SaveTutorialScriptArgs{ScriptMarkdown: testTutorialScript})
+	if res.Status != "ok" || res.SkillName != "tutorial-open-studio-2" {
+		t.Fatalf("expected a numbered name, got %+v", res)
+	}
+	data, _ := os.ReadFile(filepath.Join(root, "tutorial-open-studio", "SKILL.md"))
+	if string(data) != other {
+		t.Fatalf("existing skill was overwritten:\n%s", data)
+	}
+}
+
+// memSkillStore is a minimal in-memory team SkillStore with the entstore
+// upsert semantics (Save updates by name and keeps the original CreatedBy).
+type memSkillStore struct {
+	store.SkillStore
+	skills map[string]store.Skill
+}
+
+func (m *memSkillStore) Get(_ context.Context, name string) (*store.Skill, error) {
+	sk, ok := m.skills[name]
+	if !ok {
+		return nil, fmt.Errorf("skill %q not found", name)
+	}
+	return &sk, nil
+}
+
+func (m *memSkillStore) Save(_ context.Context, sk *store.Skill) error {
+	if old, ok := m.skills[sk.Name]; ok {
+		old.Content, old.Description, old.Metadata = sk.Content, sk.Description, sk.Metadata
+		m.skills[sk.Name] = old
+		return nil
+	}
+	m.skills[sk.Name] = *sk
+	return nil
+}
+
+func teamToolCtx(st store.SkillStore, userID string) tool.Context {
+	ctx := store.WithSkillStores(context.Background(), &store.SkillStores{Team: st})
+	return &mockToolCtx{Context: store.WithUserID(ctx, userID)}
+}
+
+func TestSaveTutorialScriptTeamStore(t *testing.T) {
+	st := &memSkillStore{skills: map[string]store.Skill{
+		// Someone else's unrelated skill squatting the default name.
+		"tutorial-open-studio": {Name: "tutorial-open-studio", Content: "other", CreatedBy: "bob"},
+	}}
+
+	res, _ := saveTutorialScript(teamToolCtx(st, "alice"), SaveTutorialScriptArgs{ScriptMarkdown: testTutorialScript})
+	if res.Status != "ok" || res.SkillName != "tutorial-open-studio-2" || res.Updated {
+		t.Fatalf("expected a new numbered skill, got %+v", res)
+	}
+	if st.skills["tutorial-open-studio"].Content != "other" {
+		t.Fatal("another user's skill was overwritten")
+	}
+	saved := st.skills["tutorial-open-studio-2"]
+	if saved.CreatedBy != "alice" || !isTutorialSkillMetadata(saved.Metadata) || !strings.Contains(saved.Content, "# Tutorial: Open Studio") {
+		t.Fatalf("saved skill: %+v", saved)
+	}
+
+	// The same author re-saving updates their own tutorial skill.
+	revised := strings.Replace(testTutorialScript, "Click Studio.", "Now click Studio.", 1)
+	res, _ = saveTutorialScript(teamToolCtx(st, "alice"), SaveTutorialScriptArgs{ScriptMarkdown: revised})
+	if res.Status != "ok" || !res.Updated || res.SkillName != "tutorial-open-studio-2" {
+		t.Fatalf("re-save should update alice's skill, got %+v", res)
+	}
+	if !strings.Contains(st.skills["tutorial-open-studio-2"].Content, "Now click Studio.") {
+		t.Fatal("alice's skill was not updated")
+	}
+
+	// A different user with the same title never overwrites alice's tutorial.
+	res, _ = saveTutorialScript(teamToolCtx(st, "carol"), SaveTutorialScriptArgs{ScriptMarkdown: testTutorialScript})
+	if res.Status != "ok" || res.SkillName != "tutorial-open-studio-3" || res.Updated {
+		t.Fatalf("expected carol to get her own skill, got %+v", res)
+	}
+	if !strings.Contains(st.skills["tutorial-open-studio-2"].Content, "Now click Studio.") {
+		t.Fatal("alice's tutorial was overwritten by carol")
+	}
+}
+
+func TestTutorialScriptSkillContentEscapesTitle(t *testing.T) {
+	s := &tutorial.Script{Title: `Say "hi" \ back: now`, Scenes: []tutorial.Scene{{ID: "a", Voiceover: "x", Visual: tutorial.VisualScreen, Steps: []string{"y"}}}}
+	content, err := TutorialScriptSkillContent("tutorial-x", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := skills.ParseSkillFile("SKILL.md", []byte(content))
+	if err != nil {
+		t.Fatalf("skill with special characters does not load: %v\n%s", err, content)
+	}
+	if parsed.Description != `Tutorial video script: Say "hi" \ back: now` {
+		t.Fatalf("description = %q", parsed.Description)
 	}
 }
 
@@ -115,15 +255,19 @@ func TestSaveTutorialManifestResult(t *testing.T) {
 	orig := tutorialManifestRootDir
 	defer func() { tutorialManifestRootDir = orig }()
 	tutorialManifestRootDir = func() (string, error) { return root, nil }
+	origNow := tutorialManifestNow
+	defer func() { tutorialManifestNow = origNow }()
+	tutorialManifestNow = func() time.Time { return time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC) }
 
-	res, err := saveTutorialManifest(nil, SaveTutorialManifestArgs{
+	args := SaveTutorialManifestArgs{
 		Title: "Open Studio",
 		Scenes: []SaveTutorialManifestScene{
 			{ID: "hook", Voiceover: "Welcome.", VisualKind: "avatar", VisualDescription: "Presenter"},
 			{ID: "open", Voiceover: "Click Studio.", VisualKind: "screen", Path: "/tmp/open.mp4", DurationSeconds: 3.2, HoldMs: 3000},
 			{ID: "later", Voiceover: "Then more.", VisualKind: "screen"},
 		},
-	})
+	}
+	res, err := saveTutorialManifest(nil, args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +280,7 @@ func TestSaveTutorialManifestResult(t *testing.T) {
 	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "later") {
 		t.Fatalf("warnings: %v", res.Warnings)
 	}
-	want := filepath.Join(root, "open-studio", "scene_manifest.json")
+	want := filepath.Join(root, "open-studio-20270102-030405", "scene_manifest.json")
 	if res.ManifestPath != want {
 		t.Fatalf("path %q want %q", res.ManifestPath, want)
 	}
@@ -149,11 +293,56 @@ func TestSaveTutorialManifestResult(t *testing.T) {
 		t.Fatalf("manifest file: %v %s", err, data)
 	}
 
+	// Recording the same title again never overwrites the first manifest.
+	again, _ := saveTutorialManifest(nil, args)
+	if again.Status != "ok" || again.ManifestPath == want || again.ManifestPath == "" {
+		t.Fatalf("second recording should get its own path, got %+v", again)
+	}
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("first manifest is gone: %v", err)
+	}
+
 	bad, _ := saveTutorialManifest(nil, SaveTutorialManifestArgs{Title: "x", Scenes: []SaveTutorialManifestScene{
 		{ID: "a", VisualKind: "movie"}, {ID: "a", VisualKind: "screen"},
 	}})
 	if bad.Status != "error" || len(bad.Errors) != 2 {
 		t.Fatalf("expected 2 errors, got %+v", bad)
+	}
+}
+
+func TestSaveTutorialManifestUsesSessionArtifactSink(t *testing.T) {
+	root := t.TempDir()
+	orig := tutorialManifestRootDir
+	defer func() { tutorialManifestRootDir = orig }()
+	tutorialManifestRootDir = func() (string, error) { return root, nil }
+
+	sink := &generatedCaptureSink{}
+	ctx := &toolContextStub{Context: common.WithGeneratedArtifactSink(context.Background(), sink), sessionID: "owner-session"}
+	res, err := saveTutorialManifest(ctx, SaveTutorialManifestArgs{
+		Title:  "Open Studio",
+		Scenes: []SaveTutorialManifestScene{{ID: "open", Voiceover: "Click Studio.", VisualKind: "screen", Path: "outputs/open.mp4"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != "ok" || res.Artifact == nil || res.ManifestPath != res.Artifact.Path || sink.calls != 1 {
+		t.Fatalf("expected a session artifact, got %+v (calls=%d)", res, sink.calls)
+	}
+	var m tutorial.SceneManifest
+	if err := json.Unmarshal(sink.data, &m); err != nil || m.Title != "Open Studio" || len(m.Scenes) != 1 {
+		t.Fatalf("artifact body: %v %s", err, sink.data)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Fatalf("nothing may be written to the shared tutorials dir when a sink is bound, found %d entries", len(entries))
+	}
+
+	sink.fail = fmt.Errorf("quota")
+	failed, _ := saveTutorialManifest(ctx, SaveTutorialManifestArgs{
+		Title:  "Open Studio",
+		Scenes: []SaveTutorialManifestScene{{ID: "open", Voiceover: "Click Studio.", VisualKind: "screen", Path: "outputs/open.mp4"}},
+	})
+	if failed.Status != "error" || !strings.Contains(failed.Message, "quota") {
+		t.Fatalf("expected sink failure to surface, got %+v", failed)
 	}
 }
 

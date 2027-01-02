@@ -709,10 +709,11 @@ func (c *ChatAgent) Run(ctx agent.InvocationContext) iter.Seq2[*session.Event, e
 		})
 
 		// Hard-block save_tutorial_script / save_tutorial_manifest until the
-		// creator Approves a present_tutorial_blueprint card.
+		// creator Approves a present_tutorial_blueprint card, and only let
+		// save_tutorial_script save the approved script.
 		beforeToolCallbacks = append(beforeToolCallbacks, func(ctx tool.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
-			t, _ = c.effectiveToolCall(ctx, t, args)
-			blocked, result := CheckTutorialToolGate(t.Name(), c.HasTutorialBlueprintApproved(sessionID))
+			t, args = c.effectiveToolCall(ctx, t, args)
+			blocked, result := CheckTutorialToolGate(t.Name(), args, c.ApprovedTutorialScript(sessionID))
 			if blocked {
 				return result, nil
 			}

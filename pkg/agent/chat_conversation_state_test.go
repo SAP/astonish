@@ -171,20 +171,20 @@ func TestConversationStateTutorialDeletionFence(t *testing.T) {
 			owner, attempt := &ChatAgent{}, &ChatAgent{}
 			attempt.ShareConversationState(owner)
 			attempt.SetPendingTutorialBlueprint("session", &TutorialBlueprintPending{Title: "before"})
-			attempt.MarkTutorialBlueprintApproved("session")
+			attempt.MarkTutorialBlueprintApproved("session", testGateScript)
 			if reset {
 				owner.CloseConversationState()
 			} else {
 				owner.ForgetConversationState("session")
 			}
 			attempt.SetPendingTutorialBlueprint("session", &TutorialBlueprintPending{Title: "late"})
-			attempt.MarkTutorialBlueprintApproved("session")
+			attempt.MarkTutorialBlueprintApproved("session", testGateScript)
 			if owner.HasPendingTutorialBlueprint("session") || owner.HasTutorialBlueprintApproved("session") {
 				t.Fatal("deleted tutorial state republished")
 			}
 			if reset {
 				attempt.SetPendingTutorialBlueprint("unseen", &TutorialBlueprintPending{Title: "late"})
-				attempt.MarkTutorialBlueprintApproved("unseen")
+				attempt.MarkTutorialBlueprintApproved("unseen", testGateScript)
 				if owner.HasPendingTutorialBlueprint("unseen") || owner.HasTutorialBlueprintApproved("unseen") {
 					t.Fatal("closed state accepted unseen tutorial")
 				}

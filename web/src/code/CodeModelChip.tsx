@@ -165,7 +165,7 @@ export default function CodeModelChip({ sessionId, mode, disabled, value, onChan
   const resetLabel = sessionId && mode !== CodeMode.Normal ? 'Use Normal model' : 'Use default'
 
   return (
-    <div ref={wrapperRef} className="relative inline-flex items-center gap-1.5" data-testid="code-model-chip">
+    <div ref={wrapperRef} className="relative inline-flex min-w-0 max-w-full items-center gap-1.5" data-testid="code-model-chip">
       {noProviders ? (
         <span className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground" data-testid="code-model-chip-empty">
           <Cpu className="size-3.5" aria-hidden /> {NO_PROVIDERS_TEXT}
@@ -177,7 +177,7 @@ export default function CodeModelChip({ sessionId, mode, disabled, value, onChan
           size="sm"
           disabled={disabled || (loading && !status && !homeProviders)}
           onClick={() => { if (!open) resetDraft(); setOpen(!open) }}
-          className="h-7 max-w-64 gap-1.5 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
+          className="h-7 min-w-0 max-w-full gap-1.5 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
           title={`Model for ${modeLabel} mode`}
           aria-label={`Model: ${label}`}
         >

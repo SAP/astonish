@@ -62,7 +62,7 @@ export default function LocalModelChip({
   const loadSelected = useCallback(() => loadModels(selected), [loadModels, selected])
 
   return (
-    <div className="inline-flex items-center gap-1.5">
+    <div className="inline-flex min-w-0 max-w-full items-center gap-1.5">
       <Popover open={open} onOpenChange={openPopover}>
         <PopoverTrigger asChild>
           <button
@@ -71,7 +71,7 @@ export default function LocalModelChip({
             disabled={disabled || saving}
             title={disabled ? disabledReason : label}
             className={cn(
-              'inline-flex max-w-[16rem] items-center gap-1.5 rounded-full border border-[color:var(--border-soft)] bg-background/60 px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60',
+              'inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[color:var(--border-soft)] bg-background/60 px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60',
             )}
           >
             {saving ? <Loader2 className="size-3 animate-spin" aria-hidden /> : <Bot className="size-3 text-muted-foreground" aria-hidden />}

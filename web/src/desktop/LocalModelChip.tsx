@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, Bot, ChevronDown, Loader2, RotateCcw, Search, Settings2 } from 'lucide-react'
+import { AlertCircle, ChevronDown, Cpu, Loader2, RotateCcw, Search, Settings2 } from 'lucide-react'
 
 import ProviderModelSelector, { type Model } from '@/components/ProviderModelSelector'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { cn } from '@/lib/utils'
 
 export const CHOOSE_MODEL_TEXT = 'Choose a model'
 
@@ -65,20 +64,23 @@ export default function LocalModelChip({
     <div className="inline-flex min-w-0 max-w-full items-center gap-1.5">
       <Popover open={open} onOpenChange={openPopover}>
         <PopoverTrigger asChild>
-          <button
+          {/* The same trigger as the Cloud composer's CodeModelChip: a ghost
+              button with the Cpu icon, no pill border or background. */}
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             aria-label="Model"
             disabled={disabled || saving}
             title={disabled ? disabledReason : label}
-            className={cn(
-              'inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-[color:var(--border-soft)] bg-background/60 px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60',
-            )}
+            className="h-7 min-w-0 max-w-full gap-1.5 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
+            data-testid="local-model-chip"
           >
-            {saving ? <Loader2 className="size-3 animate-spin" aria-hidden /> : <Bot className="size-3 text-muted-foreground" aria-hidden />}
-            {!configured && <span className="size-1.5 rounded-full bg-[color:var(--warning)]" aria-hidden />}
+            {saving ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Cpu className="size-3.5" aria-hidden />}
+            {!configured && <span className="size-1.5 shrink-0 rounded-full bg-[color:var(--warning)]" aria-hidden />}
             <span className="truncate">{label}</span>
-            <ChevronDown className="size-3 text-muted-foreground" aria-hidden />
-          </button>
+            <ChevronDown className="size-3 shrink-0" aria-hidden />
+          </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-72 space-y-3 p-3" onEscapeKeyDown={() => setOpen(false)}>
           {providers.length === 0 ? (

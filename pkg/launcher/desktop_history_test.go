@@ -219,3 +219,40 @@ func TestDesktopHistoryKeepsApprovalRequest(t *testing.T) {
 		}
 	}
 }
+
+// The engine's store reads a session a child process keeps writing: History
+// must show the events appended after the engine first read it, not the
+// copy cached then (a finished session went back to an old approval card).
+func TestDesktopHistoryReadsEventsWrittenByAnotherProcess(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ctx := context.Background()
+	writer := desktopTestStore(t) // the session child's own store
+	dir := desktopSessionsTestRepo(t)
+	uid := codeUserIDForDir(dir)
+	resp, err := writer.Create(ctx, &adksession.CreateRequest{AppName: codeAppName, UserID: uid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(id, role, text string) {
+		t.Helper()
+		ev := &adksession.Event{ID: id, Author: role, Timestamp: time.Now(), LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText(text, genai.Role(role))}}
+		if err := writer.AppendEvent(ctx, resp.Session, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("u1", "user", "first question")
+	add("a1", "model", "first answer")
+	engine := NewDesktopSessionStore()
+	if raw, err := engine.History(ctx, dir, resp.Session.ID()); err != nil || !strings.Contains(string(raw), "first answer") {
+		t.Fatalf("first history = %s %v", raw, err)
+	}
+	add("u2", "user", "second question")
+	add("a2", "model", "the pull request is open")
+	raw, err := engine.History(ctx, dir, resp.Session.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "the pull request is open") {
+		t.Fatalf("history is stale: %s", raw)
+	}
+}

@@ -936,6 +936,21 @@ func (s *FileStore) ThreadIndex() *ThreadIndex {
 	return s.threadIndex
 }
 
+// ForgetCached drops the in-memory copies of the given sessions so the next
+// Get reads them from disk again. For a reader that never writes these
+// sessions (the desktop engine, whose session children are separate
+// processes that append to the transcripts): without it, a session loaded
+// once stays frozen at that point. A writer must not call it for a session it
+// is appending to (AppendEvent needs the stored copy).
+func (s *FileStore) ForgetCached(sessionIDs ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range sessionIDs {
+		delete(s.sessions, id)
+		delete(s.liveCopies, id)
+	}
+}
+
 // ReadTranscriptEvents reads all events from a session's transcript file.
 // This is a lightweight read that does not load the full session into the cache.
 func (s *FileStore) ReadTranscriptEvents(appName, userID, sessionID string) ([]*adksession.Event, error) {

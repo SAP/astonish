@@ -1278,3 +1278,40 @@ func TestArchiveAndReplaceEvents_StateSurvivesReload(t *testing.T) {
 		t.Fatalf("plan lifecycle = %v, want approved", v)
 	}
 }
+
+func TestForgetCachedRereadsFromDisk(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	writer, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := writer.Create(ctx, &adksession.CreateRequest{AppName: "app", UserID: "u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func() int {
+		r, err := reader.Get(ctx, &adksession.GetRequest{AppName: "app", UserID: "u", SessionID: resp.Session.ID()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Session.Events().Len()
+	}
+	if n := get(); n != 0 {
+		t.Fatalf("events = %d", n)
+	}
+	if err := writer.AppendEvent(ctx, resp.Session, &adksession.Event{ID: "e1", Author: "user", Timestamp: time.Now(), LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("hi", genai.RoleUser)}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := get(); n != 0 {
+		t.Fatalf("cached copy changed without ForgetCached: %d", n)
+	}
+	reader.ForgetCached(resp.Session.ID())
+	if n := get(); n != 1 {
+		t.Fatalf("after ForgetCached events = %d, want 1", n)
+	}
+}

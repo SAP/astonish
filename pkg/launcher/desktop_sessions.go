@@ -238,6 +238,11 @@ func (s *desktopSessionStore) History(ctx context.Context, dir, id string) (json
 		return nil, err
 	}
 	tip := store.LatestDescendant(id)
+	// The engine only reads sessions; its children (other processes) write
+	// them. Read the chain from disk every time, or a session opened once
+	// in this engine keeps showing the point it was at then.
+	store.ForgetCached(store.AncestorChain(tip)...)
+	store.ForgetCached(tip)
 	sess, err := codeLineageSession(ctx, store, meta.UserID, tip)
 	if err != nil || sess == nil {
 		return nil, engine.ErrSessionNotFound

@@ -952,3 +952,40 @@ func TestHostRestoresPendingApproval(t *testing.T) {
 		t.Fatal("pending not cleared by the answer")
 	}
 }
+
+// Two turns sent during one exclusive operation: the first starts when it
+// ends, the second finds that turn running and answers busy.
+func TestHostTwoTurnsWaitingForExclusive(t *testing.T) {
+	block := make(chan struct{})
+	h := NewHost(&fakeAgent{turn: func(ctx context.Context, _ TurnRequest, emit func(Event)) error {
+		select {
+		case <-block:
+		case <-ctx.Done():
+		}
+		return nil
+	}})
+	inside := make(chan struct{})
+	release := make(chan struct{})
+	go func() { _ = h.RunExclusive(func() error { close(inside); <-release; return nil }) }()
+	<-inside
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := h.StartTurn(TurnRequest{Message: "hi"}); errs <- err }()
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	var busy, ok int
+	for range 2 {
+		if err := <-errs; errors.Is(err, ErrBusy) {
+			busy++
+		} else if err == nil {
+			ok++
+		} else {
+			t.Fatal(err)
+		}
+	}
+	close(block)
+	if ok != 1 || busy != 1 {
+		t.Fatalf("started %d, busy %d; want 1 and 1", ok, busy)
+	}
+}

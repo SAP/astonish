@@ -387,11 +387,18 @@ function CodeTranscript({ messages, isStreaming, loading, starting = false, cont
               </ul>
             )}
             <div className="flex flex-wrap gap-2">
-              {options.map(opt => (
-                <Button key={opt} size="sm" variant={/^(yes|approve|allow)/i.test(opt) ? 'default' : 'outline'} onClick={() => onApproval?.(opt)} disabled={isStreaming || !onApproval} title={folder ? undefined : approvalOptionHint(opt, String(msg.toolName))}>
-                  {opt}
-                </Button>
-              ))}
+              {options.map((opt, oi) => {
+                const hint = folder ? undefined : approvalOptionHint(opt, String(msg.toolName))
+                const hintId = hint ? `approval-${index}-hint-${oi}` : undefined
+                return (
+                  <span key={opt} className="contents">
+                    <Button size="sm" variant={/^(yes|approve|allow)/i.test(opt) ? 'default' : 'outline'} onClick={() => onApproval?.(opt)} disabled={isStreaming || !onApproval} title={hint} aria-describedby={hintId}>
+                      {opt}
+                    </Button>
+                    {hint && <span id={hintId} className="sr-only">{hint}</span>}
+                  </span>
+                )
+              })}
             </div>
           </div>
         )

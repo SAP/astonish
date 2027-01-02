@@ -751,7 +751,6 @@ func (b *localAgentBackend) hydrateCodeFolders(ctx context.Context, id string) e
 	p.ConfigureCodeSessionFolders(current, func(next agent.CodeSessionFolderSettings) error {
 		return b.persistCodeFolders(context.Background(), userID, id, next)
 	})
-
 	if b.folderPermissionPolicies == nil {
 		b.folderPermissionPolicies = make(map[string]*agent.SessionAuthPolicy)
 	}
@@ -981,7 +980,9 @@ func unansweredAuthorization(evs []*session.Event) *agent.PendingAuthorization {
 		if ev == nil {
 			continue
 		}
-		if eventHasUserRole(ev) && !agent.IsTurnContextEvent(ev) {
+		// A user message after the prompt answered it. Tool results (role
+		// user, function responses only) are not answers.
+		if eventHasUserRole(ev) && !agent.IsTurnContextEvent(ev) && eventHasText(ev) {
 			return nil
 		}
 		delta := ev.Actions.StateDelta
@@ -991,8 +992,8 @@ func unansweredAuthorization(evs []*session.Event) *agent.PendingAuthorization {
 		req := &agent.PendingAuthorization{}
 		req.Tool, _ = delta["approval_tool"].(string)
 		req.Kind, _ = delta["approval_kind"].(string)
-		req.Options = anyStrings(delta["approval_options"])
-		req.Paths = anyStrings(delta["approval_paths"])
+		req.Options = common.StringList(delta["approval_options"])
+		req.Paths = common.StringList(delta["approval_paths"])
 		if req.Tool == "" || len(req.Options) == 0 {
 			return nil
 		}
@@ -1000,23 +1001,6 @@ func unansweredAuthorization(evs []*session.Event) *agent.PendingAuthorization {
 			req.Kind = "tool"
 		}
 		return req
-	}
-	return nil
-}
-
-// anyStrings reads a []string or []any of strings.
-func anyStrings(v any) []string {
-	switch l := v.(type) {
-	case []string:
-		return append([]string(nil), l...)
-	case []any:
-		var out []string
-		for _, x := range l {
-			if s, ok := x.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
 	}
 	return nil
 }
@@ -3636,7 +3620,10 @@ func (b *localAgentBackend) ResumeSession(ctx context.Context, sessionID string)
 	// archive parent, so it is listed (and may be resumed) by that root while
 	// its writer still holds the lock on the id it opened. Refuse a resume
 	// whose tip is held elsewhere, so two processes never write one session.
-	if activeID != sessionID && b.fileStore != nil && persistentsession.CodeSessionLocked(b.fileStore.BaseDir(), activeID) {
+	b.mu.Lock()
+	holdsTip := b.sessionLock != nil && (b.sessionLockID == activeID || b.sessionID == activeID)
+	b.mu.Unlock()
+	if activeID != sessionID && !holdsTip && b.fileStore != nil && persistentsession.CodeSessionLocked(b.fileStore.BaseDir(), activeID) {
 		return nil, fmt.Errorf("%w — close it there first", persistentsession.ErrCodeSessionLocked)
 	}
 	// The lock key is the root id the user asked for, never the compaction tip.
@@ -4146,6 +4133,19 @@ func eventAllParts(ev *session.Event) []*genai.Part {
 
 // eventHasUserRole returns true if the event carries a user-role message.
 // (ev.Content and ev.LLMResponse.Content are the same field via Go embedding.)
+// eventHasText reports whether ev carries any non-thought text part.
+func eventHasText(ev *session.Event) bool {
+	if ev.Content == nil {
+		return false
+	}
+	for _, p := range ev.Content.Parts {
+		if p != nil && p.Text != "" && !p.Thought {
+			return true
+		}
+	}
+	return false
+}
+
 func eventHasUserRole(ev *session.Event) bool {
 	return ev.Content != nil && ev.Content.Role == "user"
 }

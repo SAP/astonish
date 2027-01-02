@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Check, Copy, Loader } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
@@ -10,16 +10,18 @@ const LABEL = 'mb-1 text-[10px] uppercase tracking-wide text-[color:var(--text-m
 /** Copies text to the clipboard; shows a check for a moment. */
 export function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [done, setDone] = useState(false)
+  useEffect(() => {
+    if (!done) return
+    const t = window.setTimeout(() => setDone(false), 1200)
+    return () => window.clearTimeout(t)
+  }, [done])
   return (
     <button
       type="button"
       aria-label={label}
       title={label}
       onClick={() => {
-        void navigator.clipboard?.writeText(text).then(() => {
-          setDone(true)
-          window.setTimeout(() => setDone(false), 1200)
-        }, () => { /* clipboard unavailable */ })
+        void navigator.clipboard?.writeText(text).then(() => setDone(true), () => { /* clipboard unavailable */ })
       }}
       className="inline-flex size-6 shrink-0 items-center justify-center rounded text-[color:var(--text-muted)] transition hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10"
     >

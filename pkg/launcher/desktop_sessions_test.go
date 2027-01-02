@@ -558,3 +558,28 @@ func TestDesktopSessionStoreCompactedWhileOpen(t *testing.T) {
 		t.Fatalf("resume through the root while the tip is held = %v, want ErrCodeSessionLocked", err)
 	}
 }
+
+// The same backend that holds a session compacted while open may resume it
+// through its new root: its own lock on the tip is not "another window".
+func TestResumeCompactedRootHeldBySameBackend(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	store := desktopTestStore(t)
+	repo := desktopSessionsTestRepo(t)
+	live := seedDesktopSession(t, store, repo, "Fleet Removal", nil)
+	b := &localAgentBackend{sessionSvc: common.NewAutoInitService(store), fileStore: store, userID: codeUserIDForDir(repo), appConfig: &config.AppConfig{}}
+	if _, err := b.ResumeSession(context.Background(), live); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	evs := []*adksession.Event{{ID: "s1", Author: "model", LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("summary", genai.RoleModel)}, Timestamp: time.Now()}}
+	archive, err := store.ArchiveAndReplaceEvents(codeAppName, codeUserIDForDir(repo), live, evs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ResumeSession(context.Background(), archive); err != nil {
+		t.Fatalf("resume own compacted root = %v", err)
+	}
+	if b.sessionID != live {
+		t.Fatalf("backend session = %q, want the live tip %q", b.sessionID, live)
+	}
+}

@@ -145,7 +145,9 @@ describe('CodeTranscript approval presentation', () => {
     expect(within(card).getByLabelText('Command')).toHaveTextContent('git status')
     expect(within(card).getByText('in /repo')).toBeInTheDocument()
     expect(within(card).getByRole('button', { name: 'Copy command' })).toBeInTheDocument()
-    expect(within(card).getByRole('button', { name: 'Always Allow' })).toHaveAttribute('title', expect.stringContaining('rest of this session'))
+    const always = within(card).getByRole('button', { name: 'Always Allow' })
+    expect(always).toHaveAttribute('title', expect.stringContaining('rest of this session'))
+    expect(always).toHaveAccessibleDescription(expect.stringContaining('rest of this session'))
   })
 
   it('an answered approval reads as a decision line with the action', () => {

@@ -22,7 +22,8 @@ export default function MarkdownView({ content, testIdPrefix = 'file', compact =
   const [source, setSource] = useState(false)
   return (
     <div className="flex min-h-0 flex-col">
-      <div className={cn('flex justify-end gap-1 border-b border-border py-1', compact ? 'px-0' : 'px-3')} role="group" aria-label="View">
+      {/* Compact (plan sections): a small inline toggle, no rule under it. */}
+      <div className={cn('flex justify-end gap-1', compact ? 'px-0' : 'border-b border-border px-3 py-1')} role="group" aria-label="View">
         {(['Preview', 'Source'] as const).map(label => {
           const active = (label === 'Source') === source
           return (

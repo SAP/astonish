@@ -814,3 +814,19 @@ func TestApprovalBoxFilterDropsFolderPromptText(t *testing.T) {
 		t.Fatal("prose dropped")
 	}
 }
+
+// A tool result persisted after the prompt (a function response, role user)
+// is not an answer: the request is still restored.
+func TestUnansweredAuthorizationSkipsToolResults(t *testing.T) {
+	prompt := &adksession.Event{ID: "p", LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("prompt", genai.RoleModel)},
+		Actions: adksession.EventActions{StateDelta: map[string]any{"awaiting_approval": true, "approval_tool": "read_file", "approval_kind": "folder", "approval_options": []any{"Allow once", "Deny"}}}}
+	result := &adksession.Event{ID: "r", LLMResponse: adkmodel.LLMResponse{Content: &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "t1", Name: "read_file", Response: map[string]any{"status": "pending_authorization"}}}}}}}
+	req := unansweredAuthorization([]*adksession.Event{prompt, result})
+	if req == nil || req.Tool != "read_file" || len(req.Options) != 2 {
+		t.Fatalf("request = %+v", req)
+	}
+	answer := &adksession.Event{ID: "a", LLMResponse: adkmodel.LLMResponse{Content: genai.NewContentFromText("Deny", genai.RoleUser)}}
+	if unansweredAuthorization([]*adksession.Event{prompt, result, answer}) != nil {
+		t.Fatal("answered request restored")
+	}
+}

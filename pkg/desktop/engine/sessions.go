@@ -883,6 +883,8 @@ func (s *server) repoChild(repo Repository, sid string) *child {
 	if _, ok := s.store.(SessionRootResolver); !ok || s.store == nil {
 		return nil
 	}
+	// Only on a miss: an id no child is filed under (the common path, a
+	// child's own id, returned above without reading the index).
 	for _, c := range s.sessions.forRepo(repo.ID) {
 		if c.id != sid && s.conversationRoot(c.id) == sid {
 			return c

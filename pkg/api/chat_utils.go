@@ -63,14 +63,6 @@ func SessionHistoryMessages(s session.Session, redactor *credentials.Redactor) [
 	return overlaySessionPlan(eventsToMessages(s.Events(), redactor), s, redactor)
 }
 
-// eventsToMessages transforms ADK session events into a flat message list for the frontend.
-// An optional redactor is applied to all text parts and tool args/results to prevent
-// credential exposure. This is the defense-in-depth layer: even if retroactive transcript
-// redaction missed a secret, the UI will never display it in plaintext.
-//
-// delegate_tasks tool calls and their responses are reconstructed into
-// subtask_execution messages that render as TaskPlanPanel in the frontend,
-// preserving the task plan visualization for completed sessions.
 // approvalHistoryMessage returns the approval message of an event that
 // carries an authorization prompt (awaiting_approval with its options).
 func approvalHistoryMessage(event *session.Event, redactor *credentials.Redactor) (StudioMessage, bool) {
@@ -78,11 +70,16 @@ func approvalHistoryMessage(event *session.Event, redactor *credentials.Redactor
 	if awaiting, _ := delta["awaiting_approval"].(bool); !awaiting {
 		return StudioMessage{}, false
 	}
-	options := stringList(delta["approval_options"])
+	options := common.StringList(delta["approval_options"])
 	if len(options) == 0 {
 		return StudioMessage{}, false
 	}
-	msg := StudioMessage{Type: "approval", ApprovalOptions: options, ApprovalPaths: stringList(delta["approval_paths"])}
+	msg := StudioMessage{Type: "approval", ApprovalOptions: options, ApprovalPaths: common.StringList(delta["approval_paths"])}
+	if redactor != nil {
+		for i, p := range msg.ApprovalPaths {
+			msg.ApprovalPaths[i] = redactor.RedactNonUser(p, false)
+		}
+	}
 	msg.ToolName, _ = delta["approval_tool"].(string)
 	msg.ApprovalKind, _ = delta["approval_kind"].(string)
 	if args, ok := delta["approval_args"].(map[string]any); ok && len(args) > 0 {
@@ -108,23 +105,14 @@ func approvalHistoryMessage(event *session.Event, redactor *credentials.Redactor
 	return msg, true
 }
 
-// stringList reads a []string or []any of strings.
-func stringList(v any) []string {
-	switch l := v.(type) {
-	case []string:
-		return append([]string(nil), l...)
-	case []any:
-		var out []string
-		for _, x := range l {
-			if s, ok := x.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
+// eventsToMessages transforms ADK session events into a flat message list for the frontend.
+// An optional redactor is applied to all text parts and tool args/results to prevent
+// credential exposure. This is the defense-in-depth layer: even if retroactive transcript
+// redaction missed a secret, the UI will never display it in plaintext.
+//
+// delegate_tasks tool calls and their responses are reconstructed into
+// subtask_execution messages that render as TaskPlanPanel in the frontend,
+// preserving the task plan visualization for completed sessions.
 func eventsToMessages(events session.Events, redactor *credentials.Redactor) []StudioMessage {
 	return projectSessionMessages(events, redactor)
 }

@@ -20,7 +20,12 @@ describe('toolTitle', () => {
 
   it('turns an unknown tool name into words, and asks to use it in an approval', () => {
     expect(toolTitleText(toolTitle('save_credential', { name: 'x' }, 'past'))).toBe('Save credential')
-    expect(toolTitleText(toolTitle('save_credential', {}, 'request'))).toBe('Use save_credential')
+    expect(toolTitleText(toolTitle('save_credential', {}, 'request'))).toBe('Use save credential')
+  })
+
+  it('titles process_write as input to a process, not a command', () => {
+    expect(toolTitleText(toolTitle('process_write', { session_id: 's', input: 'y\n' }, 'past'))).toBe('Sent input y')
+    expect(toolView('process_write', { session_id: 's', input: 'y' }, 'ok').kind).toBe('fields')
   })
 
   it('collapses a long command to one line', () => {

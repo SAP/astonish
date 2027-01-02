@@ -173,9 +173,6 @@ type ModeSelector interface {
 	SelectMode(ctx context.Context, mode string) (Info, error)
 }
 
-// HandoffSummarizer is optionally implemented by an Agent that can write a
-// handoff summary of its session for an agent continuing on branch. The
-// handoff-summary route answers 501 without it.
 // PendingRestorer is optionally implemented by an Agent whose session can
 // be resumed while it waits for an approval answer. RestoredApproval returns
 // that request (nil when none), so the Host treats the next message as the
@@ -184,6 +181,9 @@ type PendingRestorer interface {
 	RestoredApproval() *Approval
 }
 
+// HandoffSummarizer is optionally implemented by an Agent that can write a
+// handoff summary of its session for an agent continuing on branch. The
+// handoff-summary route answers 501 without it.
 type HandoffSummarizer interface {
 	// HandoffSummary returns a redacted markdown summary. It wraps
 	// ErrNoModel when no model is configured and ErrNothingToSummarize when
@@ -317,7 +317,10 @@ func (h *Host) RunExclusive(fn func() error) error {
 
 // waitExclusiveLocked waits, with h.mu held on entry and on return, until no
 // exclusive operation runs. It returns false when one is still running after
-// exclusiveWait.
+// exclusiveWait. It does not watch the request context: a turn runs on its
+// own context anyway (a client that disconnects reattaches to the run), and
+// the wait is bounded. Another exclusive operation may start while a turn
+// waits; the bound still applies.
 func (h *Host) waitExclusiveLocked() bool {
 	deadline := time.NewTimer(exclusiveWait)
 	defer deadline.Stop()

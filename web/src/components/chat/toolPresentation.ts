@@ -56,7 +56,7 @@ function oneLine(s: string, max = 90): string {
   return t.length <= max ? t : `${t.slice(0, max - 1)}…`
 }
 
-const SHELL_TOOLS = new Set(['shell_command', 'process_write', 'bash', 'run_command', 'exec_command'])
+const SHELL_TOOLS = new Set(['shell_command', 'bash', 'run_command', 'exec_command'])
 const READ_TOOLS = new Set(['read_file', 'read_pdf'])
 const WRITE_TOOLS = new Set(['write_file', 'edit_file'])
 const SEARCH_TOOLS = new Set(['grep_search', 'search_tools', 'search_flows', 'email_search', 'web_search', 'perplexity_web_search'])
@@ -86,7 +86,7 @@ export function toolTitle(toolName: string, rawArgs: unknown, tense: ToolTitleTe
   const args = obj(rawArgs)
   const verb = (k: string) => VERBS[k][tense]
   if (isShell(name, args)) {
-    const command = str(args, 'command', 'cmd', 'input')
+    const command = str(args, 'command', 'cmd')
     return { verb: verb('command'), detail: command ? oneLine(command) : '', mono: true }
   }
   const path = str(args, 'path', 'file_path', 'file', 'filename')
@@ -104,10 +104,16 @@ export function toolTitle(toolName: string, rawArgs: unknown, tense: ToolTitleTe
     return { verb: verb('code'), detail: s ? oneLine(s, 60) : '', mono: true }
   }
   if (name === 'browser_navigate') return { verb: verb('navigate'), detail: str(args, 'url') ?? '', mono: true }
+  if (name === 'process_write') {
+    const input = str(args, 'input')
+    const w = { past: 'Sent input', running: 'Sending input', request: 'Send input to a process' }[tense]
+    return { verb: w, detail: input ? oneLine(input, 60) : '', mono: true }
+  }
   // Any other tool: its name, in words.
   const words = toolName.replace(/[_-]+/g, ' ').trim()
   const label = words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Tool'
-  return { verb: tense === 'request' ? `Use ${toolName}` : label, detail: '', mono: false }
+  // In an approval the tool name is shown as a tag next to the title.
+  return { verb: tense === 'request' ? `Use ${words || 'a tool'}` : label, detail: '', mono: false }
 }
 
 /** The title as one string (for aria-labels and tests). */
@@ -143,7 +149,7 @@ export function toolView(toolName: string, rawArgs: unknown, rawResult: unknown,
   const args = obj(rawArgs)
   const result = obj(rawResult)
   if (isShell(name, args)) {
-    const command = str(args, 'command', 'cmd', 'input') ?? ''
+    const command = str(args, 'command', 'cmd') ?? ''
     let output: string | undefined
     if (result) output = [str(result, 'stdout', 'output'), str(result, 'stderr')].filter(Boolean).join('\n') || undefined
     else if (typeof rawResult === 'string') output = rawResult

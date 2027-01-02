@@ -45,37 +45,47 @@ If the **product** path is absent (installed Chromium executable missing, overla
 Do not open with "No, Chromium is not available."
 `
 
-// BuiltinVerifyLiveWithDrill teaches drills as the preferred behavior verify
-// for running surfaces. Composition is LLM-authored; execution is mechanical.
-const BuiltinVerifyLiveWithDrill = `# Verify live with a drill
+// BuiltinVerifyLiveBehavior teaches how to prove a running surface with a
+// repeatable harness (Playwright, tui-test, bats/go test/shell) or a live
+// in-session observation, instead of unrelated package tests.
+const BuiltinVerifyLiveBehavior = `# Verify live behavior
 
-Use this when the outcome is a **running surface**: sandbox session, overlay, in-container browser, daemon, CLI, Studio UI. ` + "`go test ./pkg/...`" + ` of library code is not proof that a container exists.
+Use this when the outcome is a **running surface**: sandbox session, overlay, in-container browser, daemon, API, CLI, TUI, Studio UI. ` + "`go test ./pkg/...`" + ` of library code is not proof that a container exists or that a page renders.
 
-Astonish drills are the native live harness: the agent composes YAML, the runner replays it without an LLM.
+Plan phases with ` + "`verify_kind=behavior`" + ` on ` + "`pkg/sandbox/`" + `, ` + "`pkg/browser/`" + `, ` + "`pkg/daemon/`" + `, ` + "`pkg/api/`" + `, ` + "`cmd/`" + `, ` + "`web/`" + ` need a verify command that exercises the user-visible outcome.
 
-## When a drill is the verify command
+## 1. Choose a repeatable harness (lives in the user's repo)
 
-- Plan phase ` + "`verify_kind=behavior`" + ` on ` + "`pkg/sandbox/`" + `, ` + "`pkg/browser/`" + `, ` + "`pkg/daemon/`" + `, ` + "`pkg/api/`" + `, ` + "`cmd/`" + `, ` + "`web/`" + `
-- User-visible outcome: "session containers run", "browser_navigate works", "overlay has installed Chromium"
+- **Web UI** → a Playwright Test spec, run with ` + "`npx playwright test`" + `. Use Playwright's own browser by default. Attaching to the sandbox Chromium via ` + "`chromium.connectOverCDP('http://localhost:9222')`" + ` is optional and unverified — do not depend on it.
+- **Interactive TUI** → ` + "`@microsoft/tui-test`" + ` (tui-test) driving the real binary in a pseudo-terminal.
+- **CLI / daemon / API** → bats, ` + "`go test`" + ` that starts the real process, or a shell script with ` + "`curl`" + ` and exit codes.
 
-Prefer ` + "`run_drill`" + ` (or a small inline drill the runtime can exec) over ` + "`go test`" + ` / ` + "`go build`" + ` as that phase's ` + "`verify`" + `.
+Prefer extending an existing harness in the repo over inventing a new one.
 
-## Minimal sandbox-browser smoke
+## 2. One-off in-session proof
 
-Compose (or reuse) a drill that asserts, mechanically:
+When a committed harness is overkill, observe the live process directly:
 
-1. Overlay is mounted at ` + "`/sandbox/rootfs`" + ` (shell: ` + "`findmnt`" + ` / ` + "`mount`" + `)
-2. Installed Chromium exists and is executable at ` + "`/usr/bin/chromium`" + ` inside the overlay
-3. ` + "`browser_navigate`" + ` to a public URL succeeds (not ` + "`which chromium`" + `)
-4. Optional: session container name starts with ` + "`astonish-session-`" + `
+- Browser → ` + "`browser_navigate`" + ` + ` + "`browser_snapshot`" + ` (not ` + "`which chromium`" + `)
+- Process / API → ` + "`shell_command`" + ` against the running process (` + "`curl -sf`" + `, exit code, log line)
 
-Then ` + "`validate_drill`" + ` and ` + "`run_drill`" + `. If no drill exists yet, compose a minimal one — do not skip live proof because writing YAML feels extra.
+Minimal sandbox-browser smoke: overlay mounted at ` + "`/sandbox/rootfs`" + ` (` + "`findmnt`" + `), installed Chromium executable at ` + "`/usr/bin/chromium`" + ` inside the overlay, then ` + "`browser_navigate`" + ` to a public URL succeeds.
 
-## What a drill is not
+## 3. The verify command must
 
-- Not a substitute for unit tests of library logic (` + "`debug-regression`" + ` still owns those)
-- Not ` + "`apt-get install chromium`" + `
-- Not a screenshot of the Studio UI claiming the sandbox is up
+- Exercise the user-visible outcome (page renders, command prints, endpoint returns)
+- Fail before the fix and pass after it
+- Exit non-zero on failure so the runtime gate can trust it
+
+## 4. Video / screenshot proof
+
+Use ` + "`browser_start_recording`" + ` / ` + "`browser_stop_recording`" + ` in-session, or Playwright ` + "`video: 'on'`" + ` / screenshots in the spec.
+
+## Do not
+
+- Claim a pass from unrelated package tests (` + "`go build`" + `, library unit tests)
+- ` + "`apt-get install chromium`" + ` at runtime
+- Treat a screenshot of the Studio UI as proof that the sandbox is up
 `
 
 // BuiltinWatchLongRunning maps long rebuilds/servers onto process_* tools.
@@ -84,7 +94,7 @@ const BuiltinWatchLongRunning = `# Watch long-running work
 
 Use this before you start, watch, or report on anything that keeps running after you launch it: base-layer rebuilds, docker builds, captures, ` + "`make`" + `, dev servers, SSE waits.
 
-**Starting the job is not done.** Done is: the process exited successfully **and** the expected artifact exists (layer id on disk, ` + "`astonish-session-*`" + ` container, listening port, drill pass).
+**Starting the job is not done.** Done is: the process exited successfully **and** the expected artifact exists (layer id on disk, ` + "`astonish-session-*`" + ` container, listening port, passing harness / verify command).
 
 ## How to watch (Astonish tools)
 
@@ -97,7 +107,7 @@ Use this before you start, watch, or report on anything that keeps running after
 
 - Exit code 0 **and** the artifact the user can check (layer id, container, URL, file)
 - If the stream drops, poll the status endpoint / process list before claiming failure
-- If verify is a 10-minute ` + "`bash -c`" + ` that cannot cover a 30-minute rebuild, watch the job with ` + "`process_*`" + ` and use a short drill afterward to prove the artifact
+- If verify is a 10-minute ` + "`bash -c`" + ` that cannot cover a 30-minute rebuild, watch the job with ` + "`process_*`" + ` and use a short harness / verify command afterward to prove the artifact
 
 ## Do not
 

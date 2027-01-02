@@ -2,7 +2,7 @@
 
 > **DEPRECATED** — This document is superseded by the YAML scenario catalog at
 > `tests/scenarios/` (one file per view: `chat.yaml`, `flows.yaml`,
-> `drill.yaml`, `apps.yaml`). Use `make scenario-coverage` to see current coverage.
+> `apps.yaml`, ...). Use `make scenario-coverage` to see current coverage.
 > New scenarios go in the YAML catalog, not here.
 
 ## Why this stub still exists
@@ -36,7 +36,7 @@ If you arrived here from an old reference, find the area below and consult the m
 | T | Clipboard operations | `web/src/test/scenarios/clipboard-copy.test.tsx` |
 | U | Mermaid diagrams | `web/src/test/scenarios/misc-messages.test.tsx` |
 | V | Usage tracking | `web/src/test/scenarios/misc-messages.test.tsx` |
-| W | Wizard flows (drill, drill-add) | `tests/scenarios/drill.yaml` |
+| W | Wizard flows (removed with drills; the tutorial wizard is covered by `pkg/api` tutorial tests) | — |
 | X1–X9 | Backend integration (ChatRunner pipeline) | `pkg/api/integration_scenarios_test.go`, `pkg/api/integration_expanded_test.go` |
 
 ## See also

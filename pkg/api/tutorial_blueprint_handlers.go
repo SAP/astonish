@@ -7,6 +7,7 @@ import (
 
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/tools"
+	"github.com/SAP/astonish/pkg/tutorial"
 	"google.golang.org/adk/session"
 )
 
@@ -15,7 +16,8 @@ import (
 //
 // Returns handled=true when the HTTP/SSE request is fully finished (cancel,
 // errors). On successful Approve it returns handled=false and a rewriteMsg so
-// the chat handler can fall through into ChatRunner with the converted drill.
+// the chat handler can fall through into ChatRunner with the approved script
+// and a recording checklist.
 func handleTutorialBlueprintIntent(
 	r *http.Request,
 	w http.ResponseWriter,
@@ -34,55 +36,53 @@ func handleTutorialBlueprintIntent(
 			SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
 			return true, ""
 		}
-		result, err := tools.BlueprintToTutorialDrillFromYAML(pending.YAML, "")
+		script, verrs, err := tools.ParseTutorialScript(pending.Markdown)
+		if err == nil && len(verrs) > 0 {
+			err = fmt.Errorf("%s", strings.Join(verrs, "; "))
+		}
 		if err != nil {
 			chatAgent.CancelPendingTutorialBlueprint(sessionID)
-			errText := fmt.Sprintf("Failed to convert blueprint: %v", err)
+			errText := fmt.Sprintf("Failed to approve tutorial script: %v", err)
 			SendSSE(w, flusher, "text", map[string]interface{}{"text": errText})
 			persistSessionMessage(r.Context(), sessionService, userID, sessionID, "model", errText, "")
 			SendSSE(w, flusher, "done", map[string]interface{}{"done": true})
 			return true, ""
 		}
-		// Mark approved before clearing pending so validate_drill/save_drill can proceed.
-		chatAgent.MarkTutorialBlueprintApproved(sessionID)
+		scriptMD := tutorial.RenderScriptMarkdown(script)
+		// Record the approved script before clearing pending so
+		// save_tutorial_script (which must save exactly this script) and
+		// save_tutorial_manifest can proceed.
+		chatAgent.MarkTutorialBlueprintApproved(sessionID, scriptMD)
 		chatAgent.CancelPendingTutorialBlueprint(sessionID)
 		payload := map[string]any{
-			"title":          pending.Title,
-			"suite":          pending.Suite,
-			"blueprint_yaml": result.BlueprintYAML,
-			"drill_yaml":     result.DrillYAML,
-			"drill_name":     result.DrillName,
-			"message": result.Message + "\n\nNext: dry-run each screen (clicks + snapshot asserts), " +
-				"replace TODOs with multi-step UI, validate_drill, then save_drill. " +
-				"Avatar/broll rows remain in the blueprint for a later avatar provider step.",
+			"title":           script.Title,
+			"script_markdown": scriptMD,
+			"message":         "Approved. Recording screen scenes next.",
 		}
 		SendSSE(w, flusher, "tutorial_blueprint_approved", payload)
 		persistTutorialBlueprintApproved(r.Context(), sessionService, userID, sessionID, payload)
 
-		// Fall through into ChatRunner: one user turn carries the drill YAML +
-		// continue instructions (no giant model dump, no early done).
+		// Fall through into ChatRunner: one user turn carries the approved
+		// script + recording checklist (no giant model dump, no early done).
 		rewriteMsg = fmt.Sprintf(
 			"Approve & generate\n\n"+
-				"Blueprint approved. Generated tutorial drill %q (%d screen scene(s)).\n\n"+
-				"REFINE CHECKLIST (do in order — do NOT run_drill until dry-run is green):\n"+
-				"1. Dry-run each screen scene in chat: reach via sidebar/nav clicks (not cold "+
-				"browser_navigate except warm-up open_app), perform any reveal interaction "+
-				"(e.g. click an options expiration so strikes appear), browser_snapshot + "+
-				"browser_take_screenshot (snapshot for asserts; screenshot so the creator sees "+
-				"what you see), confirm key content is loaded — not \"Failed to load\" / empty / "+
-				"error banners.\n"+
-				"2. Replace browser_run_code TODOs with multi-step UI: browser_highlight → "+
-				"browser_click(animate_cursor:true) → wait for reveal → optional second click. "+
-				"Landing on a URL alone is NOT enough when the visual implies interaction.\n"+
-				"3. Forbid inter-scene browser_navigate except warm-up open_app (or a justified deep link).\n"+
-				"4. Each recorded screen node MUST have an assert (source: snapshot + contains or "+
-				"element_exists) for key content. If the page is broken/empty, fix the stack or "+
-				"rewrite the scene — do not save a green drill for a failure state.\n"+
-				"5. Keep open_app / enter_fullscreen unrecorded (no narration/record).\n"+
-				"6. validate_drill (must pass — rejects TODOs, navigate-only recorded scenes, "+
-				"missing asserts) → save_drill into suite %q → then run_drill.\n\n"+
-				"```yaml\n%s\n```",
-			result.DrillName, result.ScreenCount, pending.Suite, result.DrillYAML,
+				"Tutorial script %q approved (%d screen scene(s) of %d).\n\n"+
+				"RECORDING CHECKLIST (do in order):\n"+
+				"1. save_tutorial_script with the approved script_markdown below, unchanged (default skill %q; "+
+				"a numbered name is used if that one is taken). status \"unavailable\" is fine — continue.\n"+
+				"2. Dry-run each screen scene WITHOUT recording: reach it via sidebar/nav clicks, "+
+				"perform the reveal interaction, browser_snapshot + browser_take_screenshot, and confirm "+
+				"key content is loaded — not \"Failed to load\" / empty / error banners.\n"+
+				"3. Warm-up (unrecorded): browser_navigate to the app home, then browser_fullscreen(enabled:true).\n"+
+				"4. Per screen scene, in script order: browser_snapshot first — if it shows an error or "+
+				"empty page, STOP and report (never film error or empty pages); "+
+				"browser_start_recording(filename=\"<scene id>.mp4\") → browser_highlight → "+
+				"browser_click(animate_cursor:true) → browser_pause(hold_ms) → browser_stop_recording "+
+				"(keep the returned path and duration).\n"+
+				"5. save_tutorial_manifest(title, scenes) with ALL scenes (avatar/broll/screen) in script "+
+				"order; screen scenes carry path + duration_seconds.\n\n"+
+				"```markdown\n%s```",
+			script.Title, script.ScreenCount(), len(script.Scenes), "tutorial-"+tutorial.Slug(script.Title), scriptMD,
 		)
 		return false, rewriteMsg
 

@@ -14,7 +14,6 @@ import (
 
 // LLMProvider abstracts an LLM for skill validation analysis.
 // Any provider that can generate a text completion implements this.
-// This follows the same pattern as pkg/drill.LLMProvider.
 type LLMProvider interface {
 	EvaluateText(ctx context.Context, prompt string) (string, error)
 }

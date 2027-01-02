@@ -1,6 +1,5 @@
 // Package credinject resolves stored credentials and injects them into
-// sandboxes as environment variables or files. Drill suites and Code Cloud
-// secrets use it; secret values never appear in prompts or logs.
+// sandboxes as environment variables or files. Code Cloud secrets use it; secret values never appear in prompts or logs.
 package credinject
 
 import (

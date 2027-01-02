@@ -33,19 +33,6 @@ describe('buildPath', () => {
     expect(buildPath('canvas')).toBe('/canvas')
   })
 
-  it('builds drill path', () => {
-    expect(buildPath('drill')).toBe('/drill')
-  })
-
-  it('builds drill path with suite', () => {
-    expect(buildPath('drill', { subView: 'suite', subKey: 'my-suite' })).toBe('/drill/suite/my-suite')
-  })
-
-  it('builds drill path with drill detail', () => {
-    expect(buildPath('drill', { subView: 'drill', subKey: 'suite1', subKey2: 'drill1' }))
-      .toBe('/drill/drill/suite1/drill1')
-  })
-
   it('defaults to /chat for unknown view', () => {
     expect(buildPath('unknown')).toBe('/chat')
   })
@@ -64,6 +51,11 @@ describe('buildPath', () => {
 })
 
 describe('parseHash', () => {
+  it('unknown drill hash falls back to default view', () => {
+    expect(parseHash('#/drill/suite/my-suite')).toEqual({ view: 'drill', params: {} })
+    expect(buildPath('drill')).toBe('/chat')
+  })
+
   it('parses #/slides to slides view with empty deckSlug', () => {
     expect(parseHash('#/slides')).toEqual({ view: 'slides', params: { deckSlug: '' } })
   })

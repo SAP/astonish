@@ -9,32 +9,24 @@ import (
 	"github.com/SAP/astonish/pkg/agent"
 )
 
-const testBlueprintYAML = `type: tutorial_blueprint
-suite: demo-tutorial
-title: Open Studio
-scenes:
-  - id: hook
-    title: Hook
-    voiceover: Welcome to Studio.
-    visual:
-      kind: avatar
-      description: Presenter
-  - id: open
-    title: Open
-    voiceover: Click the Studio link.
-    duration_hint_s: 4
-    visual:
-      kind: screen
-      description: Click Studio
-      drill_node: open_studio
+const testTutorialScriptMD = `# Tutorial: Open Studio
+## Scene: hook — Hook
+Voiceover: "Welcome to Studio."
+Visual: avatar — Presenter
+## Scene: open_studio — Open
+Voiceover: "Click the Studio link."
+Visual: screen — Click Studio
+Duration: 4s
+Steps:
+- Highlight the Studio nav link
+- Click Studio
 `
 
-func TestHandleTutorialBlueprintIntent_ApproveContinues(t *testing.T) {
+func TestTutorialApproveSavesScript(t *testing.T) {
 	chatAgent := &agent.ChatAgent{}
 	chatAgent.SetPendingTutorialBlueprint("sess-1", &agent.TutorialBlueprintPending{
-		YAML:  testBlueprintYAML,
-		Title: "Open Studio",
-		Suite: "demo-tutorial",
+		Markdown: testTutorialScriptMD,
+		Title:    "Open Studio",
 	})
 
 	rec := httptest.NewRecorder()
@@ -48,24 +40,30 @@ func TestHandleTutorialBlueprintIntent_ApproveContinues(t *testing.T) {
 		t.Fatal("approve should fall through to ChatRunner (handled=false)")
 	}
 	if rewrite == "" {
-		t.Fatal("expected rewriteMsg with drill YAML")
+		t.Fatal("expected rewriteMsg with the approved script")
 	}
 	for _, want := range []string{
 		"Approve & generate",
-		"open_studio",
-		"demo-tutorial",
-		"validate_drill",
-		"save_drill",
-		"mode: tutorial",
+		"RECORDING CHECKLIST",
+		"save_tutorial_script",
+		"tutorial-open-studio",
+		"Dry-run",
+		"browser_start_recording",
 		"browser_highlight",
 		"animate_cursor",
-		"REFINE CHECKLIST",
-		"Dry-run",
-		"source: snapshot",
-		"browser_take_screenshot",
+		"browser_stop_recording",
+		"never film error or empty pages",
+		"save_tutorial_manifest",
+		"```markdown",
+		"## Scene: open_studio",
 	} {
 		if !strings.Contains(rewrite, want) {
 			t.Fatalf("rewriteMsg missing %q:\n%s", want, rewrite)
+		}
+	}
+	for _, banned := range []string{"validate_drill", "save_drill", "run" + "_drill", "drill_yaml"} {
+		if strings.Contains(rewrite, banned) {
+			t.Fatalf("rewriteMsg must not mention %q:\n%s", banned, rewrite)
 		}
 	}
 	if chatAgent.HasPendingTutorialBlueprint("sess-1") {
@@ -74,15 +72,24 @@ func TestHandleTutorialBlueprintIntent_ApproveContinues(t *testing.T) {
 	if !chatAgent.HasTutorialBlueprintApproved("sess-1") {
 		t.Fatal("approve should mark session blueprint as approved")
 	}
+	if got, want := chatAgent.ApprovedTutorialScript("sess-1"), agent.CanonicalTutorialScript(testTutorialScriptMD); got != want {
+		t.Fatalf("approved script = %q, want the canonical approved script %q", got, want)
+	}
 	body := rec.Body.String()
 	if !strings.Contains(body, "tutorial_blueprint_approved") {
 		t.Fatalf("expected tutorial_blueprint_approved SSE, got:\n%s", body)
+	}
+	if !strings.Contains(body, "script_markdown") || !strings.Contains(body, "Recording screen scenes next") {
+		t.Fatalf("approved payload should carry the markdown script, got:\n%s", body)
+	}
+	if strings.Contains(body, "drill_yaml") || strings.Contains(body, "blueprint_yaml") {
+		t.Fatalf("approved payload must not carry drill/blueprint YAML, got:\n%s", body)
 	}
 	if strings.Contains(body, "event: done") {
 		t.Fatal("approve must not emit done before ChatRunner")
 	}
 	if strings.Contains(body, "event: text") {
-		t.Fatal("approve must not dump drill YAML as model text")
+		t.Fatal("approve must not dump the script as model text")
 	}
 }
 
@@ -108,11 +115,10 @@ func TestHandleTutorialBlueprintIntent_ApproveNoPending(t *testing.T) {
 func TestHandleTutorialBlueprintIntent_Cancel(t *testing.T) {
 	chatAgent := &agent.ChatAgent{}
 	chatAgent.SetPendingTutorialBlueprint("sess-3", &agent.TutorialBlueprintPending{
-		YAML:  testBlueprintYAML,
-		Title: "Open Studio",
-		Suite: "demo-tutorial",
+		Markdown: testTutorialScriptMD,
+		Title:    "Open Studio",
 	})
-	chatAgent.MarkTutorialBlueprintApproved("sess-3")
+	chatAgent.MarkTutorialBlueprintApproved("sess-3", testTutorialScriptMD)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/studio/chat", nil)
 
@@ -143,7 +149,7 @@ func TestHandleTutorialBlueprintIntent_Cancel(t *testing.T) {
 func TestHandleTutorialBlueprintIntent_ReviseFallsThrough(t *testing.T) {
 	chatAgent := &agent.ChatAgent{}
 	chatAgent.SetPendingTutorialBlueprint("sess-4", &agent.TutorialBlueprintPending{
-		YAML: testBlueprintYAML, Title: "T", Suite: "s",
+		Markdown: testTutorialScriptMD, Title: "T",
 	})
 	handled, rewrite := handleTutorialBlueprintIntent(
 		httptest.NewRequest(http.MethodPost, "/", nil),
@@ -154,5 +160,25 @@ func TestHandleTutorialBlueprintIntent_ReviseFallsThrough(t *testing.T) {
 	}
 	if !chatAgent.HasPendingTutorialBlueprint("sess-4") {
 		t.Fatal("revise must keep pending blueprint")
+	}
+}
+
+func TestHandleTutorialBlueprintIntent_ApproveInvalidScript(t *testing.T) {
+	chatAgent := &agent.ChatAgent{}
+	chatAgent.SetPendingTutorialBlueprint("sess-5", &agent.TutorialBlueprintPending{
+		Markdown: "# Tutorial: Broken\n", Title: "Broken",
+	})
+	rec := httptest.NewRecorder()
+	handled, rewrite := handleTutorialBlueprintIntent(
+		httptest.NewRequest(http.MethodPost, "/", nil), rec, nil, chatAgent, nil, "u", "sess-5", "__tutorial_blueprint_approve__",
+	)
+	if !handled || rewrite != "" {
+		t.Fatalf("invalid script should be handled with an error, got handled=%v rewrite=%q", handled, rewrite)
+	}
+	if chatAgent.HasTutorialBlueprintApproved("sess-5") || chatAgent.HasPendingTutorialBlueprint("sess-5") {
+		t.Fatal("invalid script must not be approved and pending must be cleared")
+	}
+	if !strings.Contains(rec.Body.String(), "Failed to approve tutorial script") {
+		t.Fatalf("expected error text, got:\n%s", rec.Body.String())
 	}
 }

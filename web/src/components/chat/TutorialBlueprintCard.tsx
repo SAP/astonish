@@ -12,7 +12,7 @@ export interface TutorialBlueprintSceneRow {
 export interface TutorialBlueprintPreviewMessage {
   type: 'tutorial_blueprint_preview'
   title: string
-  suite: string
+  suite?: string
   blueprintYaml: string
   scenes: TutorialBlueprintSceneRow[]
 }
@@ -20,10 +20,8 @@ export interface TutorialBlueprintPreviewMessage {
 export interface TutorialBlueprintApprovedMessage {
   type: 'tutorial_blueprint_approved'
   title: string
-  suite: string
   blueprintYaml: string
-  drillYaml?: string
-  drillName?: string
+  scriptMarkdown?: string
   content?: string
 }
 
@@ -69,7 +67,7 @@ export default function TutorialBlueprintCard({
             {data.title || 'Tutorial blueprint'}
           </div>
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            Suite: {data.suite || '—'} · {scenes.length} scene{scenes.length === 1 ? '' : 's'} · approve before generating screen clips
+            {scenes.length} scene{scenes.length === 1 ? '' : 's'} · approve before recording screen clips
           </div>
         </div>
       </div>

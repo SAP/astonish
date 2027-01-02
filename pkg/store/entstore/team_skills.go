@@ -18,7 +18,10 @@ type teamSkillStore struct {
 	client *teament.Client
 }
 
-var _ store.SkillStore = (*teamSkillStore)(nil)
+var (
+	_ store.SkillStore   = (*teamSkillStore)(nil)
+	_ store.SkillCreator = (*teamSkillStore)(nil)
+)
 
 func (s *teamSkillStore) LoadAll(ctx context.Context) ([]store.Skill, error) {
 	skills, err := s.client.Skill.Query().
@@ -36,7 +39,7 @@ func (s *teamSkillStore) Get(ctx context.Context, name string) (*store.Skill, er
 		Only(ctx)
 	if err != nil {
 		if teament.IsNotFound(err) {
-			return nil, fmt.Errorf("skill %q not found", name)
+			return nil, store.SkillNotFoundError(name)
 		}
 		return nil, fmt.Errorf("entstore: SkillStore.Get: %w", err)
 	}
@@ -44,22 +47,7 @@ func (s *teamSkillStore) Get(ctx context.Context, name string) (*store.Skill, er
 }
 
 func (s *teamSkillStore) Save(ctx context.Context, sk *store.Skill) error {
-	frontmatter := map[string]any{}
-	if sk.Description != "" {
-		frontmatter["description"] = sk.Description
-	}
-	if len(sk.OS) > 0 {
-		frontmatter["os"] = sk.OS
-	}
-	if len(sk.RequireBins) > 0 {
-		frontmatter["require_bins"] = sk.RequireBins
-	}
-	if len(sk.RequireEnv) > 0 {
-		frontmatter["require_env"] = sk.RequireEnv
-	}
-	if sk.Metadata != nil {
-		frontmatter["metadata"] = sk.Metadata
-	}
+	frontmatter := skillFrontmatter(sk)
 
 	createdBy := uuid.Nil
 	if sk.CreatedBy != "" {
@@ -87,6 +75,30 @@ func (s *teamSkillStore) Save(ctx context.Context, sk *store.Skill) error {
 		if err != nil {
 			return fmt.Errorf("entstore: SkillStore.Save: create: %w", err)
 		}
+	}
+	return nil
+}
+
+// CreateSkill inserts a new skill and never updates an existing one: the
+// unique name index turns a collision into store.ErrSkillExists.
+func (s *teamSkillStore) CreateSkill(ctx context.Context, sk *store.Skill) error {
+	createdBy := uuid.Nil
+	if sk.CreatedBy != "" {
+		if id, err := uuid.Parse(sk.CreatedBy); err == nil {
+			createdBy = id
+		}
+	}
+	_, err := s.client.Skill.Create().
+		SetName(sk.Name).
+		SetContent(sk.Content).
+		SetFrontmatter(skillFrontmatter(sk)).
+		SetCreatedBy(createdBy).
+		Save(ctx)
+	if err != nil {
+		if teament.IsConstraintError(err) {
+			return fmt.Errorf("skill %q: %w", sk.Name, store.ErrSkillExists)
+		}
+		return fmt.Errorf("entstore: SkillStore.CreateSkill: %w", err)
 	}
 	return nil
 }
@@ -306,4 +318,25 @@ func entSkillFileToStore(f *teament.SkillFile) store.SkillFile {
 		CreatedAt:    f.CreatedAt.Format("2006-01-02T15:04:05Z"),
 		UpdatedAt:    f.UpdatedAt.Format("2006-01-02T15:04:05Z"),
 	}
+}
+
+// skillFrontmatter builds the stored frontmatter map for a skill.
+func skillFrontmatter(sk *store.Skill) map[string]any {
+	frontmatter := map[string]any{}
+	if sk.Description != "" {
+		frontmatter["description"] = sk.Description
+	}
+	if len(sk.OS) > 0 {
+		frontmatter["os"] = sk.OS
+	}
+	if len(sk.RequireBins) > 0 {
+		frontmatter["require_bins"] = sk.RequireBins
+	}
+	if len(sk.RequireEnv) > 0 {
+		frontmatter["require_env"] = sk.RequireEnv
+	}
+	if sk.Metadata != nil {
+		frontmatter["metadata"] = sk.Metadata
+	}
+	return frontmatter
 }

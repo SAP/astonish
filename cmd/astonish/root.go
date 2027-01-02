@@ -116,9 +116,6 @@ func Execute() error {
 	case "skills":
 		mustBeRemote("skills")
 		return handleSkillsCommand(os.Args[2:])
-	case "drill", "test":
-		mustBeRemote("drill")
-		return handleDrillCommand(os.Args[2:])
 	case "sandbox":
 		mustNotBeRemote("sandbox")
 		return handleSandboxCommand(os.Args[2:])
@@ -159,7 +156,7 @@ func printUsage() {
 	fmt.Println("usage: astonish [-h] [-v] {code,chat,login,logout,status,org,team,sessions,flows,...} ...")
 	fmt.Println("")
 	fmt.Println("positional arguments:")
-	fmt.Println("  {code,chat,sessions,flows,tap,daemon,channels,scheduler,credential,skills,sandbox,drill,config,setup,tools,memory,platform}")
+	fmt.Println("  {code,chat,sessions,flows,tap,daemon,channels,scheduler,credential,skills,sandbox,config,setup,tools,memory,platform}")
 	fmt.Println("                        Astonish CLI commands")
 	fmt.Println("    code                Local coding tool (in-process, host filesystem) [default]")
 	fmt.Println("    chat                Start an interactive chat session (requires login)")
@@ -178,7 +175,6 @@ func printUsage() {
 	fmt.Println("    credential          Manage the encrypted credential store")
 	fmt.Println("    skills              Manage CLI tool skill guides")
 	fmt.Println("    sandbox             Manage session container isolation")
-	fmt.Println("    drill               Run deterministic drill suites")
 	fmt.Println("    config              Manage configuration")
 	fmt.Println("    setup               Run interactive setup")
 	fmt.Println("    tools               Manage MCP tools")

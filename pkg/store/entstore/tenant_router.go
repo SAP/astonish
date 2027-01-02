@@ -1332,9 +1332,6 @@ func (t *teamDataStore) NetworkPolicies() store.NetworkPolicyStore {
 func (t *teamDataStore) ScheduledJobs() store.SchedulerStore {
 	return &teamSchedulerStore{client: t.client}
 }
-func (t *teamDataStore) DrillReports() store.DrillReportStore {
-	return &teamDrillReportStore{client: t.client}
-}
 func (t *teamDataStore) Settings() store.SettingsStore { return &teamSettingsStore{client: t.client} }
 func (t *teamDataStore) Audit() store.AuditStore       { return &teamAuditStore{client: t.client} }
 

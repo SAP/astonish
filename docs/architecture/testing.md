@@ -48,8 +48,8 @@ make test-pr
 ```
 
 Missing/zero matches, skipped leaves, invalid receipts, lost attribution or failed
-exact cleanup cannot pass. A scenario YAML must be validated, installed and
-actually invoked as a drill; merely adding source YAML is not registration or
+exact cleanup cannot pass. A live scenario must actually be executed by its harness (Playwright, `tui-test`,
+bats or `go test`); merely adding a source file is not registration or
 behavioral evidence. Test teardown owns exact test IDs only, never the production
 shared volume/PVC. Legacy arbitrary-rootfs Chat reads retain their explicit
 historical compute-dependent exception.
@@ -776,7 +776,7 @@ Track which user-facing scenarios have passing tests:
 make scenario-coverage
 ```
 
-The catalog lives in `tests/scenarios/` (one YAML file per view: `chat.yaml`, `flows.yaml`, `drill.yaml`, `apps.yaml`). See `tests/scenarios/README.md` for full details on how to add and mark scenarios.
+The catalog lives in `tests/scenarios/` (one YAML file per view: `chat.yaml`, `flows.yaml`, `apps.yaml`, ...). See `tests/scenarios/README.md` for full details on how to add and mark scenarios.
 ### Docker Test Environment
 
 To bring up an isolated Docker environment for running integration/e2e tests:
@@ -895,7 +895,7 @@ The test is automatically discovered by `make test-e2e` (runs `./tests/e2e/...`)
 
 **If the test represents a user journey**, also:
 
-1. Add an entry in `tests/scenarios/<view>.yaml` (one of `chat.yaml`, `flows.yaml`, `drill.yaml`, `apps.yaml`) with a fresh stable ID, `status: covered`, and a `test_refs:` pointer to the test function.
+1. Add an entry in `tests/scenarios/<view>.yaml` (one of `chat.yaml`, `flows.yaml`, `apps.yaml`, ...) with a fresh stable ID, `status: covered`, and a `test_refs:` pointer to the test function.
 2. Add `// COVERS: <ID>` ≤5 lines above the `func Test...` declaration. The reconciler at `tests/scenarios/parse-run.mjs:60` enforces this distance — comments further away are not associated with the test.
 3. Run `make scenario-coverage` to verify the catalog and the COVERS comments agree.
 

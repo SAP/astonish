@@ -1,11 +1,10 @@
 package agent
 
-// TutorialBlueprintPending holds a blueprint awaiting creator approval in chat.
+// TutorialBlueprintPending holds a markdown tutorial script awaiting creator approval in chat.
 type TutorialBlueprintPending struct {
-	YAML   string
-	Title  string
-	Suite  string
-	Scenes []TutorialBlueprintSceneView
+	Markdown string
+	Title    string
+	Scenes   []TutorialBlueprintSceneView
 }
 
 // TutorialBlueprintSceneView is the card-facing scene row.
@@ -49,24 +48,36 @@ func (c *ChatAgent) CancelPendingTutorialBlueprint(sessionID string) {
 	delete(c.pendingTutorialBP, sessionID)
 }
 
-// MarkTutorialBlueprintApproved records that the creator approved a blueprint this session.
-// validate_drill / save_drill for mode:tutorial require this flag.
-func (c *ChatAgent) MarkTutorialBlueprintApproved(sessionID string) {
+// MarkTutorialBlueprintApproved records the script the creator approved this
+// session. save_tutorial_script / save_tutorial_manifest require an approval,
+// and save_tutorial_script may only save this exact script. The script is
+// stored in canonical form (see CanonicalTutorialScript).
+func (c *ChatAgent) MarkTutorialBlueprintApproved(sessionID, scriptMarkdown string) {
+	canonical := CanonicalTutorialScript(scriptMarkdown)
+	if canonical == "" {
+		return
+	}
 	if c.lockConversationGeneration(sessionID, 0) != nil {
 		return
 	}
 	defer c.traceMu.Unlock()
 	if c.approvedTutorialBP == nil {
-		c.approvedTutorialBP = make(map[string]bool)
+		c.approvedTutorialBP = make(map[string]string)
 	}
-	c.approvedTutorialBP[sessionID] = true
+	c.approvedTutorialBP[sessionID] = canonical
+}
+
+// ApprovedTutorialScript returns the canonical approved script for the
+// session, or "" when nothing is approved.
+func (c *ChatAgent) ApprovedTutorialScript(sessionID string) string {
+	c.conversationState().traceMu.Lock()
+	defer c.traceMu.Unlock()
+	return c.approvedTutorialBP[sessionID]
 }
 
 // HasTutorialBlueprintApproved reports whether this session has an approved blueprint.
 func (c *ChatAgent) HasTutorialBlueprintApproved(sessionID string) bool {
-	c.conversationState().traceMu.Lock()
-	defer c.traceMu.Unlock()
-	return c.approvedTutorialBP[sessionID]
+	return c.ApprovedTutorialScript(sessionID) != ""
 }
 
 // ClearTutorialBlueprintApproved clears the approved flag (new present or cancel).

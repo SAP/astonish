@@ -1341,19 +1341,6 @@ func RegisterRoutes(router *mux.Router, svc *store.Services, backend store.Platf
 	router.HandleFunc("/api/studio/providers/{providerId}/models-metadata", StudioProviderModelsHandler).Methods("GET")
 	router.HandleFunc("/api/studio/channels", StudioChannelsHandler).Methods("GET")
 
-	// Drill endpoints
-	router.HandleFunc("/api/drills", ListDrillSuitesHandler).Methods("GET")
-	router.HandleFunc("/api/drills/{suite}", GetDrillSuiteHandler).Methods("GET")
-	router.HandleFunc("/api/drills/{suite}", DeleteDrillSuiteHandler).Methods("DELETE")
-	router.HandleFunc("/api/drills/{suite}/yaml", GetSuiteYAMLHandler).Methods("GET")
-	router.HandleFunc("/api/drills/{suite}/yaml", SaveSuiteYAMLHandler).Methods("PUT")
-	router.HandleFunc("/api/drills/{suite}/drills/{name}", GetDrillHandler).Methods("GET")
-	router.HandleFunc("/api/drills/{suite}/drills/{name}", DeleteDrillHandler).Methods("DELETE")
-	router.HandleFunc("/api/drills/{suite}/drills/{name}/yaml", GetDrillYAMLHandler).Methods("GET")
-	router.HandleFunc("/api/drills/{suite}/drills/{name}/yaml", SaveDrillYAMLHandler).Methods("PUT")
-	router.HandleFunc("/api/drill-reports", ListDrillReportsHandler).Methods("GET")
-	router.HandleFunc("/api/drill-reports/{suite}", GetDrillReportHandler).Methods("GET")
-
 	// Memory sharing endpoints (platform mode)
 	router.HandleFunc("/api/memories/map", MemoryMapHandler).Methods("GET")
 	router.HandleFunc("/api/memories/health", MemoryHealthHandler).Methods("GET")

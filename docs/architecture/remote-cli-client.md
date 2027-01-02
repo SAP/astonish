@@ -66,7 +66,6 @@ exchange, concurrent rotation and persistence fault injection.
 | `flows run` | POST /api/run + SSE streaming |
 | `flows list/show` | GET /api/flows |
 | `scheduler list/enable/disable/remove/run/status` | Same daemon API, remote URL + auth |
-| `drill run/list/report` | GET /api/drills, POST /api/studio/chat |
 | `bots [list]`, `bots team NAME`, `bots chat NAME [msg]` | **Remote only** (`mustBeRemote`). GET /api/studio/bots, GET /api/studio/bots/{id}/team, POST /api/studio/chat (`appName: astonish_bot`, the Bot's `sessionId`) via `pkg/client/bots.go` |
 
 ### Infrastructure (Stay Local / Error in Remote Mode)
@@ -151,7 +150,7 @@ pkg/client/
 +-- auth.go            # Login (password + SSO), logout, refresh
 +-- sse.go             # Generic SSE stream reader
 +-- chat.go            # Chat-specific SSE client (event parsing)
-+-- api.go             # Typed API methods (sessions, flows, drills, etc.)
++-- api.go             # Typed API methods (sessions, flows, etc.)
 
 cmd/astonish/
 +-- login.go           # astonish login
@@ -350,10 +349,9 @@ If the CLI disconnects mid-stream (network issue):
 - `flows list` via API
 - `flows run` via SSE streaming
 
-### Phase 6: Remote Scheduler, Drill
+### Phase 6: Remote Scheduler
 - Modify `getAPIBaseURL()` to return remote URL when configured
 - Add auth headers to existing HTTP calls
-- `drill list/report` via API
 
 ### Phase 7: Platform Chat TUI
 - Done: `RunChatTUI` + `platformBackend` (SSE → events → `pkg/tui`)

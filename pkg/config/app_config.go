@@ -1883,16 +1883,6 @@ func GetModelsDir() (string, error) {
 	return filepath.Join(configDir, "models"), nil
 }
 
-// GetReportsDir returns the directory for drill/test report artifacts.
-// Defaults to ~/.config/astonish/reports/.
-func GetReportsDir() (string, error) {
-	configDir, err := GetConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(configDir, "reports"), nil
-}
-
 // GetSessionsDir returns the session storage directory.
 // If the config specifies a custom base_dir, that is used; otherwise
 // it defaults to ~/.config/astonish/sessions/.

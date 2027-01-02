@@ -169,7 +169,7 @@ export default function HarnessPanel({
       }
       case 'tutorial_slideshow': {
         const msg = messageAt<TutorialSceneSlideshowMessage>(messages, focus.messageIndex)
-        return msg?.title || msg?.drill || harnessKindLabel(focus.kind)
+        return msg?.title || harnessKindLabel(focus.kind)
       }
       case 'browser_handoff': {
         const msg = messageAt<BrowserHandoffMessage>(messages, focus.messageIndex)

@@ -20,6 +20,9 @@ var _ store.FlowStore = (*personalFlowStore)(nil)
 
 func (fs *personalFlowStore) ListAllFlows(ctx context.Context) []store.FlowSummary {
 	ents, err := fs.client.Flow.Query().
+		// Defensive: drills were removed and the 2027-01-remove-drills upgrade
+		// step deletes these rows; keep hiding any written by older pods during a
+		// rolling upgrade.
 		Where(flow.TypeNotIn("drill", "drill_suite", "test", "test_suite")).
 		Order(flow.ByName()).
 		All(ctx)

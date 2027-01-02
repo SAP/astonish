@@ -692,9 +692,6 @@ func buildSchedulerExecContext(ctx context.Context, svc *store.Services, scope s
 			execCtx = store.WithFlowStore(execCtx, svc.Flows)
 		}
 	}
-	if svc.DrillReports != nil {
-		execCtx = store.WithDrillReportStore(execCtx, svc.DrillReports)
-	}
 	if svc.Skills != nil || svc.TeamSkills != nil {
 		execCtx = store.WithSkillStores(execCtx, &store.SkillStores{
 			Org:  svc.Skills,

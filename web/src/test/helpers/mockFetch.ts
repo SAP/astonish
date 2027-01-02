@@ -3,7 +3,7 @@
  * Shared Fetch Mock — intelligent routing for StudioChat API calls.
  *
  * Replaces the per-file mockFetch() helpers that were duplicated across
- * studioChat.test.ts, agents.test.ts, settingsApi.test.ts, and drillApi.test.ts.
+ * studioChat.test.ts, agents.test.ts, and settingsApi.test.ts.
  *
  * Usage:
  *   const cleanup = setupMockFetch({ scenarioEvents: [...] })

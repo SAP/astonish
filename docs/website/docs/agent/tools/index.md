@@ -14,7 +14,7 @@ Astonish provides 90+ built-in tools across multiple categories, plus unlimited 
 | [Credentials](./credentials.md) | 5 | Secure secret storage and retrieval |
 | [Scheduler & Agent](./scheduler-agent.md) | 10+ | Scheduling, delegation, flows, planning |
 | Memory | 4 | Save, search, retrieve, and delete memories |
-| Drill & Testing | 7 | Create, validate, run test suites |
+| Tutorials | 5 | Draft, approve, and save tutorial video scripts and scene manifests |
 | Sandbox | 3 | Sandbox template management |
 
 ## Confirmation System
@@ -27,7 +27,7 @@ Safe, read-only tools that execute immediately:
 
 - `read_file`, `file_tree`, `grep_search`, `find_files`
 - `memory_search`, `memory_get`
-- `skill_lookup`, `list_drills`
+- `skill_lookup`
 - `web_fetch`, `read_pdf`
 
 ### always-confirm

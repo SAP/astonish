@@ -105,8 +105,6 @@ While in an active chat session, type `/` to access these commands:
 | `/model` | Choose provider and model. Select a provider, then a model. `(cascade default)` clears the session pin. |
 | `/compact` | Show context window usage and compaction status |
 | `/distill` | Distill the current session into a reusable flow |
-| `/drill` | Create a drill suite with guided wizard |
-| `/drill-add` | Add new drills to an existing suite |
 | `/authorize <code>` | Authorize a device to access Studio |
 
 ## Network authorization prompts

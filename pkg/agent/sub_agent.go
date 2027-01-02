@@ -1512,8 +1512,6 @@ func (m *SubAgentManager) RunTask(ctx context.Context, task SubAgentTask) (resul
 				if path, ok := output["path"].(string); ok && path != "" {
 					capture(path, t.Name())
 				}
-			case "run_drill":
-				captureRunDrillArtifacts(capture, output)
 			}
 			return output, err
 		})
@@ -2157,7 +2155,7 @@ func (m *SubAgentManager) resolveTools(ctx context.Context, request []string) ([
 		}
 
 		// Check for individual names that didn't resolve to any tool —
-		// these are likely misspelled group names (e.g., "drills" instead of "drill").
+		// these are likely misspelled group names (e.g., "flow" instead of "flows").
 		for name := range individualNames {
 			if !seen[name] && !excludedChildTools[name] {
 				if orig := requestedTokens[name]; orig != "" && orig != name {

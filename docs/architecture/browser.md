@@ -4,7 +4,7 @@
 
 Astonish includes a comprehensive browser automation system built on Chrome DevTools Protocol (CDP) via the go-rod library. It provides the AI agent with the ability to navigate websites, fill forms, take screenshots, read page content, and interact with web applications -- all while employing extensive anti-detection measures to avoid being blocked as a bot.
 
-In sandboxed Studio chat, Code Cloud, and drill sessions, installed standard Chromium runs **inside the session overlay** at `/usr/bin/chromium`. Unmanaged sessions launch it through `astonish-shell`; managed Chat sessions launch it in the run supervisor's session service (see [Session-owned browser](#session-owned-browser-managed-sandboxes)). The mandatory headed stack is KasmVNC on `:0`, Chromium CDP on `9223` bridged by socat to `9222`, and web VNC on `6901`. Missing Chromium, KasmVNC, or socat fails with actionable diagnostics; sandbox launch never downloads a browser or falls back to Xvfb/headless. Inspect the executable and PATH inside the composed overlay, not just the outer container or host. `browser_navigate` provides live proof beyond installation evidence. The host drives go-rod over CDP, not host Chrome for sandboxed work.
+In sandboxed Studio chat, Code Cloud, and Bot sessions, installed standard Chromium runs **inside the session overlay** at `/usr/bin/chromium`. Unmanaged sessions launch it through `astonish-shell`; managed Chat sessions launch it in the run supervisor's session service (see [Session-owned browser](#session-owned-browser-managed-sandboxes)). The mandatory headed stack is KasmVNC on `:0`, Chromium CDP on `9223` bridged by socat to `9222`, and web VNC on `6901`. Missing Chromium, KasmVNC, or socat fails with actionable diagnostics; sandbox launch never downloads a browser or falls back to Xvfb/headless. Inspect the executable and PATH inside the composed overlay, not just the outer container or host. `browser_navigate` provides live proof beyond installation evidence. The host drives go-rod over CDP, not host Chrome for sandboxed work.
 
 Chromium and its dependencies are installed at base-layer/image build time. Rebuild old base layers and OpenShell images, then create new sessions using them; existing live sessions are not automatically mutated. Local non-sandbox launch uses an explicit executable or auto-discovers installed Chromium/Chrome without runtime downloads. Unsupported legacy engine selections must be reset through Browser Settings; engine selection and fingerprint-seed fields are removed from the supported configuration contract.
 
@@ -61,7 +61,7 @@ This keeps the browser session alive and all cookies/state intact throughout the
 
 Browser navigation checks resolved DNS addresses against private IP ranges. However, in sandbox mode this guard is **disabled** because:
 
-- Services started inside containers (e.g., for drill testing) listen on the container bridge network (private IPs like 10.x.x.x).
+- Services started inside containers (e.g., for live E2E checks) listen on the container bridge network (private IPs like 10.x.x.x).
 - The browser needs to reach these services for end-to-end testing.
 - The container itself provides the security boundary.
 
@@ -157,7 +157,7 @@ Invariants:
 | `browser_click` `animate_cursor` | Optional; default false for CI — set true in tutorials to move the demo cursor then click |
 | `browser_fullscreen` | CDP `Browser.setWindowBounds` fullscreen (F11 fallback). Minimizes Chromium chrome; x11grab still captures the display |
 
-Recommended order: open app → fullscreen → start recording / segment → highlight → move/click → hold. See `docs/architecture/drill.md` (tutorial recording order).
+Recommended order: open app → fullscreen → start recording / segment → highlight → move/click → hold. Tutorials call these tools directly, once per screen scene (`browser_start_recording` → `browser_highlight` / `browser_click(animate_cursor)` / `browser_pause` → `browser_stop_recording`). See [tutorials.md](tutorials.md).
 
 ### Concurrent response-capture generations
 
@@ -209,7 +209,7 @@ boundary, not physical sandbox/browser deployment or website reliability.
 - **Agent Engine**: Browser tools are invoked from the host process; with sandbox enabled Chromium runs in-container over CDP. Screenshots are extracted from tool results via image side-channels.
 - **Channels**: Screenshots are delivered as photos (Telegram) or attachments (email).
 - **Credentials**: Browser credential tools (`browser_set_credentials`) handle HTTP auth. Account store references the credential store.
-- **Drills**: Browser tools run inside the sandbox session container (same Chromium + KasmVNC path as Studio chat).
+- **Tutorials**: The tutorial wizard drives these browser tools directly to record screen scenes (same Chromium + KasmVNC path as Studio chat); see [tutorials.md](tutorials.md).
 - **Skills**: The web registration skill teaches the agent how to use browser tools for form filling and account creation.
 lay browser. It checks a resize-sensitive 120,000px-tall document's top/bottom pixels, output bounds, unchanged viewport/DPR, and viewport/element compatibility. It does not use user sessions or download browsers.
 - Screenshots are extracted from tool results by the `AfterToolCallback` and delivered via a side-channel (images in Telegram, attachments in email) rather than keeping base64 blobs in the conversation history.
@@ -242,5 +242,5 @@ lay browser. It checks a resize-sensitive 120,000px-tall document's top/bottom p
 - **Agent Engine**: Browser tools are invoked from the host process; with sandbox enabled Chromium runs in-container over CDP. Screenshots are extracted from tool results via image side-channels.
 - **Channels**: Screenshots are delivered as photos (Telegram) or attachments (email).
 - **Credentials**: Browser credential tools (`browser_set_credentials`) handle HTTP auth. Account store references the credential store.
-- **Drills**: Browser tools run inside the sandbox session container (same Chromium + KasmVNC path as Studio chat).
+- **Tutorials**: The tutorial wizard drives these browser tools directly to record screen scenes (same Chromium + KasmVNC path as Studio chat); see [tutorials.md](tutorials.md).
 - **Skills**: The web registration skill teaches the agent how to use browser tools for form filling and account creation.

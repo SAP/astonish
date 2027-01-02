@@ -6,7 +6,7 @@ Astonish provides 60+ built-in tools that give the AI agent the ability to inter
 
 ## Generated-artifact sink seam
 
-Binary producers (browser screenshots/recordings, drill output, slide exports)
+Binary producers (browser screenshots/recordings, slide exports)
 check `common.GeneratedArtifactSinkFromContext` and, when a trusted caller has
 installed a `common.GeneratedArtifactSink`, save/register bytes before returning a
 compact reference. No production composition installs a sink today (the legacy Bot
@@ -14,10 +14,6 @@ runtime that did was removed); with no sink, ordinary Chat/Code result behavior 
 unchanged.
 
 ## Key Design Decisions
-
-### Credential snapshot binding
-
-Drill credential injection resolves one static owner-scoped credential snapshot and includes its process-keyed HMAC reference, suite mapping and pinned sandbox in the exact approval. Materialization uses that same snapshot without a credential-store refresh. Rotation before retry requires a new matching approval; rotation after authorization cannot substitute the approved bytes. Pending approval records contain only the opaque keyed reference, never resolved credentials or an unkeyed password hash. Process restart invalidates these payload approvals (a fresh key requires fresh approval); unsupported dynamic fields and environment injection fail closed.
 
 ### Why the ADK FunctionTool Pattern
 
@@ -85,7 +81,7 @@ Both `http_request` and `web_fetch` check resolved DNS addresses against private
 | **Scheduler** | `schedule_job`, `list_scheduled_jobs`, `remove_scheduled_job`, `update_scheduled_job` | `pkg/tools/scheduler_tool.go` |
 | **Browser** (35+ tools) | `browser_navigate`, `browser_click`, `browser_type`, `browser_snapshot`, `browser_take_screenshot`, etc. | `pkg/tools/browser_*.go` |
 | **Email** | `email_list`, `email_read`, `email_search`, `email_send`, `email_reply`, `email_mark_read`, `email_delete`, `email_wait` | `pkg/tools/email_*.go` |
-| **Drills** | `save_drill`, `validate_drill`, `delete_drill`, `list_drills`, `read_drill`, `edit_drill`, `inject_drill_credentials`, `run_drill` | `pkg/tools/drill_tool.go`, `inject_drill_credentials_tool.go`, `run_drill_tool.go` |
+| **Tutorial** (group `tutorial`) | `draft_tutorial_blueprint`, `validate_tutorial_blueprint`, `present_tutorial_blueprint`, `save_tutorial_script`, `save_tutorial_manifest` | `pkg/tools/tutorial_*.go` (see [tutorials.md](tutorials.md)) |
 | **Templates** | `save_sandbox_template`, `list_sandbox_templates`, `use_sandbox_template` | `pkg/tools/` |
 | **Discovery** | `search_tools`, `skill_lookup` | `pkg/tools/` |
 
@@ -185,7 +181,7 @@ The `search_tools` tool and `ToolIndex` provide catalog discovery with a fixed m
 
 `common.ValidateToolArguments` checks top-level required keys and explicit nullability from the advertised declaration before a resolved runner executes. `NodeTool` also checks before client acquisition/readiness and injects `_caller` into a copy, not the callback's argument map. This is not a general JSON-schema validator: optional fields, unknown-field policy, and nested validation retain their existing tool behavior. `write_file` separately rejects blank `path` before any filesystem/cache operation; explicit empty content remains valid. Required-key validation recognizes the compatibility alias only for the four canonical file schemas, without mutating the supplied arguments.
 
-Native and progressive callbacks share artifact capture and `common.ToolResultSucceeded` with API restoration. Nil/error results, explicit failures, and pending approvals/authorization do not publish artifacts. `load_file` is sandbox-routed for chat, Code Cloud, and drills; local code mode remains host-based. The `read_file` schema has no `delivery` field or alternate publication mode.
+Native and progressive callbacks share artifact capture and `common.ToolResultSucceeded` with API restoration. Nil/error results, explicit failures, and pending approvals/authorization do not publish artifacts. `load_file` is sandbox-routed for chat, Code Cloud, and Bots; local code mode remains host-based. The `read_file` schema has no `delivery` field or alternate publication mode.
 
 Opt-in live acceptance commands (require an existing Docker sandbox-base image) build the current node and use disposable containers without replacing the active daemon:
 
@@ -215,8 +211,8 @@ Helpers are installed once, initial declarations are deduplicated, and discovery
 | `pkg/tools/delegate_tool.go` | delegate_tasks: sub-agent delegation |
 | `pkg/tools/browser_*.go` | 8 files covering browser navigation, interaction, observation, management, state, handoff |
 | `pkg/tools/email_*.go` | 5 files for email operations |
-| `pkg/tools/drill_tool.go` | Drill suite management tools |
-| `pkg/tools/run_drill_tool.go` | Drill execution with composite executor |
+| `pkg/tools/tutorial_blueprint_tools.go` | Tutorial script draft / validate / present tools (`GetTutorialTools`) |
+| `pkg/tools/tutorial_script_tool.go`, `tutorial_manifest_tool.go` | `save_tutorial_script` (skill store) and `save_tutorial_manifest` (scene manifest) |
 | `pkg/tools/scheduler_tool.go` | Cron job management |
 | `pkg/sandbox/node_tool.go` | NodeTool: sandbox proxy wrapper |
 
@@ -226,5 +222,5 @@ Helpers are installed once, initial declarations are deduplicated, and discovery
 - **Credentials**: `resolve_credential` returns placeholders. `http_request` uses `Resolve()` for header injection. All tool outputs pass through the Redactor.
 - **Agent Engine**: Direct core tools and the progressive bridge are registered via `llmagent.Config.Tools`. Model-visible declarations stay fixed. BeforeToolCallback/AfterToolCallback wrap direct and bridged calls.
 - **Memory**: `memory_save/search/get/delete` tools provide direct memory access. `memory_delete` deletes by exact ID and scope through tenant-scoped stores, using the same ownership/admin authorization as Studio memory management. Tool descriptions are indexed in the ToolIndex for semantic discovery.
-- **Browser**: Browser tools run in the host process and manage a shared go-rod session. With sandbox enabled they launch Chromium+KasmVNC inside the session container and connect over CDP; sandboxed drills refuse host Chrome.
-- **Drills**: The drill runner uses a composite executor that routes different tool categories to different backends.
+- **Browser**: Browser tools run in the host process and manage a shared go-rod session. With sandbox enabled they launch Chromium+KasmVNC inside the session container and connect over CDP; sandboxed sessions refuse host Chrome.
+- **Tutorials**: The `tutorial` group has no executor of its own — the agent records screen scenes by calling the `browser` group directly, so recording follows normal browser sandbox routing.

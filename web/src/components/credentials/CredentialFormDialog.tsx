@@ -236,7 +236,7 @@ function CredentialFormDialogInner({
                   style={inputStyle}
                 />
                 <p className="text-xs mt-1" style={hintStyle}>
-                  Stored encrypted and used via resolve_credential field content or drill credential_injection.
+                  Stored encrypted and used via resolve_credential field content or Code session secret injection.
                 </p>
               </div>
             </>

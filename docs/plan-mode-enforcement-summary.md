@@ -46,7 +46,7 @@ if planMode:
 - The block returns a **result** (not an error), so the model receives a reminder and keeps
   producing the plan rather than crashing the turn.
 
-The design mirrors the existing `CheckTutorialDrillToolGate` hard-block pattern — no new
+The design mirrors the existing `CheckTutorialToolGate` hard-block pattern — no new
 runtime path was forked.
 
 > **Related: Normal-mode authorization reuses this allow-list.** `astonish code` also adds a

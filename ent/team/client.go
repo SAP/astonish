@@ -30,7 +30,6 @@ import (
 	"github.com/SAP/astonish/ent/team/credential"
 	"github.com/SAP/astonish/ent/team/deck"
 	"github.com/SAP/astonish/ent/team/deckversion"
-	"github.com/SAP/astonish/ent/team/drillreport"
 	"github.com/SAP/astonish/ent/team/flow"
 	"github.com/SAP/astonish/ent/team/mcpserver"
 	"github.com/SAP/astonish/ent/team/memory"
@@ -79,8 +78,6 @@ type Client struct {
 	Deck *DeckClient
 	// DeckVersion is the client for interacting with the DeckVersion builders.
 	DeckVersion *DeckVersionClient
-	// DrillReport is the client for interacting with the DrillReport builders.
-	DrillReport *DrillReportClient
 	// Flow is the client for interacting with the Flow builders.
 	Flow *FlowClient
 	// McpServer is the client for interacting with the McpServer builders.
@@ -132,7 +129,6 @@ func (c *Client) init() {
 	c.Credential = NewCredentialClient(c.config)
 	c.Deck = NewDeckClient(c.config)
 	c.DeckVersion = NewDeckVersionClient(c.config)
-	c.DrillReport = NewDrillReportClient(c.config)
 	c.Flow = NewFlowClient(c.config)
 	c.McpServer = NewMcpServerClient(c.config)
 	c.Memory = NewMemoryClient(c.config)
@@ -252,7 +248,6 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		Credential:         NewCredentialClient(cfg),
 		Deck:               NewDeckClient(cfg),
 		DeckVersion:        NewDeckVersionClient(cfg),
-		DrillReport:        NewDrillReportClient(cfg),
 		Flow:               NewFlowClient(cfg),
 		McpServer:          NewMcpServerClient(cfg),
 		Memory:             NewMemoryClient(cfg),
@@ -299,7 +294,6 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		Credential:         NewCredentialClient(cfg),
 		Deck:               NewDeckClient(cfg),
 		DeckVersion:        NewDeckVersionClient(cfg),
-		DrillReport:        NewDrillReportClient(cfg),
 		Flow:               NewFlowClient(cfg),
 		McpServer:          NewMcpServerClient(cfg),
 		Memory:             NewMemoryClient(cfg),
@@ -344,10 +338,9 @@ func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
 		c.A2aAgent, c.AgentPack, c.AgentRun, c.App, c.AppState, c.Bot,
 		c.CacheDiagnostic, c.ChatSessionEvent, c.CodeEnvVersion, c.CodeProject,
-		c.CodeSessionBinding, c.Credential, c.Deck, c.DeckVersion, c.DrillReport,
-		c.Flow, c.McpServer, c.Memory, c.NetworkPolicy, c.SandboxSession,
-		c.ScheduledJob, c.Session, c.SessionEvent, c.Setting, c.Skill, c.SkillFile,
-		c.Slide, c.TeamAuditLog,
+		c.CodeSessionBinding, c.Credential, c.Deck, c.DeckVersion, c.Flow, c.McpServer,
+		c.Memory, c.NetworkPolicy, c.SandboxSession, c.ScheduledJob, c.Session,
+		c.SessionEvent, c.Setting, c.Skill, c.SkillFile, c.Slide, c.TeamAuditLog,
 	} {
 		n.Use(hooks...)
 	}
@@ -359,10 +352,9 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
 		c.A2aAgent, c.AgentPack, c.AgentRun, c.App, c.AppState, c.Bot,
 		c.CacheDiagnostic, c.ChatSessionEvent, c.CodeEnvVersion, c.CodeProject,
-		c.CodeSessionBinding, c.Credential, c.Deck, c.DeckVersion, c.DrillReport,
-		c.Flow, c.McpServer, c.Memory, c.NetworkPolicy, c.SandboxSession,
-		c.ScheduledJob, c.Session, c.SessionEvent, c.Setting, c.Skill, c.SkillFile,
-		c.Slide, c.TeamAuditLog,
+		c.CodeSessionBinding, c.Credential, c.Deck, c.DeckVersion, c.Flow, c.McpServer,
+		c.Memory, c.NetworkPolicy, c.SandboxSession, c.ScheduledJob, c.Session,
+		c.SessionEvent, c.Setting, c.Skill, c.SkillFile, c.Slide, c.TeamAuditLog,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -399,8 +391,6 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.Deck.mutate(ctx, m)
 	case *DeckVersionMutation:
 		return c.DeckVersion.mutate(ctx, m)
-	case *DrillReportMutation:
-		return c.DrillReport.mutate(ctx, m)
 	case *FlowMutation:
 		return c.Flow.mutate(ctx, m)
 	case *McpServerMutation:
@@ -2342,139 +2332,6 @@ func (c *DeckVersionClient) mutate(ctx context.Context, m *DeckVersionMutation) 
 	}
 }
 
-// DrillReportClient is a client for the DrillReport schema.
-type DrillReportClient struct {
-	config
-}
-
-// NewDrillReportClient returns a client for the DrillReport from the given config.
-func NewDrillReportClient(c config) *DrillReportClient {
-	return &DrillReportClient{config: c}
-}
-
-// Use adds a list of mutation hooks to the hooks stack.
-// A call to `Use(f, g, h)` equals to `drillreport.Hooks(f(g(h())))`.
-func (c *DrillReportClient) Use(hooks ...Hook) {
-	c.hooks.DrillReport = append(c.hooks.DrillReport, hooks...)
-}
-
-// Intercept adds a list of query interceptors to the interceptors stack.
-// A call to `Intercept(f, g, h)` equals to `drillreport.Intercept(f(g(h())))`.
-func (c *DrillReportClient) Intercept(interceptors ...Interceptor) {
-	c.inters.DrillReport = append(c.inters.DrillReport, interceptors...)
-}
-
-// Create returns a builder for creating a DrillReport entity.
-func (c *DrillReportClient) Create() *DrillReportCreate {
-	mutation := newDrillReportMutation(c.config, OpCreate)
-	return &DrillReportCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// CreateBulk returns a builder for creating a bulk of DrillReport entities.
-func (c *DrillReportClient) CreateBulk(builders ...*DrillReportCreate) *DrillReportCreateBulk {
-	return &DrillReportCreateBulk{config: c.config, builders: builders}
-}
-
-// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
-// a builder and applies setFunc on it.
-func (c *DrillReportClient) MapCreateBulk(slice any, setFunc func(*DrillReportCreate, int)) *DrillReportCreateBulk {
-	rv := reflect.ValueOf(slice)
-	if rv.Kind() != reflect.Slice {
-		return &DrillReportCreateBulk{err: fmt.Errorf("calling to DrillReportClient.MapCreateBulk with wrong type %T, need slice", slice)}
-	}
-	builders := make([]*DrillReportCreate, rv.Len())
-	for i := 0; i < rv.Len(); i++ {
-		builders[i] = c.Create()
-		setFunc(builders[i], i)
-	}
-	return &DrillReportCreateBulk{config: c.config, builders: builders}
-}
-
-// Update returns an update builder for DrillReport.
-func (c *DrillReportClient) Update() *DrillReportUpdate {
-	mutation := newDrillReportMutation(c.config, OpUpdate)
-	return &DrillReportUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOne returns an update builder for the given entity.
-func (c *DrillReportClient) UpdateOne(_m *DrillReport) *DrillReportUpdateOne {
-	mutation := newDrillReportMutation(c.config, OpUpdateOne, withDrillReport(_m))
-	return &DrillReportUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOneID returns an update builder for the given id.
-func (c *DrillReportClient) UpdateOneID(id uuid.UUID) *DrillReportUpdateOne {
-	mutation := newDrillReportMutation(c.config, OpUpdateOne, withDrillReportID(id))
-	return &DrillReportUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// Delete returns a delete builder for DrillReport.
-func (c *DrillReportClient) Delete() *DrillReportDelete {
-	mutation := newDrillReportMutation(c.config, OpDelete)
-	return &DrillReportDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// DeleteOne returns a builder for deleting the given entity.
-func (c *DrillReportClient) DeleteOne(_m *DrillReport) *DrillReportDeleteOne {
-	return c.DeleteOneID(_m.ID)
-}
-
-// DeleteOneID returns a builder for deleting the given entity by its id.
-func (c *DrillReportClient) DeleteOneID(id uuid.UUID) *DrillReportDeleteOne {
-	builder := c.Delete().Where(drillreport.ID(id))
-	builder.mutation.id = &id
-	builder.mutation.op = OpDeleteOne
-	return &DrillReportDeleteOne{builder}
-}
-
-// Query returns a query builder for DrillReport.
-func (c *DrillReportClient) Query() *DrillReportQuery {
-	return &DrillReportQuery{
-		config: c.config,
-		ctx:    &QueryContext{Type: TypeDrillReport},
-		inters: c.Interceptors(),
-	}
-}
-
-// Get returns a DrillReport entity by its id.
-func (c *DrillReportClient) Get(ctx context.Context, id uuid.UUID) (*DrillReport, error) {
-	return c.Query().Where(drillreport.ID(id)).Only(ctx)
-}
-
-// GetX is like Get, but panics if an error occurs.
-func (c *DrillReportClient) GetX(ctx context.Context, id uuid.UUID) *DrillReport {
-	obj, err := c.Get(ctx, id)
-	if err != nil {
-		panic(err)
-	}
-	return obj
-}
-
-// Hooks returns the client hooks.
-func (c *DrillReportClient) Hooks() []Hook {
-	return c.hooks.DrillReport
-}
-
-// Interceptors returns the client interceptors.
-func (c *DrillReportClient) Interceptors() []Interceptor {
-	return c.inters.DrillReport
-}
-
-func (c *DrillReportClient) mutate(ctx context.Context, m *DrillReportMutation) (Value, error) {
-	switch m.Op() {
-	case OpCreate:
-		return (&DrillReportCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdate:
-		return (&DrillReportUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdateOne:
-		return (&DrillReportUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpDelete, OpDeleteOne:
-		return (&DrillReportDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
-	default:
-		return nil, fmt.Errorf("team: unknown DrillReport mutation op: %q", m.Op())
-	}
-}
-
 // FlowClient is a client for the Flow schema.
 type FlowClient struct {
 	config
@@ -4321,15 +4178,15 @@ type (
 	hooks struct {
 		A2aAgent, AgentPack, AgentRun, App, AppState, Bot, CacheDiagnostic,
 		ChatSessionEvent, CodeEnvVersion, CodeProject, CodeSessionBinding, Credential,
-		Deck, DeckVersion, DrillReport, Flow, McpServer, Memory, NetworkPolicy,
-		SandboxSession, ScheduledJob, Session, SessionEvent, Setting, Skill, SkillFile,
-		Slide, TeamAuditLog []ent.Hook
+		Deck, DeckVersion, Flow, McpServer, Memory, NetworkPolicy, SandboxSession,
+		ScheduledJob, Session, SessionEvent, Setting, Skill, SkillFile, Slide,
+		TeamAuditLog []ent.Hook
 	}
 	inters struct {
 		A2aAgent, AgentPack, AgentRun, App, AppState, Bot, CacheDiagnostic,
 		ChatSessionEvent, CodeEnvVersion, CodeProject, CodeSessionBinding, Credential,
-		Deck, DeckVersion, DrillReport, Flow, McpServer, Memory, NetworkPolicy,
-		SandboxSession, ScheduledJob, Session, SessionEvent, Setting, Skill, SkillFile,
-		Slide, TeamAuditLog []ent.Interceptor
+		Deck, DeckVersion, Flow, McpServer, Memory, NetworkPolicy, SandboxSession,
+		ScheduledJob, Session, SessionEvent, Setting, Skill, SkillFile, Slide,
+		TeamAuditLog []ent.Interceptor
 	}
 )

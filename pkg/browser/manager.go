@@ -835,7 +835,7 @@ func (m *Manager) isBrowserDead(err error) bool {
 }
 
 // ResetForReconnect clears the live browser/CDP state so the next GetOrLaunch
-// re-resolves the session container and starts Chromium again. Safe for drill
+// re-resolves the session container and starts Chromium again. Safe for tool
 // executors to call after a dead CDP or flaky first navigate.
 func (m *Manager) ResetForReconnect() {
 	if m == nil {
@@ -844,34 +844,6 @@ func (m *Manager) ResetForReconnect() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.resetBrowserLocked()
-}
-
-// EnsureCDPReady launches (or reuses) the sandboxed browser and verifies CDP
-// with Browser.Version(). Used by drill preflight so the first browser_* step
-// does not pay an unguarded cold start.
-func (m *Manager) EnsureCDPReady() error {
-	if m == nil {
-		return fmt.Errorf("browser Manager is nil")
-	}
-	b, err := m.GetOrLaunch()
-	if err != nil {
-		return err
-	}
-	if _, err := b.Version(); err != nil {
-		if m.isBrowserDead(err) {
-			m.ResetForReconnect()
-			b, err = m.GetOrLaunch()
-			if err != nil {
-				return err
-			}
-			if _, err := b.Version(); err != nil {
-				return err
-			}
-			return nil
-		}
-		return err
-	}
-	return nil
 }
 
 // resetBrowserLocked tears down the dead browser state so the next launch

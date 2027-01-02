@@ -9,8 +9,8 @@ import (
 type FlowSummary struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
-	Type        string   `json:"type,omitempty"`  // e.g., "drill_suite", "drill", "" for regular flows
-	Suite       string   `json:"suite,omitempty"` // parent suite name (for drills)
+	Type        string   `json:"type,omitempty"`  // "" for regular flows; legacy "drill_suite"/"drill" rows are filtered out
+	Suite       string   `json:"suite,omitempty"` // legacy parent suite name (discontinued drills)
 	Tags        []string `json:"tags"`
 	TapName     string   `json:"tap_name"`
 	Installed   bool     `json:"installed"`
@@ -27,8 +27,7 @@ type FlowStore interface {
 	ListAllFlows(ctx context.Context) []FlowSummary
 
 	// ListFlowsByType returns flows matching any of the given types.
-	// Used by drill handlers to efficiently query drill_suite/drill flows
-	// without scanning all flows.
+	// Queries the flows.type column directly instead of scanning all flows.
 	ListFlowsByType(ctx context.Context, types []string) []FlowSummary
 
 	// GetFlow returns a flow's raw YAML by name.

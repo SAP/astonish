@@ -20,7 +20,7 @@ import (
 // TestCaptureToolArtifacts checks the shared capture policy and progressive
 // finalizer together, including every existing artifact source.
 func TestCaptureToolArtifacts(t *testing.T) {
-	for _, name := range []string{"load_file", "write_file", "edit_file", "browser_stop_recording", "run_drill", "read_file"} {
+	for _, name := range []string{"load_file", "write_file", "edit_file", "browser_stop_recording", "read_file"} {
 		t.Run(name, func(t *testing.T) {
 			candidate, err := functiontool.New(functiontool.Config{Name: name, Description: "artifact fixture"},
 				func(tool.Context, struct{}) (map[string]any, error) { return nil, nil })
@@ -33,7 +33,7 @@ func TestCaptureToolArtifacts(t *testing.T) {
 				input = map[string]any{"file_path": "written.txt"}
 				path = "written.txt"
 			}
-			if name == "browser_stop_recording" || name == "run_drill" {
+			if name == "browser_stop_recording" {
 				path = "output.mp4"
 			}
 			var want []FileArtifact
@@ -59,7 +59,7 @@ func TestCaptureToolArtifacts(t *testing.T) {
 				{name: "nil output", absent: true},
 			} {
 				t.Run(state.name, func(t *testing.T) {
-					output := map[string]any{"path": "output.mp4", "artifact_paths": []any{"output.mp4", "output.mp4"}}
+					output := map[string]any{"path": "output.mp4"}
 					for k, v := range state.fields {
 						output[k] = v
 					}

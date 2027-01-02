@@ -3103,7 +3103,7 @@ func TestLocalAgentBackendListLocalSkills(t *testing.T) {
 	}
 	// The picker merges BuiltinSkillsForCode() with the filesystem skills,
 	// then sorts case-insensitively.
-	want := []string{"alpha", "debug-regression", "Generative-UI", "inspect-live-surface", "slides", "verify-live-with-drill", "watch-long-running", "zeta"}
+	want := []string{"alpha", "debug-regression", "Generative-UI", "inspect-live-surface", "slides", "verify-live-behavior", "watch-long-running", "zeta"}
 	if len(got) != len(want) {
 		t.Fatalf("skills = %+v", got)
 	}

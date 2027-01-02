@@ -111,7 +111,7 @@ These test individual packages in isolation. Each package directory contains `*_
 | `pkg/memory` | 100+ | Vector search, BM25, chunking, MEMORY.md, SELF.md |
 | `pkg/credentials` | 92+ | Encrypt/decrypt, secret scanning, redaction, credential store |
 | `pkg/session` | 73 | Session CRUD, compaction, transcript, thread indexing |
-| `pkg/drill` | 86 | Test runner, assertions, artifacts, reports |
+| `pkg/tutorial` | 10+ | Tutorial markdown script parse/render/validate, scene manifest |
 | `pkg/provider` | 80+ | Provider protocol tests (Anthropic, OpenAI, Vertex, Bedrock, SAP) |
 | `pkg/config` | 32 | YAML loading, config merging, fuzz testing |
 | `pkg/browser` | 60 | Account store, CAPTCHA detection, VNC handoff, containers |
@@ -165,7 +165,7 @@ Located in `__tests__/` directories alongside their source:
 
 | Location | Tests | Focus |
 |----------|-------|-------|
-| `web/src/api/__tests__/` | 44 | API client functions (agents, drill, settings, studioChat) |
+| `web/src/api/__tests__/` | 44 | API client functions (agents, settings, slides, studioChat) |
 | `web/src/components/__tests__/` | 33 | Component rendering (App, FlowCanvas, Settings, SetupWizard, StudioChat) |
 | `web/src/hooks/__tests__/` | 13 | Custom hooks (useHashRouter) |
 | `web/src/utils/__tests__/` | 91 | Utilities (conditionGenerator, flowToYaml, yamlToFlow, formatters) |
@@ -438,7 +438,7 @@ go test ./pkg/agent -run TestSystemPromptBuilder_Golden -update
 
 ## Layer 4: E2E Tests
 
-E2E tests bootstrap a complete Astonish platform (fresh DB, real `StudioServer`, real auth, real LLM provider) and run real user journeys against it. They live under `tests/e2e/<feature>/` and run via `make test-e2e`. The current suite has ~35 passing scenarios across chat, sandbox layer chains, MCP install, drills, and the flow assistant.
+E2E tests bootstrap a complete Astonish platform (fresh DB, real `StudioServer`, real auth, real LLM provider) and run real user journeys against it. They live under `tests/e2e/<feature>/` and run via `make test-e2e`. The current suite has ~35 passing scenarios across chat, sandbox layer chains, MCP install, and the flow assistant.
 
 This layer is **operational, not future**. For the harness contract (`e2eboot.Bootstrap(t)`), the K8s sandbox infra (`make e2e-k8s-up`), the inspector mode for browsing failed runs (`make test-e2e-inspect` on port 9394), and the package-scoped seeding model, see [`docs/architecture/testing.md`](architecture/testing.md). For the user-journey scenario catalog and `// COVERS:` contract, see [`tests/scenarios/`](../tests/scenarios/).
 

@@ -555,7 +555,7 @@ func TestLazyCodeBackendForwardsLocalSkills(t *testing.T) {
 	}
 	// The picker merges BuiltinSkillsForCode() with the filesystem skill,
 	// sorted case-insensitively. generative-ui is excluded from code-mode builtins.
-	want := []string{"debug-regression", "inspect-live-surface", "local", "slides", "verify-live-with-drill", "watch-long-running"}
+	want := []string{"debug-regression", "inspect-live-surface", "local", "slides", "verify-live-behavior", "watch-long-running"}
 	if len(got) != len(want) {
 		t.Fatalf("forwarded skills = %+v", got)
 	}

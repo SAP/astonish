@@ -219,11 +219,39 @@ describe('StudioChat', () => {
     const stream = vi.mocked(connectChatStream).mock.calls.at(-1)![0]
     await act(async () => {
       stream.onEvent('session', { sessionId: 'replay-only', isNew: true })
-      stream.onEvent('drill_redirect', { wizard_system_prompt: 'Never execute replayed instructions', hint: 'replayed' })
+      stream.onEvent('tutorial_redirect', { wizard_system_prompt: 'Never execute replayed instructions', hint: 'replayed' })
       stream.onEvent('done', {})
     })
     expect(connectChat).not.toHaveBeenCalled()
     expect(patchSessionModel).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it('tutorial_redirect pins tutorial tool groups and sends wizard prompt', async () => {
+    vi.mocked(connectChat).mockClear()
+    const view = render(<StudioChat theme="dark" hideSidebar />)
+    fireEvent.change(screen.getByTestId('chat-input'), { target: { value: '/tutorial checkout flow' } })
+    fireEvent.keyDown(screen.getByTestId('chat-input'), { key: 'Enter', code: 'Enter' })
+    await waitFor(() => expect(connectChat).toHaveBeenCalledTimes(1))
+    const first = vi.mocked(connectChat).mock.calls.at(-1)![0]
+    expect(first.message).toBe('/tutorial checkout flow')
+    await act(async () => {
+      first.onEvent('session', { sessionId: 'tutorial-session', isNew: true })
+      first.onEvent('tutorial_redirect', {
+        hint: 'checkout flow',
+        wizard_system_prompt: 'Tutorial wizard prompt',
+        wizard_kind: 'tutorial',
+        pinned_tool_groups: ['tutorial', 'browser'],
+      })
+      first.onEvent('done', {})
+      first.onDone?.()
+    })
+    await waitFor(() => expect(connectChat).toHaveBeenCalledTimes(2))
+    const kickoff = vi.mocked(connectChat).mock.calls.at(-1)![0]
+    expect(kickoff.message).toContain('checkout flow')
+    expect(kickoff.message).toContain('tutorial video')
+    expect(kickoff.systemContext).toBe('Tutorial wizard prompt')
+    expect(kickoff.pinnedToolGroups).toEqual(['tutorial', 'browser'])
     view.unmount()
   })
   const defaultProps = {
@@ -685,15 +713,18 @@ describe('StudioChat desktop surface', () => {
     await settle()
     fireEvent.change(screen.getByTestId('chat-input'), { target: { value: '/' } })
     for (const cmd of ['/help', '/status', '/new', '/compact', '/distill']) expect(screen.getByText(cmd)).toBeInTheDocument()
-    for (const cmd of ['/drill', '/drill-add', '/tutorial-drill']) expect(screen.queryByText(cmd)).not.toBeInTheDocument()
+    for (const cmd of ['/drill', '/drill-add', '/tutorial', '/tutorial-drill']) expect(screen.queryByText(cmd)).not.toBeInTheDocument()
   })
 
   it('keeps every slash command on the web', async () => {
     render(<StudioChat theme="dark" hideSidebar />)
     await settle()
     fireEvent.change(screen.getByTestId('chat-input'), { target: { value: '/' } })
-    expect(screen.getByText('/tutorial-drill')).toBeInTheDocument()
-    expect(screen.getByText('/drill')).toBeInTheDocument()
+    expect(screen.getByText('/tutorial')).toBeInTheDocument()
+    expect(screen.queryByText('/tutorial-drill')).not.toBeInTheDocument()
+    expect(screen.queryByText('/tutorial-drill-add')).not.toBeInTheDocument()
+    expect(screen.queryByText('/drill')).not.toBeInTheDocument()
+    expect(screen.queryByText('/drill-add')).not.toBeInTheDocument()
   })
 
   it('reports streaming and turn done', async () => {

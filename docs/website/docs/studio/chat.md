@@ -46,8 +46,7 @@ Type `/` in the input to access available commands:
 | `/new` | Start a fresh conversation |
 | `/compact` | Show context window usage |
 | `/distill` | Distill the current session into a reusable flow |
-| `/drill` | Create a drill suite with guided wizard |
-| `/drill-add` | Add new drills to an existing suite |
+| `/tutorial` | Author and record a tutorial video (markdown script → approval → browser recording) |
 
 ## Artifact Rendering
 

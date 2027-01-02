@@ -204,7 +204,7 @@ func TestCodeSystemPromptBuilder_FocusedValidationPolicy(t *testing.T) {
 		"audit captured evidence", "immediately before update_plan(complete)", "stable acceptance bar",
 		"unmet user requirements or demonstrable defects", "optional robustness, style, or coverage preferences",
 		"unrelated baseline failures", "focused baseline check only when needed", "user authorization for new scope",
-		"Plan edits must not silently drop requirements", "failed before the change and passes after", "observe the live process or run a drill",
+		"Plan edits must not silently drop requirements", "failed before the change and passes after", "observe the live process or run the harness (Playwright/tui-test/shell)",
 		"step_patches", "mutually exclusive", "Omitted fields and phases stay unchanged", "structural replacement",
 	} {
 		assertContains(t, prompt, want, "focused validation preserves required proof and scope")

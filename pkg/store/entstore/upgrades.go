@@ -62,7 +62,7 @@ type upgradeStep struct {
 }
 
 // upgradeSteps is the registry, in application order.
-var upgradeSteps = []upgradeStep{legacyBotsRemovalStep, fleetRemovalStep}
+var upgradeSteps = []upgradeStep{legacyBotsRemovalStep, fleetRemovalStep, drillsRemovalStep}
 
 // upgradeVersionFn reports the running version (tests swap it).
 var upgradeVersionFn = version.GetVersion

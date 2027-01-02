@@ -26,7 +26,6 @@ import (
 	"github.com/SAP/astonish/ent/team/credential"
 	"github.com/SAP/astonish/ent/team/deck"
 	"github.com/SAP/astonish/ent/team/deckversion"
-	"github.com/SAP/astonish/ent/team/drillreport"
 	"github.com/SAP/astonish/ent/team/flow"
 	"github.com/SAP/astonish/ent/team/mcpserver"
 	"github.com/SAP/astonish/ent/team/memory"
@@ -114,7 +113,6 @@ func checkColumn(t, c string) error {
 			credential.Table:         credential.ValidColumn,
 			deck.Table:               deck.ValidColumn,
 			deckversion.Table:        deckversion.ValidColumn,
-			drillreport.Table:        drillreport.ValidColumn,
 			flow.Table:               flow.ValidColumn,
 			mcpserver.Table:          mcpserver.ValidColumn,
 			memory.Table:             memory.ValidColumn,

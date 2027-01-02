@@ -92,7 +92,7 @@ func TestCodeDelegateInitialModelRequestAndHandoff(t *testing.T) {
 					seen[name] = true
 				}
 				text := handoffRequestText(req)
-				for _, fragment := range []string{"## Code Investigation", "Use codegraph FIRST", "structural tools next", "Reserve grep_search for narrow", "counts as already read", "Stop exploring once", "## Task Focus and Validation", "assigned task", "smallest relevant tests", "authoritative recorded phase evidence", "verified inputs and contract are unchanged", "Old logs or model summaries alone", "runtime owns authoritative phase verification", "audit captured evidence", "stable acceptance bar", "unrelated baseline failures", "user authorization for new scope", "failing-first regression", "live process or drill", "Immutable Delegation Handoff", "prior findings: use exact path"} {
+				for _, fragment := range []string{"## Code Investigation", "Use codegraph FIRST", "structural tools next", "Reserve grep_search for narrow", "counts as already read", "Stop exploring once", "## Task Focus and Validation", "assigned task", "smallest relevant tests", "authoritative recorded phase evidence", "verified inputs and contract are unchanged", "Old logs or model summaries alone", "runtime owns authoritative phase verification", "audit captured evidence", "stable acceptance bar", "unrelated baseline failures", "user authorization for new scope", "failing-first regression", "live process or harness proof", "Immutable Delegation Handoff", "prior findings: use exact path"} {
 					if !strings.Contains(text, fragment) {
 						t.Errorf("request missing guidance %q", fragment)
 					}

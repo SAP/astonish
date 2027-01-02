@@ -19,7 +19,6 @@ import (
 	"github.com/SAP/astonish/ent/team/credential"
 	"github.com/SAP/astonish/ent/team/deck"
 	"github.com/SAP/astonish/ent/team/deckversion"
-	"github.com/SAP/astonish/ent/team/drillreport"
 	"github.com/SAP/astonish/ent/team/flow"
 	"github.com/SAP/astonish/ent/team/mcpserver"
 	"github.com/SAP/astonish/ent/team/memory"
@@ -511,32 +510,6 @@ func init() {
 	deckversionDescID := deckversionFields[0].Descriptor()
 	// deckversion.DefaultID holds the default value on creation for the id field.
 	deckversion.DefaultID = deckversionDescID.Default.(func() uuid.UUID)
-	drillreportFields := schema.DrillReport{}.Fields()
-	_ = drillreportFields
-	// drillreportDescSuite is the schema descriptor for suite field.
-	drillreportDescSuite := drillreportFields[1].Descriptor()
-	// drillreport.SuiteValidator is a validator for the "suite" field. It is called by the builders before save.
-	drillreport.SuiteValidator = drillreportDescSuite.Validators[0].(func(string) error)
-	// drillreportDescStatus is the schema descriptor for status field.
-	drillreportDescStatus := drillreportFields[2].Descriptor()
-	// drillreport.StatusValidator is a validator for the "status" field. It is called by the builders before save.
-	drillreport.StatusValidator = drillreportDescStatus.Validators[0].(func(string) error)
-	// drillreportDescSummary is the schema descriptor for summary field.
-	drillreportDescSummary := drillreportFields[3].Descriptor()
-	// drillreport.DefaultSummary holds the default value on creation for the summary field.
-	drillreport.DefaultSummary = drillreportDescSummary.Default.(string)
-	// drillreportDescDurationMs is the schema descriptor for duration_ms field.
-	drillreportDescDurationMs := drillreportFields[4].Descriptor()
-	// drillreport.DefaultDurationMs holds the default value on creation for the duration_ms field.
-	drillreport.DefaultDurationMs = drillreportDescDurationMs.Default.(int64)
-	// drillreportDescCreatedAt is the schema descriptor for created_at field.
-	drillreportDescCreatedAt := drillreportFields[9].Descriptor()
-	// drillreport.DefaultCreatedAt holds the default value on creation for the created_at field.
-	drillreport.DefaultCreatedAt = drillreportDescCreatedAt.Default.(func() time.Time)
-	// drillreportDescID is the schema descriptor for id field.
-	drillreportDescID := drillreportFields[0].Descriptor()
-	// drillreport.DefaultID holds the default value on creation for the id field.
-	drillreport.DefaultID = drillreportDescID.Default.(func() uuid.UUID)
 	flowFields := schema.Flow{}.Fields()
 	_ = flowFields
 	// flowDescName is the schema descriptor for name field.

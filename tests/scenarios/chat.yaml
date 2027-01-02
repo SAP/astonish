@@ -505,15 +505,6 @@ scenarios:
     priority: P1
     status: missing
 
-  - id: CHAT-050
-    title: "/drill redirect switches UI to drill wizard"
-    user_story: |
-      As a user, I type /drill (or the agent decides to redirect). The
-      server emits drill_redirect and the UI switches to the drill
-      creation wizard with the suggested name.
-    priority: P2
-    status: missing
-
   - id: CHAT-051
     title: "flow_output events render as agent messages when running a flow"
     user_story: |

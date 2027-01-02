@@ -386,23 +386,6 @@ class TierSelectorTests(unittest.TestCase):
                 controlled = runner.build_selection(packages, entries, 'controlled', package=p, run='^' + name + '$')
                 self.assertEqual(controlled['selected_roots'], {p: [name]})
 
-    def test_unified_live_gate_defaults_and_drill_fail_closed_contract(self):
-        makefile = (runner.ROOT / 'Makefile').read_text()
-        self.assertIn('UNIFIED_FILES_BACKEND ?= all', makefile)
-        for stage in ('unified-files', 'compute-lifecycle'):
-            self.assertIn('--stage ' + stage + ' --backend $(UNIFIED_FILES_BACKEND)', makefile)
-        drill = (runner.ROOT / 'tests/scenarios/unified-files-live.yaml').read_text()
-        self.assertIn('type: drill_suite', drill)
-        self.assertIn('type: drill\nsuite: unified-files-live', drill)
-        for node in ('baseline', 'refresh_and_preview', 'restored_preview', 'exact_download', 'no_startup'):
-            self.assertIn('name: ' + node, drill)
-        self.assertIn('on_fail: stop', drill)
-        self.assertIn('max_retries: 0', drill)
-        self.assertIn('b["service_id"] == a["service_id"]', drill)
-        self.assertIn('b["compute_creates"] == 0 and b["helper_creates"] == 0', drill)
-        self.assertIn("digest !== '{{UNIFIED_FILES_SHA256}}'", drill)
-        self.assertNotIn('tool: start_services', drill)
-
     def test_pinned_manifest_and_fast_sentinels(self):
         entries = runner.load_manifest()
         campaign_count = assert_controlled_manifest(entries)

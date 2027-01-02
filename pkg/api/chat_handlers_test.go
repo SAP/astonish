@@ -217,7 +217,7 @@ func TestStudioChatHTTPDistillManagerResetClosesState(t *testing.T) {
 	owner := cm.components.ChatAgent
 	attempt := &agent.ChatAgent{}
 	attempt.ShareConversationState(owner)
-	attempt.SetPendingTutorialBlueprint("retained", &agent.TutorialBlueprintPending{YAML: "draft"})
+	attempt.SetPendingTutorialBlueprint("retained", &agent.TutorialBlueprintPending{Markdown: "draft"})
 	if !owner.HasPendingTutorialBlueprint("retained") {
 		t.Fatal("fixture state was not shared")
 	}

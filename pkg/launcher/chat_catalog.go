@@ -14,7 +14,6 @@ import (
 	"github.com/SAP/astonish/pkg/chatruntime"
 	"github.com/SAP/astonish/pkg/config"
 	"github.com/SAP/astonish/pkg/docs/slides"
-	adrill "github.com/SAP/astonish/pkg/drill"
 	"github.com/SAP/astonish/pkg/provider"
 	"github.com/SAP/astonish/pkg/sandbox"
 	"github.com/SAP/astonish/pkg/sandbox/openshell"
@@ -706,52 +705,17 @@ func addChatExtendedGroups(cfg *ChatFactoryConfig, toolGroups map[string]*agent.
 		}
 	}
 
-	// Drill tools → deferred category
-	var drillToolsSlice []tool.Tool
-	drillTools, drillErr := tools.GetDrillTools()
-	if drillErr != nil {
+	// Tutorial tools → deferred category (markdown scripts + scene manifest;
+	// recording uses the browser group directly).
+	if tutorialTools, tutorialErr := tools.GetTutorialTools(); tutorialErr != nil {
 		if cfg.DebugMode {
-			slog.Warn("failed to create drill tools", "error", drillErr)
+			slog.Warn("failed to create tutorial tools", "error", tutorialErr)
 		}
-	} else {
-		drillToolsSlice = append(drillToolsSlice, drillTools...)
-	}
-
-	var runDrillTool tool.Tool
-	var runDrillErr error
-	if backendSandboxPool != nil {
-		runDrillTool, runDrillErr = tools.NewRunDrillToolWithPool(backendSandboxPool, sandboxTplRegistry, browserMgr, adrill.NewLLMProviderFromModel(llm))
-	} else {
-		runDrillTool, runDrillErr = tools.NewRunDrillTool(sandboxNodePool, sandboxTplRegistry, browserMgr, adrill.NewLLMProviderFromModel(llm))
-	}
-	if runDrillErr != nil {
-		if cfg.DebugMode {
-			slog.Warn("failed to create run_drill tool", "error", runDrillErr)
-		}
-	} else {
-		drillToolsSlice = append(drillToolsSlice, runDrillTool)
-	}
-
-	var injectCredsTool tool.Tool
-	var injectCredsErr error
-	if backendSandboxPool != nil {
-		injectCredsTool, injectCredsErr = tools.NewInjectDrillCredentialsToolWithPool(backendSandboxPool, sandboxTplRegistry, browserMgr)
-	} else {
-		injectCredsTool, injectCredsErr = tools.NewInjectDrillCredentialsTool(sandboxNodePool, sandboxTplRegistry, browserMgr)
-	}
-	if injectCredsErr != nil {
-		if cfg.DebugMode {
-			slog.Warn("failed to create inject_drill_credentials tool", "error", injectCredsErr)
-		}
-	} else {
-		drillToolsSlice = append(drillToolsSlice, injectCredsTool)
-	}
-
-	if len(drillToolsSlice) > 0 {
-		toolGroups["drill"] = &agent.ToolGroup{
-			Name:        "drill",
-			Description: "Create, validate, and run test drills",
-			Tools:       drillToolsSlice,
+	} else if len(tutorialTools) > 0 {
+		toolGroups["tutorial"] = &agent.ToolGroup{
+			Name:        "tutorial",
+			Description: "Author and record tutorial videos (markdown scripts)",
+			Tools:       tutorialTools,
 		}
 	}
 

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -529,13 +528,6 @@ func (cr *ChatRunner) InjectFlowStore(fs store.FlowStore) {
 	cr.ctx = store.WithFlowStore(cr.ctx, fs)
 }
 
-// InjectTeamFlowStore adds the team-scoped flow store to the runner's context.
-// Drill tools use this exclusively (drills are team-only artifacts).
-// Must be called before Run().
-func (cr *ChatRunner) InjectTeamFlowStore(fs store.FlowStore) {
-	cr.ctx = store.WithTeamFlowStore(cr.ctx, fs)
-}
-
 // InjectSkillStores adds tenant-scoped skill stores to the runner's context
 // so that the skill_lookup tool can resolve skills dynamically per-request
 // from the platform, org, and team stores.
@@ -610,13 +602,6 @@ func (cr *ChatRunner) InjectSchedulerStore(ss store.SchedulerStore) {
 // schedule_job defaults to personal-scope jobs with personal credentials.
 func (cr *ChatRunner) InjectPersonalSchedulerStore(ss store.SchedulerStore) {
 	cr.ctx = store.WithPersonalSchedulerStore(cr.ctx, ss)
-}
-
-// InjectDrillReportStore adds a tenant-scoped drill report store to the runner's
-// context so that the run_drill tool can persist execution results to the database
-// in platform mode. Must be called before Run().
-func (cr *ChatRunner) InjectDrillReportStore(rs store.DrillReportStore) {
-	cr.ctx = store.WithDrillReportStore(cr.ctx, rs)
 }
 
 // InjectMCPServerStores adds tenant-scoped MCP server stores to the runner's context
@@ -1731,19 +1716,17 @@ func (cr *ChatRunner) maybeEmitTutorialBlueprint(chatAgent *agent.ChatAgent, ses
 	if !present {
 		return false
 	}
-	yamlStr, _ := resp["blueprint_yaml"].(string)
+	scriptMD, _ := resp["script_markdown"].(string)
 	title, _ := resp["title"].(string)
-	suite, _ := resp["suite"].(string)
-	if yamlStr == "" {
+	if scriptMD == "" {
 		return false
 	}
 
 	scenes := parseBlueprintScenesFromToolResult(resp["scenes"])
 	pending := &agent.TutorialBlueprintPending{
-		YAML:   yamlStr,
-		Title:  title,
-		Suite:  suite,
-		Scenes: scenes,
+		Markdown: scriptMD,
+		Title:    title,
+		Scenes:   scenes,
 	}
 	// New card requires a fresh Approve — clear any prior session approval.
 	chatAgent.ClearTutorialBlueprintApproved(cr.SessionID)
@@ -1761,10 +1744,9 @@ func (cr *ChatRunner) maybeEmitTutorialBlueprint(chatAgent *agent.ChatAgent, ses
 		})
 	}
 	payload := map[string]any{
-		"title":          title,
-		"suite":          suite,
-		"blueprint_yaml": yamlStr,
-		"scenes":         scenePayload,
+		"title":           title,
+		"script_markdown": scriptMD,
+		"scenes":          scenePayload,
 	}
 	cr.emitEvent("tutorial_blueprint_preview", payload)
 	persistTutorialBlueprintPreview(cr.ctx, sessionService, cr.UserID, cr.SessionID, payload)
@@ -1877,27 +1859,14 @@ func strMap(v any) map[string]string {
 	return out
 }
 
-// maybeEmitTutorialSceneSlideshow emits the post-run scene navigator when
-// run_drill produces a tutorial scene_manifest.json.
+// maybeEmitTutorialSceneSlideshow emits the post-recording scene navigator when
+// save_tutorial_manifest succeeds.
 func (cr *ChatRunner) maybeEmitTutorialSceneSlideshow(sessionService session.Service, toolName string, resp map[string]any) {
-	if toolName != "run_drill" || resp == nil {
+	if toolName != toolSaveTutorialManifest || resp == nil {
 		return
 	}
-	if status, _ := resp["status"].(string); status == "error" {
-		return
-	}
-	manifestPath, _ := resp["manifest_path"].(string)
-	if manifestPath == "" {
-		return
-	}
-	if !filepath.IsAbs(manifestPath) {
-		if abs, err := filepath.Abs(manifestPath); err == nil {
-			manifestPath = abs
-		}
-	}
-	payload, err := buildTutorialSceneSlideshowPayload(manifestPath)
-	if err != nil {
-		slog.Warn("tutorial scene slideshow: failed to read manifest", "path", manifestPath, "error", err)
+	payload, ok := tutorialSlideshowPayloadFromToolResponse(resp)
+	if !ok {
 		return
 	}
 	cr.emitEvent("tutorial_scene_slideshow", payload)

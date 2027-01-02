@@ -325,7 +325,7 @@ func GetPoolClientFromContext(ctx context.Context, pool ToolNodePool, sessionID 
 	}
 	// No template override: use the pool's default template, which is set at
 	// factory construction time and includes all browser infrastructure (Chromium,
-	// KasmVNC, etc.). This ensures browser tools in run_drill get the correct overlay.
+	// KasmVNC, etc.). This ensures browser tools get the correct overlay.
 	return pool.GetOrCreate(sessionID)
 }
 

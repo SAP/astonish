@@ -747,8 +747,8 @@ container).
 4. Configure credential rotation policies (optional)
 
 **Status:** the only caller (Fleet) was removed, so gateway providers are
-currently not registered by any feature. Drill credential injection goes through
-`pkg/credinject` (suite-declared `credentials`/`credential_injection`, env and
+currently not registered by any feature. Credential injection for Code Cloud and
+Bots goes through `pkg/credinject` (declared secret requirements, env and
 file materialization via backend exec / `Backend.PushFile`). Regular Studio Chat
 is unchanged.
 

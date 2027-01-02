@@ -72,10 +72,10 @@ export default function TutorialSceneSlideshowCard({
         <Clapperboard size={16} style={{ color: 'var(--brand)' }} />
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-            {data.title || data.drill || 'Tutorial scenes'}
+            {data.title || 'Tutorial scenes'}
           </div>
           <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            Suite: {data.suite || '—'} · Scene {clampedIndex + 1} of {scenes.length}
+            Scene {clampedIndex + 1} of {scenes.length}
           </div>
         </div>
       </div>

@@ -68,7 +68,7 @@ Slash commands are available in both Studio and CLI:
 | `/new` | Start a fresh conversation (new session) |
 | `/compact` | Show context window usage and compaction status |
 | `/distill` | Distill the current session into a reusable flow |
-| `/drill` | Create a drill suite with guided wizard |
+| `/tutorial` | Author and record a tutorial video (Studio only) |
 
 ## Multi-Turn Context
 

@@ -53,8 +53,7 @@ func NewUseSandboxTemplateTool(nodePool *sandbox.NodeClientPool, templateRegistr
 			"project code. Call this after the user selects a template from list_sandbox_templates. " +
 			"After this call, all file and shell tools will operate inside the new container. " +
 			"Browser tools use in-container Chromium — use localhost/127.0.0.1 in " +
-			"browser_navigate URLs, not the bridge IP. Before run_drill in Studio, " +
-			"use this tool when the suite template differs from the current sandbox. " +
+			"browser_navigate URLs, not the bridge IP. " +
 			"IMPORTANT: This operation takes a few seconds as it recreates the container.",
 	}, func(ctx tool.Context, args UseSandboxTemplateArgs) (UseSandboxTemplateResult, error) {
 		return useSandboxTemplate(ctx, args, deps)
@@ -84,8 +83,7 @@ func NewUseSandboxTemplateToolFromBackend(pool sandbox.ToolNodePool, backend san
 			"project code. Call this after the user selects a template from list_sandbox_templates. " +
 			"After this call, all file and shell tools will operate inside the new container. " +
 			"Browser tools use in-container Chromium — use localhost/127.0.0.1 in " +
-			"browser_navigate URLs. Before run_drill in Studio, " +
-			"use this tool when the suite template differs from the current sandbox.",
+			"browser_navigate URLs.",
 	}, func(ctx tool.Context, args UseSandboxTemplateArgs) (UseSandboxTemplateResult, error) {
 		return useSandboxTemplate(ctx, args, deps)
 	})

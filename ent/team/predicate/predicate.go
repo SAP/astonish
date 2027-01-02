@@ -48,9 +48,6 @@ type Deck func(*sql.Selector)
 // DeckVersion is the predicate function for deckversion builders.
 type DeckVersion func(*sql.Selector)
 
-// DrillReport is the predicate function for drillreport builders.
-type DrillReport func(*sql.Selector)
-
 // Flow is the predicate function for flow builders.
 type Flow func(*sql.Selector)
 

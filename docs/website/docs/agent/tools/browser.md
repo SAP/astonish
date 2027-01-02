@@ -123,7 +123,7 @@ Recording captures the **live X display** (probed via `xdpyinfo`). KasmVNC is lo
 6. browser_stop_recording
 ```
 
-For tutorial drills, `run_drill` starts each `record: segment` **before** the step tool — keep open/fullscreen steps without `narration`/`record`.
+Tutorials (`/tutorial` in Studio) use exactly this sequence: the agent does the warm-up (open + fullscreen) unrecorded, then for each screen scene calls `browser_start_recording` → `browser_highlight` / `browser_click(animate_cursor)` / `browser_pause` → `browser_stop_recording`, and finally `save_tutorial_manifest` to show the scene slideshow.
 
 ## Stealth Mode
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/SAP/astonish/pkg/agent"
 	"github.com/SAP/astonish/pkg/common"
 	"github.com/SAP/astonish/pkg/credentials"
+	"github.com/SAP/astonish/pkg/provider/llmerror"
 	"github.com/SAP/astonish/pkg/provider/usage"
 	persistentsession "github.com/SAP/astonish/pkg/session"
 	"github.com/SAP/astonish/pkg/tutorial"
@@ -960,15 +962,26 @@ func cleanLLMTitle(raw string) string {
 	return title
 }
 
-// generateStudioSessionTitle best-effort LLM polish of a session title.
-// provisionalTitle is the title already shown/persisted from fallbackTitle; when
-// set, LLM errors or empty output are a no-op (provisional stays). When empty,
-// falls back to fallbackTitle on failure (defense in depth).
-// onTitle is invoked only when a new title is successfully persisted.
-func generateStudioSessionTitle(llm model.LLM, store SessionTitleSetter, sessionID, userMessage, provisionalTitle string, onTitle func(string)) {
-	ctx, cancel := context.WithTimeout(context.Background(), titleRefineTimeout)
-	defer cancel()
+// titleMaxOutputTokens is the output budget for the title call. Reasoning
+// models spend hidden thinking tokens from this same budget; the former limit
+// of 100 let them exhaust it before writing any title (finish=MAX_TOKENS).
+// cleanLLMTitle caps the visible result at 80 chars, so a generous budget has
+// no visible cost.
+const titleMaxOutputTokens = 2048
 
+// titleFirstAttemptTimeout bounds the session-model attempt when a fallback
+// model is available, leaving the rest of titleRefineTimeout for the fallback.
+const titleFirstAttemptTimeout = 15 * time.Second
+
+// titleLLMResolver lazily resolves the fallback model for title generation.
+// It is only called after the session model failed to produce a usable title
+// and may return nil when no fallback is available.
+type titleLLMResolver func(ctx context.Context) model.LLM
+
+// requestSessionTitle asks llm for a title and returns the cleaned result.
+// Visible text is kept even when the provider ends with an error (e.g. an
+// EmptyCompletionError for MAX_TOKENS), so partial output is not discarded.
+func requestSessionTitle(ctx context.Context, llm model.LLM, sessionID, userMessage string) (string, error) {
 	prompt := fmt.Sprintf(
 		"Generate a concise title (5-7 words max) for a conversation that starts with this message. "+
 			"Return ONLY the title text, nothing else. "+
@@ -981,30 +994,61 @@ func generateStudioSessionTitle(llm model.LLM, store SessionTitleSetter, session
 		},
 		Config: &genai.GenerateContentConfig{
 			Temperature:     genai.Ptr(float32(0.3)),
-			MaxOutputTokens: 100,
+			MaxOutputTokens: titleMaxOutputTokens,
 		},
 	}
 
-	var raw string
+	var raw strings.Builder
+	var genErr error
 	for resp, err := range llm.GenerateContent(ctx, req, false) {
+		if resp != nil && resp.Content != nil {
+			for _, part := range resp.Content.Parts {
+				if part.Text != "" && !part.Thought {
+					raw.WriteString(part.Text)
+				}
+			}
+		}
 		if err != nil {
-			slog.Warn("session title LLM error", "session_id", sessionID, "error", err)
-			if provisionalTitle == "" {
-				setSessionTitleNow(store, sessionID, fallbackTitle(userMessage), onTitle)
-			}
-			return
+			genErr = err
+			break
 		}
-		if resp.Content == nil {
-			continue
+	}
+	title := cleanLLMTitle(raw.String())
+	if genErr != nil {
+		attrs := []any{"session_id", sessionID, "model", llm.Name(), "error", genErr, "kept_partial", title != ""}
+		var empty *llmerror.EmptyCompletionError
+		if errors.As(genErr, &empty) {
+			attrs = append(attrs, "provider", empty.Provider, "finish_reason", string(empty.FinishReason))
 		}
-		for _, part := range resp.Content.Parts {
-			if part.Text != "" && !part.Thought {
-				raw += part.Text
-			}
+		slog.Warn("session title LLM error", attrs...)
+	}
+	return title, genErr
+}
+
+// generateStudioSessionTitle best-effort LLM polish of a session title.
+// provisionalTitle is the title already shown/persisted from fallbackTitle; when
+// set, LLM errors or empty output are a no-op (provisional stays). When empty,
+// falls back to fallbackTitle on failure (defense in depth).
+// fallbackLLM (optional) is tried once when the session model yields no usable
+// title. onTitle is invoked only when a new title is successfully persisted.
+func generateStudioSessionTitle(llm model.LLM, fallbackLLM titleLLMResolver, store SessionTitleSetter, sessionID, userMessage, provisionalTitle string, onTitle func(string)) {
+	ctx, cancel := context.WithTimeout(context.Background(), titleRefineTimeout)
+	defer cancel()
+
+	attemptCtx, attemptCancel := ctx, context.CancelFunc(func() {})
+	if fallbackLLM != nil {
+		attemptCtx, attemptCancel = context.WithTimeout(ctx, titleFirstAttemptTimeout)
+	}
+	title, _ := requestSessionTitle(attemptCtx, llm, sessionID, userMessage)
+	attemptCancel()
+
+	if title == "" && fallbackLLM != nil && ctx.Err() == nil {
+		if fb := fallbackLLM(ctx); fb != nil && fb != llm {
+			slog.Info("retrying session title with fallback model", "session_id", sessionID, "model", fb.Name())
+			title, _ = requestSessionTitle(ctx, fb, sessionID, userMessage)
 		}
 	}
 
-	title := cleanLLMTitle(raw)
 	if title == "" {
 		if provisionalTitle != "" {
 			return

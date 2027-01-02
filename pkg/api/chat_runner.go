@@ -103,6 +103,11 @@ type ChatRunner struct {
 	// event before closing subscribers regardless.
 	titleWaitTimeout time.Duration
 
+	// titleFallbackLLM resolves the platform default model for a second
+	// title attempt when the session model produces no usable title.
+	// Nil disables the fallback (tests, local paths without a pool).
+	titleFallbackLLM titleLLMResolver
+
 	// gatewayConfig holds the OpenShell gateway gRPC config for auto-approve.
 	// Nil when OpenShell is not configured (personal mode, no sandbox).
 	gatewayConfig *openshell.GRPCClientConfig
@@ -410,7 +415,7 @@ func (cr *ChatRunner) startSessionTitle(llm model.LLM, titleSetter SessionTitleS
 	}
 	go func() {
 		defer close(cr.titleDone)
-		generateStudioSessionTitle(titleLLM, titleSetter, cr.SessionID, msg, provisional, emitTitle)
+		generateStudioSessionTitle(titleLLM, cr.titleFallbackLLM, titleSetter, cr.SessionID, msg, provisional, emitTitle)
 	}()
 }
 

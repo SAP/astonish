@@ -861,6 +861,41 @@ func resolveStudioRequestConfig(r *http.Request, req StudioChatRequest, sessionI
 	return provider.ApplyProviderOverride(appCfg, pinProvider, pinModel)
 }
 
+// studioTitleFallbackResolver returns a lazy resolver for the caller's
+// default model (platform → org → team → user default, without the session
+// pin). Session title generation uses it for one retry when the session's own
+// model produces no usable title. Resolution runs after the HTTP request may
+// have ended, so it keeps the request's scoped values but not its cancellation.
+func studioTitleFallbackResolver(r *http.Request, pool *provider.Pool) titleLLMResolver {
+	svc := store.FromRequest(r)
+	if svc == nil || pool == nil {
+		return nil
+	}
+	baseCtx := context.WithoutCancel(r.Context())
+	return func(ctx context.Context) model.LLM {
+		resolveCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+		defer cancel()
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
+		appCfg := provider.ResolveEffectiveConfig(resolveCtx, svc.PlatformSettings, svc.OrgSettings, svc.Settings)
+		if svc.PersonalSettings != nil {
+			if ps, err := svc.PersonalSettings.Get(resolveCtx); err == nil {
+				appCfg = provider.ApplyUserDefault(appCfg, ps)
+			}
+		}
+		if appCfg.General.DefaultProvider == "" {
+			return nil
+		}
+		llm, err := pool.Get(resolveCtx, appCfg.General.DefaultProvider, appCfg.General.DefaultModel, appCfg)
+		if err != nil {
+			slog.Warn("session title fallback model unavailable",
+				"provider", appCfg.General.DefaultProvider, "model", appCfg.General.DefaultModel, "error", err)
+			return nil
+		}
+		return llm
+	}
+}
+
 // snapshotSessionDefaultModel stores the caller's current cascade default
 // (platform → org → team → user default) as the session's Normal pin, so the
 // session keeps the model it started with. Best-effort: failures are logged.
@@ -1292,6 +1327,7 @@ func StudioChatHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		requestLLM = resolvedLLM
 		runner.InjectLLM(resolvedLLM)
+		runner.titleFallbackLLM = studioTitleFallbackResolver(r, cm.llmPool)
 	}
 
 	// Resolve the same scoped inputs used by non-HTTP Chat consumers. Identity,

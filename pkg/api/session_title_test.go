@@ -2,10 +2,138 @@ package api
 
 import (
 	"context"
+	"iter"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/SAP/astonish/pkg/provider/llmerror"
+	"google.golang.org/adk/model"
+	"google.golang.org/genai"
 )
+
+// titleStubLLM yields optional text then an optional terminal error, and
+// records the requests it received.
+type titleStubLLM struct {
+	name string
+	text string
+	err  error
+	mu   sync.Mutex
+	reqs []*model.LLMRequest
+}
+
+func (s *titleStubLLM) Name() string { return s.name }
+
+func (s *titleStubLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	s.mu.Lock()
+	s.reqs = append(s.reqs, req)
+	s.mu.Unlock()
+	return func(yield func(*model.LLMResponse, error) bool) {
+		var resp *model.LLMResponse
+		if s.text != "" {
+			resp = &model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{
+				{Text: "reasoning that must be ignored", Thought: true},
+				{Text: s.text},
+			}}}
+		}
+		if s.err == nil {
+			yield(resp, nil)
+			return
+		}
+		if resp == nil {
+			resp = &model.LLMResponse{}
+		}
+		yield(resp, s.err)
+	}
+}
+
+func (s *titleStubLLM) calls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.reqs)
+}
+
+func maxTokensErr() error {
+	return &llmerror.EmptyCompletionError{Provider: "OpenAI", FinishReason: genai.FinishReasonMaxTokens}
+}
+
+func TestGenerateStudioSessionTitle_UsesLargeOutputBudget(t *testing.T) {
+	t.Parallel()
+	llm := &titleStubLLM{name: "session", text: "Budget Title"}
+	generateStudioSessionTitle(llm, nil, newMemoryTitleStore(), "sess-b", "msg", "msg", nil)
+	if llm.calls() != 1 {
+		t.Fatalf("calls = %d, want 1", llm.calls())
+	}
+	if got := llm.reqs[0].Config.MaxOutputTokens; got < 1024 {
+		t.Fatalf("MaxOutputTokens = %d, want a budget large enough for reasoning models", got)
+	}
+}
+
+func TestGenerateStudioSessionTitle_MaxTokensWithoutTextKeepsProvisional(t *testing.T) {
+	t.Parallel()
+	store := newMemoryTitleStore()
+	_ = store.SetSessionTitle(context.Background(), "sess-m", "Provisional")
+	llm := &titleStubLLM{name: "session", err: maxTokensErr()}
+	called := false
+	generateStudioSessionTitle(llm, nil, store, "sess-m", "Provisional", "Provisional", func(string) { called = true })
+	if called {
+		t.Fatal("onTitle must not fire when no title text was produced")
+	}
+	if got, _ := store.GetSessionTitle(context.Background(), "sess-m"); got != "Provisional" {
+		t.Fatalf("stored = %q, want provisional", got)
+	}
+}
+
+func TestGenerateStudioSessionTitle_KeepsPartialTextOnError(t *testing.T) {
+	t.Parallel()
+	store := newMemoryTitleStore()
+	llm := &titleStubLLM{name: "session", text: "Partial Title Text", err: maxTokensErr()}
+	fallbackCalled := false
+	fallback := func(context.Context) model.LLM { fallbackCalled = true; return nil }
+	var got string
+	generateStudioSessionTitle(llm, fallback, store, "sess-p", "a long user message", "a long user message", func(title string) { got = title })
+	if got != "Partial Title Text" {
+		t.Fatalf("onTitle = %q, want partial text kept", got)
+	}
+	if fallbackCalled {
+		t.Fatal("fallback must not run when partial text produced a usable title")
+	}
+}
+
+func TestGenerateStudioSessionTitle_FallbackModelAfterFailure(t *testing.T) {
+	t.Parallel()
+	store := newMemoryTitleStore()
+	primary := &titleStubLLM{name: "session", err: maxTokensErr()}
+	secondary := &titleStubLLM{name: "default", text: "Fallback Model Title"}
+	var got string
+	generateStudioSessionTitle(primary, func(context.Context) model.LLM { return secondary }, store,
+		"sess-f", "some message", "some message", func(title string) { got = title })
+	if primary.calls() != 1 || secondary.calls() != 1 {
+		t.Fatalf("calls primary=%d secondary=%d, want 1 each", primary.calls(), secondary.calls())
+	}
+	if got != "Fallback Model Title" {
+		t.Fatalf("onTitle = %q, want fallback model title", got)
+	}
+	if stored, _ := store.GetSessionTitle(context.Background(), "sess-f"); stored != "Fallback Model Title" {
+		t.Fatalf("stored = %q", stored)
+	}
+}
+
+func TestGenerateStudioSessionTitle_FallbackSkippedWhenSameModelOrNil(t *testing.T) {
+	t.Parallel()
+	primary := &titleStubLLM{name: "session", err: maxTokensErr()}
+	generateStudioSessionTitle(primary, func(context.Context) model.LLM { return primary }, newMemoryTitleStore(),
+		"sess-s", "m", "m", nil)
+	if primary.calls() != 1 {
+		t.Fatalf("same-model fallback must not retry; calls = %d", primary.calls())
+	}
+	other := &titleStubLLM{name: "session", err: maxTokensErr()}
+	generateStudioSessionTitle(other, func(context.Context) model.LLM { return nil }, newMemoryTitleStore(),
+		"sess-n", "m", "m", nil)
+	if other.calls() != 1 {
+		t.Fatalf("nil fallback must not retry; calls = %d", other.calls())
+	}
+}
 
 // memoryTitleStore is an in-memory SessionTitleChecker for unit tests.
 type memoryTitleStore struct {
@@ -63,7 +191,7 @@ func TestGenerateStudioSessionTitle_LLMErrorUsesFallbackWhenNoProvisional(t *tes
 	llm := NewMockLLM(ErrorTurn("500", "boom"))
 
 	var gotTitle string
-	generateStudioSessionTitle(llm, store, "sess-1", "Debug flaky CI", "", func(title string) {
+	generateStudioSessionTitle(llm, nil, store, "sess-1", "Debug flaky CI", "", func(title string) {
 		gotTitle = title
 	})
 
@@ -86,7 +214,7 @@ func TestGenerateStudioSessionTitle_LLMErrorKeepsProvisional(t *testing.T) {
 	llm := NewMockLLM(ErrorTurn("500", "boom"))
 
 	var called bool
-	generateStudioSessionTitle(llm, store, "sess-2", "Debug flaky CI", "Debug flaky CI", func(string) {
+	generateStudioSessionTitle(llm, nil, store, "sess-2", "Debug flaky CI", "Debug flaky CI", func(string) {
 		called = true
 	})
 
@@ -109,7 +237,7 @@ func TestGenerateStudioSessionTitle_SkipsRedundantUpdate(t *testing.T) {
 	llm := NewMockLLM(TextTurn("Same Title"))
 
 	var called bool
-	generateStudioSessionTitle(llm, store, "sess-3", "Same Title please", "Same Title", func(string) {
+	generateStudioSessionTitle(llm, nil, store, "sess-3", "Same Title please", "Same Title", func(string) {
 		called = true
 	})
 
@@ -125,7 +253,7 @@ func TestGenerateStudioSessionTitle_UpgradesProvisional(t *testing.T) {
 	llm := NewMockLLM(TextTurn("Go Testing Tips"))
 
 	var gotTitle string
-	generateStudioSessionTitle(llm, store, "sess-4", "Tell me about Go testing tools", "Tell me about Go testing tools", func(title string) {
+	generateStudioSessionTitle(llm, nil, store, "sess-4", "Tell me about Go testing tools", "Tell me about Go testing tools", func(title string) {
 		gotTitle = title
 	})
 
